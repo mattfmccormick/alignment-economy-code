@@ -268,3 +268,24 @@ export function removeOfflineValidator(db: DatabaseSync, accountId: string, now:
   });
   return true;
 }
+
+/**
+ * Scale every active validator's recorded stake by the daily rebase ratio.
+ *
+ * A validator's stake sits inside its locked balance, and the rebase scales
+ * locked balances. The stake record did not move with it, so after the first
+ * rebase below 1 the record was larger than what was actually locked and
+ * every deregistration was refused ("locked balance underflow") forever.
+ * Rounded down like the balance itself, so the record never exceeds the lock.
+ * Runs inside the rebase transaction, in account order, on every node.
+ */
+export function rebaseValidatorStakes(db: DatabaseSync, targetTotal: bigint, preRebaseTotal: bigint): void {
+  if (preRebaseTotal <= 0n || targetTotal < 0n) return;
+  const rows = db
+    .prepare('SELECT account_id, stake FROM validators WHERE is_active = 1 ORDER BY account_id')
+    .all() as Array<{ account_id: string; stake: string }>;
+  const update = db.prepare('UPDATE validators SET stake = ? WHERE account_id = ?');
+  for (const row of rows) {
+    update.run(((BigInt(row.stake) * targetTotal) / preRebaseTotal).toString(), row.account_id);
+  }
+}

@@ -147,8 +147,10 @@ export function verifyVouchOperation(op: VouchOperation, voucherPublicKey: strin
  * as it did before this lane existed — backward compatible.
  */
 export function computeVouchOperationsHash(ops: VouchOperation[]): string {
+  // Signatures included: apply derives vouch ids from them (see miner-operation.ts).
   if (ops.length === 0) return sha256('no-vouch-operations');
-  return sha256(ops.map(canonicalBytesFor).sort().join('|'));
+  // In shipped (= apply) order; see validator-change.ts computeValidatorChangesHash.
+  return sha256(ops.map((o) => `${canonicalBytesFor(o)}#${o.signature}`).join('|'));
 }
 
 /**

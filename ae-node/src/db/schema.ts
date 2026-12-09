@@ -580,6 +580,16 @@ ${PANEL_CALL_MESSAGES}
   -- Facts about the chain this database holds, written once.
   -- network_id: bound on first boot (core/network-id.ts bindNetworkId), so a
   -- restart without the genesis file cannot quietly switch networks.
+  -- The timestamp of the last signed validator / miner change applied per
+  -- account. A change applies only if it is newer, so an old signed change
+  -- copied out of block data cannot be replayed (signed-op-sequence.ts).
+  CREATE TABLE IF NOT EXISTS signed_op_sequence (
+    lane TEXT NOT NULL,
+    account_id TEXT NOT NULL,
+    last_timestamp INTEGER NOT NULL,
+    PRIMARY KEY (lane, account_id)
+  );
+
   CREATE TABLE IF NOT EXISTS chain_meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL

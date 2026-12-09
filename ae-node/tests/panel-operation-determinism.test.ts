@@ -258,7 +258,9 @@ describe('panel operation determinism across nodes', () => {
       timestamp: 1_700_000_200,
       accountPrivateKey: m1.priv,
     });
-    assert.equal(
+    // Order matters here (a score before its panel's create would skip), so
+    // the hash commits to it.
+    assert.notEqual(
       computePanelOperationsHash([create, score]),
       computePanelOperationsHash([score, create]),
     );

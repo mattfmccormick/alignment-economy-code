@@ -284,8 +284,9 @@ export function verifyTaggingOperation(op: TaggingOperation, accountPublicKey: s
 /** Order-independent hash of the operation set, folded into the block hash. The
  * SORT is for the tamper-check only; apply uses the block's payload array order. */
 export function computeTaggingOperationsHash(ops: TaggingOperation[]): string {
+  // Signatures included: apply derives product/space/tag ids from them.
   if (ops.length === 0) return sha256('no-tagging-operations');
-  return sha256(ops.map(canonicalBytesFor).sort().join('|'));
+  return sha256(ops.map(tagOrderKey).sort().join('|'));
 }
 
 /**
@@ -411,10 +412,15 @@ function intrinsicSkip(db: DatabaseSync, op: TaggingOperation): boolean {
  * same sequence regardless of the order it received. Callers MUST iterate this,
  * not the raw payload array.
  */
+/** Sort key shared by the hash and the apply order: content, then signature. */
+function tagOrderKey(op: TaggingOperation): string {
+  return `${canonicalBytesFor(op)}#${op.signature}`;
+}
+
 export function orderTaggingOperationsForApply(ops: TaggingOperation[]): TaggingOperation[] {
   return [...ops].sort((a, b) => {
-    const ka = canonicalBytesFor(a);
-    const kb = canonicalBytesFor(b);
+    const ka = tagOrderKey(a);
+    const kb = tagOrderKey(b);
     return ka < kb ? -1 : ka > kb ? 1 : 0;
   });
 }

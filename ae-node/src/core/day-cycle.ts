@@ -17,6 +17,7 @@ import { cycleStateStore } from './stores/SqliteCycleStateStore.js';
 import { runTransaction } from '../db/connection.js';
 import { rebalanceVouchLocks, rebaseVouchStakes } from '../verification/vouching.js';
 import { rebaseCourtStakes, expireCourtDeadlines } from '../court/court.js';
+import { rebaseValidatorStakes } from './consensus/registration.js';
 import { expireOverdueAssignments } from '../mining/fifo-queue.js';
 import { runMinerTierEvaluation } from '../mining/tiers.js';
 import { finalizeSupportiveTags } from '../tagging/supportive.js';
@@ -366,6 +367,9 @@ export function rebase(db: DatabaseSync): RebaseEvent | null {
       rebaseCourtStakes(db, targetTotal, preRebaseTotal);
       // Vouch stakes sit in locked_balance too; same reason, same gate.
       rebaseVouchStakes(db, targetTotal, preRebaseTotal);
+      // And validator stakes, or deregistering is refused after the first
+      // rebase below 1 (the stake record outgrows the lock).
+      rebaseValidatorStakes(db, targetTotal, preRebaseTotal);
     }
 
     // Dust pass. Conservation requires sum == targetTotal. Distribute any

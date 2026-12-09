@@ -24,7 +24,8 @@ import {
   isTxTimestampValidForBlock,
   txTimestampProblem,
 } from '../src/core/tx-expiry.js';
-import { createGenesisBlock, computeBlockHash, computeMerkleRoot, getLatestBlock } from '../src/core/block.js';
+import { createGenesisBlock, createBlock, blockStore, computeBlockHash, computeMerkleRoot, getLatestBlock } from '../src/core/block.js';
+import { computeCertHash } from '../src/core/consensus/commit-certificate.js';
 import { generateNodeIdentity } from '../src/network/node-identity.js';
 import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js';
 import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
@@ -140,14 +141,15 @@ describe('a database remembers its network', () => {
     assert.throws(() => bindNetworkId(db, 'ae-other'), /belongs to network "ae-home"/);
   });
 
-  it('refuses to start on a database holding old-format payments', () => {
+  it('refuses to start on a database with history from an older version', () => {
     const db = freshDb();
-    const alice = party(db);
-    const bob = party(db);
-    const tx = processTransaction(db, signedPayment(alice, bob, 5, now()));
-    db.prepare('UPDATE transactions SET block_number = 1 WHERE id = ?').run(tx.transaction.id);
-    assert.throws(() => bindNetworkId(db, 'ae-home'), /old format/);
-    assert.equal(readStoredNetworkId(db), null, 'nothing written when refusing');
+    createGenesisBlock(db);
+    bindNetworkId(db, 'ae-home'); // genesis only: fine, binds
+    const old = freshDb();
+    createGenesisBlock(old);
+    createBlock(old, 1, []);
+    assert.throws(() => bindNetworkId(old, 'ae-home'), /older version/);
+    assert.equal(readStoredNetworkId(old), null, 'nothing written when refusing');
   });
 });
 
@@ -237,13 +239,17 @@ describe('payments expire', () => {
       };
       const merkleRoot = computeMerkleRoot([staleTx.id]);
       // Build on the current head (a one-validator runtime may already have
-      // committed its own block during start()).
+      // committed its own block during start()), sealing the head's
+      // certificate the way an honest proposer would.
+      const parentCert = prev.number >= 1 ? blockStore(db).findCommitCertificate(prev.number) : null;
+      const sealed = parentCert ? computeCertHash(parentCert) : null;
       const payload: IncomingBlockPayload = {
         number: prev.number + 1,
         day: 1,
         timestamp: ts,
         previousHash: prev.hash,
-        hash: computeBlockHash(prev.number + 1, prev.hash, ts, merkleRoot, 1, null),
+        hash: computeBlockHash(prev.number + 1, prev.hash, ts, merkleRoot, 1, sealed),
+        ...(parentCert ? { parentCertificate: parentCert, prevCommitCertHash: sealed } : {}),
         merkleRoot,
         transactionCount: 1,
         rebaseEvent: null,

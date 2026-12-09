@@ -370,11 +370,10 @@ describe('Phase 58: Block-hash inclusion of validator changes', () => {
     assert.match(result.error ?? '', /Block hash mismatch/);
   });
 
-  it('reordering changes does NOT break the binding (computeValidatorChangesHash is order-independent)', () => {
-    // This is documented behavior: changes are sorted by canonical
-    // bytes inside computeValidatorChangesHash, so the producer and
-    // every receiver agree on the hash regardless of how the list is
-    // ordered in the payload.
+  it('reordering changes breaks the binding (the hash commits to apply order)', () => {
+    // Changes apply in the order the block ships them, and order can change
+    // the outcome, so a relayed copy in a different order must not pass as
+    // the block validators signed.
     const env = setupValidatorEnv();
     createGenesisBlock(env.db);
     const ca = makeRegisterChange(env.candidate, 1700000000);
@@ -418,6 +417,7 @@ describe('Phase 58: Block-hash inclusion of validator changes', () => {
       bftValidatorSet: env.set,
       skipBlockTimestampWindow: true,
     });
-    assert.equal(result.valid, true, `reorder should be tolerated: ${result.error}`);
+    assert.equal(result.valid, false, 'a reordered copy must be rejected');
+    assert.match(result.error ?? '', /hash mismatch/i);
   });
 });

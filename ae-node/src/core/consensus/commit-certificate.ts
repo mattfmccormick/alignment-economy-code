@@ -120,8 +120,24 @@ export function computeCertHash(cert: CommitCertificate): string {
         ? 1
         : 0,
   );
+  // Every field of every vote, not just who signed. With only id:signature,
+  // a relayed copy could alter a vote's blockHash or public key without
+  // changing the hash: liveness would then count different signers on
+  // different nodes, and the altered (now invalid) certificate would be stored
+  // and served to syncing nodes, getting this honest node banned.
   const voteString = sorted
-    .map((v) => `${v.validatorAccountId}:${v.signature}`)
+    .map((v) =>
+      [
+        v.kind,
+        v.height,
+        v.round,
+        v.blockHash ?? 'nil',
+        v.validatorAccountId,
+        v.validatorPublicKey,
+        v.timestamp,
+        v.signature,
+      ].join(':'),
+    )
     .join('|');
   return sha256(`${cert.height}|${cert.round}|${cert.blockHash}|${voteString}`);
 }

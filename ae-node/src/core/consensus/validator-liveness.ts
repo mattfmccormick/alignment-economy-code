@@ -56,6 +56,16 @@ export const OFFLINE_REMOVAL_AFTER_SEC = 24 * 60 * 60;
 /** And missing from at least this many certificates in a row. */
 export const OFFLINE_REMOVAL_MIN_BLOCKS = 500;
 
+/**
+ * A validator always appears in the certificate it seals itself when it next
+ * proposes, but a certificate built by someone else holds only the first
+ * signatures to arrive, so a slow, low-stake validator can be missing from
+ * most of them while online. So never remove a validator before it has had,
+ * on average, this many turns to propose (proposer choice is weighted by
+ * stake): the block requirement grows for small stakes.
+ */
+export const OFFLINE_REMOVAL_EXPECTED_TURNS = 20n;
+
 /** Never shrink the active set below this by removal. */
 export const MIN_ACTIVE_VALIDATORS_AFTER_REMOVAL = 3;
 
@@ -119,6 +129,15 @@ export function applyValidatorLiveness(
     )
     .all() as unknown as LivenessRow[];
 
+  const totalStake = active.reduce((sum, v) => sum + v.stake, 0n);
+  const stakeOf = new Map(active.map((v) => [v.accountId, v.stake]));
+  const requiredBlocks = (accountId: string): number => {
+    const stake = stakeOf.get(accountId) ?? 0n;
+    if (stake <= 0n) return OFFLINE_REMOVAL_MIN_BLOCKS;
+    const turns = (OFFLINE_REMOVAL_EXPECTED_TURNS * totalStake + stake - 1n) / stake;
+    return Math.max(OFFLINE_REMOVAL_MIN_BLOCKS, Number(turns));
+  };
+
   const removed: string[] = [];
   let activeCount = active.length;
   for (const row of rows) {
@@ -126,7 +145,7 @@ export function applyValidatorLiveness(
     if (signers.has(row.account_id)) continue;
     const silentFor = blockTimestampSec - row.last_signed_at;
     const missedBlocks = parentHeight - row.last_signed_height;
-    if (silentFor < OFFLINE_REMOVAL_AFTER_SEC || missedBlocks < OFFLINE_REMOVAL_MIN_BLOCKS) continue;
+    if (silentFor < OFFLINE_REMOVAL_AFTER_SEC || missedBlocks < requiredBlocks(row.account_id)) continue;
     if (activeCount - 1 < MIN_ACTIVE_VALIDATORS_AFTER_REMOVAL) break;
 
     if (removeOfflineValidator(db, row.account_id, blockTimestampSec)) {

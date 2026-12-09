@@ -73,6 +73,12 @@ export function applyOrSkip(
     runSavepoint(db, fn);
     return true;
   } catch (err) {
+    // A failure of THIS machine (disk full, I/O error, out of memory, a locked
+    // or corrupt database) is not a property of the operation, so other nodes
+    // will not hit it. Skipping would silently put this node out of step with
+    // the rest; rethrow so the block fails here and the node halts loudly
+    // instead, the same "halt rather than diverge" rule the commit path uses.
+    if (isLocalFailure(err)) throw err;
     logger.warn(
       'bft',
       `Skipped a ${lane} operation (${ref}) in block ${height}: ` +
@@ -81,6 +87,14 @@ export function applyOrSkip(
     );
     return false;
   }
+}
+
+function isLocalFailure(err: unknown): boolean {
+  if (err instanceof RangeError) return true; // includes allocation failures
+  const msg = err instanceof Error ? err.message : String(err);
+  return /SQLITE_(IOERR|FULL|NOMEM|CORRUPT|BUSY|LOCKED|CANTOPEN|READONLY)|disk I.O error|database or disk is full|out of memory|database is locked|malformed/i.test(
+    msg,
+  );
 }
 
 function shortRef(o: { signature?: string; accountId?: string; voucherId?: string; type?: string }): string {

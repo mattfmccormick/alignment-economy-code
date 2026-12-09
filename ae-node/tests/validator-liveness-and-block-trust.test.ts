@@ -376,3 +376,151 @@ describe('catch-up sync needs proof each block was finalized', () => {
     assert.match(env.bans[0], /no valid commit certificate/);
   });
 });
+
+// ── Review fixes ───────────────────────────────────────────────────────
+
+import { generateKeyPair } from '../src/core/crypto.js';
+import {
+  signValidatorChangeRegister,
+  signValidatorChangeDeregister,
+  computeValidatorChangesHash,
+} from '../src/core/consensus/validator-change.js';
+import { signMinerRegister, signMinerDeregister } from '../src/mining/miner-operation.js';
+import { getMinerByAccount } from '../src/mining/registration.js';
+import { rebaseValidatorStakes, deregisterValidator } from '../src/core/consensus/registration.js';
+import { checkBlockOperationSignatures } from '../src/network/block-validator.js';
+import { OFFLINE_REMOVAL_EXPECTED_TURNS } from '../src/core/consensus/validator-liveness.js';
+
+function signer(db: DatabaseSync, earnedPoints = 500) {
+  const kp = generateKeyPair();
+  const a = createAccount(db, 'individual', 1, 100, kp.publicKey);
+  db.prepare('UPDATE accounts SET earned_balance = ? WHERE id = ?').run(pts(earnedPoints).toString(), a.account.id);
+  return { id: a.account.id, priv: kp.privateKey, pub: kp.publicKey };
+}
+
+function commit(db: DatabaseSync, ops: Parameters<typeof applyBlockOperations>[1], ts: number, h = 5) {
+  runTransaction(db, () => applyBlockOperations(db, ops, ts, h));
+}
+
+describe('old signed validator and miner changes cannot be replayed', () => {
+  it('a register replayed after a deregister is skipped', () => {
+    const db = freshDb();
+    seatValidators(db, 2); // others, so deregistering is allowed
+    const s = signer(db);
+    const keys = {
+      nodePublicKey: generateNodeIdentity().publicKey,
+      vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
+    };
+    const reg = signValidatorChangeRegister({
+      accountId: s.id, ...keys, stake: pts(200).toString(), timestamp: T0, accountPrivateKey: s.priv,
+    });
+    const dereg = signValidatorChangeDeregister({ accountId: s.id, timestamp: T0 + 10, accountPrivateKey: s.priv });
+    const set = new SqliteValidatorSet(db);
+    commit(db, { validatorChanges: [reg] }, T0 + 5);
+    assert.equal(set.findByAccountId(s.id)!.isActive, true);
+    commit(db, { validatorChanges: [dereg] }, T0 + 15);
+    assert.equal(set.findByAccountId(s.id)!.isActive, false);
+    commit(db, { validatorChanges: [reg] }, T0 + 20); // the replay
+    assert.equal(set.findByAccountId(s.id)!.isActive, false, 'old register must not re-seat it');
+    assert.equal(getAccount(db, s.id)!.lockedBalance, 0n, 'and must not lock its funds');
+  });
+
+  it('a change signed more than an hour before the block is skipped', () => {
+    const db = freshDb();
+    const s = signer(db);
+    const reg = signValidatorChangeRegister({
+      accountId: s.id,
+      nodePublicKey: generateNodeIdentity().publicKey,
+      vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
+      stake: pts(200).toString(),
+      timestamp: T0,
+      accountPrivateKey: s.priv,
+    });
+    commit(db, { validatorChanges: [reg] }, T0 + 2 * 3600);
+    assert.equal(new SqliteValidatorSet(db).findByAccountId(s.id), null);
+  });
+
+  it('a miner sign-up replayed after signing off is skipped', () => {
+    const db = freshDb();
+    const s = signer(db);
+    const reg = signMinerRegister({ accountId: s.id, timestamp: T0, accountPrivateKey: s.priv });
+    const dereg = signMinerDeregister({ accountId: s.id, timestamp: T0 + 10, accountPrivateKey: s.priv });
+    commit(db, { minerOperations: [reg] }, T0 + 5);
+    assert.ok(getMinerByAccount(db, s.id));
+    commit(db, { minerOperations: [dereg] }, T0 + 15);
+    assert.equal(getMinerByAccount(db, s.id), null);
+    commit(db, { minerOperations: [reg] }, T0 + 20);
+    assert.equal(getMinerByAccount(db, s.id), null, 'old sign-up must not re-register it');
+  });
+});
+
+describe('block hashes commit to signatures and order', () => {
+  it('a different signature or a different order changes the hash', () => {
+    const db = freshDb();
+    const a = signer(db);
+    const b = signer(db);
+    const mk = (s: ReturnType<typeof signer>) =>
+      signValidatorChangeDeregister({ accountId: s.id, timestamp: T0, accountPrivateKey: s.priv });
+    const ca = mk(a);
+    const cb = mk(b);
+    const otherSig = { ...ca, signature: (ca.signature[0] === 'a' ? 'b' : 'a') + ca.signature.slice(1) };
+    assert.notEqual(computeValidatorChangesHash([ca]), computeValidatorChangesHash([otherSig]));
+    assert.notEqual(computeValidatorChangesHash([ca, cb]), computeValidatorChangesHash([cb, ca]));
+  });
+
+  it('an operation from an account registered in the same block verifies', () => {
+    const db = freshDb();
+    const kp = generateKeyPair();
+    const id = deriveAccountIdFor(kp.publicKey);
+    const op = signMinerRegister({ accountId: id, timestamp: T0, accountPrivateKey: kp.privateKey });
+    const base = { number: 1, day: 1, timestamp: T0, previousHash: 'x', hash: 'y', merkleRoot: 'z', transactionCount: 0, rebaseEvent: null } as unknown as IncomingBlockPayload;
+    assert.equal(checkBlockOperationSignatures(db, { ...base, minerOperations: [op] }).valid, false, 'unknown signer');
+    const withReg = {
+      ...base,
+      minerOperations: [op],
+      accountRegistrations: [{ accountId: id, publicKey: kp.publicKey, type: 'individual' as const, joinedDay: 1 }],
+    };
+    assert.equal(checkBlockOperationSignatures(db, withReg).valid, true);
+    const forged = { ...withReg, minerOperations: [{ ...op, timestamp: T0 + 1 }] };
+    assert.equal(checkBlockOperationSignatures(db, forged).valid, false, 'tampered op');
+  });
+});
+
+describe('validator stakes follow the rebase', () => {
+  it('a validator can still deregister after a rebase below 1', () => {
+    const db = freshDb();
+    const vals = seatValidators(db, 2);
+    const v = vals[0];
+    // Simulate a rebase halving every locked balance and stake.
+    const acct = getAccount(db, v.accountId)!;
+    db.prepare('UPDATE accounts SET locked_balance = ? WHERE id = ?').run((acct.lockedBalance / 2n).toString(), v.accountId);
+    rebaseValidatorStakes(db, 1n, 2n);
+    assert.equal(new SqliteValidatorSet(db).findByAccountId(v.accountId)!.stake, pts(100));
+    deregisterValidator(db, { accountId: v.accountId, now: T0 });
+    assert.equal(new SqliteValidatorSet(db).findByAccountId(v.accountId)!.isActive, false);
+  });
+});
+
+describe('small-stake validators get more time before removal', () => {
+  it('needs enough blocks for its expected proposing turns', () => {
+    const db = freshDb();
+    const vals = seatValidators(db, 4);
+    const small = vals[3];
+    // Make the fourth validator's stake 1/100 of each other's.
+    db.prepare('UPDATE validators SET stake = ? WHERE account_id = ?').run((pts(200) / 100n).toString(), small.accountId);
+    applyValidatorLiveness(db, certSignedBy(1, vals), 2, T0);
+    const others = vals.slice(0, 3);
+    // 600 blocks and a full day: enough for a normal stake, not for this one
+    // (it would expect about 20 turns only after ~6000 blocks).
+    const h = 602;
+    assert.deepEqual(applyValidatorLiveness(db, certSignedBy(h, others), h + 1, T0 + OFFLINE_REMOVAL_AFTER_SEC + 1), []);
+    const needed = Number((OFFLINE_REMOVAL_EXPECTED_TURNS * 301n + 0n));
+    const h2 = 2 + needed + 5;
+    assert.deepEqual(
+      applyValidatorLiveness(db, certSignedBy(h2, others), h2 + 1, T0 + OFFLINE_REMOVAL_AFTER_SEC + 2),
+      [small.accountId],
+    );
+  });
+});
+
+import { deriveAccountId as deriveAccountIdFor } from '../src/core/crypto.js';

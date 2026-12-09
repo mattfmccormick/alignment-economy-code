@@ -61,12 +61,12 @@ describe('on-chain account registrations', () => {
 
   // ── hashing ──────────────────────────────────────────────────────────
 
-  it('hash is order-independent', () => {
-    // Two proposers can drain their queues in a different order and must still
-    // produce the same block hash.
+  it('hash commits to the order registrations apply in', () => {
+    // Order decides which of two registrations for one id wins, so a block
+    // shipped in a different order must not keep the same hash.
     const a = regFor(generateKeyPair());
     const b = regFor(generateKeyPair());
-    assert.equal(
+    assert.notEqual(
       computeAccountRegistrationsHash([a, b]),
       computeAccountRegistrationsHash([b, a]),
     );

@@ -333,6 +333,11 @@ export class ChainSync {
               this.finishSync();
               return;
             }
+            // Hand the apply step the certificate we actually checked, so the
+            // node keeps one for its head even if the next block never
+            // arrives. Without it, this node would propose its next block with
+            // no parent certificate, and that block gets refused.
+            blockData.commitCertificate = proof;
           }
 
           if (this.onSyncBlockApply) {

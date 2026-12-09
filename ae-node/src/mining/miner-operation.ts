@@ -28,6 +28,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { sha256, sign, verify } from '../core/crypto.js';
 import { registerMiner, deactivateMiner, getMinerByAccount, checkMinerRegistration } from './registration.js';
 import { getAccount } from '../core/account.js';
+import { signedOpSequenceProblem, recordSignedOp } from '../core/consensus/signed-op-sequence.js';
 
 export interface MinerOpRegister {
   type: 'miner_register';
@@ -97,8 +98,13 @@ export function verifyMinerOperation(op: MinerOperation, accountPublicKey: strin
 
 /** Order-independent hash of the operation set, folded into the block hash. */
 export function computeMinerOperationsHash(ops: MinerOperation[]): string {
+  // The signature is part of what the block hash commits to. Apply derives ids
+  // from it (and ML-DSA can sign the same content more than one way), so if it
+  // were left out a proposer could hand different validators the same block
+  // hash with different signatures, and each would store different ids.
   if (ops.length === 0) return sha256('no-miner-operations');
-  return sha256(ops.map(canonicalBytesFor).sort().join('|'));
+  // In shipped (= apply) order; see validator-change.ts computeValidatorChangesHash.
+  return sha256(ops.map((o) => `${canonicalBytesFor(o)}#${o.signature}`).join('|'));
 }
 
 /**
@@ -111,6 +117,9 @@ export function applyMinerOperation(
   op: MinerOperation,
   blockTimestampSec: number,
 ): void {
+  // An old signed sign-up or sign-off copied out of block data must not apply
+  // again (signed-op-sequence.ts).
+  if (signedOpSequenceProblem(db, 'miner', op.accountId, op.timestamp, blockTimestampSec) !== null) return;
   if (op.type === 'miner_register') {
     // Skip, never throw: already a miner, below the percent-human floor, not
     // an individual, deactivated account. Same checks registerMiner throws on,
@@ -123,6 +132,7 @@ export function applyMinerOperation(
     if (!miner) return; // nothing to deregister
     deactivateMiner(db, miner.id, 'deregister', blockTimestampSec);
   }
+  recordSignedOp(db, 'miner', op.accountId, op.timestamp);
 }
 
 /**
@@ -130,9 +140,15 @@ export function applyMinerOperation(
  * follower to avoid voting for - a block carrying an operation that would throw.
  * Returns an error string or null.
  */
-export function validateMinerOperationApplicable(db: DatabaseSync, op: MinerOperation): string | null {
+export function validateMinerOperationApplicable(
+  db: DatabaseSync,
+  op: MinerOperation,
+  nowSec: number = Math.floor(Date.now() / 1000),
+): string | null {
   const acct = getAccount(db, op.accountId);
   if (!acct) return `account not found: ${op.accountId}`;
+  const replay = signedOpSequenceProblem(db, 'miner', op.accountId, op.timestamp, nowSec);
+  if (replay) return replay;
   if (op.type === 'miner_register') {
     const problem = checkMinerRegistration(db, op.accountId);
     if (problem) return problem.message;

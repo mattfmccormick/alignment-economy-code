@@ -46,11 +46,13 @@ import {
 import { BftBlockProducer } from '../src/core/consensus/BftBlockProducer.js';
 import { PeerManager } from '../src/network/peer.js';
 import {
+  blockStore,
   computeBlockHash,
   computeMerkleRoot,
   createGenesisBlock,
   getLatestBlock,
 } from '../src/core/block.js';
+import { computeCertHash } from '../src/core/consensus/commit-certificate.js';
 import {
   type IncomingBlockPayload,
 } from '../src/network/block-validator.js';
@@ -410,8 +412,11 @@ describe('Phase 51: Content-validation gate', () => {
       // The real hash: a block whose contents do not match its hash is never
       // stashed (checkBlockContentIntegrity).
       // Build on whatever the head is now: a one-validator runtime may already
-      // have committed its own block 1 during start().
-      const hash = computeBlockHash(prev.number + 1, prev.hash, ts, merkleRoot, 1, null);
+      // have committed its own block 1 during start(). After block 1 an honest
+      // proposer also seals and ships the head's certificate.
+      const parentCert = prev.number >= 1 ? blockStore(env.db).findCommitCertificate(prev.number) : null;
+      const sealed = parentCert ? computeCertHash(parentCert) : null;
+      const hash = computeBlockHash(prev.number + 1, prev.hash, ts, merkleRoot, 1, sealed);
       const payload: IncomingBlockPayload = {
         number: prev.number + 1,
         day: 1,
@@ -423,6 +428,7 @@ describe('Phase 51: Content-validation gate', () => {
         rebaseEvent: null,
         txIds: [],
         transactions: [],
+        ...(parentCert ? { parentCertificate: parentCert, prevCommitCertHash: sealed } : {}),
       };
       env.pm.emit('block:received', payload);
 
@@ -430,6 +436,19 @@ describe('Phase 51: Content-validation gate', () => {
         validateStashedBlock: (hash: string) => { valid: boolean; error?: string };
       }).validateStashedBlock(hash);
       assert.equal(result.valid, true, result.error);
+
+      // The same block without its parent's certificate is refused: catch-up
+      // sync could never get past it.
+      if (parentCert) {
+        const bare = { ...payload, parentCertificate: undefined, prevCommitCertHash: null };
+        bare.hash = computeBlockHash(bare.number, bare.previousHash, ts, merkleRoot, 1, null);
+        env.pm.emit('block:received', bare);
+        const r2 = (env.producer as unknown as {
+          validateStashedBlock: (hash: string) => { valid: boolean; error?: string };
+        }).validateStashedBlock(bare.hash);
+        assert.equal(r2.valid, false);
+        assert.match(r2.error ?? '', /no parent certificate/);
+      }
     } finally {
       env.producer.stop();
     }

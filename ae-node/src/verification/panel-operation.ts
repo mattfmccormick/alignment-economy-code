@@ -147,8 +147,10 @@ export function verifyPanelOperation(op: PanelOperation, accountPublicKey: strin
 
 /** Order-independent hash of the operation set, folded into the block hash. */
 export function computePanelOperationsHash(ops: PanelOperation[]): string {
+  // Signatures included: apply derives panel/review ids from them.
   if (ops.length === 0) return sha256('no-panel-operations');
-  return sha256(ops.map(canonicalBytesFor).sort().join('|'));
+  // In shipped (= apply) order; see validator-change.ts computeValidatorChangesHash.
+  return sha256(ops.map((o) => `${canonicalBytesFor(o)}#${o.signature}`).join('|'));
 }
 
 /**

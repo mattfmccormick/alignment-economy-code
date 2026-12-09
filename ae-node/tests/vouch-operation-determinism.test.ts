@@ -154,8 +154,8 @@ describe('vouch operation determinism across nodes', () => {
       timestamp: 1_700_000_501,
       voucherPrivateKey: voucher.priv,
     });
-    // Order-independent (sorted internally).
-    assert.equal(computeVouchOperationsHash([op1, op2]), computeVouchOperationsHash([op2, op1]));
+    // The hash commits to the order the block applies them in.
+    assert.notEqual(computeVouchOperationsHash([op1, op2]), computeVouchOperationsHash([op2, op1]));
     // Signature verifies against the voucher, and fails against a stranger.
     assert.equal(verifyVouchOperation(op1, voucher.pub), true);
     assert.equal(verifyVouchOperation(op1, vouched.pub), false);

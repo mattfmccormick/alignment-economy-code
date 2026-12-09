@@ -171,7 +171,7 @@ describe('validator changes that cannot apply are skipped, not fatal', () => {
       timestamp: 1_700_000_000,
       accountPrivateKey: solo.privateKey,
     });
-    assert.match(validateValidatorChangeApplicable(db, leave) ?? '', /last active validator/);
+    assert.match(validateValidatorChangeApplicable(db, leave, 1_700_000_100) ?? '', /last active validator/);
     commitOps(db, { validatorChanges: [leave] });
     assert.equal(new SqliteValidatorSet(db).findByAccountId(solo.accountId)?.isActive, true);
   });
@@ -183,7 +183,7 @@ describe('validator changes that cannot apply are skipped, not fatal', () => {
     const k = keys();
     registerValidator(db, { accountId: a.accountId, ...k, stake: MIN_VALIDATOR_STAKE, now: 1 });
     const steal = registerChange(b, MIN_VALIDATOR_STAKE, 1_700_000_000, k);
-    assert.match(validateValidatorChangeApplicable(db, steal) ?? '', /already used/);
+    assert.match(validateValidatorChangeApplicable(db, steal, 1_700_000_100) ?? '', /already used/);
     assert.doesNotThrow(() => commitOps(db, { validatorChanges: [steal] }));
     assert.equal(new SqliteValidatorSet(db).findByAccountId(b.accountId), null);
   });
@@ -193,7 +193,7 @@ describe('validator changes that cannot apply are skipped, not fatal', () => {
     const db = freshDb();
     const a = account(db, 500);
     const dust = registerChange(a, 10_000n);
-    assert.match(validateValidatorChangeApplicable(db, dust) ?? '', /below minimum/);
+    assert.match(validateValidatorChangeApplicable(db, dust, 1_700_000_100) ?? '', /below minimum/);
   });
 });
 
@@ -206,7 +206,7 @@ describe('miner operations that cannot apply are skipped, not fatal', () => {
     const op = signMinerRegister({ accountId: newbie.accountId, timestamp: 1_700_000_000, accountPrivateKey: newbie.privateKey });
 
     // The API now refuses it up front with the real reason...
-    assert.match(validateMinerOperationApplicable(db, op) ?? '', /percentHuman 10 is below/);
+    assert.match(validateMinerOperationApplicable(db, op, 1_700_000_100) ?? '', /percentHuman 10 is below/);
     // ...and if a block carries it anyway, the block still applies.
     assert.doesNotThrow(() => commitOps(db, { minerOperations: [op] }));
     assert.equal(getMinerByAccount(db, newbie.accountId), null);
@@ -225,7 +225,7 @@ describe('miner operations that cannot apply are skipped, not fatal', () => {
 
     // This used to hit the UNIQUE account_id constraint at commit and halt.
     const reg2 = signMinerRegister({ accountId: m.accountId, timestamp: 1_700_000_200, accountPrivateKey: m.privateKey });
-    assert.equal(validateMinerOperationApplicable(db, reg2), null);
+    assert.equal(validateMinerOperationApplicable(db, reg2, 1_700_000_200), null);
     assert.doesNotThrow(() => commitOps(db, { minerOperations: [reg2] }, 1_700_000_200));
     const back = getMinerByAccount(db, m.accountId)!;
     assert.equal(back.id, firstId);

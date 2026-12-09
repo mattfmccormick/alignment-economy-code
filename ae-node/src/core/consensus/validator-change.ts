@@ -31,6 +31,7 @@
 
 import { DatabaseSync } from 'node:sqlite';
 import { sign, verify, sha256 } from '../crypto.js';
+import { signedOpSequenceProblem, recordSignedOp } from './signed-op-sequence.js';
 import {
   registerValidator,
   deregisterValidator,
@@ -169,15 +170,21 @@ export function verifyValidatorChange(
 }
 
 /**
- * Stable digest of a list of changes, used by future block-hash
- * promotion. Sort-independent: changes are sorted by canonical bytes
- * before hashing, so two block producers with the same logical set
- * produce the same digest regardless of insertion order. Returns a
- * 64-char hex string, same shape as a block hash.
+ * Digest of a block's validator changes, folded into the block hash. Covers
+ * each change's content, its signature, and the order the block applies them
+ * in. Returns a 64-char hex string, same shape as a block hash.
  */
+// The signature is part of what the block hash commits to. Apply derives ids
+// from it (and ML-DSA can sign the same content more than one way), so if it
+// were left out a proposer could hand different validators the same block
+// hash with different signatures, and each would store different ids.
 export function computeValidatorChangesHash(changes: ValidatorChange[]): string {
   if (changes.length === 0) return sha256('no-changes');
-  const canon = changes.map(canonicalBytesFor).sort().join('|');
+  // In the order the block ships them, which is the order they apply: hashing a
+  // sorted list let a proposer send validators different orderings under one
+  // hash, and order matters here (two claims on the same key, a create and a
+  // score in one block).
+  const canon = changes.map((c) => `${canonicalBytesFor(c)}#${c.signature}`).join('|');
   return sha256(canon);
 }
 
@@ -201,7 +208,7 @@ export function applyValidatorChange(
   // validator, keys taken, the last validator leaving). A throw here used to
   // roll back the whole committed block on every node and halt the chain.
   // The check reads chain state only, so every node skips the same changes.
-  if (validateValidatorChangeApplicable(db, change) !== null) return;
+  if (validateValidatorChangeApplicable(db, change, blockTimestampSec) !== null) return;
   if (change.type === 'register') {
     registerValidator(db, {
       accountId: change.accountId,
@@ -216,6 +223,7 @@ export function applyValidatorChange(
       now: blockTimestampSec,
     });
   }
+  recordSignedOp(db, 'validator', change.accountId, change.timestamp);
 }
 
 /**
@@ -226,7 +234,14 @@ export function applyValidatorChange(
 export function validateValidatorChangeApplicable(
   db: DatabaseSync,
   change: ValidatorChange,
+  /** The block's timestamp at apply; the node's clock when a route pre-checks. */
+  nowSec: number = Math.floor(Date.now() / 1000),
 ): string | null {
+  if (typeof change?.timestamp !== 'number' || !Number.isInteger(change.timestamp)) {
+    return 'timestamp must be a whole number of seconds';
+  }
+  const replay = signedOpSequenceProblem(db, 'validator', change.accountId, change.timestamp, nowSec);
+  if (replay) return replay;
   if (change.type === 'register') {
     let stake: bigint;
     try {

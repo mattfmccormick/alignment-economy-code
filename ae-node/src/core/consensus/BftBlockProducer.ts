@@ -237,6 +237,7 @@ import {
   DEFAULT_MAX_TIMESTAMP_DRIFT_SEC,
   checkBlockContentIntegrity,
   checkParentCertificateSeal,
+  checkBlockOperationSignatures,
 } from '../../network/block-validator.js';
 import type { TransactionRow } from '../stores/ITransactionStore.js';
 import { serializeBlock } from '../../network/messages.js';
@@ -537,6 +538,18 @@ export class BftBlockProducer {
     if (head && (payload.number !== head.number + 1 || payload.previousHash !== head.hash)) {
       return { valid: false, error: `block ${payload.number} does not extend our head ${head.number}` };
     }
+    // A block after the first must carry its parent's certificate. Catch-up
+    // sync refuses a block without one, so voting one in would leave a block
+    // in the chain that no new node could ever get past.
+    if (payload.number >= 2 && !payload.parentCertificate) {
+      return { valid: false, error: `block ${payload.number} carries no parent certificate` };
+    }
+    // Every signed operation must verify against its signer's key (accounts
+    // registered in this same block count). Without this a proposer could
+    // include operations nobody signed: deregister honest validators, or
+    // register anyone holding enough points.
+    const opSigs = checkBlockOperationSignatures(this.db, payload);
+    if (!opSigs.valid) return opSigs;
     if (payload.parentCertificate) {
       const snap = blockStore(this.db).findValidatorSnapshot(payload.number - 1);
       const signers = snap && snap.length > 0 ? new SnapshotValidatorSet(snap) : this.validatorSet;

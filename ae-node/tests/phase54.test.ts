@@ -180,7 +180,7 @@ describe('Phase 54: On-chain validator changes', () => {
     });
     const h1 = computeValidatorChangesHash([c1, c2]);
     const h2 = computeValidatorChangesHash([c2, c1]);
-    assert.equal(h1, h2, 'order does not matter');
+    assert.notEqual(h1, h2, 'the hash commits to the apply order');
   });
 
   it('computeValidatorChangesHash empty list returns a stable digest', () => {
@@ -397,7 +397,7 @@ describe('Phase 54: On-chain validator changes', () => {
       skipBlockTimestampWindow: true,
     });
     assert.equal(result.valid, false);
-    assert.match(result.error ?? '', /not found locally/);
+    assert.match(result.error ?? '', /not a known account/);
   });
 
   it('validateIncomingBlock accepts payload with a properly-signed validatorChange', () => {

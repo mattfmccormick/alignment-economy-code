@@ -57,6 +57,7 @@ import {
   type ValidatorChange,
 } from '../core/consensus/validator-change.js';
 import { accountStore } from '../core/account.js';
+import { deriveAccountId } from '../core/crypto.js';
 import {
   computeVouchOperationsHash,
   verifyVouchOperation,
@@ -449,6 +450,46 @@ export function validateIncomingBlock(
     }
   }
 
+  // 9. Every operation's signature, checked against its signer's key.
+  const opSigs = checkBlockOperationSignatures(db, payload);
+  if (!opSigs.valid) return opSigs;
+
+  return { valid: true };
+}
+
+/**
+ * Verify every signed operation a block carries against its signer's public
+ * key. Runs in catch-up sync (validateIncomingBlock) and in the live vote gate
+ * (BftBlockProducer.validateStashedBlock), so a proposer cannot slip a forged
+ * operation past the validators that vote on it.
+ *
+ * A signer may be an account this same block registers (sign up, then
+ * immediately request a panel or register a product). Those keys come from the
+ * block's own accountRegistrations; before this, such a block committed live
+ * and then failed "not found locally" on every syncing node, which banned the
+ * honest peer and stopped there.
+ *
+ * Preconditions (already a validator, enough balance, and so on) are not
+ * checked here; the apply step skips an operation that cannot apply.
+ */
+export function checkBlockOperationSignatures(
+  db: DatabaseSync,
+  payload: IncomingBlockPayload,
+): ValidationResult {
+  const aStore = accountStore(db);
+  const registeredHere = new Map<string, string>();
+  for (const reg of payload.accountRegistrations ?? []) {
+    if (reg && typeof reg.accountId === 'string' && typeof reg.publicKey === 'string') {
+      // Only a registration whose id really is derived from its key (the
+      // apply step rejects any other), and first-wins like apply.
+      if (!registeredHere.has(reg.accountId) && deriveAccountId(reg.publicKey) === reg.accountId) {
+        registeredHere.set(reg.accountId, reg.publicKey);
+      }
+    }
+  }
+  const signerKey = (accountId: string): string | null =>
+    aStore.findById(accountId)?.publicKey ?? registeredHere.get(accountId) ?? null;
+
   // 9. Validator-change signatures (Session 48). Each change in the
   //    payload is signed by the affected account's ML-DSA key. Verify
   //    every signature here so the apply step in onCommit can trust
@@ -461,20 +502,19 @@ export function validateIncomingBlock(
     if (!Array.isArray(payload.validatorChanges)) {
       return { valid: false, error: 'validatorChanges must be an array' };
     }
-    const aStore = accountStore(db);
     for (let i = 0; i < payload.validatorChanges.length; i++) {
       const change = payload.validatorChanges[i];
       if (typeof change?.accountId !== 'string') {
         return { valid: false, error: `validatorChanges[${i}] missing accountId` };
       }
-      const account = aStore.findById(change.accountId);
+      const account = signerKey(change.accountId);
       if (!account) {
         return {
           valid: false,
-          error: `validatorChanges[${i}].accountId ${change.accountId} not found locally`,
+          error: `validatorChanges[${i}].accountId ${change.accountId} is not a known account (not registered on this chain or in this block)`,
         };
       }
-      if (!verifyValidatorChange(change, account.publicKey)) {
+      if (!verifyValidatorChange(change, account)) {
         return {
           valid: false,
           error: `validatorChanges[${i}] signature does not verify against ${change.accountId}`,
@@ -491,20 +531,19 @@ export function validateIncomingBlock(
     if (!Array.isArray(payload.vouchOperations)) {
       return { valid: false, error: 'vouchOperations must be an array' };
     }
-    const aStore = accountStore(db);
     for (let i = 0; i < payload.vouchOperations.length; i++) {
       const op = payload.vouchOperations[i];
       if (typeof op?.voucherId !== 'string') {
         return { valid: false, error: `vouchOperations[${i}] missing voucherId` };
       }
-      const account = aStore.findById(op.voucherId);
+      const account = signerKey(op.voucherId);
       if (!account) {
         return {
           valid: false,
-          error: `vouchOperations[${i}].voucherId ${op.voucherId} not found locally`,
+          error: `vouchOperations[${i}].voucherId ${op.voucherId} is not a known account (not registered on this chain or in this block)`,
         };
       }
-      if (!verifyVouchOperation(op, account.publicKey)) {
+      if (!verifyVouchOperation(op, account)) {
         return {
           valid: false,
           error: `vouchOperations[${i}] signature does not verify against ${op.voucherId}`,
@@ -517,20 +556,19 @@ export function validateIncomingBlock(
     if (!Array.isArray(payload.minerOperations)) {
       return { valid: false, error: 'minerOperations must be an array' };
     }
-    const aStore = accountStore(db);
     for (let i = 0; i < payload.minerOperations.length; i++) {
       const op = payload.minerOperations[i];
       if (typeof op?.accountId !== 'string') {
         return { valid: false, error: `minerOperations[${i}] missing accountId` };
       }
-      const account = aStore.findById(op.accountId);
+      const account = signerKey(op.accountId);
       if (!account) {
         return {
           valid: false,
-          error: `minerOperations[${i}].accountId ${op.accountId} not found locally`,
+          error: `minerOperations[${i}].accountId ${op.accountId} is not a known account (not registered on this chain or in this block)`,
         };
       }
-      if (!verifyMinerOperation(op, account.publicKey)) {
+      if (!verifyMinerOperation(op, account)) {
         return {
           valid: false,
           error: `minerOperations[${i}] signature does not verify against ${op.accountId}`,
@@ -543,7 +581,6 @@ export function validateIncomingBlock(
     if (!Array.isArray(payload.panelOperations)) {
       return { valid: false, error: 'panelOperations must be an array' };
     }
-    const aStore = accountStore(db);
     for (let i = 0; i < payload.panelOperations.length; i++) {
       const op = payload.panelOperations[i];
       // Both op types are signed by op.accountId (applicant for create, the
@@ -551,14 +588,14 @@ export function validateIncomingBlock(
       if (typeof op?.accountId !== 'string') {
         return { valid: false, error: `panelOperations[${i}] missing accountId` };
       }
-      const account = aStore.findById(op.accountId);
+      const account = signerKey(op.accountId);
       if (!account) {
         return {
           valid: false,
-          error: `panelOperations[${i}].accountId ${op.accountId} not found locally`,
+          error: `panelOperations[${i}].accountId ${op.accountId} is not a known account (not registered on this chain or in this block)`,
         };
       }
-      if (!verifyPanelOperation(op, account.publicKey)) {
+      if (!verifyPanelOperation(op, account)) {
         return {
           valid: false,
           error: `panelOperations[${i}] signature does not verify against ${op.accountId}`,
@@ -571,7 +608,6 @@ export function validateIncomingBlock(
     if (!Array.isArray(payload.taggingOperations)) {
       return { valid: false, error: 'taggingOperations must be an array' };
     }
-    const aStore = accountStore(db);
     for (let i = 0; i < payload.taggingOperations.length; i++) {
       const op = payload.taggingOperations[i];
       // All four tagging op types are signed by op.accountId (the registrant /
@@ -579,14 +615,14 @@ export function validateIncomingBlock(
       if (typeof op?.accountId !== 'string') {
         return { valid: false, error: `taggingOperations[${i}] missing accountId` };
       }
-      const account = aStore.findById(op.accountId);
+      const account = signerKey(op.accountId);
       if (!account) {
         return {
           valid: false,
-          error: `taggingOperations[${i}].accountId ${op.accountId} not found locally`,
+          error: `taggingOperations[${i}].accountId ${op.accountId} is not a known account (not registered on this chain or in this block)`,
         };
       }
-      if (!verifyTaggingOperation(op, account.publicKey)) {
+      if (!verifyTaggingOperation(op, account)) {
         return {
           valid: false,
           error: `taggingOperations[${i}] signature does not verify against ${op.accountId}`,

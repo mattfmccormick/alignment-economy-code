@@ -46,11 +46,12 @@ export function readStoredNetworkId(db: DatabaseSync): string | null {
  *
  * Refuses to start (throws, with what to do) when:
  *   - the database was bound to a different network on an earlier boot; or
- *   - it was never bound but already holds committed payments. Those were
- *     signed in the format used before payment signatures named their network
- *     (crypto.ts signTransactionPayload). This node can no longer verify them,
- *     so no new node could ever sync this chain. The only fix is a fresh
- *     database (and, for a multi-computer network, a fresh genesis).
+ *   - it was never bound but already holds blocks after genesis. It was made by
+ *     an older version: its payments use the signature format from before
+ *     payment signatures named their network, and its history was built under
+ *     older consensus rules (block hashes, validator rules) that this version
+ *     would replay differently. The only fix is a fresh database (and, for a
+ *     multi-computer network, a fresh genesis).
  * Refusing at boot, with a plain message, beats a node that starts and then
  * fails on the first old block it has to check.
  */
@@ -66,16 +67,14 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
     );
   }
   if (stored === null) {
-    const oldPayment = db
-      .prepare('SELECT 1 AS x FROM transactions WHERE block_number IS NOT NULL LIMIT 1')
-      .get();
-    if (oldPayment) {
+    const history = db.prepare('SELECT 1 AS x FROM blocks WHERE number > 0 LIMIT 1').get();
+    if (history) {
       throw new Error(
-        'This database holds payments signed in the old format, from before payment ' +
-          'signatures named their network. They can no longer be verified, so this chain ' +
-          'cannot be synced or continued. Stop the node, delete the database file (and its ' +
-          '-wal/-shm files) and start fresh. For a multi-computer network, every node needs ' +
-          'a fresh database and a new genesis.',
+        'This database was made by an older version of the node: its payments use the old ' +
+          'signature format (from before payment signatures named their network) and its ' +
+          'blocks follow older rules. This chain cannot be synced or continued. Stop the node, ' +
+          'delete the database file (and its -wal/-shm files) and start fresh. For a ' +
+          'multi-computer network, every node needs a fresh database and a new genesis.',
       );
     }
     db.prepare("INSERT INTO chain_meta (key, value) VALUES ('network_id', ?)").run(networkId);

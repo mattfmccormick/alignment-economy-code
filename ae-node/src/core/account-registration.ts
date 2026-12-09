@@ -70,7 +70,9 @@ function canonicalBytesFor(reg: AccountRegistration): string {
  */
 export function computeAccountRegistrationsHash(regs: AccountRegistration[]): string {
   if (regs.length === 0) return sha256('no-account-registrations');
-  return sha256(regs.map(canonicalBytesFor).sort().join('|'));
+  // In shipped (= apply) order: two registrations for one account id with
+  // different keys resolve first-wins, so order has to be committed to.
+  return sha256(regs.map(canonicalBytesFor).join('|'));
 }
 
 /**

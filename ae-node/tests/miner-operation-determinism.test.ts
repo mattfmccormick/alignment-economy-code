@@ -101,12 +101,12 @@ describe('miner operation determinism across nodes', () => {
     db.close();
   });
 
-  it('the operations hash is order-independent and the signature verifies', () => {
+  it('the operations hash commits to order and the signature verifies', () => {
     const alice = party();
     const bob = party();
     const opA = signMinerRegister({ accountId: alice.id, timestamp: 1_700_000_500, accountPrivateKey: alice.priv });
     const opB = signMinerRegister({ accountId: bob.id, timestamp: 1_700_000_501, accountPrivateKey: bob.priv });
-    assert.equal(computeMinerOperationsHash([opA, opB]), computeMinerOperationsHash([opB, opA]));
+    assert.notEqual(computeMinerOperationsHash([opA, opB]), computeMinerOperationsHash([opB, opA]));
     assert.equal(verifyMinerOperation(opA, alice.pub), true);
     assert.equal(verifyMinerOperation(opA, bob.pub), false);
   });
