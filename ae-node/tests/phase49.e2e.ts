@@ -207,7 +207,9 @@ describe('Phase 49: Spec-driven two-runner bootstrap', () => {
       recipientIsHuman: false,
       memo: '',
     };
-    const signature = signTransactionPayload(internalPayload, txTimestamp, ksA.account.privateKey);
+    // The genesis spec above puts these runners on the 'ae-test' network; a
+    // payment signature has to name the network it is for.
+    const signature = signTransactionPayload(internalPayload, txTimestamp, ksA.account.privateKey, 'ae-test');
     const apiBody = {
       accountId: ksA.accountId,
       timestamp: txTimestamp,

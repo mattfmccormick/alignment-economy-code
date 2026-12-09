@@ -450,7 +450,13 @@ export function runExpireAndRebase(db: DatabaseSync, blockTimestampSec?: number)
   // rather than against rescaled ones. Until this existed nothing ever read
   // arbitration_deadline or voting_deadline, so a single juror who never voted
   // froze the defendant's escrowed balance and every juror's stake forever.
-  const nowSec = Math.floor(Date.now() / 1000);
+  //
+  // The block's timestamp, not this computer's clock: a node replaying this
+  // day boundary during catch-up sync, days later, must expire exactly the
+  // cases the live nodes expired, or the two settle cases differently (and a
+  // guilty verdict moves balances and can deactivate an account). The wall
+  // clock is only the fallback for the legacy timer path, which has no block.
+  const nowSec = blockTimestampSec ?? Math.floor(Date.now() / 1000);
   expireCourtDeadlines(db, nowSec);
   // Same for verification panels: mining.verification_deadline_hours was
   // stamped on every assignment and never read, so one miner who ignored their

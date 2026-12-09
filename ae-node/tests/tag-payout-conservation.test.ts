@@ -34,7 +34,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { initializeSchema } from '../src/db/schema.js';
 import { seedParams } from '../src/config/params.js';
 import { createAccount, getAccount, updateBalance } from '../src/core/account.js';
-import { generateKeyPair, deriveAccountId, signPayload } from '../src/core/crypto.js';
+import { generateKeyPair, deriveAccountId, signTransactionPayload } from '../src/core/crypto.js';
 import { processTransaction } from '../src/core/transaction.js';
 import { finalizeDailyTags, getCycleState } from '../src/core/day-cycle.js';
 import { computeStateRoot } from '../src/core/state-root.js';
@@ -354,7 +354,7 @@ describe('tag payouts conserve supply (no point creation)', () => {
       };
       processTransaction(db, {
         from: user, to: friend, amount, pointType, timestamp,
-        signature: signPayload(payload, timestamp, created.privateKey),
+        signature: signTransactionPayload(payload, timestamp, created.privateKey),
       });
     }
     assert.equal(getAccount(db, user)!.supportiveBalance, 0n, 'precondition: supportive fully spent');

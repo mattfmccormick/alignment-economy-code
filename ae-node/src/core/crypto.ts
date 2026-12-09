@@ -80,12 +80,15 @@ export function signTransactionPayload(
   return sign(transactionMessage(payload, timestamp, networkId), privateKeyHex);
 }
 
+// No default network id on the verifying side: a verifier that forgot to pass
+// one would silently check against the wrong network. The node always passes
+// getNetworkId(db).
 export function verifyTransactionPayload(
   payload: object,
   timestamp: number,
   signatureHex: string,
   publicKeyHex: string,
-  networkId: string = DEFAULT_TX_NETWORK_ID,
+  networkId: string,
 ): boolean {
   return verify(transactionMessage(payload, timestamp, networkId), signatureHex, publicKeyHex);
 }

@@ -1026,6 +1026,12 @@ export class BftBlockProducer {
         // node (proposer + followers replaying via this same path) reaches
         // the same balances.
         commitBlockSideEffects(this.db, block.number, block.hash);
+
+        // Clear pending payments that can no longer go into any block, so a
+        // node that never proposes still keeps its pending pool tidy. Pending
+        // rows are node-local (not part of the state root), so this changes
+        // nothing that nodes have to agree on.
+        dropExpiredPendingTransactions(this.db, block.timestamp);
       });
     } catch (err) {
       logger.error(

@@ -271,7 +271,9 @@ describe('Phase 35: Multi-runner end-to-end BFT', () => {
       recipientIsHuman: false,
       memo: '',
     };
-    const signature = signTransactionPayload(internalPayload, txTimestamp, senderKeys.privateKey);
+    // Runners without a genesis spec run on the 'ae-legacy-dev' network, and a
+    // payment signature has to name the network it is for.
+    const signature = signTransactionPayload(internalPayload, txTimestamp, senderKeys.privateKey, 'ae-legacy-dev');
     const apiBody = {
       accountId: senderId,
       timestamp: txTimestamp,

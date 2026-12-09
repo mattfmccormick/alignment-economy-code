@@ -17,7 +17,7 @@ import {
   applyChainDayCycle,
 } from '../core/day-cycle.js';
 import { startServer } from '../api/server.js';
-import { setNetworkId } from '../core/network-id.js';
+import { bindNetworkId, readStoredNetworkId } from '../core/network-id.js';
 import { AENode } from '../network/node.js';
 import { loadOrCreateNodeIdentity, type NodeIdentity } from '../network/node-identity.js';
 import { payloadToBlock, type IncomingBlockPayload, type WireTransaction } from '../network/block-validator.js';
@@ -250,7 +250,14 @@ export class AENodeRunner {
     // Every signature this node verifies (transactions, signed requests) is
     // bound to this network id, so a signature made for one network is not
     // valid on another. Clients read it from GET /api/v1/status.
-    setNetworkId(this.db, this.networkId);
+    //
+    // The id is saved in the database on first boot. Restarting without the
+    // genesis file used to fall back to 'ae-legacy-dev' and silently reject
+    // every client signature; now the saved id wins when no spec is given, and
+    // a spec that names a different network is refused (bindNetworkId).
+    const storedNetworkId = readStoredNetworkId(this.db);
+    if (storedNetworkId && !this.config.genesisConfigPath) this.networkId = storedNetworkId;
+    bindNetworkId(this.db, this.networkId);
 
     const latest = getLatestBlock(this.db)!;
     logger.info('db', `Database initialized at block ${latest.number}`);

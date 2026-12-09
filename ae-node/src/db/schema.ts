@@ -577,6 +577,14 @@ ${PANEL_CALL_MESSAGES}
   -- Written only while applying committed blocks, from data inside those
   -- blocks, so every node holds the same rows. No row means "not observed
   -- yet": the next block sets the starting point instead of removing anyone.
+  -- Facts about the chain this database holds, written once.
+  -- network_id: bound on first boot (core/network-id.ts bindNetworkId), so a
+  -- restart without the genesis file cannot quietly switch networks.
+  CREATE TABLE IF NOT EXISTS chain_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS validator_liveness (
     account_id TEXT PRIMARY KEY,
     last_signed_height INTEGER NOT NULL,
@@ -1079,7 +1087,8 @@ function runMigrations(db: DatabaseSync, from: number, _to: number): void {
   }
   if (from < 23) {
     // validator_liveness: when each validator last signed a block (offline
-    // validator removal). CREATE IF NOT EXISTS, so re-running TABLES adds it.
+    // validator removal); chain_meta: the bound network id. CREATE IF NOT
+    // EXISTS, so re-running TABLES adds both.
     db.exec(TABLES);
   }
 }

@@ -15,7 +15,7 @@ import { seedParams } from '../src/config/params.js';
 import { createAccount } from '../src/core/account.js';
 import { generateKeyPair, sign, signTransactionPayload } from '../src/core/crypto.js';
 import { PRECISION } from '../src/core/constants.js';
-import { setNetworkId } from '../src/core/network-id.js';
+import { setNetworkId, bindNetworkId, readStoredNetworkId, getNetworkId } from '../src/core/network-id.js';
 import { processTransaction, transactionStore } from '../src/core/transaction.js';
 import {
   TX_MAX_AGE_SEC,
@@ -127,6 +127,27 @@ describe('payment signatures are bound to the network', () => {
         }),
       /Invalid transaction signature/,
     );
+  });
+});
+
+describe('a database remembers its network', () => {
+  it('binds on first boot and refuses a different network later', () => {
+    const db = freshDb();
+    bindNetworkId(db, 'ae-home');
+    assert.equal(readStoredNetworkId(db), 'ae-home');
+    assert.equal(getNetworkId(db), 'ae-home');
+    bindNetworkId(db, 'ae-home'); // same network again is fine
+    assert.throws(() => bindNetworkId(db, 'ae-other'), /belongs to network "ae-home"/);
+  });
+
+  it('refuses to start on a database holding old-format payments', () => {
+    const db = freshDb();
+    const alice = party(db);
+    const bob = party(db);
+    const tx = processTransaction(db, signedPayment(alice, bob, 5, now()));
+    db.prepare('UPDATE transactions SET block_number = 1 WHERE id = ?').run(tx.transaction.id);
+    assert.throws(() => bindNetworkId(db, 'ae-home'), /old format/);
+    assert.equal(readStoredNetworkId(db), null, 'nothing written when refusing');
   });
 });
 
