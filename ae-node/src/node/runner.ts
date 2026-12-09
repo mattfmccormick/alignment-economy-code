@@ -308,6 +308,10 @@ export class AENodeRunner {
         : undefined;
 
     this.apiServer = startServer(this.db, this.config.apiPort, {
+      // Listen where the operator configured (default 127.0.0.1, this computer
+      // only) and answer only the configured browser origins.
+      host: this.config.apiHost,
+      corsOrigins: this.config.corsOrigins,
       txBroadcaster,
       accountBroadcaster,
       executionMode: this.config.executionMode,

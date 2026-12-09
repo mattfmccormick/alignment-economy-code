@@ -17,7 +17,8 @@ import { createApp } from '../src/api/server.js';
 import { createAccount, getAccount, updateBalance } from '../src/core/account.js';
 import { createVouch } from '../src/verification/vouching.js';
 import { signVouchWithdraw, applyVouchOperation } from '../src/verification/vouch-operation.js';
-import { signPayload, generateKeyPair } from '../src/core/crypto.js';
+import { generateKeyPair } from '../src/core/crypto.js';
+import { signedBody } from './helpers/auth.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
 import { verificationStore } from '../src/verification/panel.js';
 import { randomUUID } from 'node:crypto';
@@ -40,7 +41,10 @@ function request(
     const server = http.createServer(app);
     server.listen(0, () => {
       const addr = server.address() as { port: number };
-      const bodyStr = body ? JSON.stringify(body) : undefined;
+      // A function body is a v2 signer waiting for the method and path it
+      // signs over (see envelope below).
+      const resolved = typeof body === 'function' ? body(method, path) : body;
+      const bodyStr = resolved ? JSON.stringify(resolved) : undefined;
       const req = http.request(
         `http://127.0.0.1:${addr.port}${path}`,
         { method, headers: bodyStr ? { 'Content-Type': 'application/json' } : {} },
@@ -70,10 +74,10 @@ function makeAccount(db: DatabaseSync, percentHuman = 100) {
   return { accountId: r.account.id, publicKey: kp.publicKey, privateKey: kp.privateKey };
 }
 
+// ae-request-v2 signs the method and path too, so request() builds the
+// envelope once it knows them.
 function envelope(accountId: string, privateKey: string, vouchId: string) {
-  const timestamp = Math.floor(Date.now() / 1000);
-  const payload = { vouchId };
-  return { accountId, timestamp, signature: signPayload(payload, timestamp, privateKey), payload };
+  return (method: string, path: string) => signedBody(method, path, accountId, privateKey, { vouchId });
 }
 
 /**
@@ -120,12 +124,7 @@ describe('POST /miners/vouches/:id/withdraw', () => {
       createApp(db),
       'POST',
       `/api/v1/miners/vouches/${vouch.id}/withdraw`,
-      {
-        accountId: voucher.accountId,
-        timestamp: ts,
-        signature: signPayload({ op }, ts, voucher.privateKey),
-        payload: { op },
-      },
+      signedBody('POST', `/api/v1/miners/vouches/${vouch.id}/withdraw`, voucher.accountId, voucher.privateKey, { op }, { timestamp: ts }),
     );
     assert.equal(res.status, 200, JSON.stringify(res.data));
     assert.equal(res.data.data.status, 'pending');

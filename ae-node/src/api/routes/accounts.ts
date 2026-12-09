@@ -60,16 +60,21 @@ export function accountRoutes(db: DatabaseSync, accountBroadcaster?: AccountBroa
 
   // POST /accounts - create new account (no auth).
   //
-  // Two modes:
-  //   1. Client custody (preferred for real users): client generates a BIP39
-  //      mnemonic, derives the ML-DSA keypair, and sends ONLY the publicKey.
-  //      The server stores it; the private key never crosses the network.
-  //      Field: { type, publicKey }.
-  //   2. Server-generated keypair (legacy, useful for tests): omit publicKey.
-  //      The server creates the keypair and returns the privateKey ONCE.
+  // Client custody only. The client generates its ML-DSA keypair on the
+  // device (from a BIP39 mnemonic in the apps) and sends ONLY the publicKey:
+  // { type, publicKey }. The private key never crosses the network.
+  //
+  // There used to be a second mode: omit publicKey and the server generated
+  // the keypair and returned the PRIVATE key in the HTTP response. That put a
+  // spending key in server memory, in any proxy or log on the way, and in
+  // plain text on the wire wherever TLS was missing. It is gone; a request
+  // without a publicKey is refused with a 400. The body schema requires it
+  // (code VALIDATION, message 'publicKey: publicKey is required...'); the
+  // PUBLIC_KEY_REQUIRED check below is a second line in case the schema is
+  // ever loosened.
   //
   // New accounts always start at percentHuman: 0. Score is earned through
-  // miner verification panels, vouches, and evidence — never granted by a
+  // miner verification panels, vouches, and evidence, never granted by a
   // server flag. This is the protocol's single source of identity truth.
   router.post('/', validateBody(schemas.createAccount), (req, res, next) => {
     try {
@@ -84,15 +89,24 @@ export function accountRoutes(db: DatabaseSync, accountBroadcaster?: AccountBroa
         return;
       }
 
-      // Validate provided public key shape (hex, ML-DSA-65 = 1952 bytes = 3904 hex chars)
-      if (publicKey !== undefined && publicKey !== null) {
-        if (typeof publicKey !== 'string' || publicKey.length !== 3904 || !/^[0-9a-fA-F]+$/.test(publicKey)) {
-          res.status(400).json({
-            success: false,
-            error: { code: 'INVALID_PUBLIC_KEY', message: 'publicKey must be a 1952-byte hex string (ML-DSA-65)' },
-          });
-          return;
-        }
+      if (publicKey === undefined || publicKey === null || publicKey === '') {
+        res.status(400).json({
+          success: false,
+          error: {
+            code: 'PUBLIC_KEY_REQUIRED',
+            message: 'publicKey is required. Generate the keypair on your own device and send only the public key.',
+          },
+        });
+        return;
+      }
+
+      // Validate the public key shape (hex, ML-DSA-65 = 1952 bytes = 3904 hex chars)
+      if (typeof publicKey !== 'string' || publicKey.length !== 3904 || !/^[0-9a-fA-F]+$/.test(publicKey)) {
+        res.status(400).json({
+          success: false,
+          error: { code: 'INVALID_PUBLIC_KEY', message: 'publicKey must be a 1952-byte hex string (ML-DSA-65)' },
+        });
+        return;
       }
 
       // Idempotent re-registration. Registering the same public key twice is a
@@ -101,28 +115,22 @@ export function accountRoutes(db: DatabaseSync, accountBroadcaster?: AccountBroa
       // done by POSTing the same public key there. Since the id is
       // sha256(publicKey) truncated, the second call is provably a no-op on an
       // identical row, so return the existing account rather than 409.
-      //
-      // Only the client-custody path can be idempotent. Without a supplied
-      // publicKey the server mints a fresh keypair every call, so there is
-      // nothing to match on and each request is genuinely a new account.
-      if (publicKey) {
-        const existing = getAccount(db, deriveAccountId(publicKey));
-        if (existing) {
-          res.json({
-            success: true,
-            data: {
-              account: serializeAccount(existing),
-              publicKey: existing.publicKey,
-              alreadyRegistered: true,
-            },
-            meta: { timestamp: Math.floor(Date.now() / 1000) },
-          });
-          return;
-        }
+      const existing = getAccount(db, deriveAccountId(publicKey));
+      if (existing) {
+        res.json({
+          success: true,
+          data: {
+            account: serializeAccount(existing),
+            publicKey: existing.publicKey,
+            alreadyRegistered: true,
+          },
+          meta: { timestamp: Math.floor(Date.now() / 1000) },
+        });
+        return;
       }
 
       const currentDay = getCycleState(db).currentDay;
-      const result = createAccount(db, type, currentDay, 0, publicKey || undefined);
+      const result = createAccount(db, type, currentDay, 0, publicKey);
 
       // Tell the network. Without this the account exists only here, and the
       // first block carrying one of its transactions throws
@@ -163,14 +171,12 @@ export function accountRoutes(db: DatabaseSync, accountBroadcaster?: AccountBroa
         }
       }
 
-      // In client-custody mode, privateKey is empty — the client already holds it.
-      // In legacy mode, the server-generated privateKey is returned ONCE.
+      // Never a private key in the response: the server never had one.
       res.json({
         success: true,
         data: {
           account: serializeAccount(result.account),
           publicKey: result.publicKey,
-          privateKey: result.privateKey || undefined,
         },
         meta: { timestamp: Math.floor(Date.now() / 1000) },
       });

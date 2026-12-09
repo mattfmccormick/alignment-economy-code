@@ -42,8 +42,26 @@ export interface AENodeConfig {
   // Network
   apiPort: number;
   p2pPort: number;
+  /**
+   * Which network interface the HTTP API listens on. Default '127.0.0.1': only
+   * programs on this computer (the wallet, the miner, scripts) can reach it.
+   * An operator who wants other machines on the LAN or the internet to reach
+   * the API (for example so joining validators can POST their registration
+   * here, or a hosted wallet behind a reverse proxy) sets '0.0.0.0'
+   * (env AE_API_HOST=0.0.0.0). Separate from p2pHost: peers talk over the P2P
+   * port, not the API, so a validator does not need its API exposed to peer.
+   */
   apiHost: string;
   p2pHost: string;
+  /**
+   * Browser origins allowed to call the API (CORS). Requests that carry an
+   * Origin header not on this list are refused with 403. Requests with no
+   * Origin header (curl, scripts, node-to-node) are unaffected. Default:
+   * DEFAULT_CORS_ORIGINS below. Env AE_CORS_ORIGINS takes a comma-separated
+   * list and REPLACES the default. '*' allows every origin (only sensible for a
+   * public read-only node, since signed requests still need the user's key).
+   */
+  corsOrigins: string[];
 
   // Database
   dbPath: string;
@@ -134,14 +152,45 @@ export interface AENodeConfig {
   logLevel: 'debug' | 'info' | 'warn' | 'error';
 }
 
+/**
+ * Browser origins the API answers by default: the Vite dev servers for the
+ * wallet (5173), the miner (5174) and the block explorer (5175), under both
+ * spellings of this computer's address.
+ *
+ * The packaged desktop apps load their pages from file://, which browsers
+ * report as the origin "null". That is deliberately NOT a default, because a
+ * sandboxed iframe on any web page also reports "null", and allowing it
+ * everywhere would let any site the user visits drive their local node. The
+ * desktop apps instead pass AE_CORS_ORIGINS to the node they start themselves
+ * (see ae-app/electron/main.cjs and ae-miner/electron/main.cjs).
+ */
+export const DEFAULT_CORS_ORIGINS: readonly string[] = [
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+  'http://localhost:5174',
+  'http://127.0.0.1:5174',
+  'http://localhost:5175',
+  'http://127.0.0.1:5175',
+];
+
+/** Parse a comma-separated origin list ("a,b, c"), dropping blanks. */
+export function parseCorsOrigins(str: string): string[] {
+  return str
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+}
+
 const DEFAULT_CONFIG: AENodeConfig = {
   nodeId: '',
   authorityNodeId: '',
   executionMode: 'commit',
   apiPort: 3000,
   p2pPort: 9000,
-  apiHost: '0.0.0.0',
+  // Local only by default. See the apiHost comment on AENodeConfig.
+  apiHost: '127.0.0.1',
   p2pHost: '0.0.0.0',
+  corsOrigins: [...DEFAULT_CORS_ORIGINS],
   dbPath: './data/ae-node.db',
   seedNodes: [],
   maxPeers: 20,
@@ -184,6 +233,9 @@ export function loadConfig(configPath?: string): AENodeConfig {
     p2pPort: (parseInt(process.env.AE_P2P_PORT ?? '', 10) || 0) || (fileConfig.p2pPort ?? DEFAULT_CONFIG.p2pPort),
     apiHost: process.env.AE_API_HOST ?? fileConfig.apiHost ?? DEFAULT_CONFIG.apiHost,
     p2pHost: process.env.AE_P2P_HOST ?? fileConfig.p2pHost ?? DEFAULT_CONFIG.p2pHost,
+    corsOrigins: process.env.AE_CORS_ORIGINS !== undefined
+      ? parseCorsOrigins(process.env.AE_CORS_ORIGINS)
+      : (Array.isArray(fileConfig.corsOrigins) ? fileConfig.corsOrigins : DEFAULT_CONFIG.corsOrigins),
     dbPath: process.env.AE_DB_PATH ?? fileConfig.dbPath ?? DEFAULT_CONFIG.dbPath,
     nodeKeyPath: process.env.AE_NODE_KEY_PATH ?? fileConfig.nodeKeyPath,
     genesisConfigPath: process.env.AE_GENESIS_CONFIG_PATH ?? fileConfig.genesisConfigPath,

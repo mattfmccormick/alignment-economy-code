@@ -35,7 +35,11 @@ export const createAccount = z.object({
   // The route validates `type` against its own list with an INVALID_TYPE code,
   // so keep it a string here rather than an enum to avoid double-coding.
   type: z.string().min(1),
-  publicKey: z.string().optional(),
+  // Required: the server no longer generates keypairs (it used to return the
+  // private key over HTTP). The route checks the exact ML-DSA-65 shape.
+  publicKey: z
+    .string({ error: 'publicKey is required. Generate the keypair on your own device and send only the public key.' })
+    .min(1, 'publicKey is required. Generate the keypair on your own device and send only the public key.'),
 });
 
 export const fileChallenge = z.object({

@@ -29,7 +29,8 @@ import { initializeSchema } from '../src/db/schema.js';
 import { seedParams } from '../src/config/params.js';
 import { createApp } from '../src/api/server.js';
 import { createAccount } from '../src/core/account.js';
-import { signPayload, generateKeyPair } from '../src/core/crypto.js';
+import { generateKeyPair } from '../src/core/crypto.js';
+import { signedBody } from './helpers/auth.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
 
 function freshDb(): DatabaseSync {
@@ -111,14 +112,8 @@ describe('Phase 71: auth-hardening regression', () => {
       const attacker = generateKeyPair(); // not the voucher's key
       const ts = Math.floor(Date.now() / 1000);
       const payload = { vouchedId: vouchee.accountId, stakePercent: 10 };
-      const sig = signPayload(payload, ts, attacker.privateKey);
       const app = createApp(db);
-      const r = await request(app, 'POST', '/api/v1/miners/vouches', {
-        accountId: voucher.accountId,
-        timestamp: ts,
-        signature: sig,
-        payload,
-      });
+      const r = await request(app, 'POST', '/api/v1/miners/vouches', signedBody('POST', '/api/v1/miners/vouches', voucher.accountId, attacker.privateKey, payload, { timestamp: ts }));
       assert.equal(r.status, 401);
       assert.equal(r.data?.error?.code, 'AUTH_INVALID');
       db.close();
@@ -138,14 +133,8 @@ describe('Phase 71: auth-hardening regression', () => {
         voucherPrivateKey: voucher.privateKey,
       });
       const payload = { op };
-      const sig = signPayload(payload, ts, voucher.privateKey);
       const app = createApp(db);
-      const r = await request(app, 'POST', '/api/v1/miners/vouches', {
-        accountId: voucher.accountId,
-        timestamp: ts,
-        signature: sig,
-        payload,
-      });
+      const r = await request(app, 'POST', '/api/v1/miners/vouches', signedBody('POST', '/api/v1/miners/vouches', voucher.accountId, voucher.privateKey, payload, { timestamp: ts }));
       assert.equal(r.status, 403);
       assert.equal(r.data?.error?.code, 'VOUCHER_MISMATCH');
       db.close();
@@ -157,14 +146,8 @@ describe('Phase 71: auth-hardening regression', () => {
       const vouchee = makeAccount(db);
       const ts = Math.floor(Date.now() / 1000);
       const payload = { vouchedId: vouchee.accountId, stakePercent: 10 };
-      const sig = signPayload(payload, ts, voucher.privateKey);
       const app = createApp(db);
-      const r = await request(app, 'POST', '/api/v1/miners/vouches', {
-        accountId: voucher.accountId,
-        timestamp: ts,
-        signature: sig,
-        payload,
-      });
+      const r = await request(app, 'POST', '/api/v1/miners/vouches', signedBody('POST', '/api/v1/miners/vouches', voucher.accountId, voucher.privateKey, payload, { timestamp: ts }));
       // Auth passed. The protocol then rejected because earned=0.
       assert.notEqual(r.status, 401, `auth rejected unexpectedly: ${JSON.stringify(r.data)}`);
       assert.notEqual(r.status, 403, `403 unexpected: ${JSON.stringify(r.data)}`);
@@ -192,14 +175,8 @@ describe('Phase 71: auth-hardening regression', () => {
       const victim = makeAccount(db);
       const ts = Math.floor(Date.now() / 1000);
       const payload = { accountId: victim.accountId, day: 1, tags: [] };
-      const sig = signPayload(payload, ts, owner.privateKey);
       const app = createApp(db);
-      const r = await request(app, 'POST', '/api/v1/tags/supportive', {
-        accountId: owner.accountId,
-        timestamp: ts,
-        signature: sig,
-        payload,
-      });
+      const r = await request(app, 'POST', '/api/v1/tags/supportive', signedBody('POST', '/api/v1/tags/supportive', owner.accountId, owner.privateKey, payload, { timestamp: ts }));
       assert.equal(r.status, 403);
       assert.equal(r.data?.error?.code, 'ACCOUNT_MISMATCH');
       db.close();
@@ -210,14 +187,8 @@ describe('Phase 71: auth-hardening regression', () => {
       const owner = makeAccount(db);
       const ts = Math.floor(Date.now() / 1000);
       const payload = { day: 1, tags: [] };
-      const sig = signPayload(payload, ts, owner.privateKey);
       const app = createApp(db);
-      const r = await request(app, 'POST', '/api/v1/tags/supportive', {
-        accountId: owner.accountId,
-        timestamp: ts,
-        signature: sig,
-        payload,
-      });
+      const r = await request(app, 'POST', '/api/v1/tags/supportive', signedBody('POST', '/api/v1/tags/supportive', owner.accountId, owner.privateKey, payload, { timestamp: ts }));
       assert.notEqual(r.status, 401, `auth rejected: ${JSON.stringify(r.data)}`);
       assert.notEqual(r.status, 403, `403 unexpected: ${JSON.stringify(r.data)}`);
       db.close();
@@ -246,14 +217,8 @@ describe('Phase 71: auth-hardening regression', () => {
       const victim = makeAccount(db);
       const ts = Math.floor(Date.now() / 1000);
       const payload = { ownerId: victim.accountId, contactAccountId: friend.accountId, nickname: 'F' };
-      const sig = signPayload(payload, ts, owner.privateKey);
       const app = createApp(db);
-      const r = await request(app, 'POST', '/api/v1/contacts', {
-        accountId: owner.accountId,
-        timestamp: ts,
-        signature: sig,
-        payload,
-      });
+      const r = await request(app, 'POST', '/api/v1/contacts', signedBody('POST', '/api/v1/contacts', owner.accountId, owner.privateKey, payload, { timestamp: ts }));
       assert.equal(r.status, 403);
       assert.equal(r.data?.error?.code, 'OWNER_MISMATCH');
       db.close();
@@ -265,14 +230,8 @@ describe('Phase 71: auth-hardening regression', () => {
       const friend = makeAccount(db);
       const ts = Math.floor(Date.now() / 1000);
       const payload = { contactAccountId: friend.accountId, nickname: 'F' };
-      const sig = signPayload(payload, ts, owner.privateKey);
       const app = createApp(db);
-      const r = await request(app, 'POST', '/api/v1/contacts', {
-        accountId: owner.accountId,
-        timestamp: ts,
-        signature: sig,
-        payload,
-      });
+      const r = await request(app, 'POST', '/api/v1/contacts', signedBody('POST', '/api/v1/contacts', owner.accountId, owner.privateKey, payload, { timestamp: ts }));
       assert.notEqual(r.status, 401, `auth rejected: ${JSON.stringify(r.data)}`);
       assert.notEqual(r.status, 403, `403 unexpected: ${JSON.stringify(r.data)}`);
       db.close();

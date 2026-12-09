@@ -22,7 +22,8 @@ import { initializeSchema } from '../src/db/schema.js';
 import { seedParams } from '../src/config/params.js';
 import { createApp } from '../src/api/server.js';
 import { createAccount } from '../src/core/account.js';
-import { signPayload, generateKeyPair } from '../src/core/crypto.js';
+import { generateKeyPair } from '../src/core/crypto.js';
+import { signedBody } from './helpers/auth.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
 
 function freshDb(): DatabaseSync {
@@ -106,14 +107,8 @@ describe('Phase 72: per-route auth coverage', () => {
         const caller = makeAccount(db);
         const attacker = generateKeyPair();
         const ts = Math.floor(Date.now() / 1000);
-        const sig = signPayload(route.payload, ts, attacker.privateKey);
         const app = createApp(db);
-        const r = await request(app, 'POST', route.path, {
-          accountId: caller.accountId,
-          timestamp: ts,
-          signature: sig,
-          payload: route.payload,
-        });
+        const r = await request(app, 'POST', route.path, signedBody('POST', route.path, caller.accountId, attacker.privateKey, route.payload, { timestamp: ts }));
         assert.equal(r.status, 401);
         assert.equal(r.data?.error?.code, 'AUTH_INVALID');
         db.close();
@@ -126,14 +121,8 @@ describe('Phase 72: per-route auth coverage', () => {
         const ts = Math.floor(Date.now() / 1000);
         // Sign with the caller's key, but claim the victim's id in the payload.
         const payload = { ...route.payload, [route.idField]: victim.accountId };
-        const sig = signPayload(payload, ts, caller.privateKey);
         const app = createApp(db);
-        const r = await request(app, 'POST', route.path, {
-          accountId: caller.accountId,
-          timestamp: ts,
-          signature: sig,
-          payload,
-        });
+        const r = await request(app, 'POST', route.path, signedBody('POST', route.path, caller.accountId, caller.privateKey, payload, { timestamp: ts }));
         assert.equal(r.status, 403);
         assert.equal(r.data?.error?.code, route.mismatchCode);
         db.close();

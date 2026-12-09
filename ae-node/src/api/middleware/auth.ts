@@ -1,8 +1,15 @@
 import { Request, Response, NextFunction } from 'express';
 import { DatabaseSync } from 'node:sqlite';
-import { verifyPayload } from '../../core/crypto.js';
 import { getAccount } from '../../core/account.js';
 import { getMinerByAccount } from '../../mining/registration.js';
+import { getNetworkId } from '../../core/network-id.js';
+import {
+  REQUEST_SIGNATURE_PREFIX,
+  SIGNATURE_WINDOW_SECONDS,
+  isWellFormedNonce,
+  verifyRequestSignature,
+} from '../../core/request-signing.js';
+import { consumeNonce, nonceSeen } from './nonce-cache.js';
 
 declare global {
   // Module augmentation of Express's Request is the standard pattern here;
@@ -16,100 +23,178 @@ declare global {
   }
 }
 
+/**
+ * Header names for signed GET requests. A GET has no body, so its signature
+ * travels in headers instead. Every other method carries the envelope in the
+ * JSON body. The CORS middleware in server.ts allows these headers.
+ */
+const AUTH_HEADERS = {
+  account: 'x-ae-account',
+  timestamp: 'x-ae-timestamp',
+  nonce: 'x-ae-nonce',
+  signature: 'x-ae-signature',
+} as const;
+
+function deny(res: Response, status: number, code: string, message: string): void {
+  res.status(status).json({ success: false, error: { code, message } });
+}
+
+/**
+ * Verify a v2 signed request (see core/request-signing.ts for the exact bytes).
+ *
+ * Where the envelope lives:
+ *   - GET / HEAD: headers X-AE-Account, X-AE-Timestamp, X-AE-Nonce,
+ *     X-AE-Signature. The signed payload is {}. The query string is part of
+ *     the signed path, so query parameters are covered too.
+ *   - everything else: JSON body { accountId, timestamp, nonce, signature,
+ *     payload }. Route handlers read their parameters from `payload`, which is
+ *     exactly what was signed.
+ *
+ * Version 1 envelopes (no nonce) are refused outright. Accepting them "for a
+ * while" would keep the hole open for exactly as long, since an attacker simply
+ * chooses the old format.
+ */
 export function authMiddleware(db: DatabaseSync) {
   return (req: Request, res: Response, next: NextFunction): void => {
-    // Default to {} rather than destructuring req.body directly.
-    //
-    // express.json() leaves req.body undefined when there is no parseable JSON
-    // body — no Content-Type, an empty body, or a method it does not treat as
-    // carrying one. Destructuring that threw a TypeError, which the error
-    // handler turned into a 500. So the single most likely malformed request,
-    // "auth-gated route called with no body at all", reported itself as a
-    // server fault instead of the 401 it is, on every auth-gated route.
-    const { accountId, timestamp, signature, payload } = req.body ?? {};
+    const isRead = req.method === 'GET' || req.method === 'HEAD';
 
-    if (!accountId || !timestamp || !signature) {
-      res.status(401).json({
-        success: false,
-        error: { code: 'AUTH_MISSING', message: 'Missing accountId, timestamp, or signature' },
-      });
+    let accountId: unknown;
+    let timestamp: unknown;
+    let nonce: unknown;
+    let signature: unknown;
+    let payload: unknown;
+
+    if (isRead) {
+      accountId = req.get(AUTH_HEADERS.account);
+      const ts = req.get(AUTH_HEADERS.timestamp);
+      timestamp = ts !== undefined && /^\d{1,15}$/.test(ts) ? Number(ts) : ts;
+      nonce = req.get(AUTH_HEADERS.nonce);
+      signature = req.get(AUTH_HEADERS.signature);
+      payload = {};
+    } else {
+      // Default to {} rather than destructuring req.body directly.
+      //
+      // express.json() leaves req.body undefined when there is no parseable
+      // JSON body (no Content-Type, an empty body). Destructuring that threw a
+      // TypeError, which the error handler turned into a 500, so the most
+      // likely malformed request reported itself as a server fault instead of
+      // the 401 it is.
+      ({ accountId, timestamp, nonce, signature, payload } = req.body ?? {});
+    }
+
+    if (!accountId || !timestamp || !signature || !nonce) {
+      deny(
+        res,
+        401,
+        'AUTH_MISSING',
+        `Missing accountId, timestamp, nonce, or signature. This node only accepts ${REQUEST_SIGNATURE_PREFIX} signed requests` +
+          (isRead ? ' (for a GET, send them as X-AE-* headers)' : ''),
+      );
       return;
     }
 
     // The payload must be PRESENT and an object, even when empty (audit #15).
     //
-    // Before this, an absent payload was silently treated as a signature over
-    // {} (`verifyPayload(payload || {}, ...)`). A caller could sign {}, omit
-    // the payload entirely, and pass — while route handlers that read a
-    // parameter out of req.body rather than out of the signed payload then
-    // acted on UNSIGNED data. Requiring a present object closes that: an empty
-    // payload is still fine (some routes legitimately sign {}), but it must be
-    // sent explicitly as `payload: {}`, so what the route sees is what was
-    // signed. Every first-party client already sends the payload object.
+    // An absent payload used to be treated as a signature over {}, while route
+    // handlers that read parameters out of req.body then acted on UNSIGNED
+    // data. Requiring a present object means what the route sees is what was
+    // signed. An empty payload is fine, but it must be sent as `payload: {}`.
     if (payload === undefined || payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
-      res.status(401).json({
-        success: false,
-        error: {
-          code: 'AUTH_MISSING_PAYLOAD',
-          message: 'Request must include a signed `payload` object (send {} if there are no parameters)',
-        },
-      });
+      deny(
+        res,
+        401,
+        'AUTH_MISSING_PAYLOAD',
+        'Request must include a signed `payload` object (send {} if there are no parameters)',
+      );
       return;
     }
 
-    // Replay protection: reject timestamps > 5 minutes old
+    if (
+      typeof accountId !== 'string' ||
+      typeof signature !== 'string' ||
+      typeof timestamp !== 'number' ||
+      !Number.isSafeInteger(timestamp) ||
+      !isWellFormedNonce(nonce)
+    ) {
+      deny(
+        res,
+        401,
+        'AUTH_MALFORMED',
+        'accountId and signature must be strings, timestamp an integer (unix seconds), nonce 32 to 128 lower-case hex characters',
+      );
+      return;
+    }
+
     const now = Math.floor(Date.now() / 1000);
-    if (Math.abs(now - timestamp) > 300) {
-      res.status(401).json({
-        success: false,
-        error: { code: 'AUTH_EXPIRED', message: 'Request timestamp expired (>5 minutes)' },
-      });
+    if (Math.abs(now - timestamp) > SIGNATURE_WINDOW_SECONDS) {
+      deny(res, 401, 'AUTH_EXPIRED', 'Request timestamp is more than 5 minutes from the node clock');
+      return;
+    }
+
+    // Cheap check first: a replay of a request we already accepted is refused
+    // without spending a signature verification on it.
+    if (nonceSeen(db, 'req', accountId, nonce)) {
+      deny(res, 401, 'AUTH_REPLAY', 'This signed request was already used. Sign a fresh one.');
       return;
     }
 
     const account = getAccount(db, accountId);
     if (!account) {
-      res.status(401).json({
-        success: false,
-        error: { code: 'ACCOUNT_NOT_FOUND', message: `Account not found: ${accountId}` },
-      });
+      deny(res, 401, 'ACCOUNT_NOT_FOUND', `Account not found: ${accountId}`);
       return;
     }
 
-    const valid = verifyPayload(payload, timestamp, signature, account.publicKey);
+    // req.originalUrl is the request target exactly as it arrived (path plus
+    // query string), before any router stripped its mount prefix. That is the
+    // same string the client signed.
+    const valid = verifyRequestSignature(
+      {
+        networkId: getNetworkId(db),
+        method: req.method,
+        path: req.originalUrl,
+        accountId,
+        timestamp,
+        nonce,
+        payload,
+      },
+      signature,
+      account.publicKey,
+    );
     if (!valid) {
-      res.status(401).json({
-        success: false,
-        error: { code: 'AUTH_INVALID', message: 'Invalid signature' },
-      });
+      // One code for every mismatch (wrong key, wrong route, wrong network,
+      // altered payload): the signature simply does not cover this request.
+      deny(res, 401, 'AUTH_INVALID', 'Invalid signature for this request');
       return;
     }
 
-    // Reject a transaction signature reused as an auth envelope (audit #3).
-    //
-    // signPayload/verifyPayload sign JSON.stringify(payload)+timestamp with no
-    // domain tag, and transactions sign the same way, so a signature that
-    // authorises a PAYMENT also verifies here as a login for any auth-gated
-    // route within the 5-minute window. A transaction payload is uniquely
-    // shaped — from + to + amount + pointType together — and no legitimate auth
-    // payload carries that shape, so refusing it blocks the crossover without
-    // touching the transaction path or any client. (Publishing signatures was
-    // the other half and is fixed separately; full domain separation, which
-    // binds a per-purpose tag into the signed bytes across the node and both
-    // apps, is the complete fix and is tracked in CLAUDE.md.)
-    const pl = (payload ?? {}) as Record<string, unknown>;
-    if ('from' in pl && 'to' in pl && 'amount' in pl && 'pointType' in pl) {
-      res.status(401).json({
-        success: false,
-        error: {
-          code: 'AUTH_TX_SIGNATURE_REUSE',
-          message: 'A transaction signature cannot be used to authenticate a request',
-        },
-      });
+    const used = consumeNonce(db, 'req', accountId, nonce, timestamp);
+    if (used === 'replay') {
+      deny(res, 401, 'AUTH_REPLAY', 'This signed request was already used. Sign a fresh one.');
+      return;
+    }
+    if (used === 'full') {
+      res.set('Retry-After', '30');
+      deny(res, 503, 'AUTH_BUSY', 'The node is handling too many signed requests right now. Try again shortly.');
       return;
     }
 
     req.accountId = accountId;
+    next();
+  };
+}
+
+/**
+ * After authMiddleware: allow the request only when the account named in the
+ * URL parameter is the signed-in account. Used on reads of private data
+ * (contacts, recurring transfers, vouch-request messages, tag history), where
+ * "only the owner may look" is the whole rule.
+ */
+export function requireSelf(param: string) {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    if (!req.accountId || req.params[param] !== req.accountId) {
+      deny(res, 403, 'NOT_OWNER', 'You can only read your own records');
+      return;
+    }
     next();
   };
 }

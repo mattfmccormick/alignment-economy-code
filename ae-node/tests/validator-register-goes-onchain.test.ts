@@ -138,22 +138,16 @@ describe('adding a validator goes on-chain', () => {
     const set = new SqliteValidatorSet(ctx.db);
     assert.equal(set.listActive().length, 0);
 
-    const timestamp = Math.floor(Date.now() / 1000);
     const payload = {
       stake: STAKE_DISPLAY,
       nodePublicKey: 'c'.repeat(64),
       vrfPublicKey: 'd'.repeat(64),
     };
-    const { signPayload } = await import('../src/core/crypto.js');
+    const { signedBody } = await import('./helpers/auth.js');
     const res = await fetch(`${ctx.base}/validators/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        accountId: ctx.accountId,
-        timestamp,
-        signature: signPayload(payload, timestamp, ctx.privateKey),
-        payload,
-      }),
+      body: JSON.stringify(signedBody('POST', '/api/v1/validators/register', ctx.accountId, ctx.privateKey, payload)),
     });
     assert.equal(res.status, 200);
 

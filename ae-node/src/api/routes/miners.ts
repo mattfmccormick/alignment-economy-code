@@ -1,6 +1,6 @@
 ﻿import { Router } from 'express';
 import { DatabaseSync } from 'node:sqlite';
-import { getMinerByAccount } from '../../mining/registration.js';
+import { getMinerByAccount } from '../../mining/registration.js';
 import { submitEvidence } from '../../verification/evidence.js';
 import { calculateScore } from '../../verification/scoring.js';
 import { getActiveVouchesForAccount } from '../../verification/vouching.js';
@@ -22,7 +22,7 @@ import {
 import { verificationStore } from '../../verification/panel.js';
 import { recordHeartbeat } from '../../mining/heartbeat.js';
 import { getLatestBlock } from '../../core/block.js';
-import { authMiddleware } from '../middleware/auth.js';
+import { authMiddleware, requireSelf } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import * as schemas from '../schemas.js';
 import { v4 as uuid } from 'uuid';
@@ -324,8 +324,10 @@ export function minerRoutes(
     res.json({ id, fromId, toId, status: 'pending' });
   });
 
-  // GET /vouch-requests/:accountId - get pending requests
-  router.get('/vouch-requests/:accountId', (req, res) => {
+  // GET /vouch-requests/:accountId - get pending requests. Owner only, signed
+  // GET (X-AE-* headers): a request carries a personal message between two
+  // people, which used to be readable by anyone who knew either account id.
+  router.get('/vouch-requests/:accountId', authMiddleware(db), requireSelf('accountId'), (req, res) => {
     const verif = verificationStore(db);
     const accountId = req.params.accountId as string;
     res.json({

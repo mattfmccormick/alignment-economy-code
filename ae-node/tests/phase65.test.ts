@@ -7,10 +7,12 @@
 // passively read someone else's economic activity in real time.
 //
 // The handshake (server side: ../src/api/websocket.ts):
-//   - Client sends { type:'subscribe', accountId, role, timestamp, signature }
-//   - Server rebuilds the signed bytes ({action:'subscribe', accountId, role}
-//     + timestamp), looks up the account's publicKey, and verifies the sig.
-//   - Timestamp must be within a 5-minute window (replay defense).
+//   - Client sends { type:'subscribe', accountId, role, timestamp, nonce, signature }
+//   - Server rebuilds the signed bytes (ae-ws-subscribe-v2: tag, network id,
+//     accountId, role, timestamp, nonce; see src/core/request-signing.ts),
+//     looks up the account's publicKey, and verifies the sig.
+//   - Timestamp must be within a 5-minute window, and each nonce works once,
+//     so a captured handshake cannot be replayed.
 //   - Failure → server sends { type:'subscribe:error', reason }.
 //   - Success → server sends { type:'subscribed', accountId, role } AND
 //     starts routing account-specific events to that socket.
@@ -24,6 +26,7 @@ import { initializeSchema } from '../src/db/schema.js';
 import { seedParams } from '../src/config/params.js';
 import { createAccount } from '../src/core/account.js';
 import { signPayload } from '../src/core/crypto.js';
+import { signedSubscribe } from './helpers/auth.js';
 import { setupWebSocket, eventBus } from '../src/api/websocket.js';
 
 function freshDb(): DatabaseSync {
@@ -106,10 +109,7 @@ describe('Phase 65: WebSocket subscribe authentication', () => {
     const ws = await openWs(port);
 
     // Attacker tries to subscribe to target's stream using their OWN key.
-    const ts = Math.floor(Date.now() / 1000);
-    const role = 'participant';
-    const sig = signPayload({ action: 'subscribe', accountId: target.id, role }, ts, attackerKey);
-    ws.send(JSON.stringify({ type: 'subscribe', accountId: target.id, role, timestamp: ts, signature: sig }));
+    ws.send(JSON.stringify(signedSubscribe(target.id, attackerKey)));
     const msg = await nextMessage(ws);
 
     assert.equal(msg.type, 'subscribe:error');
@@ -129,9 +129,7 @@ describe('Phase 65: WebSocket subscribe authentication', () => {
     // Sign a payload from 10 minutes ago. Even with a valid signature this
     // is replay territory and the server must reject.
     const staleTs = Math.floor(Date.now() / 1000) - 600;
-    const role = 'participant';
-    const sig = signPayload({ action: 'subscribe', accountId: account.id, role }, staleTs, privateKey);
-    ws.send(JSON.stringify({ type: 'subscribe', accountId: account.id, role, timestamp: staleTs, signature: sig }));
+    ws.send(JSON.stringify(signedSubscribe(account.id, privateKey, 'participant', { timestamp: staleTs })));
     const msg = await nextMessage(ws);
 
     assert.equal(msg.type, 'subscribe:error');
@@ -148,10 +146,7 @@ describe('Phase 65: WebSocket subscribe authentication', () => {
     const { account, privateKey } = createAccount(db, 'individual', 1, 100);
     const ws = await openWs(port);
 
-    const ts = Math.floor(Date.now() / 1000);
-    const role = 'participant';
-    const sig = signPayload({ action: 'subscribe', accountId: account.id, role }, ts, privateKey);
-    ws.send(JSON.stringify({ type: 'subscribe', accountId: account.id, role, timestamp: ts, signature: sig }));
+    ws.send(JSON.stringify(signedSubscribe(account.id, privateKey)));
 
     const ack = await nextMessage(ws);
     assert.equal(ack.type, 'subscribed');
@@ -162,6 +157,69 @@ describe('Phase 65: WebSocket subscribe authentication', () => {
     eventBus.emit('balance:updated', { accountId: account.id, balance: 1000 });
     const evt = await eventPromise;
     assert.equal(evt.type, 'balance:updated');
+
+    await closeWs(ws);
+    await stopServer(server);
+    db.close();
+  });
+
+  it('rejects the old v1 handshake (signed JSON + timestamp, no tag, no nonce)', async () => {
+    const db = freshDb();
+    const { server, port } = await startServer(db);
+    const { account, privateKey } = createAccount(db, 'individual', 1, 100);
+    const ws = await openWs(port);
+
+    const ts = Math.floor(Date.now() / 1000);
+    const role = 'participant';
+    const sig = signPayload({ action: 'subscribe', accountId: account.id, role }, ts, privateKey);
+    ws.send(JSON.stringify({ type: 'subscribe', accountId: account.id, role, timestamp: ts, signature: sig }));
+    const missingNonce = await nextMessage(ws);
+    assert.equal(missingNonce.type, 'subscribe:error');
+
+    // Even with a nonce bolted on, a v1 signature does not verify as v2.
+    ws.send(JSON.stringify({ type: 'subscribe', accountId: account.id, role, timestamp: ts, nonce: 'ab'.repeat(16), signature: sig }));
+    const msg = await nextMessage(ws);
+    assert.equal(msg.type, 'subscribe:error');
+    assert.match(msg.reason ?? '', /invalid signature/i);
+
+    await closeWs(ws);
+    await stopServer(server);
+    db.close();
+  });
+
+  it('rejects a replayed handshake (same nonce twice)', async () => {
+    const db = freshDb();
+    const { server, port } = await startServer(db);
+    const { account, privateKey } = createAccount(db, 'individual', 1, 100);
+
+    const handshake = signedSubscribe(account.id, privateKey);
+    const first = await openWs(port);
+    first.send(JSON.stringify(handshake));
+    assert.equal((await nextMessage(first)).type, 'subscribed');
+
+    // Someone who captured the handshake opens their own socket and resends it.
+    const eavesdropper = await openWs(port);
+    eavesdropper.send(JSON.stringify(handshake));
+    const msg = await nextMessage(eavesdropper);
+    assert.equal(msg.type, 'subscribe:error');
+    assert.match(msg.reason ?? '', /already used/i);
+
+    await closeWs(first);
+    await closeWs(eavesdropper);
+    await stopServer(server);
+    db.close();
+  });
+
+  it('rejects a handshake signed for a different network', async () => {
+    const db = freshDb();
+    const { server, port } = await startServer(db);
+    const { account, privateKey } = createAccount(db, 'individual', 1, 100);
+    const ws = await openWs(port);
+
+    ws.send(JSON.stringify(signedSubscribe(account.id, privateKey, 'participant', { networkId: 'ae-some-other-net' })));
+    const msg = await nextMessage(ws);
+    assert.equal(msg.type, 'subscribe:error');
+    assert.match(msg.reason ?? '', /invalid signature/i);
 
     await closeWs(ws);
     await stopServer(server);

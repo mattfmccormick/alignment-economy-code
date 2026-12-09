@@ -1,4 +1,4 @@
-import express from 'express';
+import express, { type Request, type Response, type NextFunction } from 'express';
 import { createServer } from 'http';
 import { DatabaseSync } from 'node:sqlite';
 import { accountRoutes, type AccountBroadcaster } from './routes/accounts.js';
@@ -20,6 +20,69 @@ import { errorHandler } from './middleware/errorHandler.js';
 import { setupWebSocket } from './websocket.js';
 import { buildOpenApiSpec } from './openapi.js';
 import { logger } from '../node/logger.js';
+import { DEFAULT_CORS_ORIGINS } from '../node/config.js';
+
+// Request headers a browser may send cross-origin. The X-AE-* four carry the
+// signature on signed GET requests (see middleware/auth.ts); X-Admin-Secret
+// gates /admin; X-Request-Id lets a client supply its own trace id.
+const CORS_ALLOWED_HEADERS = [
+  'Content-Type',
+  'X-AE-Account',
+  'X-AE-Timestamp',
+  'X-AE-Nonce',
+  'X-AE-Signature',
+  'X-Admin-Secret',
+  'X-Request-Id',
+].join(', ');
+
+/**
+ * CORS with an allowlist instead of "*".
+ *
+ * With "*", any web page the user happened to open could call their local
+ * node from the browser and read the answers. Now:
+ *   - no Origin header (curl, scripts, node-to-node, same-origin GETs): allowed,
+ *     exactly as before. CORS is a browser rule; these callers are not browsers.
+ *   - Origin on the list: allowed, and the response names that one origin.
+ *   - Origin not on the list: refused with 403, before any route runs. Refusing
+ *     (rather than only leaving the CORS header off) also stops a web page that
+ *     re-points its own domain name at 127.0.0.1 (DNS rebinding) from driving
+ *     the node with requests the browser treats as same-origin.
+ * A list containing '*' allows every origin (operator opt-in).
+ */
+export function corsMiddleware(allowedOrigins: readonly string[]) {
+  const allowAll = allowedOrigins.includes('*');
+  const allowed = new Set(allowedOrigins);
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const origin = req.get('origin');
+    if (origin === undefined) {
+      if (req.method === 'OPTIONS') { res.status(204).end(); return; }
+      next();
+      return;
+    }
+    if (!allowAll && !allowed.has(origin)) {
+      res.status(403).json({
+        success: false,
+        error: {
+          code: 'CORS_ORIGIN_DENIED',
+          message:
+            `Origin ${origin} is not allowed to call this node. ` +
+            'The node operator can add it with AE_CORS_ORIGINS (or corsOrigins in the node config).',
+        },
+      });
+      return;
+    }
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', CORS_ALLOWED_HEADERS);
+    res.setHeader('Access-Control-Expose-Headers', 'X-Request-Id, Retry-After');
+    // Signed GETs carry custom headers, so the browser preflights them. Let it
+    // cache the answer for 10 minutes instead of asking before every read.
+    res.setHeader('Access-Control-Max-Age', '600');
+    if (req.method === 'OPTIONS') { res.status(204).end(); return; }
+    next();
+  };
+}
 
 export interface CreateAppOptions {
   /**
@@ -76,25 +139,33 @@ export interface CreateAppOptions {
   panelOpBroadcaster?: (op: unknown) => void;
   /** Gossip a signed tagging operation to peers (audit #16). */
   taggingOpBroadcaster?: (op: unknown) => void;
+  /**
+   * Browser origins allowed to call the API. See corsMiddleware above and
+   * AENodeConfig.corsOrigins. Defaults to DEFAULT_CORS_ORIGINS (the local Vite
+   * dev servers).
+   */
+  corsOrigins?: readonly string[];
+}
+
+export interface StartServerOptions extends CreateAppOptions {
+  /**
+   * Network interface to listen on. Defaults to '127.0.0.1' (this computer
+   * only). Pass '0.0.0.0' to accept connections from other machines. See
+   * AENodeConfig.apiHost.
+   */
+  host?: string;
 }
 
 export function createApp(db: DatabaseSync, opts: CreateAppOptions = {}) {
   const app = express();
 
   // Middleware. requestId runs first so every later step (and the error
-  // handler) can log and return a stable request id.
+  // handler) can log and return a stable request id. CORS runs before body
+  // parsing so a refused origin costs the node nothing.
   app.use(requestIdMiddleware);
+  app.use(corsMiddleware(opts.corsOrigins ?? DEFAULT_CORS_ORIGINS));
   app.use(express.json());
   app.use(rateLimitMiddleware());
-
-  // CORS
-  app.use((_req, res, next) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-    if (_req.method === 'OPTIONS') { res.status(204).end(); return; }
-    next();
-  });
 
   // Routes
   app.use('/api/v1/accounts', accountRoutes(db, opts.accountBroadcaster));
@@ -129,14 +200,18 @@ export function createApp(db: DatabaseSync, opts: CreateAppOptions = {}) {
 export function startServer(
   db: DatabaseSync,
   port: number = 3000,
-  opts: CreateAppOptions = {},
+  opts: StartServerOptions = {},
 ) {
   const app = createApp(db, opts);
   const server = createServer(app);
-  const wss = setupWebSocket(server, db);
+  const wss = setupWebSocket(server, db, opts.corsOrigins ?? DEFAULT_CORS_ORIGINS);
 
-  server.listen(port, () => {
-    logger.info('api', 'AE Node API listening', { port });
+  // The host used to be ignored (server.listen(port) binds every interface),
+  // so a node meant for one computer was reachable by anyone on the same
+  // network. Local only unless the operator says otherwise.
+  const host = opts.host ?? '127.0.0.1';
+  server.listen(port, host, () => {
+    logger.info('api', 'AE Node API listening', { host, port });
   });
 
   return { app, server, wss };

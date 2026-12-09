@@ -2,8 +2,14 @@ import { WebSocketServer, WebSocket } from 'ws';
 import type { Server } from 'http';
 import { EventEmitter } from 'events';
 import type { DatabaseSync } from 'node:sqlite';
-import { verifyPayload } from '../core/crypto.js';
 import { getAccount } from '../core/account.js';
+import { getNetworkId } from '../core/network-id.js';
+import {
+  SIGNATURE_WINDOW_SECONDS,
+  isWellFormedNonce,
+  verifySubscribeSignature,
+} from '../core/request-signing.js';
+import { consumeNonce, nonceSeen } from './middleware/nonce-cache.js';
 
 export const eventBus = new EventEmitter();
 
@@ -15,34 +21,61 @@ interface ClientInfo {
 
 const clients: ClientInfo[] = [];
 
-// Authenticate a subscribe handshake. The client must sign
-//   { action: 'subscribe', accountId, role }
-// with their account private key, with a timestamp inside a 5-minute window
-// (matching the HTTP auth middleware). Without this, anyone who guesses an
-// account ID could read someone else's live balances and case notifications.
+const SUBSCRIBE_ROLES = new Set(['participant', 'miner']);
+
+// Authenticate a subscribe handshake. The client signs
+//   ae-ws-subscribe-v2\n<networkId>\n<accountId>\n<role>\n<timestamp>\n<nonce>
+// (subscribeSigningString in core/request-signing.ts) with their account key.
+// The tag differs from HTTP requests, so a subscribe signature can never
+// authorize an API call and an API signature can never open a subscription.
+// The network id stops a handshake captured on one network from working on
+// another, and the nonce makes each handshake single-use. Without this, anyone
+// who guesses an account ID could read someone else's live balances and case
+// notifications.
 function verifySubscribe(
   db: DatabaseSync,
-  accountId: string,
-  role: string,
-  timestamp: number,
-  signature: string,
-): { ok: true } | { ok: false; reason: string } {
-  if (!accountId || !timestamp || !signature) {
-    return { ok: false, reason: 'missing accountId, timestamp, or signature' };
+  msg: Record<string, unknown>,
+): { ok: true; accountId: string; role: 'participant' | 'miner' } | { ok: false; reason: string } {
+  const { accountId, timestamp, nonce, signature } = msg;
+  const role = msg.role ?? 'participant';
+  if (!accountId || !timestamp || !signature || !nonce) {
+    return { ok: false, reason: 'missing accountId, timestamp, nonce, or signature (ae-ws-subscribe-v2)' };
+  }
+  if (
+    typeof accountId !== 'string' ||
+    typeof signature !== 'string' ||
+    typeof timestamp !== 'number' ||
+    !Number.isSafeInteger(timestamp) ||
+    !isWellFormedNonce(nonce) ||
+    typeof role !== 'string' ||
+    !SUBSCRIBE_ROLES.has(role)
+  ) {
+    return { ok: false, reason: 'malformed subscribe message' };
   }
   const now = Math.floor(Date.now() / 1000);
-  if (Math.abs(now - timestamp) > 300) {
+  if (Math.abs(now - timestamp) > SIGNATURE_WINDOW_SECONDS) {
     return { ok: false, reason: 'timestamp outside 5-minute window' };
+  }
+  if (nonceSeen(db, 'ws', accountId, nonce)) {
+    return { ok: false, reason: 'subscribe handshake already used' };
   }
   const account = getAccount(db, accountId);
   if (!account) {
     return { ok: false, reason: 'account not found' };
   }
-  const valid = verifyPayload({ action: 'subscribe', accountId, role }, timestamp, signature, account.publicKey);
+  const valid = verifySubscribeSignature(
+    { networkId: getNetworkId(db), accountId, role, timestamp, nonce },
+    signature,
+    account.publicKey,
+  );
   if (!valid) {
     return { ok: false, reason: 'invalid signature' };
   }
-  return { ok: true };
+  const used = consumeNonce(db, 'ws', accountId, nonce, timestamp);
+  if (used !== 'ok') {
+    return { ok: false, reason: used === 'replay' ? 'subscribe handshake already used' : 'node busy, retry shortly' };
+  }
+  return { ok: true, accountId, role: role as 'participant' | 'miner' };
 }
 
 // `db` is required: without it we cannot verify the subscribe signature,
@@ -50,8 +83,24 @@ function verifySubscribe(
 // anyone tap any account's event stream. Every real call site (api/server.ts
 // and the WS tests in phase7 / phase65) already passes it; this signature
 // just makes that contract explicit.
-export function setupWebSocket(server: Server, db: DatabaseSync): WebSocketServer {
-  const wss = new WebSocketServer({ server, path: '/ws' });
+//
+// `allowedOrigins` applies the same browser-origin allowlist as the HTTP API
+// (corsMiddleware in server.ts). Browsers do not apply CORS to WebSockets, so
+// without this any web page could open a socket to the local node. Clients
+// that send no Origin (Node scripts, tests) are unaffected. Omitted means no
+// origin check, which only hand-built test servers do.
+export function setupWebSocket(
+  server: Server,
+  db: DatabaseSync,
+  allowedOrigins?: readonly string[],
+): WebSocketServer {
+  const allowAll = !allowedOrigins || allowedOrigins.includes('*');
+  const allowed = new Set(allowedOrigins ?? []);
+  const wss = new WebSocketServer({
+    server,
+    path: '/ws',
+    verifyClient: (info: { origin?: string }) => allowAll || !info.origin || allowed.has(info.origin),
+  });
 
   wss.on('connection', (ws) => {
     const client: ClientInfo = { ws, accountId: null, role: null };
@@ -61,13 +110,13 @@ export function setupWebSocket(server: Server, db: DatabaseSync): WebSocketServe
       try {
         const msg = JSON.parse(data.toString());
         if (msg.type === 'subscribe') {
-          const result = verifySubscribe(db, msg.accountId, msg.role || 'participant', msg.timestamp, msg.signature);
+          const result = verifySubscribe(db, msg);
           if (!result.ok) {
             ws.send(JSON.stringify({ type: 'subscribe:error', reason: result.reason }));
             return;
           }
-          client.accountId = msg.accountId || null;
-          client.role = msg.role || 'participant';
+          client.accountId = result.accountId;
+          client.role = result.role;
           ws.send(JSON.stringify({ type: 'subscribed', accountId: client.accountId, role: client.role }));
         }
       } catch {

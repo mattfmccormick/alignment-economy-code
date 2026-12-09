@@ -27,7 +27,8 @@ import {
   fileChallenge, escalateToFull, selectJury, submitVote, resolveCase, getCase,
   expireCourtDeadlines, courtStore,
 } from '../src/court/court.js';
-import { signPayload, generateKeyPair } from '../src/core/crypto.js';
+import { generateKeyPair } from '../src/core/crypto.js';
+import { signedBody } from './helpers/auth.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
 import { PRECISION } from '../src/core/constants.js';
 
@@ -52,7 +53,10 @@ function request(
     const server = http.createServer(app);
     server.listen(0, () => {
       const addr = server.address() as { port: number };
-      const bodyStr = body ? JSON.stringify(body) : undefined;
+      // A function body is a v2 signer waiting for the method and path it
+      // must sign over (see envelope below).
+      const resolved = typeof body === 'function' ? body(method, path) : body;
+      const bodyStr = resolved ? JSON.stringify(resolved) : undefined;
       const req = http.request(
         `http://127.0.0.1:${addr.port}${path}`,
         { method, headers: bodyStr ? { 'Content-Type': 'application/json' } : {} },
@@ -87,10 +91,10 @@ function miner(db: DatabaseSync, tier: 1 | 2 = 2) {
   return { ...a, minerId: m.id };
 }
 
+// ae-request-v2 signs the method and path too, so the envelope is built by
+// request() once it knows them.
 function envelope(accountId: string, privateKey: string) {
-  const timestamp = Math.floor(Date.now() / 1000);
-  const payload = {};
-  return { accountId, timestamp, signature: signPayload(payload, timestamp, privateKey), payload };
+  return (method: string, path: string) => signedBody(method, path, accountId, privateKey, {});
 }
 
 /** Run a case to a (still pending) guilty verdict and return the parties. */

@@ -2,7 +2,7 @@ import { Router, Response } from 'express';
 import { DatabaseSync } from 'node:sqlite';
 import { v4 as uuid } from 'uuid';
 import { getAccount } from '../../core/account.js';
-import { authMiddleware } from '../middleware/auth.js';
+import { authMiddleware, requireSelf } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import * as schemas from '../schemas.js';
 
@@ -31,15 +31,17 @@ export function contactRoutes(db: DatabaseSync) {
     return true;
   }
 
-  // GET /contacts/:ownerId - list contacts for an account
-  router.get('/:ownerId', (req, res) => {
+  // GET /contacts/:ownerId - list contacts for an account. Owner only, signed
+  // GET (X-AE-* headers). An address book says who someone deals with and
+  // what they call them; it used to be readable by anyone who knew the id.
+  router.get('/:ownerId', authMiddleware(db), requireSelf('ownerId'), (req, res) => {
     const contacts = db.prepare(
       `SELECT c.*, a.public_key, a.percent_human, a.type as account_type
        FROM contacts c
        JOIN accounts a ON a.id = c.contact_account_id
        WHERE c.owner_id = ?
        ORDER BY c.is_favorite DESC, c.nickname ASC`
-    ).all(req.params.ownerId) as Array<Record<string, unknown>>;
+    ).all(req.accountId!) as Array<Record<string, unknown>>;
     res.json({ contacts });
   });
 

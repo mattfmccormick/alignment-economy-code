@@ -2,7 +2,7 @@ import { Router, Response } from 'express';
 import { DatabaseSync } from 'node:sqlite';
 import { v4 as uuid } from 'uuid';
 import { getAccount } from '../../core/account.js';
-import { authMiddleware } from '../middleware/auth.js';
+import { authMiddleware, requireSelf } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import * as schemas from '../schemas.js';
 
@@ -32,15 +32,17 @@ export function recurringRoutes(db: DatabaseSync) {
     return true;
   }
 
-  // GET /recurring/:accountId - list recurring transfers for an account
-  router.get('/:accountId', (req, res) => {
+  // GET /recurring/:accountId - list recurring transfers for an account.
+  // Owner only, signed GET (X-AE-* headers): standing payments reveal who
+  // someone pays, how much and how often.
+  router.get('/:accountId', authMiddleware(db), requireSelf('accountId'), (req, res) => {
     const transfers = db.prepare(
       `SELECT r.*, a.public_key as to_public_key
        FROM recurring_transfers r
        LEFT JOIN accounts a ON a.id = r.to_id
        WHERE r.from_id = ?
        ORDER BY r.created_at DESC`
-    ).all(req.params.accountId) as Array<Record<string, unknown>>;
+    ).all(req.accountId!) as Array<Record<string, unknown>>;
     res.json({ transfers });
   });
 

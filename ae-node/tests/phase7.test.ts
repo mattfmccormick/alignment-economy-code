@@ -9,6 +9,7 @@ import { setupWebSocket, eventBus } from '../src/api/websocket.js';
 import { createAccount, getAccount, updateBalance, countActiveParticipants, getTotalEarnedPool } from '../src/core/account.js';
 import { PRECISION, DAILY_ACTIVE_POINTS } from '../src/core/constants.js';
 import { signPayload, generateKeyPair } from '../src/core/crypto.js';
+import { signedBody, signedSubscribe } from './helpers/auth.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
 import WebSocket from 'ws';
 
@@ -63,16 +64,24 @@ function request(
 
 describe('Phase 7: API Layer', () => {
 
-  // Test 1: Create account via API, verify privateKey in response
-  it('creates account via API with privateKey, GET omits privateKey', async () => {
+  // Test 1: Create an account via API from a key made on the client. The node
+  // never generates keys and never returns a private key: a key that crossed
+  // the wire (or sat in a log) is not a private key any more.
+  it('creates account via API from a client public key, never returns a privateKey', async () => {
     const db = freshDb();
     const app = createApp(db);
 
-    const { status, data } = await request(app, 'POST', '/api/v1/accounts', { type: 'individual' });
+    const refused = await request(app, 'POST', '/api/v1/accounts', { type: 'individual' });
+    assert.equal(refused.status, 400);
+    assert.equal(refused.data.success, false);
+    assert.match(refused.data.error.message, /publicKey is required/);
+
+    const kp = generateKeyPair();
+    const { status, data } = await request(app, 'POST', '/api/v1/accounts', { type: 'individual', publicKey: kp.publicKey });
     assert.equal(status, 200);
     assert.equal(data.success, true);
-    assert.ok(data.data.publicKey, 'Should include publicKey');
-    assert.ok(data.data.privateKey, 'Should include privateKey on creation');
+    assert.equal(data.data.publicKey, kp.publicKey);
+    assert.equal(data.data.privateKey, undefined, 'POST must never return a privateKey');
     assert.ok(data.data.account.id, 'Should include account ID');
 
     const accountId = data.data.account.id;
@@ -164,14 +173,13 @@ describe('Phase 7: API Layer', () => {
     const acct = createAccount(db, 'individual', 1, 100);
     const payload = { test: true };
     const oldTimestamp = Math.floor(Date.now() / 1000) - 600; // 10 minutes ago
-    const signature = signPayload(payload, oldTimestamp, acct.privateKey);
 
-    const { status, data } = await request(app, 'POST', '/api/v1/test-auth', {
-      accountId: acct.account.id,
-      timestamp: oldTimestamp,
-      signature,
-      payload,
-    });
+    const { status, data } = await request(
+      app,
+      'POST',
+      '/api/v1/test-auth',
+      signedBody('POST', '/api/v1/test-auth', acct.account.id, acct.privateKey, payload, { timestamp: oldTimestamp }),
+    );
     assert.equal(status, 401);
     assert.equal(data.error.code, 'AUTH_EXPIRED');
 
@@ -227,9 +235,7 @@ describe('Phase 7: API Layer', () => {
 
     await new Promise<void>((resolve) => {
       ws.on('open', () => {
-        const ts = Math.floor(Date.now() / 1000);
-        const sig = signPayload({ action: 'subscribe', accountId: receiver.account.id, role: 'participant' }, ts, receiver.privateKey);
-        ws.send(JSON.stringify({ type: 'subscribe', accountId: receiver.account.id, role: 'participant', timestamp: ts, signature: sig }));
+        ws.send(JSON.stringify(signedSubscribe(receiver.account.id, receiver.privateKey, 'participant')));
         setTimeout(resolve, 100);
       });
     });
@@ -273,9 +279,7 @@ describe('Phase 7: API Layer', () => {
 
     await new Promise<void>((resolve) => {
       ws.on('open', () => {
-        const ts = Math.floor(Date.now() / 1000);
-        const sig = signPayload({ action: 'subscribe', accountId: minerAcct.account.id, role: 'miner' }, ts, minerAcct.privateKey);
-        ws.send(JSON.stringify({ type: 'subscribe', accountId: minerAcct.account.id, role: 'miner', timestamp: ts, signature: sig }));
+        ws.send(JSON.stringify(signedSubscribe(minerAcct.account.id, minerAcct.privateKey, 'miner')));
         setTimeout(resolve, 100);
       });
     });

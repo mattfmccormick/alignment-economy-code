@@ -38,6 +38,8 @@ const KNOWN_ORPHANS: Record<string, string> = {
   createApp: 'server entry, started by cli.ts / tests',
   buildOpenApiSpec: 'served at /api/v1/openapi.json',
   signPayload: 'client-side signing; ae-node only ever verifies',
+  signRequest: 'test and script signing of ae-request-v2 requests (tests/helpers/auth.ts, scripts/test-lan-multi-validator.mjs); the node only verifies',
+  signSubscribe: 'test signing of the ae-ws-subscribe-v2 handshake (tests/helpers/auth.ts); the node only verifies',
   signVouchCreate: 'client-side (ae-miner) + test signing of a vouch operation',
   signVouchWithdraw: 'client-side (ae-miner) + test signing of a vouch operation',
   pendingVouchOperationCount: 'test/observability helper for the vouch-op queue',
