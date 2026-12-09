@@ -11,11 +11,9 @@ import type { WireTransaction } from '../../network/block-validator.js';
 
 /**
  * Optional callback fired AFTER a tx has been successfully committed to the
- * local DB via processTransaction. Runner provides this in BFT mode so
- * tx-gossip kicks in: every validator's findUnblockedTransactions sees the
- * tx, so whichever validator is elected proposer can include it. In
- * Authority mode this is omitted — the authority's own block-production
- * loop scoops up unblocked txs from its DB, no gossip needed.
+ * local DB via processTransaction. The runner provides this so tx-gossip
+ * kicks in: every validator's findUnblockedTransactions sees the tx, so
+ * whichever validator is elected proposer can include it.
  */
 export type TxBroadcaster = (tx: WireTransaction) => void;
 

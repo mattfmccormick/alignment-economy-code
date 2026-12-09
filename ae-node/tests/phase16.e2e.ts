@@ -35,7 +35,8 @@ import {
   getLatestBlock,
 } from '../src/core/block.js';
 import { PRECISION } from '../src/core/constants.js';
-import { AuthorityConsensus } from '../src/network/consensus.js';
+import { BFTConsensus } from '../src/core/consensus/BFTConsensus.js';
+import { makeValidator, freshValidatorDb, appendCertifiedBlock, type TestValidator, type ValidatorDb } from './helpers/bft-chain.js';
 import { PeerManager } from '../src/network/peer.js';
 import { ChainSync } from '../src/network/sync.js';
 import { generateNodeIdentity } from '../src/network/node-identity.js';
@@ -233,16 +234,40 @@ describe('Phase 16: Tx-to-block linkage + strong catch-up sync', () => {
 
   // ── End-to-end strong catch-up sync ──────────────────────────────────
 
+  /** The serving side: a validator's node answering block requests. */
+  function servingSync(source: ValidatorDb, v: TestValidator, genesisTag: string, height: number): PeerManager {
+    const consensus = new BFTConsensus({
+      validatorSet: source.set,
+      localAccountId: v.accountId,
+      localNodePublicKey: v.identity.publicKey,
+    });
+    const peers = new PeerManager(v.identity, v.accountId, genesisTag);
+    peers.setBlockHeight(height);
+    void new ChainSync(source.db, peers, consensus, source.set);
+    return peers;
+  }
+
+  /** A new node that shares the source's genesis block and knows its validator. */
+  function newNode(source: ValidatorDb, v: TestValidator, genesisTag: string) {
+    const follower = freshValidatorDb(v, source.db);
+    const consensus = new BFTConsensus({
+      validatorSet: follower.set,
+      localNodePublicKey: generateNodeIdentity().publicKey,
+    });
+    const peers = new PeerManager(generateNodeIdentity(), 'new-node', genesisTag);
+    peers.setBlockHeight(0);
+    const sync = new ChainSync(follower.db, peers, consensus, follower.set);
+    return { follower, peers, sync };
+  }
+
+
   it('catch-up sync verifies merkleRoot for every historical block', async () => {
-    // Authority builds a 3-block chain with REAL transactions.
-    const dbAuth = freshDb();
-    // Genesis carries a Date.now() timestamp, so two independent
-    // createGenesisBlock() calls produce different hashes when they land in
-    // different seconds. Real nodes never do that — they share one genesis
-    // from the network spec. Capture the authority's genesis and hand the
-    // SAME block to the follower below, or the follower's block-1 parent-hash
-    // check fails intermittently and it wrongly bans the honest authority.
-    const sharedGenesis = createGenesisBlock(dbAuth);
+    // A validator builds a 3-block certified chain with REAL transactions.
+    // The new node copies the validator's genesis block (two independent
+    // createGenesisBlock() calls differ by timestamp; real nodes share one).
+    const v = makeValidator('validator-1');
+    const source = freshValidatorDb(v);
+    const dbAuth = source.db;
 
     const sender = createAccount(dbAuth, 'individual', 1, 100);
     const receiver = createAccount(dbAuth, 'individual', 1, 100);
@@ -254,21 +279,12 @@ describe('Phase 16: Tx-to-block linkage + strong catch-up sync', () => {
     const txIdsByBlock: string[][] = [[], [], []];
     for (let blk = 0; blk < 3; blk++) {
       for (let i = 0; i < 2; i++) txIdsByBlock[blk].push(submitTx(dbAuth, sender, receiver, pts(5)));
-      createBlock(dbAuth, 1, txIdsByBlock[blk]);
+      appendCertifiedBlock(source, v, txIdsByBlock[blk]);
     }
     assert.equal(getLatestBlock(dbAuth)!.number, 3);
 
-    // Authority key + consensus
-    const authIdentity = generateNodeIdentity();
-    const authConsensus = new AuthorityConsensus(
-      'authority',
-      'authority',
-      3,
-      authIdentity.publicKey,
-    );
-    const authPeers = new PeerManager(authIdentity, 'authority', 'sync-strong-gen');
-    authPeers.setBlockHeight(3);
-    const _authSync = new ChainSync(dbAuth, authPeers, authConsensus);
+    const authIdentity = v.identity;
+    const authPeers = servingSync(source, v, 'sync-strong-gen', 3);
 
     const srv = await createWsServer();
     cleanup.push(srv);
@@ -276,26 +292,18 @@ describe('Phase 16: Tx-to-block linkage + strong catch-up sync', () => {
       authPeers.handleIncomingConnection(ws, req.socket.remoteAddress ?? '127.0.0.1');
     });
 
-    // Follower with only genesis. Bound to authority's publicKey. Shares the
-    // authority's exact genesis so the chains agree at height 0.
-    const dbNew = freshDb();
-    blockStore(dbNew).insert(sharedGenesis, /* isGenesis */ true);
-    const newIdentity = generateNodeIdentity();
-    const newConsensus = new AuthorityConsensus(
-      'authority',
-      'new-node',
-      0,
-      authIdentity.publicKey,
-    );
-    const newPeers = new PeerManager(newIdentity, 'new-node', 'sync-strong-gen');
-    newPeers.setBlockHeight(0);
-    const newSync = new ChainSync(dbNew, newPeers, newConsensus);
+    // New node with only the shared genesis block.
+    const { follower, peers: newPeers, sync: newSync } = newNode(source, v, 'sync-strong-gen');
+    const dbNew = follower.db;
 
     const appliedBlocks: number[] = [];
-    newSync.setBlockApplyHandler((blockData) => {
+    newSync.setSyncBlockApplyHandler((blockData) => {
       appliedBlocks.push(blockData.number as number);
-      const block = payloadToBlock(blockData as unknown as Parameters<typeof payloadToBlock>[0]);
+      const payload = blockData as unknown as Parameters<typeof payloadToBlock>[0];
+      const block = payloadToBlock(payload);
       blockStore(dbNew).insert(block, /* isGenesis */ false);
+      if (payload.parentCertificate) blockStore(dbNew).saveCommitCertificate(block.number - 1, payload.parentCertificate);
+      blockStore(dbNew).saveValidatorSnapshot(block.number, follower.set.listAll());
       return true;
     });
 
@@ -304,7 +312,7 @@ describe('Phase 16: Tx-to-block linkage + strong catch-up sync', () => {
     });
     newPeers.connectToPeer('127.0.0.1', srv.port);
     await connected;
-    // Wait for the authority's advertised height to register on our peer
+    // Wait for the validator's advertised height to register on our peer
     // record before starting sync. startSync() is a one-shot that silently
     // no-ops if the best peer's height still looks <= ours (the old fixed
     // wait(50) occasionally fired before the handshake height propagated,
@@ -318,21 +326,20 @@ describe('Phase 16: Tx-to-block linkage + strong catch-up sync', () => {
 
     assert.deepEqual(appliedBlocks, [1, 2, 3], 'follower must apply all 3 blocks');
     assert.equal(newPeers.getBlockHeight(), 3);
-    assert.equal(newPeers.isBanned(authIdentity.publicKey), false, 'authority must NOT be banned');
+    assert.equal(newPeers.isBanned(authIdentity.publicKey), false, 'the validator must NOT be banned');
 
     authPeers.disconnectAll();
     newPeers.disconnectAll();
   });
 
   it('catch-up sync bans the source if a historical block has a tampered merkleRoot', async () => {
-    // We achieve this by intercepting the authority's transactions table and
+    // We achieve this by intercepting the validator's transactions table and
     // deleting one tx after the block was committed — so when sync replies,
     // the txIds it ships (now missing one) won't reproduce the merkleRoot
     // stored on the block. The follower must reject + ban.
-    const dbAuth = freshDb();
-    // Share one genesis with the follower (see the note in the sync test
-    // above): independent createGenesisBlock() calls diverge by timestamp.
-    const sharedGenesis = createGenesisBlock(dbAuth);
+    const v = makeValidator('validator-1');
+    const source = freshValidatorDb(v);
+    const dbAuth = source.db;
 
     const sender = createAccount(dbAuth, 'individual', 1, 100);
     const receiver = createAccount(dbAuth, 'individual', 1, 100);
@@ -343,22 +350,14 @@ describe('Phase 16: Tx-to-block linkage + strong catch-up sync', () => {
 
     const txA = submitTx(dbAuth, sender, receiver, pts(5));
     const txB = submitTx(dbAuth, sender, receiver, pts(5));
-    createBlock(dbAuth, 1, [txA, txB]); // merkleRoot includes both
+    appendCertifiedBlock(source, v, [txA, txB]); // merkleRoot includes both
 
     // Tamper: delete txA from the transactions table. block.merkleRoot still
     // references both, but findTransactionIdsByBlock(1) now returns only [txB].
     dbAuth.prepare('DELETE FROM transactions WHERE id = ?').run(txA);
 
-    const authIdentity = generateNodeIdentity();
-    const authConsensus = new AuthorityConsensus(
-      'authority',
-      'authority',
-      1,
-      authIdentity.publicKey,
-    );
-    const authPeers = new PeerManager(authIdentity, 'authority', 'sync-tamper-gen');
-    authPeers.setBlockHeight(1);
-    const _authSync = new ChainSync(dbAuth, authPeers, authConsensus);
+    const authIdentity = v.identity;
+    const authPeers = servingSync(source, v, 'sync-tamper-gen', 1);
 
     const srv = await createWsServer();
     cleanup.push(srv);
@@ -366,25 +365,14 @@ describe('Phase 16: Tx-to-block linkage + strong catch-up sync', () => {
       authPeers.handleIncomingConnection(ws, req.socket.remoteAddress ?? '127.0.0.1');
     });
 
-    const dbNew = freshDb();
-    blockStore(dbNew).insert(sharedGenesis, /* isGenesis */ true);
-    const newIdentity = generateNodeIdentity();
-    const newConsensus = new AuthorityConsensus(
-      'authority',
-      'new-node',
-      0,
-      authIdentity.publicKey,
-    );
-    const newPeers = new PeerManager(newIdentity, 'new-node', 'sync-tamper-gen');
-    newPeers.setBlockHeight(0);
-    const _newSync = new ChainSync(dbNew, newPeers, newConsensus);
+    const { peers: newPeers, sync: _newSync } = newNode(source, v, 'sync-tamper-gen');
 
     const connected = new Promise<void>((resolve) => {
       newPeers.once('peer:connected', () => resolve());
     });
     newPeers.connectToPeer('127.0.0.1', srv.port);
     await connected;
-    // As above: wait for the authority's height (1) to register before the
+    // As above: wait for the validator's height (1) to register before the
     // one-shot startSync, so the sync actually requests the block.
     await waitForCondition(() =>
       newPeers.getConnectedPeers().some((p) => p.blockHeight >= 1),

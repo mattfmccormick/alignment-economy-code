@@ -24,9 +24,10 @@ own `package.json` and is built/tested on its own). Node 22+ is required
 
 The desktop apps bundle `ae-node` and spawn it as a child process
 (`ae-app/electron/main.cjs`, `ae-miner/electron/main.cjs`): one installed app
-= one local node. The bundled node runs in solo authority mode by default, or
-as a BFT validator when a network config has been saved (see the onboarding
-network-mode picker).
+= one local node. With no saved network the bundled node runs its own private
+one-validator chain (Solo); with a saved network config it joins that network
+as a BFT validator (see the onboarding network-mode picker). Every node runs
+BFT consensus.
 
 ---
 

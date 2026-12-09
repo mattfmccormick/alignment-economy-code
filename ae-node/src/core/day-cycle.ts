@@ -574,11 +574,11 @@ export function setNextCycleAt(db: DatabaseSync, ts: number): void {
   ).run(NEXT_CYCLE_KEY, String(ts), now);
 }
 
-// --------------- Chain-driven day cycle (BFT mode) ---------------
+// --------------- Chain-driven day cycle ---------------
 //
-// In Authority mode, the runner's wall-clock setTimeout fires the cycle
-// at 08:59 / 09:00 UTC. That doesn't work in BFT mode: every validator
-// has its own setTimeout, and they'd each apply the cycle to their local
+// A wall-clock timer firing the cycle at 08:59 / 09:00 UTC (the retired
+// single-authority mode did this) does not work with more than one node:
+// every validator has its own setTimeout, and they'd each apply the cycle to their local
 // DB at slightly different points relative to other transactions, causing
 // state divergence between validators.
 //
@@ -658,9 +658,7 @@ export function applyChainDayCycle(
   const initialNextAt = getNextCycleAt(db);
 
   // First-block bootstrap: anchor the schedule on the very first chain
-  // tick rather than running the cycle immediately. This matches the
-  // Authority-mode behavior where catchUpCycles() initializes nextAt
-  // and then waits.
+  // tick rather than running the cycle immediately.
   if (initialNextAt === null) {
     setNextCycleAt(db, nextCycleAtUtc(blockTimestampSec * 1000));
     return { expirePhasesRan: 0, mintPhasesRan: 0 };
@@ -686,10 +684,8 @@ export function applyChainDayCycle(
 
     if (shouldTriggerMintAndAdvance(blockTimestampSec, cycleState.cyclePhase, nextAt)) {
       runMintAndAdvance(db);
-      // Advance the schedule by 24h. The Authority-mode wall-clock
-      // timer does this exact thing in runner.ts; the chain-driven
-      // path mirrors it so the predicate fires correctly for the
-      // next day.
+      // Advance the schedule by 24h so the predicate fires correctly for
+      // the next day.
       setNextCycleAt(db, nextAt + 86400);
       mintPhasesRan++;
       continue;
@@ -700,30 +696,4 @@ export function applyChainDayCycle(
   }
 
   return { expirePhasesRan, mintPhasesRan };
-}
-
-/**
- * Run any cycles whose UTC trigger time has already passed. Returns the
- * count of cycles caught up. The caller schedules the next one at the
- * returned next_cycle_at value.
- */
-export function catchUpCycles(db: DatabaseSync): { ranCount: number; nextCycleAt: number } {
-  const now = Math.floor(Date.now() / 1000);
-  let nextAt = getNextCycleAt(db);
-
-  // First-ever startup: anchor to the next 08:59 UTC.
-  if (nextAt === null) {
-    nextAt = nextCycleAtUtc();
-    setNextCycleAt(db, nextAt);
-    return { ranCount: 0, nextCycleAt: nextAt };
-  }
-
-  let ran = 0;
-  while (nextAt <= now) {
-    runDayCycle(db);
-    nextAt = nextAt + 86400; // exactly 24 hours later
-    ran += 1;
-  }
-  setNextCycleAt(db, nextAt);
-  return { ranCount: ran, nextCycleAt: nextAt };
 }

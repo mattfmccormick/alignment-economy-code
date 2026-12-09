@@ -94,13 +94,13 @@ cd ae-app && npm install && npm run dev       # wallet on :5173
 cd ae-miner && npm install && npm run dev     # miner dashboard on :5174
 ```
 
-**Use `npm run dev:solo`, not `npm run dev`, for local work.** `dev:solo` creates
-(first run) and starts a one-validator BFT chain: the same block producer and
-apply path as a real network, with a quorum of one. Plain `npm run dev` starts
-the legacy single-authority producer, which accepts payments but never settles
-them under the default commit-time execution, and never applies miner
-registration, vouches, verification panels or tags (those queue forever). See
-the header of `ae-node/scripts/dev-solo.mjs`.
+`npm run dev:solo` creates (first run) and starts a one-validator BFT chain:
+the same block producer and apply path as a real network, with a quorum of
+one, in its own files (`testnet/solo-dev/`, `data/solo-dev.db`, P2P port 9100).
+Plain `npm run dev` with no `--config` does the same thing in
+`data/solo/` (the node makes a private chain whenever no genesis file is set).
+Every node runs BFT consensus; the old single-authority mode was removed in
+December 2026, and a node refuses `consensusMode: "authority"`.
 
 Re-run `npm run build` in `sdk/` after any change to `sdk/src/` — the apps
 consume the built `dist/`, not the TypeScript source, so edits are invisible
@@ -211,23 +211,22 @@ with matching hashes." Set `LAN_TEST_VERBOSE=1` to see all node logs.
 |---|---|---|---|
 | `AE_ADMIN_SECRET` | `ae-node` | Optional | If set, exposes `POST /admin/*` endpoints (e.g. `advance-day` for testing) gated behind an `X-Admin-Secret` header that must match this value. If unset, all admin endpoints return `403 ADMIN_DISABLED`. **Set this in production only on operator-run nodes you trust to advance the day cycle manually.** Use a long random value (`openssl rand -hex 32`). |
 | `VITE_WS_URL` | `ae-app`, `ae-miner` | Optional | Override the WebSocket URL the client connects to. Defaults to `ws://localhost:3000/ws` for Electron / `file://` builds, otherwise the same host as the page. |
-| `AE_EXECUTION_MODE` | `ae-node` | Optional | `commit` (default) or `receipt`. When a transaction's effect on balances happens. **Must be identical on every node of a network.** See below. |
+| `AE_GENESIS_CONFIG_PATH` | `ae-node` | Optional | The network's `genesis.json`. Unset: the node creates (first start) and runs its own private one-validator chain next to its database. |
 
 ### Execution mode
 
-`commit` (the default) applies a transaction's balance effect when the block
-carrying it commits. `receipt` applies it the moment the API or gossip accepts
-it, which is the legacy behaviour and is kept only for comparison.
+A transaction's balance effect applies when the block carrying it commits, on
+every node, in the order consensus fixed. The legacy `receipt` mode (apply the
+moment the API or gossip accepts it) was removed in December 2026, and a node
+refuses `AE_EXECUTION_MODE=receipt`.
 
-`receipt` has a double-spend vector. Submit two conflicting spends to two
+`receipt` had a double-spend vector. Submit two conflicting spends to two
 different validators at the same moment and each accepts the one it saw first,
 because each is individually valid against the state that node holds. The two
 nodes then disagree about the sender's balance, and the first block containing
 both is unappliable on both of them. State ends up a function of message
 arrival order rather than of the chain.
 
-Mixing modes across a network is worse than either: half the validators will
-have applied a transaction the other half have not.
 
 ### Admin endpoint usage
 

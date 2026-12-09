@@ -86,7 +86,6 @@ function spawnNode({ idx, accountId, keystorePath, specPath, dbPath, apiPort, p2
     AE_P2P_PORT: String(p2pPort),
     AE_DB_PATH: dbPath,
     AE_LOG_LEVEL: process.env.LAN_TEST_VERBOSE ? 'info' : 'warn',
-    AE_CONSENSUS_MODE: 'bft',
     AE_GENESIS_CONFIG_PATH: specPath,
     AE_NODE_KEY_PATH: keystorePath,
     AE_BFT_LOCAL_ACCOUNT_ID: accountId,

@@ -41,7 +41,8 @@ import {
   blockStore,
 } from '../src/core/block.js';
 import { PRECISION } from '../src/core/constants.js';
-import { AuthorityConsensus } from '../src/network/consensus.js';
+import { BFTConsensus } from '../src/core/consensus/BFTConsensus.js';
+import { makeValidator, freshValidatorDb, appendCertifiedBlock } from './helpers/bft-chain.js';
 import { PeerManager } from '../src/network/peer.js';
 import { ChainSync } from '../src/network/sync.js';
 import { generateNodeIdentity } from '../src/network/node-identity.js';
@@ -73,6 +74,14 @@ function createWsServer(): Promise<{ server: Server; wss: WebSocketServer; port:
       resolve({ server, wss, port: addr.port });
     });
   });
+}
+
+async function waitBoth(cond: () => boolean, timeoutMs = 5_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!cond()) {
+    if (Date.now() > deadline) throw new Error('timed out waiting for both peers');
+    await wait(10);
+  }
 }
 
 function wait(ms: number): Promise<void> {
@@ -113,7 +122,7 @@ function submitTx(
 
 /**
  * Mirror the same account schema on the follower side so balances flow
- * cleanly. Keeps publicKeys aligned between authority and follower so
+ * cleanly. Keeps publicKeys aligned between source and follower so
  * signature verification on replay finds the right key.
  */
 function mirrorAccount(
@@ -122,7 +131,7 @@ function mirrorAccount(
   accountId: string,
 ): void {
   const acct = getAccount(authorityDb, accountId);
-  if (!acct) throw new Error(`account ${accountId} not on authority`);
+  if (!acct) throw new Error(`account ${accountId} not on the source`);
   followerDb
     .prepare(
       `INSERT INTO accounts (id, public_key, type, earned_balance, active_balance, supportive_balance, ambient_balance, locked_balance, percent_human, joined_day, is_active, protection_window_end, created_at)
@@ -143,6 +152,18 @@ function mirrorAccount(
       acct.protectionWindowEnd ?? null,
       acct.createdAt,
     );
+}
+
+/** A follower that knows one validator, `v`, whose blocks it checks. */
+function follower() {
+  const v = makeValidator('validator-1');
+  const chain = freshValidatorDb(v);
+  const consensus = new BFTConsensus({
+    validatorSet: chain.set,
+    localAccountId: 'follower',
+    localNodePublicKey: generateNodeIdentity().publicKey,
+  });
+  return { db: chain.db, set: chain.set, consensus, v };
 }
 
 describe('Phase 17: Transaction replay during sync', () => {
@@ -281,10 +302,7 @@ describe('Phase 17: Transaction replay during sync', () => {
   // ── Validator: transactions ↔ txIds cross-consistency ────────────────
 
   it('rejects a block whose transactions array does not match txIds', () => {
-    const db = freshDb();
-    createGenesisBlock(db);
-    const consensus = new AuthorityConsensus('authority', 'follower');
-    const authKey = generateNodeIdentity();
+    const { db, set, consensus, v } = follower();
 
     const txIds = ['tx-1', 'tx-2'];
     const merkleRoot = computeMerkleRoot(txIds);
@@ -333,16 +351,15 @@ describe('Phase 17: Transaction replay during sync', () => {
       ],
     };
 
-    const result = validateIncomingBlock(db, consensus, payload, 'authority', authKey.publicKey);
+    const result = validateIncomingBlock(db, consensus, payload, v.accountId, v.identity.publicKey, {
+      bftValidatorSet: set,
+    });
     assert.equal(result.valid, false);
     assert.match(result.error ?? '', /tx-WRONG/);
   });
 
   it('rejects a block with duplicate transaction ids in the transactions array', () => {
-    const db = freshDb();
-    createGenesisBlock(db);
-    const consensus = new AuthorityConsensus('authority', 'follower');
-    const authKey = generateNodeIdentity();
+    const { db, set, consensus, v } = follower();
 
     const txIds = ['tx-1', 'tx-1'];
     // Two copies of the same id; merkleRoot computed over the duplicate set
@@ -391,7 +408,9 @@ describe('Phase 17: Transaction replay during sync', () => {
       ],
     };
 
-    const result = validateIncomingBlock(db, consensus, payload, 'authority', authKey.publicKey);
+    const result = validateIncomingBlock(db, consensus, payload, v.accountId, v.identity.publicKey, {
+      bftValidatorSet: set,
+    });
     assert.equal(result.valid, false);
     assert.match(result.error ?? '', /duplicate transaction id/);
   });
@@ -399,9 +418,10 @@ describe('Phase 17: Transaction replay during sync', () => {
   // ── End-to-end catch-up sync with replay ─────────────────────────────
 
   it('follower replays full state through catch-up sync', async () => {
-    // Authority builds a 3-block chain with REAL signed transactions.
-    const dbAuth = freshDb();
-    createGenesisBlock(dbAuth);
+    // A validator builds a 3-block certified chain with REAL signed transactions.
+    const v = makeValidator('validator-1');
+    const source = freshValidatorDb(v);
+    const dbAuth = source.db;
 
     const sender = createAccount(dbAuth, 'individual', 1, 100);
     const receiver = createAccount(dbAuth, 'individual', 1, 100);
@@ -413,21 +433,20 @@ describe('Phase 17: Transaction replay during sync', () => {
     for (let blk = 0; blk < 3; blk++) {
       const txIds: string[] = [];
       for (let i = 0; i < 2; i++) txIds.push(submitTx(dbAuth, sender, receiver, pts(5)).id);
-      createBlock(dbAuth, 1, txIds);
+      appendCertifiedBlock(source, v, txIds);
     }
     assert.equal(getLatestBlock(dbAuth)!.number, 3);
 
-    // Authority node setup
-    const authIdentity = generateNodeIdentity();
-    const authConsensus = new AuthorityConsensus(
-      'authority',
-      'authority',
-      3,
-      authIdentity.publicKey,
-    );
-    const authPeers = new PeerManager(authIdentity, 'authority', 'replay-sync-gen');
+    // The validator's node answers block requests
+    const authIdentity = v.identity;
+    const authConsensus = new BFTConsensus({
+      validatorSet: source.set,
+      localAccountId: v.accountId,
+      localNodePublicKey: v.identity.publicKey,
+    });
+    const authPeers = new PeerManager(authIdentity, v.accountId, 'replay-sync-gen');
     authPeers.setBlockHeight(3);
-    const _authSync = new ChainSync(dbAuth, authPeers, authConsensus);
+    const _authSync = new ChainSync(dbAuth, authPeers, authConsensus, source.set);
 
     const srv = await createWsServer();
     cleanup.push(srv);
@@ -437,8 +456,8 @@ describe('Phase 17: Transaction replay during sync', () => {
 
     // Follower setup. Mirror the participant accounts at PRE-transaction
     // state so replay can reproduce the post-state.
-    const dbFol = freshDb();
-    createGenesisBlock(dbFol);
+    const fol = freshValidatorDb(v, dbAuth); // same genesis block, same validator
+    const dbFol = fol.db;
     // Mirror the accounts as they EXISTED before any transactions
     mirrorAccount(dbFol, dbAuth, sender.account.id);
     mirrorAccount(dbFol, dbAuth, receiver.account.id);
@@ -451,18 +470,16 @@ describe('Phase 17: Transaction replay during sync', () => {
     );
 
     const newIdentity = generateNodeIdentity();
-    const newConsensus = new AuthorityConsensus(
-      'authority',
-      'new-node',
-      0,
-      authIdentity.publicKey,
-    );
+    const newConsensus = new BFTConsensus({
+      validatorSet: fol.set,
+      localNodePublicKey: generateNodeIdentity().publicKey,
+    });
     const newPeers = new PeerManager(newIdentity, 'new-node', 'replay-sync-gen');
     newPeers.setBlockHeight(0);
-    const newSync = new ChainSync(dbFol, newPeers, newConsensus);
+    const newSync = new ChainSync(dbFol, newPeers, newConsensus, fol.set);
 
-    // Default block-apply handler: replay txs + insert block (atomic).
-    newSync.setBlockApplyHandler((blockData) => {
+    // Block-apply handler shaped like the runner's: replay txs + insert block.
+    newSync.setSyncBlockApplyHandler((blockData) => {
       const payload = blockData as unknown as IncomingBlockPayload;
       const block = payloadToBlock(payload);
       const txs: WireTransaction[] = payload.transactions ?? [];
@@ -489,6 +506,8 @@ describe('Phase 17: Transaction replay during sync', () => {
           );
         }
         blockStore(dbFol).insert(block, /* isGenesis */ false);
+        if (payload.parentCertificate) blockStore(dbFol).saveCommitCertificate(block.number - 1, payload.parentCertificate);
+        blockStore(dbFol).saveValidatorSnapshot(block.number, fol.set.listAll());
         return true;
       } catch {
         return false;
@@ -500,7 +519,7 @@ describe('Phase 17: Transaction replay during sync', () => {
     });
     newPeers.connectToPeer('127.0.0.1', srv.port);
     await connected;
-    await wait(50);
+    await waitBoth(() => newPeers.getPeerCount() >= 1 && authPeers.getPeerCount() >= 1);
 
     newSync.startSync();
 
@@ -518,10 +537,10 @@ describe('Phase 17: Transaction replay during sync', () => {
     assert.equal(
       newPeers.isBanned(authIdentity.publicKey),
       false,
-      'authority must NOT be banned',
+      'the validator must NOT be banned',
     );
 
-    // STATE EQUIVALENCE: follower balances match authority balances byte for byte
+    // STATE EQUIVALENCE: follower balances match the source's byte for byte
     const authSender = getAccount(dbAuth, sender.account.id)!;
     const authReceiver = getAccount(dbAuth, receiver.account.id)!;
     const folSender = getAccount(dbFol, sender.account.id)!;
@@ -530,9 +549,9 @@ describe('Phase 17: Transaction replay during sync', () => {
     assert.equal(folSender.activeBalance, authSender.activeBalance);
     assert.equal(folReceiver.earnedBalance, authReceiver.earnedBalance);
 
-    // Every tx on the authority is also linked on the follower
+    // Every tx on the source is also linked on the follower
     const authTxs = transactionStore(dbAuth).findUnblockedTransactions();
-    assert.equal(authTxs.length, 0, 'authority has no unblocked txs');
+    assert.equal(authTxs.length, 0, 'the source has no unblocked txs');
 
     authPeers.disconnectAll();
     newPeers.disconnectAll();

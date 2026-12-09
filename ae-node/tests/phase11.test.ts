@@ -10,7 +10,7 @@ describe('Phase 11: Deployment and Operations', () => {
     // Clear relevant env vars
     const saved: Record<string, string | undefined> = {};
     const envKeys = [
-      'AE_NODE_ID', 'AE_AUTHORITY_NODE_ID', 'AE_API_PORT', 'AE_P2P_PORT',
+      'AE_NODE_ID', 'AE_API_PORT', 'AE_P2P_PORT', 'AE_GENESIS_CONFIG_PATH',
       'AE_DB_PATH', 'AE_SEED_NODES', 'AE_CONFIG_FILE', 'AE_LOG_LEVEL',
     ];
     for (const k of envKeys) {
@@ -24,7 +24,10 @@ describe('Phase 11: Deployment and Operations', () => {
     assert.equal(config.p2pPort, 9000);
     assert.equal(config.maxPeers, 20);
     assert.equal(config.logLevel, 'info');
-    assert.equal(config.dbPath, './data/ae-node.db');
+    // No genesis file: the private solo chain's own database, never the
+    // multi-operator default where a real network's database may sit.
+    assert.equal(config.dbPath, './data/solo/ae-node.db');
+    assert.equal(config.genesisConfigPath, undefined);
     assert.deepEqual(config.seedNodes, []);
 
     // Restore env

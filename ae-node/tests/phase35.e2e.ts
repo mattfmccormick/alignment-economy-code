@@ -38,7 +38,8 @@ import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js'
 import { registerValidator } from '../src/core/consensus/registration.js';
 import { generateKeyPair, deriveAccountId, signTransactionPayload } from '../src/core/crypto.js';
 import { transactionStore } from '../src/core/transaction.js';
-import { getBlock, getLatestBlock } from '../src/core/block.js';
+import { getBlock, getLatestBlock, createGenesisBlock, blockStore } from '../src/core/block.js';
+import type { Block } from '../src/core/types.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
 import { PRECISION } from '../src/core/constants.js';
 import type { AENodeConfig } from '../src/node/config.js';
@@ -66,7 +67,9 @@ function setupRunnerDb(opts: {
   validators: ValidatorSpec[];
   sender: { publicKey: string };
   receiver: { publicKey: string };
-}): { dir: string; dbPath: string; nodeKeyPath: string } {
+  /** Copy this genesis block instead of making a new one (nodes must share it). */
+  genesis?: Block;
+}): { dir: string; dbPath: string; nodeKeyPath: string; genesis: Block } {
   const dir = mkdtempSync(join(tmpdir(), 'ae-runner-multi-'));
   const dbPath = join(dir, 'node.db');
   const nodeKeyPath = join(dir, 'node-key.json');
@@ -101,8 +104,19 @@ function setupRunnerDb(opts: {
     deriveAccountId(opts.sender.publicKey),
   );
 
+  // A node will not start on a database with no chain and no genesis file,
+  // so seed block 0 here. createGenesisBlock stamps the wall clock, so the
+  // second node copies the first node's block byte for byte.
+  let genesis: Block;
+  if (opts.genesis) {
+    blockStore(db).insert(opts.genesis, /* isGenesis */ true);
+    genesis = opts.genesis;
+  } else {
+    genesis = createGenesisBlock(db);
+  }
+
   db.close();
-  return { dir, dbPath, nodeKeyPath };
+  return { dir, dbPath, nodeKeyPath, genesis };
 }
 
 function baseConfig(
@@ -117,7 +131,6 @@ function baseConfig(
     // block fails validation and the sender gets banned (Phase 35
     // initial run discovered this the hard way).
     nodeId,
-    authorityNodeId: '',
     apiPort: 0, // ephemeral
     p2pPort: 0, // ephemeral
     apiHost: '127.0.0.1',
@@ -126,7 +139,6 @@ function baseConfig(
     nodeKeyPath,
     seedNodes: [],
     maxPeers: 5,
-    dayCycleIntervalMs: 86_400_000,
     blockIntervalMs: 10_000,
     logLevel: 'error',
   };
@@ -206,7 +218,7 @@ describe('Phase 35: Multi-runner end-to-end BFT', () => {
     // identity matching the registered validator, otherwise BFTConsensus
     // will refuse to act as proposer (registered nodePublicKey != local).
     const setupA = setupRunnerDb({ validators, sender: senderKeys, receiver: receiverKeys });
-    const setupB = setupRunnerDb({ validators, sender: senderKeys, receiver: receiverKeys });
+    const setupB = setupRunnerDb({ validators, sender: senderKeys, receiver: receiverKeys, genesis: setupA.genesis });
     tempDirs.push(setupA.dir, setupB.dir);
     writeFileSync(setupA.nodeKeyPath, JSON.stringify(valA.identity), { mode: 0o600 });
     writeFileSync(setupB.nodeKeyPath, JSON.stringify(valB.identity), { mode: 0o600 });
@@ -214,7 +226,6 @@ describe('Phase 35: Multi-runner end-to-end BFT', () => {
     // ── Start runner A first; capture its P2P port ───────────────────
     const runnerA = new AENodeRunner({
       ...baseConfig(setupA.dbPath, setupA.nodeKeyPath, valA.accountId),
-      consensusMode: 'bft',
       bftLocalAccountId: valA.accountId,
     });
     runners.push(runnerA);
@@ -228,7 +239,6 @@ describe('Phase 35: Multi-runner end-to-end BFT', () => {
     // ── Start runner B with seedNodes pointing at A ──────────────────
     const runnerB = new AENodeRunner({
       ...baseConfig(setupB.dbPath, setupB.nodeKeyPath, valB.accountId),
-      consensusMode: 'bft',
       bftLocalAccountId: valB.accountId,
       seedNodes: [{ host: '127.0.0.1', port: aP2PPort }],
     });

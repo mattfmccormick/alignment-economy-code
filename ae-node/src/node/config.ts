@@ -31,13 +31,13 @@ export type ExecutionMode = 'receipt' | 'commit';
 export interface AENodeConfig {
   // Node identity
   nodeId: string;
-  authorityNodeId: string;
 
   /**
-   * When transaction effects are applied. See ExecutionMode. Defaults to
-   * 'commit'; set AE_EXECUTION_MODE=receipt to get the legacy behaviour.
+   * When transaction effects are applied. Always 'commit' on a real node: the
+   * legacy 'receipt' mode is refused at load time (see loadConfig). Kept as a
+   * field so the runner hands one explicit value to the API and the P2P layer.
    */
-  executionMode: ExecutionMode;
+  executionMode: 'commit';
 
   // Network
   apiPort: number;
@@ -73,33 +73,20 @@ export interface AENodeConfig {
    * Path to a JSON GenesisSpec (see src/node/genesis-config.ts). When set
    * AND the local DB has no genesis block yet, the runner applies the
    * spec to seed the deterministic genesis state shared across operators.
-   * When unset, falls back to the legacy createGenesisBlock() path
-   * (random-timestamp single-node testing). Required for any multi-
-   * operator network — without it, two nodes will generate different
-   * genesis hashes and reject each other at handshake.
+   *
+   * Every node runs BFT consensus, and a chain is defined by its genesis
+   * file. The runner refuses an empty database with no spec. The
+   * command-line node (cli.ts) fills this in when it is unset, by creating a
+   * private one-validator network next to the database (solo-network.ts), so
+   * "start a node with no settings" still gives a working chain.
    */
   genesisConfigPath?: string;
 
   /**
-   * Hex Ed25519 public key of the network's authority. Followers REQUIRE this
-   * to validate incoming blocks at the cryptographic-identity level (not just
-   * the spoofable nodeId string). The authority itself doesn't need to set
-   * this in config — it learns its own publicKey at boot and self-binds.
-   */
-  authorityPublicKey?: string;
-
-  /**
-   * Consensus mode. Default 'authority' (Phase 1 single-authority chain).
-   * 'bft' switches in BFTConsensus + spawns a BftBlockProducer that drives
-   * propose/prevote/precommit rounds. The validator set is read from the
-   * `validators` table; bftLocalAccountId names this node's row in it.
-   */
-  consensusMode?: 'authority' | 'bft';
-
-  /**
-   * Required when consensusMode === 'bft'. The accountId this validator
-   * is registered under. Must match a row in the validators table whose
-   * node_public_key equals the local node-identity public key.
+   * The accountId this node validates as. Must match a row in the validators
+   * table whose node_public_key equals the local node-identity public key, or
+   * an account that will register as a validator later. Unset means an
+   * observer: the node follows and serves the chain but never votes.
    */
   bftLocalAccountId?: string;
 
@@ -122,16 +109,12 @@ export interface AENodeConfig {
   seedNodes: Array<{ host: string; port: number }>;
   maxPeers: number;
 
-  // Day cycle
-  dayCycleIntervalMs: number; // how often to run the day cycle (default: 86400000 = 24h)
-
   // Block production
   /**
    * Minimum gap between blocks, in ms. Default 10s.
    *
-   * Applies to BOTH consensus modes. It previously paced only the legacy
-   * Authority path, so a BFT chain ignored it entirely and produced blocks as
-   * fast as rounds completed — about every 2.7 seconds, whether or not anything
+   * It once paced only the retired single-authority producer, so a BFT chain
+   * ignored it entirely and produced blocks as fast as rounds completed — about every 2.7 seconds, whether or not anything
    * had happened. A real chain reached 30,932 blocks carrying 4 transactions.
    *
    * That is a joinability problem more than a disk one: a new node replays every
@@ -181,9 +164,16 @@ export function parseCorsOrigins(str: string): string[] {
     .filter((s) => s.length > 0);
 }
 
+/**
+ * Database used when no genesis file is configured: the private solo chain.
+ * Deliberately NOT the multi-operator default below, so starting a node with
+ * no settings can never open (and write into) a real network's database that
+ * happens to sit at ./data/ae-node.db.
+ */
+export const DEFAULT_SOLO_DB_PATH = './data/solo/ae-node.db';
+
 const DEFAULT_CONFIG: AENodeConfig = {
   nodeId: '',
-  authorityNodeId: '',
   executionMode: 'commit',
   apiPort: 3000,
   p2pPort: 9000,
@@ -194,7 +184,6 @@ const DEFAULT_CONFIG: AENodeConfig = {
   dbPath: './data/ae-node.db',
   seedNodes: [],
   maxPeers: 20,
-  dayCycleIntervalMs: 86_400_000,
   blockIntervalMs: 10_000,
   logLevel: 'info',
 };
@@ -219,16 +208,38 @@ export function loadConfig(configPath?: string): AENodeConfig {
     fileConfig = JSON.parse(raw);
   }
 
+  // Settings that named the retired single-authority mode. Refuse them loudly
+  // instead of ignoring them: an operator who asked for "authority" or
+  // "receipt" expects behaviour this node no longer has.
+  const legacy = fileConfig as Record<string, unknown>;
+  const consensusMode = process.env.AE_CONSENSUS_MODE ?? legacy.consensusMode;
+  if (consensusMode !== undefined && consensusMode !== 'bft') {
+    throw new Error(
+      `consensusMode "${String(consensusMode)}" is no longer supported. The single-authority mode was removed ` +
+        '(December 2026): every node runs BFT consensus. Remove consensusMode / AE_CONSENSUS_MODE. ' +
+        'With no genesis file the node starts its own private one-validator chain.',
+    );
+  }
+  const executionMode = process.env.AE_EXECUTION_MODE ?? fileConfig.executionMode;
+  if (executionMode !== undefined && executionMode !== 'commit') {
+    throw new Error(
+      `executionMode "${String(executionMode)}" is no longer supported. Transactions take effect when the ` +
+        'block carrying them commits. Remove executionMode / AE_EXECUTION_MODE.',
+    );
+  }
+  for (const key of ['authorityNodeId', 'authorityPublicKey', 'dayCycleIntervalMs']) {
+    delete legacy[key];
+  }
+  delete legacy.consensusMode;
+
+  const genesisConfigPath = process.env.AE_GENESIS_CONFIG_PATH ?? fileConfig.genesisConfigPath;
+
   // Environment variables override file config
   const config: AENodeConfig = {
     ...DEFAULT_CONFIG,
     ...fileConfig,
     nodeId: process.env.AE_NODE_ID ?? fileConfig.nodeId ?? DEFAULT_CONFIG.nodeId,
-    executionMode:
-      (process.env.AE_EXECUTION_MODE as ExecutionMode | undefined) ??
-      fileConfig.executionMode ??
-      DEFAULT_CONFIG.executionMode,
-    authorityNodeId: process.env.AE_AUTHORITY_NODE_ID ?? fileConfig.authorityNodeId ?? DEFAULT_CONFIG.authorityNodeId,
+    executionMode: 'commit',
     apiPort: (parseInt(process.env.AE_API_PORT ?? '', 10) || 0) || (fileConfig.apiPort ?? DEFAULT_CONFIG.apiPort),
     p2pPort: (parseInt(process.env.AE_P2P_PORT ?? '', 10) || 0) || (fileConfig.p2pPort ?? DEFAULT_CONFIG.p2pPort),
     apiHost: process.env.AE_API_HOST ?? fileConfig.apiHost ?? DEFAULT_CONFIG.apiHost,
@@ -236,13 +247,12 @@ export function loadConfig(configPath?: string): AENodeConfig {
     corsOrigins: process.env.AE_CORS_ORIGINS !== undefined
       ? parseCorsOrigins(process.env.AE_CORS_ORIGINS)
       : (Array.isArray(fileConfig.corsOrigins) ? fileConfig.corsOrigins : DEFAULT_CONFIG.corsOrigins),
-    dbPath: process.env.AE_DB_PATH ?? fileConfig.dbPath ?? DEFAULT_CONFIG.dbPath,
+    dbPath:
+      process.env.AE_DB_PATH ??
+      fileConfig.dbPath ??
+      (genesisConfigPath ? DEFAULT_CONFIG.dbPath : DEFAULT_SOLO_DB_PATH),
     nodeKeyPath: process.env.AE_NODE_KEY_PATH ?? fileConfig.nodeKeyPath,
-    genesisConfigPath: process.env.AE_GENESIS_CONFIG_PATH ?? fileConfig.genesisConfigPath,
-    authorityPublicKey: process.env.AE_AUTHORITY_PUBLIC_KEY ?? fileConfig.authorityPublicKey,
-    consensusMode:
-      (process.env.AE_CONSENSUS_MODE as AENodeConfig['consensusMode']) ??
-      fileConfig.consensusMode,
+    genesisConfigPath,
     bftLocalAccountId: process.env.AE_BFT_LOCAL_ACCOUNT_ID ?? fileConfig.bftLocalAccountId,
     bftStartupDelayMs: process.env.AE_BFT_STARTUP_DELAY_MS
       ? parseInt(process.env.AE_BFT_STARTUP_DELAY_MS, 10)
@@ -251,7 +261,6 @@ export function loadConfig(configPath?: string): AENodeConfig {
       ? parseSeedNodes(process.env.AE_SEED_NODES)
       : (fileConfig.seedNodes ?? DEFAULT_CONFIG.seedNodes),
     maxPeers: (parseInt(process.env.AE_MAX_PEERS ?? '', 10) || 0) || (fileConfig.maxPeers ?? DEFAULT_CONFIG.maxPeers),
-    dayCycleIntervalMs: (parseInt(process.env.AE_DAY_CYCLE_MS ?? '', 10) || 0) || (fileConfig.dayCycleIntervalMs ?? DEFAULT_CONFIG.dayCycleIntervalMs),
     blockIntervalMs: (parseInt(process.env.AE_BLOCK_INTERVAL_MS ?? '', 10) || 0) || (fileConfig.blockIntervalMs ?? DEFAULT_CONFIG.blockIntervalMs),
     sslCert: process.env.AE_SSL_CERT ?? fileConfig.sslCert,
     sslKey: process.env.AE_SSL_KEY ?? fileConfig.sslKey,

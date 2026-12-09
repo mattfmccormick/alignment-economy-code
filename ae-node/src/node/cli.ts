@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { randomBytes } from 'node:crypto';
 import { loadConfig } from './config.js';
+import { applySoloNetworkDefaults } from './solo-network.js';
 import { AENodeRunner } from './runner.js';
 import { logger } from './logger.js';
 
@@ -23,24 +24,28 @@ process.on('unhandledRejection', (reason) => {
 const args = process.argv.slice(2);
 const configPath = args.find((a) => a.startsWith('--config='))?.split('=')[1];
 
-const config = loadConfig(configPath);
-
-// Auto-generate node ID if not set
-if (!config.nodeId) {
-  config.nodeId = randomBytes(16).toString('hex');
-  logger.info('cli', `Generated node ID: ${config.nodeId}`);
-}
-
-// Default authority to self if not set (single-node mode)
-if (!config.authorityNodeId) {
-  config.authorityNodeId = config.nodeId;
-  logger.info('cli', 'No authority set, running as authority (single-node mode)');
-}
-
-const runner = new AENodeRunner(config);
-
 try {
-  runner.start();
+  const config = loadConfig(configPath);
+
+  // No genesis file: run a private one-validator chain of our own, made on
+  // first start and kept next to the database.
+  const solo = applySoloNetworkDefaults(config);
+  if (solo) {
+    logger.info(
+      'cli',
+      `No network configured, so this node runs its own private one-validator chain ` +
+        `(${solo.networkId}${solo.created ? ', created just now' : ''}). ` +
+        `Network files: ${solo.dir}. Database: ${config.dbPath}. ` +
+        'To join a real network, set AE_GENESIS_CONFIG_PATH (see docs/running-a-node.md).',
+    );
+  }
+
+  // A node with no account of its own still needs a P2P name.
+  if (!config.nodeId) {
+    config.nodeId = config.bftLocalAccountId ?? randomBytes(16).toString('hex');
+  }
+
+  new AENodeRunner(config).start();
 } catch (err) {
   logger.error('cli', 'Failed to start node', err);
   process.exit(1);

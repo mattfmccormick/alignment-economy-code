@@ -35,8 +35,9 @@ const HEALTH_URL = `http://localhost:${NODE_PORT}/api/v1/health`;
 // Network config layout. When the user finishes the Start-new or Join-existing
 // onboarding flow, the renderer pushes the spec + keystore + chosen mode here
 // via aeNetwork:saveConfig (preload bridge). Next time main starts ae-node it
-// reads these and switches from solo authority mode into real BFT mode with
-// the right genesis + keys. None of these files are touched on a Solo wallet.
+// reads these and boots onto that network with the right genesis + keys. None
+// of these files are touched on a Solo wallet, whose node makes and keeps its
+// own private one-validator chain under ae-node-data/solo/.
 const networkPaths = () => {
   const dir = path.join(app.getPath('userData'), 'ae-network');
   return {
@@ -110,10 +111,11 @@ function startAeNode() {
   fs.mkdirSync(dataDir, { recursive: true });
 
   // Pick spawn env based on the saved network config. Solo (or no config)
-  // keeps today's authority single-validator behavior. BFT loads the
-  // genesis + keystore the user persisted during Start-new/Join-existing
-  // onboarding so the node boots into real multi-validator mode and is
-  // able to peer with other operators on the same network.
+  // gives the node no genesis file, so it creates a private one-validator
+  // chain of its own on first start (ae-node solo-network.ts) in its own
+  // folder. BFT loads the genesis + keystore the user persisted during
+  // Start-new/Join-existing onboarding so the node can peer with other
+  // operators on the same network.
   const cfg = readNetworkConfig();
   const np = networkPaths();
   const env = {
@@ -123,7 +125,6 @@ function startAeNode() {
     // P2P port 9000 (default). Wallet uses 9000, miner uses 9001 so that
     // both installed apps on one machine each get their own listening port.
     AE_P2P_PORT: '9000',
-    AE_DB_PATH: path.join(dataDir, 'ae-node.db'),
     AE_LOG_LEVEL: 'info',
     // The packaged app loads its pages from file://, which Chromium sends as
     // Origin "null" (older Electron sent "file://"). The node refuses browser
@@ -135,7 +136,7 @@ function startAeNode() {
   };
   if (cfg && cfg.mode === 'bft' && cfg.accountId) {
     Object.assign(env, {
-      AE_CONSENSUS_MODE: 'bft',
+      AE_DB_PATH: path.join(dataDir, 'ae-node.db'),
       AE_GENESIS_CONFIG_PATH: np.genesis,
       AE_NODE_KEY_PATH: np.keystore,
       AE_BFT_LOCAL_ACCOUNT_ID: cfg.accountId,
@@ -143,11 +144,12 @@ function startAeNode() {
     });
     console.log(`[ae-network] booting in BFT mode for ${cfg.networkId || '(unknown network)'} as ${cfg.accountId}`);
   } else {
+    // Its own database, so a database left by the old single-authority Solo
+    // mode (ae-node.db, refused by current nodes) is never opened.
     Object.assign(env, {
-      AE_NODE_ID: 'desktop-authority',
-      AE_AUTHORITY_NODE_ID: 'desktop-authority',
+      AE_DB_PATH: path.join(dataDir, 'solo', 'ae-node.db'),
     });
-    console.log('[ae-network] booting in solo authority mode');
+    console.log('[ae-network] booting a private one-validator chain (Solo)');
   }
 
   nodeChild = spawn(process.execPath, [entry], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -329,7 +331,7 @@ ipcMain.handle('aeNetwork:saveConfig', async (_event, opts) => {
   const np = networkPaths();
   fs.mkdirSync(np.dir, { recursive: true });
   if (mode === 'solo') {
-    // Reset to default authority behavior on next boot.
+    // Back to the private one-validator chain (Solo) on next boot.
     if (fs.existsSync(np.config)) fs.unlinkSync(np.config);
     if (fs.existsSync(np.genesis)) fs.unlinkSync(np.genesis);
     if (fs.existsSync(np.keystore)) fs.unlinkSync(np.keystore);

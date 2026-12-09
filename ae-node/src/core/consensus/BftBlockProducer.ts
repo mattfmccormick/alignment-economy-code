@@ -264,7 +264,8 @@ export interface BftBlockProducerConfig {
   db: DatabaseSync;
   peerManager: PeerManager;
   validatorSet: IValidatorSet;
-  localValidator: LocalValidator;
+  /** This node's validator credentials. Unset on an observer, which follows and commits but never votes or proposes. */
+  localValidator?: LocalValidator;
   /** Day to stamp on produced blocks. Static for now; runner sets it from cycle state. */
   day: number;
   /** Per-phase timeouts for BftDriver. */
@@ -355,6 +356,13 @@ export class BftBlockProducer {
   private readonly db: DatabaseSync;
   private readonly peerManager: PeerManager;
   private readonly stash = new Map<string, IncomingBlockPayload>();
+  /**
+   * Most candidate blocks held at once. Gossip is relayed by every node, so
+   * anything a peer sends lands here; without a bound, a peer streaming
+   * internally consistent junk blocks could grow memory without limit. A
+   * healthy chain needs a handful (one per round at the current height).
+   */
+  static readonly MAX_STASH = 64;
   /**
    * Memoised dry-run verdicts, keyed by block hash. The round controller
    * validates a candidate twice per round (once before prevote, once before
@@ -476,7 +484,12 @@ export class BftBlockProducer {
         logger.warn('bft', `Ignoring block ${payload.hash.slice(0, 12)}…: ${seal.error}`);
         return;
       }
-      this.stash.set(payload.hash, payload);
+      // Only the heights consensus can be working on: the next block, or one
+      // past it if a peer is a round ahead. Anything older is already decided
+      // and anything further out cannot be voted on yet (sync fetches it).
+      const head = getLatestBlock(this.db)?.number ?? 0;
+      if (typeof payload.number !== 'number' || payload.number <= head || payload.number > head + 2) return;
+      this.addToStash(payload);
     };
     this.peerManager.on('block:received', this.incomingBlockHandler);
 
@@ -491,6 +504,16 @@ export class BftBlockProducer {
     }
     this.stash.clear();
     this.dryRunCache.clear();
+  }
+
+  /** Stash a candidate block, evicting the oldest entries past MAX_STASH. */
+  private addToStash(payload: IncomingBlockPayload): void {
+    this.stash.delete(payload.hash); // re-insert moves it to the newest slot
+    this.stash.set(payload.hash, payload);
+    while (this.stash.size > BftBlockProducer.MAX_STASH) {
+      const oldest = this.stash.keys().next().value as string;
+      this.stash.delete(oldest);
+    }
   }
 
   /** Number of stashed candidate blocks. Useful for tests / metrics. */
@@ -888,7 +911,7 @@ export class BftBlockProducer {
       ...(parentSnapshot ? { parentValidatorSnapshot: parentSnapshot } : {}),
     };
 
-    this.stash.set(hash, payload);
+    this.addToStash(payload);
 
     // Broadcast block content BEFORE the proposal goes out, so peers
     // have the bytes ready by the time they need to replay on commit.
@@ -1132,16 +1155,18 @@ export class BftBlockProducer {
       }
     }
 
-    // Drain the stash for this hash. Any other entries (forks, aborted
-    // rounds) stay parked; sweeping them is a follow-up.
+    // Drain the stash: this block, and every candidate at this height or
+    // below (other rounds' proposals, forks), which can never commit now.
     this.stash.delete(hash);
+    for (const [h, p] of this.stash) {
+      if (typeof p.number !== 'number' || p.number <= height) this.stash.delete(h);
+    }
 
-    // Chain-driven day cycle (Session 40). In BFT mode, every validator
-    // applies the cycle deterministically post-commit using the block's
-    // timestamp as the canonical "now." Identical inputs across all
-    // validators → identical state. The wall-clock setTimeout in
-    // runner.ts is gated on isAuthority() and silently no-ops in BFT
-    // mode, so this is the ONLY path that fires the cycle on a BFT chain.
+    // Chain-driven day cycle (Session 40). Every node applies the cycle
+    // deterministically post-commit using the block's timestamp as the
+    // canonical "now." Identical inputs across all validators → identical
+    // state. This and the sync replay path are the ONLY places the cycle
+    // fires; there is no wall-clock timer.
     //
     // Errors from the cycle are caught + logged so a failed expire/mint
     // doesn't blow up the consensus loop. (A failed cycle still leaves

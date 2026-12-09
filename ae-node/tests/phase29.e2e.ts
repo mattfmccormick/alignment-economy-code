@@ -1,19 +1,14 @@
-// Phase 29: BFT-mode wiring at the AENode level.
+// Phase 29: consensus wiring at the AENode level.
 //
-// AENode now picks its consensus engine based on config.consensusMode and
-// threads the validator set through ChainSync so cert checks fire on
-// incoming blocks. This suite exercises the wiring at the unit level
-// (without a full WebSocket round-trip — that's Session 24).
+// AENode always runs BFTConsensus and threads the validator set through
+// ChainSync so cert checks fire on incoming blocks. This suite exercises the
+// wiring at the unit level (without a full WebSocket round-trip).
 //
 // Verified:
-//   1. Default config (no consensusMode) uses AuthorityConsensus —
-//      back-compat with every existing call site.
-//   2. consensusMode='authority' explicit also uses AuthorityConsensus.
-//   3. consensusMode='bft' uses BFTConsensus.
-//   4. consensusMode='bft' without bftValidatorSet throws — prevents
-//      misconfiguration that would silently fall back to authority.
-//   5. consensusMode='bft' without bftLocalAccountId throws.
-//   6. ChainSync receives the validator set when supplied to AENode.
+//   1. AENode builds BFTConsensus over the supplied validator set.
+//   2. The local node counts as a validator only when its account is active
+//      AND the registered node key is this node's key.
+//   3. An observer (no local account) is never a validator or proposer.
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -23,7 +18,6 @@ import { seedParams } from '../src/config/params.js';
 import { createAccount } from '../src/core/account.js';
 import { createGenesisBlock } from '../src/core/block.js';
 import { AENode } from '../src/network/node.js';
-import { AuthorityConsensus } from '../src/network/consensus.js';
 import { BFTConsensus } from '../src/core/consensus/BFTConsensus.js';
 import { generateNodeIdentity } from '../src/network/node-identity.js';
 import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js';
@@ -66,136 +60,90 @@ function setupValidatorSet(): {
   return { db, set: new SqliteValidatorSet(db), accountId: acct.account.id, identity };
 }
 
-describe('Phase 29: BFT-mode wiring at AENode', () => {
-  // ── Default authority path ───────────────────────────────────────────
+describe('Phase 29: consensus wiring at AENode', () => {
+  // Every node runs BFT. The single-authority engine was removed in
+  // December 2026; these tests pin what replaced its roles.
 
-  it('default config (no consensusMode) builds AuthorityConsensus', () => {
-    const db = freshDb();
-    const identity = generateNodeIdentity();
-    const node = new AENode(db, {
-      nodeId: 'a',
-      genesisHash: 'g',
-      p2pPort: 0,
-      authorityNodeId: 'a',
-      identity,
-    });
-    assert.ok(
-      node.consensus instanceof AuthorityConsensus,
-      'expected AuthorityConsensus by default',
-    );
-    assert.equal(node.consensus.isAuthority(), true);
-  });
-
-  it("explicit consensusMode='authority' also builds AuthorityConsensus", () => {
-    const db = freshDb();
-    const identity = generateNodeIdentity();
-    const node = new AENode(db, {
-      nodeId: 'a',
-      genesisHash: 'g',
-      p2pPort: 0,
-      authorityNodeId: 'a',
-      identity,
-      consensusMode: 'authority',
-    });
-    assert.ok(node.consensus instanceof AuthorityConsensus);
-  });
-
-  // ── BFT path ─────────────────────────────────────────────────────────
-
-  it("consensusMode='bft' builds BFTConsensus with the provided validator set", () => {
+  it('builds BFTConsensus with the provided validator set', () => {
     const env = setupValidatorSet();
     const node = new AENode(env.db, {
       nodeId: env.accountId,
       genesisHash: 'g',
+      networkId: 'ae-test',
       p2pPort: 0,
-      authorityNodeId: '', // unused in BFT mode
       identity: env.identity,
-      consensusMode: 'bft',
-      bftValidatorSet: env.set,
-      bftLocalAccountId: env.accountId,
+      validatorSet: env.set,
+      localAccountId: env.accountId,
     });
     assert.ok(node.consensus instanceof BFTConsensus);
-    assert.equal(node.consensus.isAuthority(), true); // we're in the validator set
+    assert.equal(node.consensus.isLocalValidator(), true); // we're in the validator set
     assert.equal(node.consensus.quorumSize(), 1); // single-validator set
+    assert.equal(node.getStatus().isValidator, true);
   });
 
-  it("consensusMode='bft' uses the local node's publicKey as the validator key", () => {
+  it("uses the local node's publicKey as the validator key", () => {
     const env = setupValidatorSet();
     const node = new AENode(env.db, {
       nodeId: env.accountId,
       genesisHash: 'g',
+      networkId: 'ae-test',
       p2pPort: 0,
-      authorityNodeId: '',
       identity: env.identity,
-      consensusMode: 'bft',
-      bftValidatorSet: env.set,
-      bftLocalAccountId: env.accountId,
+      validatorSet: env.set,
+      localAccountId: env.accountId,
     });
     assert.ok(node.consensus instanceof BFTConsensus);
     if (node.consensus instanceof BFTConsensus) {
-      // The BFTConsensus class confirms isAuthority based on the local
-      // publicKey matching the registered nodePublicKey. Here we just
-      // sanity-check the validator set is the same instance.
       const validators = node.consensus.listValidators();
       assert.equal(validators.length, 1);
       assert.equal(validators[0].nodePublicKey, env.identity.publicKey);
     }
   });
 
-  // ── Misconfiguration ────────────────────────────────────────────────
-
-  it("consensusMode='bft' without bftValidatorSet throws", () => {
-    const db = freshDb();
-    const identity = generateNodeIdentity();
-    assert.throws(
-      () =>
-        new AENode(db, {
-          nodeId: 'a',
-          genesisHash: 'g',
-          p2pPort: 0,
-          authorityNodeId: '',
-          identity,
-          consensusMode: 'bft',
-          bftLocalAccountId: 'a',
-        }),
-      /requires bftValidatorSet/,
-    );
-  });
-
-  it("consensusMode='bft' without bftLocalAccountId throws", () => {
+  it('an observer (no local account) follows without being a validator or proposer', () => {
     const env = setupValidatorSet();
-    assert.throws(
-      () =>
-        new AENode(env.db, {
-          nodeId: env.accountId,
-          genesisHash: 'g',
-          p2pPort: 0,
-          authorityNodeId: '',
-          identity: env.identity,
-          consensusMode: 'bft',
-          bftValidatorSet: env.set,
-        }),
-      /requires bftValidatorSet and bftLocalAccountId/,
-    );
+    const node = new AENode(env.db, {
+      nodeId: 'observer-1',
+      genesisHash: 'g',
+      networkId: 'ae-test',
+      p2pPort: 0,
+      identity: generateNodeIdentity(),
+      validatorSet: env.set,
+    });
+    assert.equal(node.consensus.isLocalValidator(), false);
+    assert.equal(node.consensus.canProduceBlock(), false);
+    assert.equal(node.consensus.getNextProposerId(), env.accountId);
+    assert.equal(node.getStatus().isValidator, false);
   });
 
-  // ── Non-validator local node in BFT mode ────────────────────────────
-
-  it('BFT mode with a non-validator local accountId yields isAuthority=false', () => {
+  it('a local accountId that is not in the validator set is not a validator', () => {
     const env = setupValidatorSet();
     // Local node uses a different identity than what was registered.
-    const otherIdentity = generateNodeIdentity();
     const node = new AENode(env.db, {
-      nodeId: 'observer',
+      nodeId: 'candidate',
       genesisHash: 'g',
+      networkId: 'ae-test',
       p2pPort: 0,
-      authorityNodeId: '',
-      identity: otherIdentity,
-      consensusMode: 'bft',
-      bftValidatorSet: env.set,
-      bftLocalAccountId: 'observer-account', // not in validator set
+      identity: generateNodeIdentity(),
+      validatorSet: env.set,
+      localAccountId: 'candidate-account', // not in validator set
     });
-    assert.equal(node.consensus.isAuthority(), false);
+    assert.equal(node.consensus.isLocalValidator(), false);
+    assert.equal(node.consensus.canProduceBlock(), false);
+  });
+
+  it('a registered account whose node key does not match ours is not a validator here', () => {
+    const env = setupValidatorSet();
+    const node = new AENode(env.db, {
+      nodeId: env.accountId,
+      genesisHash: 'g',
+      networkId: 'ae-test',
+      p2pPort: 0,
+      identity: generateNodeIdentity(), // not the registered key
+      validatorSet: env.set,
+      localAccountId: env.accountId,
+    });
+    assert.equal(node.consensus.isLocalValidator(), false);
     assert.equal(node.consensus.canProduceBlock(), false);
   });
 });

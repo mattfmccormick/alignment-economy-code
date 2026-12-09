@@ -13,8 +13,8 @@
 //   3. finalizedHeight + notifyFinalized: monotonic; tracks committed
 //      height separately from chain head.
 //   4. validatorSet / quorumSize / listValidators reflect the live set.
-//   5. isAuthority: true iff in the active set with matching key.
-//   6. getAuthorityId / getNextProposer: returns the actual proposer
+//   5. isLocalValidator: true iff in the active set with matching key.
+//   6. getNextProposerId / getNextProposer: returns the actual proposer
 //      for height (latest+1) under the seed.
 //   7. notifyHeightAdvanced: monotonic; updates seed used for next
 //      proposer selection.
@@ -258,10 +258,10 @@ describe('Phase 23: BFTConsensus', () => {
       initialHeight: 0,
       initialSeed: 'seed-A',
     });
-    const proposerA = c.getAuthorityId();
+    const proposerA = c.getNextProposerId();
 
     c.notifyHeightAdvanced(c.getLatestHeight() + 1, 'seed-B');
-    const proposerB = c.getAuthorityId();
+    const proposerB = c.getNextProposerId();
 
     // Two different seeds — the chosen proposer should usually differ.
     // We can't guarantee it for any specific seeds, but we CAN check
@@ -305,19 +305,19 @@ describe('Phase 23: BFTConsensus', () => {
     }
   });
 
-  // ── isAuthority ─────────────────────────────────────────────────────
+  // ── isLocalValidator ─────────────────────────────────────────────────────
 
-  it('isAuthority is true for an active validator with matching key', () => {
+  it('isLocalValidator is true for an active validator with matching key', () => {
     const v = env.validators[0];
     const c = new BFTConsensus({
       validatorSet: env.set,
       localAccountId: v.accountId,
       localNodePublicKey: v.identity.publicKey,
     });
-    assert.equal(c.isAuthority(), true);
+    assert.equal(c.isLocalValidator(), true);
   });
 
-  it('isAuthority is false after deregistration', () => {
+  it('isLocalValidator is false after deregistration', () => {
     const v = env.validators[0];
     const c = new BFTConsensus({
       validatorSet: env.set,
@@ -325,10 +325,10 @@ describe('Phase 23: BFTConsensus', () => {
       localNodePublicKey: v.identity.publicKey,
     });
     env.set.markInactive(v.accountId, Math.floor(Date.now() / 1000));
-    assert.equal(c.isAuthority(), false);
+    assert.equal(c.isLocalValidator(), false);
   });
 
-  it('isAuthority is false when local publicKey does not match registered', () => {
+  it('isLocalValidator is false when local publicKey does not match registered', () => {
     const v = env.validators[0];
     const wrong = generateNodeIdentity();
     const c = new BFTConsensus({
@@ -336,17 +336,17 @@ describe('Phase 23: BFTConsensus', () => {
       localAccountId: v.accountId,
       localNodePublicKey: wrong.publicKey,
     });
-    assert.equal(c.isAuthority(), false);
+    assert.equal(c.isLocalValidator(), false);
   });
 
-  it('isAuthority is false for non-validator account', () => {
+  it('isLocalValidator is false for non-validator account', () => {
     const stranger = generateNodeIdentity();
     const c = new BFTConsensus({
       validatorSet: env.set,
       localAccountId: 'not-a-validator',
       localNodePublicKey: stranger.publicKey,
     });
-    assert.equal(c.isAuthority(), false);
+    assert.equal(c.isLocalValidator(), false);
   });
 
   // ── resolveConflict ─────────────────────────────────────────────────
@@ -365,7 +365,7 @@ describe('Phase 23: BFTConsensus', () => {
 
   // ── Proposer rotation correctness ────────────────────────────────────
 
-  it('getAuthorityId rotates proposers across heights as the seed changes', () => {
+  it('getNextProposerId rotates proposers across heights as the seed changes', () => {
     const v = env.validators[0];
     const c = new BFTConsensus({
       validatorSet: env.set,
@@ -377,7 +377,7 @@ describe('Phase 23: BFTConsensus', () => {
     const seen = new Set<string>();
     for (let h = 0; h < 20; h++) {
       c.notifyHeightAdvanced(h + 1, `seed-${h + 1}`);
-      seen.add(c.getAuthorityId());
+      seen.add(c.getNextProposerId());
     }
     // Across 20 different (height, seed) pairs we should see multiple
     // proposers from the 4-validator set.

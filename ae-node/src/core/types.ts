@@ -139,7 +139,7 @@ export interface Block {
    * null in three cases:
    *   - genesis (no parent)
    *   - block 1 in BFT mode (parent is genesis, which has no cert)
-   *   - any block produced under AuthorityConsensus (no certs in Phase 1)
+   *   - any block from the removed single-authority mode (old databases)
    *
    * Set by BftBlockProducer for blocks N >= 2 under BFT consensus, and
    * verified by validateIncomingBlock against `parentCertificate` on the

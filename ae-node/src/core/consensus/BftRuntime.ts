@@ -26,8 +26,8 @@ import type { PeerManager } from '../../network/peer.js';
 export interface BftRuntimeConfig {
   peerManager: PeerManager;
   validatorSet: IValidatorSet;
-  /** This node's validator credentials. Required: the runtime always votes. */
-  localValidator: LocalValidator;
+  /** This node's validator credentials. Unset on an observer, which follows and commits but never votes or proposes. */
+  localValidator?: LocalValidator;
   /** Height the runtime tries to commit FIRST. Typically chain head + 1. */
   initialHeight: number;
   /** Per-height seed for proposer selection (typically previous block hash). */

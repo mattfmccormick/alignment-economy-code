@@ -86,17 +86,16 @@ export function corsMiddleware(allowedOrigins: readonly string[]) {
 
 export interface CreateAppOptions {
   /**
-   * Optional callback fired after a successful tx submission. Runner
-   * provides this in BFT mode to gossip the tx; in Authority mode it's
-   * omitted (the authority's own block production picks up local txs
-   * from the DB).
+   * Optional callback fired after a successful tx submission. The runner
+   * provides it to gossip the tx to every validator. Hand-built test apps
+   * omit it.
    */
   txBroadcaster?: TxBroadcaster;
   /**
-   * Optional callback fired after an account is created. Runner provides this
-   * in BFT mode so the new account reaches every peer; without it the account
-   * exists only on this node and blocks carrying its transactions fail to
-   * replay elsewhere. Omitted in single-node/Authority mode.
+   * Optional callback fired after an account is created. The runner provides
+   * it so the new account reaches every peer; without it the account exists
+   * only on this node and blocks carrying its transactions fail to replay
+   * elsewhere. Hand-built test apps omit it.
    */
   accountBroadcaster?: AccountBroadcaster;
   /**
@@ -125,7 +124,7 @@ export interface CreateAppOptions {
   /**
    * How many P2P peers this node currently has, surfaced on GET /status and
    * /metrics. Deferred (a getter) because the P2P node is constructed after the
-   * API server. Omitted for single-node/Authority setups.
+   * API server. Hand-built test apps omit it.
    */
   getPeerCount?: () => number;
   /**

@@ -17,7 +17,7 @@
 //   1. computeCertHash is deterministic (sort + canonical encoding) and
 //      sensitive to every field that matters (signatures, height, round,
 //      blockHash, validator set).
-//   2. Genesis + AuthorityConsensus + BFT block 1 keep null cert hashes;
+//   2. Genesis + BFT block 1 keep null cert hashes;
 //      their block hashes are unchanged from the legacy 5-arg form
 //      (backward compat).
 //   3. BftBlockProducer threads the parent cert's hash into every block

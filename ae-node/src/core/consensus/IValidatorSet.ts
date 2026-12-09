@@ -1,11 +1,6 @@
-// Validator set interface — the set of accounts authorized to propose and
-// vote on blocks under Phase-3 BFT consensus.
-//
-// Why this exists today (Phase 1, AuthorityConsensus): laying the storage
-// shape down now means BFTConsensus drops in without having to retrofit a
-// data model. The single Phase-1 authority can register itself as the only
-// validator, and AuthorityConsensus.validatorSet() can either ignore this
-// table (current behavior) or read from it (future).
+// Validator set interface: the set of accounts authorized to propose and
+// vote on blocks under BFT consensus. A one-validator chain is the same thing
+// with a set of one.
 //
 // Why three keys per validator:
 //   - accountId       : their AE account (ML-DSA-65). Identifies them

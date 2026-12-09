@@ -84,7 +84,6 @@ function baseConfig(
 ): AENodeConfig {
   return {
     nodeId,
-    authorityNodeId: '',
     apiPort: 0,
     p2pPort: 0,
     apiHost: '127.0.0.1',
@@ -92,11 +91,9 @@ function baseConfig(
     dbPath,
     nodeKeyPath,
     genesisConfigPath,
-    consensusMode: 'bft',
     bftLocalAccountId,
     seedNodes: [],
     maxPeers: 5,
-    dayCycleIntervalMs: 86_400_000,
     blockIntervalMs: 10_000,
     logLevel: 'error',
   };

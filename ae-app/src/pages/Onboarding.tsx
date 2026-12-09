@@ -57,7 +57,7 @@ function downloadJson(filename: string, data: unknown): void {
 
 // First-launch network mode. Captured before account creation so future
 // launches know which protocol mode to boot ae-node into:
-//   - solo:  authority single-validator. Today's default. No peers.
+//   - solo:  a private one-validator chain on this computer. The default. No peers.
 //   - start: this user is founding a new network; they'll run the genesis
 //            ceremony and share the spec with people they invite.
 //   - join:  this user is joining someone else's existing network; they
@@ -1024,11 +1024,9 @@ export function Onboarding() {
   // both, sanity-check that the keystore is in the spec's validator set,
   // and persist them as the wallet identity + network choice.
   //
-  // Note: this does NOT yet boot ae-node against the chosen genesis. That
-  // wiring is the next milestone task ("wire main.cjs to honor network
-  // choice"). For now the wallet has the right identity and the right
-  // spec stashed; the bundled node is still in solo authority mode under
-  // the hood until that piece lands.
+  // The choice takes effect the next time the desktop app starts its node:
+  // electron/main.cjs reads the saved network config and boots onto that
+  // genesis with this keystore.
   if (flow === 'join-existing-form') {
     const validatorAccounts = joinSpec?.accounts?.filter((a) => a.validator) ?? [];
     const keystoreInSpec = !!(

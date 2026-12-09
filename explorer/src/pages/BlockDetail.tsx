@@ -3,7 +3,7 @@ import { useParams, Link } from 'react-router-dom';
 import { client } from '../sdk';
 import type { Block } from '@alignmenteconomy/sdk';
 import { Loading, ErrorBox } from '../components/Loading';
-import { formatTimestamp, truncateId } from '../lib/format';
+import { formatTimestamp } from '../lib/format';
 
 export function BlockDetail() {
   const { number } = useParams<{ number: string }>();
@@ -53,9 +53,10 @@ export function BlockDetail() {
       </div>
 
       <Field label="Hash" value={block.hash} mono />
-      <Field label="Parent hash" value={block.parentHash} mono link={showPrev ? `/block/${prevNum}` : undefined} />
-      <Field label="Authority" value={block.authorityNodeId} mono />
-      <Field label="Authority signature" value={truncateId(block.authoritySignature ?? '', 12, 12)} mono />
+      <Field label="Parent hash" value={block.previous_hash} mono link={showPrev ? `/block/${prevNum}` : undefined} />
+      <Field label="Payments root" value={block.merkle_root} mono />
+      <Field label="Payments" value={String(block.transaction_count)} />
+      <Field label="Signed by" value={signers(block.commit_certificate)} />
 
       <div className="flex gap-3 pt-4 border-t border-slate-800 text-sm">
         {showPrev && <Link to={`/block/${prevNum}`} className="text-teal-400 hover:text-teal-300">← Block {prevNum}</Link>}
@@ -75,4 +76,19 @@ function Field({ label, value, mono, link }: { label: string; value: string; mon
       {inner}
     </div>
   );
+}
+
+/**
+ * How many validators signed this block, read from its commit certificate.
+ * Genesis and block 1 have none: nothing before them could certify them.
+ */
+function signers(cert: string | null): string {
+  if (!cert) return 'No certificate (genesis or first block)';
+  try {
+    const parsed = JSON.parse(cert) as { precommits?: Array<{ validatorAccountId?: string }> };
+    const n = parsed.precommits?.length ?? 0;
+    return `${n} validator${n === 1 ? '' : 's'}`;
+  } catch {
+    return 'Unreadable certificate';
+  }
 }

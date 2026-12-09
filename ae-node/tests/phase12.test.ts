@@ -15,8 +15,6 @@ import { fileChallenge, escalateToFull, selectJury, submitVote, resolveVerdict, 
 import { registerProduct, linkManufacturer } from '../src/tagging/products.js';
 import { submitSupportiveTags, finalizeSupportiveTags } from '../src/tagging/supportive.js';
 import { PRECISION, DAILY_ACTIVE_POINTS, DAILY_SUPPORTIVE_POINTS, DAILY_AMBIENT_POINTS } from '../src/core/constants.js';
-import { Mempool } from '../src/network/mempool.js';
-import { AuthorityConsensus } from '../src/network/consensus.js';
 
 function freshDb(): DatabaseSync {
   const db = new DatabaseSync(':memory:');
@@ -186,33 +184,6 @@ describe('Phase 12: Integration Tests', () => {
     const score = calculateScore(db, target.account.id);
     // 10 vouches × 10% = 100 score
     assert.ok(score.totalScore >= 90, `Expected >= 90, got ${score.totalScore}`);
-  });
-
-  // Test 5: Mempool + Consensus determinism
-  it('mempool feeds deterministic block production', () => {
-    const db = freshDb();
-    createGenesisBlock(db);
-
-    const mempool = new Mempool();
-    const consensus = new AuthorityConsensus('authority', 'authority');
-    assert.equal(consensus.canProduceBlock(), true);
-
-    for (const id of ['tx-c', 'tx-a', 'tx-b']) {
-      mempool.add({
-        id, from: 'a', to: 'b', amount: pts(10), fee: pts(0.05),
-        netAmount: pts(9.95), pointType: 'earned', isInPerson: false, recipientIsHuman: false,
-        memo: '', signature: '', timestamp: 1000, blockNumber: null,
-      });
-    }
-
-    const pending = mempool.getPending(100);
-    const orderedIds = pending.map((t) => t.id);
-    const block = createBlock(db, getCycleState(db).currentDay, orderedIds);
-
-    assert.equal(block.transactionCount, 3);
-    mempool.removeMany(orderedIds);
-    assert.equal(mempool.size(), 0);
-    assert.equal(validateChain(db).valid, true);
   });
 
   // Test 6: New participant joining mid-economy

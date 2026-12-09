@@ -34,7 +34,6 @@ import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js'
 import { registerValidator } from '../src/core/consensus/registration.js';
 import { signVote, type Vote } from '../src/core/consensus/votes.js';
 import { computeCertHash, type CommitCertificate } from '../src/core/consensus/commit-certificate.js';
-import { AuthorityConsensus } from '../src/network/consensus.js';
 import { BFTConsensus } from '../src/core/consensus/BFTConsensus.js';
 import {
   validateIncomingBlock,
@@ -144,26 +143,28 @@ describe('Phase 28: CommitCertificate-in-block integration', () => {
     env = setupValidators(4);
   });
 
-  // ── Authority path: no validator set provided, cert is ignored ──────
+  // ── A block N >= 2 with no parent cert is refused ──────────────────
+  //
+  // There used to be a single-authority path here where the cert was
+  // ignored when no validator set was passed. That mode is gone and the
+  // validator set is now required, so a missing cert is always refused.
 
-  it('AuthorityConsensus path: validator set unbound, parentCertificate is ignored', () => {
+  it('block 2 with NO parent certificate is refused', () => {
     const db = freshDb();
     createGenesisBlock(db);
     createBlock(db, 1, []); // block 1 persisted
-    const consensus = new AuthorityConsensus('authority', 'follower');
-    const authKey = generateNodeIdentity();
-
-    // Block 2 with NO parent cert — under authority, this is fine
+    const v = env.validators[0];
+    const consensus = new BFTConsensus({
+      validatorSet: env.set,
+      localAccountId: v.accountId,
+      localNodePublicKey: v.identity.publicKey,
+    });
     const payload = buildPayload(db);
-    const result = validateIncomingBlock(
-      db,
-      consensus,
-      payload,
-      'authority',
-      authKey.publicKey,
-      // bftValidatorSet OMITTED → cert check skipped
-    );
-    assert.equal(result.valid, true, result.error);
+    const result = validateIncomingBlock(db, consensus, payload, v.accountId, v.identity.publicKey, {
+      bftValidatorSet: env.set,
+    });
+    assert.equal(result.valid, false);
+    assert.match(result.error ?? '', /parentCertificate|parent cert/i);
   });
 
   // ── BFT path: block 1 needs no parent cert ──────────────────────────

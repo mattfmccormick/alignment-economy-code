@@ -1,26 +1,8 @@
-// BFTConsensus — IConsensusEngine implementation for Phase-3 multi-
-// validator consensus.
-//
-// What this class does today (Session 17):
-//   - Plugs into the existing IConsensusEngine surface so runner.ts,
-//     block-validator.ts, and sync.ts all work without changes when an
-//     operator swaps AuthorityConsensus for BFTConsensus.
-//   - Answers the consensus questions using IValidatorSet (Session 12)
-//     and proposer-selection (Session 13).
-//
-// What it does NOT do yet (later sessions):
-//   - Run the round state machine (propose → prevote → precommit). That
-//     lives behind a separate RoundController so the state-machine logic
-//     can be tested without timers, then wired in by Session 18.
-//   - Drive the network gossip of votes / proposals. Wire-protocol
-//     integration is Session 18.
-//   - Verify CommitCertificates on incoming blocks. Block-validator
-//     integration is Session 19.
-//
-// Composition over inheritance: BFTConsensus does NOT extend
-// AuthorityConsensus. They're two siblings of IConsensusEngine that
-// callers can swap behind the interface. AuthorityConsensus stays
-// untouched.
+// BFTConsensus: the IConsensusEngine implementation. Answers the consensus
+// questions (may I propose, is this producer a validator, quorum size) from
+// IValidatorSet and proposer-selection. The round state machine lives in
+// RoundController / BftDriver, wired by BftBlockProducer; certificate checks
+// on incoming blocks live in block-validator.ts.
 
 import type { IConsensusEngine } from './IConsensusEngine.js';
 import type { IValidatorSet, ValidatorInfo } from './IValidatorSet.js';
@@ -29,8 +11,11 @@ import { selectProposer } from './proposer-selection.js';
 export interface BFTConsensusConfig {
   /** Live validator-set view (typically backed by SqliteValidatorSet). */
   validatorSet: IValidatorSet;
-  /** This node's account id (used to ask "am I a validator? am I the proposer?"). */
-  localAccountId: string;
+  /**
+   * This node's account id (used to ask "am I a validator? am I the proposer?").
+   * Unset on an observer, which is never either.
+   */
+  localAccountId?: string;
   /**
    * This node's Ed25519 P2P / node-identity publicKey. Used by canProduceBlock
    * to confirm the registered validator's nodePublicKey matches our own —
@@ -64,7 +49,7 @@ export class BFTConsensus implements IConsensusEngine {
 
   constructor(config: BFTConsensusConfig) {
     this.validators = config.validatorSet;
-    this.localAccountId = config.localAccountId;
+    this.localAccountId = config.localAccountId ?? '';
     this.localNodePublicKey = config.localNodePublicKey;
     this.latestHeight = config.initialHeight ?? 0;
     this.latestSeed = config.initialSeed ?? '';
@@ -85,6 +70,7 @@ export class BFTConsensus implements IConsensusEngine {
    *   - our registered nodePublicKey doesn't match localNodePublicKey
    */
   canProduceBlock(): boolean {
+    if (!this.localAccountId) return false;
     const proposer = this.getNextProposer();
     if (!proposer) return false;
     if (proposer.accountId !== this.localAccountId) return false;
@@ -130,7 +116,6 @@ export class BFTConsensus implements IConsensusEngine {
 
   /**
    * The highest block height with a known commit certificate.
-   * - Authority: equals chain head.
    * - BFT: lags chain head until precommits land. For Session 17 we don't
    *   yet wire commit-cert tracking, so callers can advance this via
    *   notifyFinalized() once the pipeline is connected.
@@ -141,7 +126,7 @@ export class BFTConsensus implements IConsensusEngine {
 
   /**
    * Current validator set as nodeIds (using accountId as the canonical
-   * id, matching the AuthorityConsensus contract). Sorted ascending so
+   * id). Sorted ascending so
    * the result is deterministic across nodes.
    */
   /** The active validator set with full records (not just nodeIds). */
@@ -159,7 +144,8 @@ export class BFTConsensus implements IConsensusEngine {
   }
 
   /** True iff this node is in the active validator set. */
-  isAuthority(): boolean {
+  isLocalValidator(): boolean {
+    if (!this.localAccountId) return false;
     const me = this.validators.findByAccountId(this.localAccountId);
     if (!me) return false;
     if (!me.isActive) return false;
@@ -170,7 +156,7 @@ export class BFTConsensus implements IConsensusEngine {
    * The proposer for the NEXT block height. Returns the proposer's
    * accountId, or empty string when the validator set is empty.
    */
-  getAuthorityId(): string {
+  getNextProposerId(): string {
     return this.getNextProposer()?.accountId ?? '';
   }
 

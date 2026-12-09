@@ -170,7 +170,6 @@ function main(): void {
   const config = {
     nodeId: accountId,
     bftLocalAccountId: accountId,
-    consensusMode: 'bft',
     apiPort: args.apiPort,
     p2pPort: args.p2pPort,
     // A validator is a server: other operators send it validator
@@ -185,7 +184,6 @@ function main(): void {
     genesisConfigPath: join(outputDir, 'genesis.json'),
     seedNodes: args.seedNodes,
     maxPeers: 20,
-    dayCycleIntervalMs: 86400000,
     blockIntervalMs: 10000,
     logLevel: 'info',
   };

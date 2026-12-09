@@ -7,9 +7,9 @@ import { getConnectedClients } from '../websocket.js';
 import { getNetworkId } from '../../core/network-id.js';
 
 export interface NodeIdentitySummary {
-  /** The account this node validates as, or null in Authority/observer mode. */
+  /** The account this node validates as, or null on an observer. */
   accountId: string | null;
-  /** 'bft' or 'authority'. */
+  /** Always 'bft' (the single-authority mode was removed in December 2026). */
   consensusMode: string;
   /** Target seconds between blocks, so peers can be checked for agreement. */
   blockIntervalMs: number;

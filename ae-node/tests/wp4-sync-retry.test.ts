@@ -14,7 +14,8 @@ import { initializeSchema } from '../src/db/schema.js';
 import { seedParams } from '../src/config/params.js';
 import { createGenesisBlock } from '../src/core/block.js';
 import { ChainSync } from '../src/network/sync.js';
-import { AuthorityConsensus } from '../src/network/consensus.js';
+import { BFTConsensus } from '../src/core/consensus/BFTConsensus.js';
+import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
 import type { PeerManager } from '../src/network/peer.js';
 
 function freshDb(): DatabaseSync {
@@ -53,8 +54,9 @@ class SilentPeerManager {
 function makeSync(pm: SilentPeerManager) {
   const db = freshDb();
   createGenesisBlock(db); // local head = block 0
-  const consensus = new AuthorityConsensus('authority', 'test-node', 3, '00');
-  return new ChainSync(db, pm as unknown as PeerManager, consensus, undefined, {
+  const set = new SqliteValidatorSet(db);
+  const consensus = new BFTConsensus({ validatorSet: set, localNodePublicKey: '00' });
+  return new ChainSync(db, pm as unknown as PeerManager, consensus, set, {
     batchTimeoutMs: 30,
     maxBatchRetries: 2,
   });

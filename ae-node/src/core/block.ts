@@ -77,7 +77,7 @@ export function computeMerkleRoot(txIds: string[]): string {
  *     block: dropping a registration, or swapping in one whose id does
  *     not match its public key, breaks the hash on every receiver.
  *
- * For backward compatibility with AuthorityConsensus, genesis, and the
+ * For genesis, block 1, and the
  * many blocks that carry no certs / no validator changes / no account
  * registrations, all three args default to null. Empty-string
  * concatenation produces an identical hash to the no-arg form, so

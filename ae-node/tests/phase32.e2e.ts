@@ -13,19 +13,18 @@
 //   1. Two BFT-mode AENodes mesh-connected.
 //   2. Same sender + receiver accounts on both DBs (deterministic
 //      ML-DSA pubkeys → same id everywhere).
-//   3. Node A submits a tx via processTransaction; balance updates
-//      locally and the tx is in A's findUnblockedTransactions.
+//   3. Node A submits a tx via processTransaction (deferred, as the API does
+//      under commit-time execution): it is pending in A's
+//      findUnblockedTransactions and no balance has moved.
 //   4. Node A broadcasts the tx via PeerManager.broadcast('new_transaction').
-//   5. Node B's AENode subscriber catches the wire payload and calls
-//      replayTransaction(db, input, null) — applies state without
-//      linking to a block.
+//   5. Node B's AENode subscriber catches the wire payload and files it as
+//      pending (acceptPendingTransaction). Balances move only when a block
+//      carrying it commits, in the order consensus fixed, on every node.
 //   6. Assertions on B's DB:
-//      - sender.activeBalance dropped by amount
-//      - receiver.earnedBalance grew by netAmount
+//      - balances unchanged and equal to A's
 //      - tx is in transactions table with block_number = NULL
 //      - findUnblockedTransactions returns it
-//   7. Idempotency: re-broadcasting the same tx doesn't double-apply.
-//   8. Authority-mode path still uses mempool (unchanged).
+//   7. Idempotency: re-broadcasting the same tx files it once.
 
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -133,7 +132,7 @@ describe('Phase 32: BFT-mode transaction gossip', () => {
     dbsToClose = [];
   });
 
-  it('a tx submitted on node A propagates to node B and applies state in BFT mode', async () => {
+  it('a tx submitted on node A propagates to node B and is filed as pending', async () => {
     // Two BFT nodes, mesh-connected
     const validatorA = {
       accountId: 'val-a',
@@ -170,7 +169,7 @@ describe('Phase 32: BFT-mode transaction gossip', () => {
     // For tx gossip alone, each node only needs its own validator
     // registered (so AENode can construct BFTConsensus). The validator
     // set's contents are irrelevant to the tx-gossip code path —
-    // it's gated only by config.consensusMode === 'bft'.
+    // every node files gossiped transactions the same way.
 
     // Wire up two AENodes in BFT mode, listening on dynamic ports
     const srvA = await createWsServer();
@@ -185,22 +184,20 @@ describe('Phase 32: BFT-mode transaction gossip', () => {
     const nodeA = new AENode(setupA.db, {
       nodeId: validatorA.accountId,
       genesisHash: 'phase32-genesis',
+      networkId: 'ae-local',
       p2pPort: 0,
-      authorityNodeId: '',
       identity: validatorA.identity,
-      consensusMode: 'bft',
-      bftValidatorSet: setupA.set,
-      bftLocalAccountId: validatorA.accountId,
+      validatorSet: setupA.set,
+      localAccountId: validatorA.accountId,
     });
     const nodeB = new AENode(setupB.db, {
       nodeId: validatorB.accountId,
       genesisHash: 'phase32-genesis',
+      networkId: 'ae-local',
       p2pPort: 0,
-      authorityNodeId: '',
       identity: validatorB.identity,
-      consensusMode: 'bft',
-      bftValidatorSet: setupB.set,
-      bftLocalAccountId: validatorB.accountId,
+      validatorSet: setupB.set,
+      localAccountId: validatorB.accountId,
     });
     nodes.push(nodeA, nodeB);
 
@@ -242,13 +239,15 @@ describe('Phase 32: BFT-mode transaction gossip', () => {
       memo: '',
       timestamp: txTimestamp,
       signature: txSig,
-    });
+    }, { defer: true });
     const txId = result.transaction.id;
 
     // Sanity: A has the tx; B doesn't
     assert.equal(transactionStore(setupA.db).findTransactionsByBlock(0).length, 0);
     assert.ok(transactionStore(setupA.db).findTransactionById(txId));
     assert.equal(transactionStore(setupB.db).findTransactionById(txId), null);
+
+    const receiverEarnedBefore = getAccount(setupB.db, receiverId)!.earnedBalance;
 
     // ── Step 2: broadcast the wire form of the tx ─────────────────────
     const txRow = transactionStore(setupA.db).findTransactionById(txId)!;
@@ -280,9 +279,11 @@ describe('Phase 32: BFT-mode transaction gossip', () => {
     await waitForCondition(() => bApplied || bApplyFailed !== null);
 
     if (bApplyFailed) throw bApplyFailed;
-    assert.equal(bApplied, true, 'B should have applied the gossiped tx');
+    assert.equal(bApplied, true, 'B should have filed the gossiped tx');
 
     // ── Step 3: assert state convergence on B ─────────────────────────
+    // Pending on both nodes, so no balance has moved on either, and the two
+    // agree. The block that carries it is what moves them.
     const bSender = getAccount(setupB.db, senderId)!;
     const bReceiver = getAccount(setupB.db, receiverId)!;
     const aSender = getAccount(setupA.db, senderId)!;
@@ -290,6 +291,7 @@ describe('Phase 32: BFT-mode transaction gossip', () => {
 
     assert.equal(bSender.activeBalance, aSender.activeBalance, 'sender balance must match A');
     assert.equal(bReceiver.earnedBalance, aReceiver.earnedBalance, 'receiver balance must match A');
+    assert.equal(bReceiver.earnedBalance, receiverEarnedBefore, 'nothing moves before a block commits');
 
     // B has the tx with block_number=NULL (gossiped, not yet committed)
     const bTx = transactionStore(setupB.db).findTransactionById(txId);
@@ -302,7 +304,7 @@ describe('Phase 32: BFT-mode transaction gossip', () => {
     assert.ok(bUnblocked.some((t) => t.id === txId));
   });
 
-  it('idempotent — receiving the same tx twice does not double-apply', async () => {
+  it('idempotent: receiving the same tx twice files it once', async () => {
     // Compact version of the previous test: gossip the same tx twice,
     // verify state changed only once.
     const validatorA = {
@@ -345,22 +347,20 @@ describe('Phase 32: BFT-mode transaction gossip', () => {
     const nodeA = new AENode(setupA.db, {
       nodeId: validatorA.accountId,
       genesisHash: 'phase32-idem',
+      networkId: 'ae-local',
       p2pPort: 0,
-      authorityNodeId: '',
       identity: validatorA.identity,
-      consensusMode: 'bft',
-      bftValidatorSet: setupA.set,
-      bftLocalAccountId: validatorA.accountId,
+      validatorSet: setupA.set,
+      localAccountId: validatorA.accountId,
     });
     const nodeB = new AENode(setupB.db, {
       nodeId: validatorB.accountId,
       genesisHash: 'phase32-idem',
+      networkId: 'ae-local',
       p2pPort: 0,
-      authorityNodeId: '',
       identity: validatorB.identity,
-      consensusMode: 'bft',
-      bftValidatorSet: setupB.set,
-      bftLocalAccountId: validatorB.accountId,
+      validatorSet: setupB.set,
+      localAccountId: validatorB.accountId,
     });
     nodes.push(nodeA, nodeB);
 
@@ -399,7 +399,7 @@ describe('Phase 32: BFT-mode transaction gossip', () => {
       memo: '',
       timestamp: txTimestamp,
       signature: txSig,
-    });
+    }, { defer: true });
     const txRow = transactionStore(setupA.db).findTransactionById(result.transaction.id)!;
     const wireTx = {
       id: txRow.id,
@@ -416,22 +416,18 @@ describe('Phase 32: BFT-mode transaction gossip', () => {
       timestamp: txRow.timestamp,
     };
 
-    const bSenderBefore = getAccount(setupB.db, senderId)!.activeBalance;
+    const countPending = () =>
+      transactionStore(setupB.db).findUnblockedTransactions().filter((t) => t.id === txRow.id).length;
     nodeA.peerManager.broadcast('new_transaction', wireTx);
-    // Wait for the first gossip to apply on B (sender balance moves).
-    await waitForCondition(() => getAccount(setupB.db, senderId)!.activeBalance !== bSenderBefore);
-
+    // Wait for the first gossip to be filed on B.
+    await waitForCondition(() => countPending() === 1);
     const bSenderAfterFirst = getAccount(setupB.db, senderId)!.activeBalance;
-    const bReceiverAfterFirst = getAccount(setupB.db, receiverId)!.earnedBalance;
 
-    // Second broadcast — should be a no-op on B (hasTransaction returns true)
+    // Second broadcast: a no-op on B (it already holds this id).
     nodeA.peerManager.broadcast('new_transaction', wireTx);
     await wait(100);
 
-    const bSenderAfterSecond = getAccount(setupB.db, senderId)!.activeBalance;
-    const bReceiverAfterSecond = getAccount(setupB.db, receiverId)!.earnedBalance;
-
-    assert.equal(bSenderAfterSecond, bSenderAfterFirst, 'sender balance must not change on duplicate gossip');
-    assert.equal(bReceiverAfterSecond, bReceiverAfterFirst, 'receiver balance must not change on duplicate gossip');
+    assert.equal(countPending(), 1, 'the duplicate must not be filed twice');
+    assert.equal(getAccount(setupB.db, senderId)!.activeBalance, bSenderAfterFirst, 'no balance moves on duplicate gossip');
   });
 });

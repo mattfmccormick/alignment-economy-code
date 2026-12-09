@@ -116,13 +116,13 @@ const TABLES = `
     transaction_count INTEGER NOT NULL,
     rebase_event TEXT,
     -- BFT commit certificate (JSON-encoded CommitCertificate). NULL for
-    -- AuthorityConsensus blocks. Populated for every BFT-committed block;
+    -- genesis. Populated for every BFT-committed block;
     -- ChainSync uses this to ship a parent cert in sync replies so a fresh
     -- BFT validator can catch up to the chain head with full cert
     -- verification on every block.
     commit_certificate TEXT,
     -- Snapshot of the validator set at this block height (JSON-encoded
-    -- ValidatorInfo[]). NULL for AuthorityConsensus and genesis. Used to
+    -- ValidatorInfo[]). NULL for genesis. Used to
     -- verify a historical cert against the validators-as-they-were-then,
     -- not the current set — critical once validators get slashed or
     -- deregister, since their old precommit signatures must still
@@ -133,7 +133,7 @@ const TABLES = `
     -- finality: tampering with a stored cert (swapping signatures,
     -- altering height/round, dropping a vote) changes computeCertHash
     -- and breaks every descendant block's hash. NULL for genesis,
-    -- block 1 in BFT, and every AuthorityConsensus block.
+    -- and block 1.
     prev_commit_cert_hash TEXT,
     -- Validator-set changes carried by THIS block (Session 51). JSON-
     -- encoded ValidatorChange[]. NULL when no changes rode the block,

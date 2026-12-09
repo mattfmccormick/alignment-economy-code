@@ -36,6 +36,8 @@ import {
   createBlock,
   computeBlockHash,
   computeMerkleRoot,
+  blockStore,
+  getBlock,
   getLatestBlock,
 } from '../src/core/block.js';
 import {
@@ -49,7 +51,7 @@ import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js'
 import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
 import { registerValidator } from '../src/core/consensus/registration.js';
 import { BFTConsensus } from '../src/core/consensus/BFTConsensus.js';
-import { AuthorityConsensus } from '../src/network/consensus.js';
+import { makeValidator, freshValidatorDb } from './helpers/bft-chain.js';
 import { PeerManager } from '../src/network/peer.js';
 import { BftBlockProducer } from '../src/core/consensus/BftBlockProducer.js';
 import { signVote } from '../src/core/consensus/votes.js';
@@ -121,7 +123,7 @@ describe('Phase 50: Block timestamp bounds', () => {
 
   // ── validateIncomingBlock integration ────────────────────────────────
 
-  function buildAuthorityPayload(
+  function buildBlockOnePayload(
     db: DatabaseSync,
     timestamp: number,
   ): IncomingBlockPayload {
@@ -145,15 +147,25 @@ describe('Phase 50: Block timestamp bounds', () => {
     };
   }
 
-  it('validateIncomingBlock rejects a block 600s in the future (default 300s window)', () => {
-    const db = freshDb();
-    createGenesisBlock(db);
-    const consensus = new AuthorityConsensus('authority', 'follower');
-    const authKey = generateNodeIdentity();
-    const now = Math.floor(Date.now() / 1000);
-    const payload = buildAuthorityPayload(db, now + 600);
+  /** A follower database with one validator, `v`, whose blocks it checks. */
+  function bftFollower() {
+    const v = makeValidator('validator-1');
+    const chain = freshValidatorDb(v);
+    const consensus = new BFTConsensus({
+      validatorSet: chain.set,
+      localAccountId: 'follower',
+      localNodePublicKey: generateNodeIdentity().publicKey,
+    });
+    return { db: chain.db, set: chain.set, consensus, v };
+  }
 
-    const result = validateIncomingBlock(db, consensus, payload, 'authority', authKey.publicKey, {
+  it('validateIncomingBlock rejects a block 600s in the future (default 300s window)', () => {
+    const { db, set, consensus, v } = bftFollower();
+    const now = Math.floor(Date.now() / 1000);
+    const payload = buildBlockOnePayload(db, now + 600);
+
+    const result = validateIncomingBlock(db, consensus, payload, v.accountId, v.identity.publicKey, {
+      bftValidatorSet: set,
       nowSec: now,
     });
     assert.equal(result.valid, false);
@@ -161,14 +173,12 @@ describe('Phase 50: Block timestamp bounds', () => {
   });
 
   it('validateIncomingBlock rejects a block 600s in the past (default window)', () => {
-    const db = freshDb();
-    createGenesisBlock(db);
-    const consensus = new AuthorityConsensus('authority', 'follower');
-    const authKey = generateNodeIdentity();
+    const { db, set, consensus, v } = bftFollower();
     const now = Math.floor(Date.now() / 1000);
-    const payload = buildAuthorityPayload(db, now - 600);
+    const payload = buildBlockOnePayload(db, now - 600);
 
-    const result = validateIncomingBlock(db, consensus, payload, 'authority', authKey.publicKey, {
+    const result = validateIncomingBlock(db, consensus, payload, v.accountId, v.identity.publicKey, {
+      bftValidatorSet: set,
       nowSec: now,
     });
     assert.equal(result.valid, false);
@@ -176,14 +186,12 @@ describe('Phase 50: Block timestamp bounds', () => {
   });
 
   it('validateIncomingBlock accepts a block exactly at the edge', () => {
-    const db = freshDb();
-    createGenesisBlock(db);
-    const consensus = new AuthorityConsensus('authority', 'follower');
-    const authKey = generateNodeIdentity();
+    const { db, set, consensus, v } = bftFollower();
     const now = Math.floor(Date.now() / 1000);
-    const payload = buildAuthorityPayload(db, now + 300); // exactly at edge
+    const payload = buildBlockOnePayload(db, now + 300); // exactly at edge
 
-    const result = validateIncomingBlock(db, consensus, payload, 'authority', authKey.publicKey, {
+    const result = validateIncomingBlock(db, consensus, payload, v.accountId, v.identity.publicKey, {
+      bftValidatorSet: set,
       nowSec: now,
     });
     assert.equal(result.valid, true, result.error);
@@ -193,14 +201,12 @@ describe('Phase 50: Block timestamp bounds', () => {
     // Catch-up sync: peer ships a block from days ago. Default check
     // would reject it. skipBlockTimestampWindow: true is what makes
     // sync work.
-    const db = freshDb();
-    createGenesisBlock(db);
-    const consensus = new AuthorityConsensus('authority', 'follower');
-    const authKey = generateNodeIdentity();
+    const { db, set, consensus, v } = bftFollower();
     const now = Math.floor(Date.now() / 1000);
-    const payload = buildAuthorityPayload(db, now - 7 * 86400); // a week old
+    const payload = buildBlockOnePayload(db, now - 7 * 86400); // a week old
 
-    const result = validateIncomingBlock(db, consensus, payload, 'authority', authKey.publicKey, {
+    const result = validateIncomingBlock(db, consensus, payload, v.accountId, v.identity.publicKey, {
+      bftValidatorSet: set,
       nowSec: now,
       skipBlockTimestampWindow: true,
     });
@@ -208,20 +214,17 @@ describe('Phase 50: Block timestamp bounds', () => {
   });
 
   it('validateIncomingBlock honors a custom maxTimestampDriftSec', () => {
-    const db = freshDb();
-    createGenesisBlock(db);
-    const consensus = new AuthorityConsensus('authority', 'follower');
-    const authKey = generateNodeIdentity();
+    const { db, set, consensus, v } = bftFollower();
     const now = Math.floor(Date.now() / 1000);
 
     // 60s ahead, with a 30s tight window → reject
     const tight = validateIncomingBlock(
       db,
       consensus,
-      buildAuthorityPayload(db, now + 60),
-      'authority',
-      authKey.publicKey,
-      { nowSec: now, maxTimestampDriftSec: 30 },
+      buildBlockOnePayload(db, now + 60),
+      v.accountId,
+      v.identity.publicKey,
+      { bftValidatorSet: set, nowSec: now, maxTimestampDriftSec: 30 },
     );
     assert.equal(tight.valid, false);
 
@@ -229,10 +232,10 @@ describe('Phase 50: Block timestamp bounds', () => {
     const wide = validateIncomingBlock(
       db,
       consensus,
-      buildAuthorityPayload(db, now + 60),
-      'authority',
-      authKey.publicKey,
-      { nowSec: now, maxTimestampDriftSec: 600 },
+      buildBlockOnePayload(db, now + 60),
+      v.accountId,
+      v.identity.publicKey,
+      { bftValidatorSet: set, nowSec: now, maxTimestampDriftSec: 600 },
     );
     assert.equal(wide.valid, true, wide.error);
   });
@@ -325,6 +328,29 @@ describe('Phase 50: Block timestamp bounds', () => {
     }
   });
 
+  /** A well-formed candidate for the block after the head, stamped `ts`. */
+  function nextBlockPayload(db: DatabaseSync, ts: number): IncomingBlockPayload {
+    const prev = getLatestBlock(db)!;
+    const merkleRoot = computeMerkleRoot([]);
+    const parentCertificate = prev.number >= 1 ? blockStore(db).findCommitCertificate(prev.number) ?? undefined : undefined;
+    const prevCommitCertHash = parentCertificate ? computeCertHash(parentCertificate) : null;
+    const number = prev.number + 1;
+    return {
+      number,
+      day: 1,
+      timestamp: ts,
+      previousHash: prev.hash,
+      hash: computeBlockHash(number, prev.hash, ts, merkleRoot, 1, prevCommitCertHash),
+      merkleRoot,
+      transactionCount: 0,
+      rebaseEvent: null,
+      txIds: [],
+      transactions: [],
+      parentCertificate,
+      prevCommitCertHash,
+    };
+  }
+
   it('BftBlockProducer.start: sending a fresh-stamped block grows the stash by 1', () => {
     const env = setupValidator();
     createGenesisBlock(env.db);
@@ -349,21 +375,11 @@ describe('Phase 50: Block timestamp bounds', () => {
       // the runtime may have stashed itself this second. The hash has to be
       // the real one; a block whose contents do not match its hash is never
       // stashed.
+      //
+      // A one-validator set commits block 1 inside start(), so the block a
+      // peer could still be proposing is the one after the head.
       const ts = Math.floor(Date.now() / 1000) - 1;
-      const merkleRoot = computeMerkleRoot([]);
-      const prev = getLatestBlock(env.db)!;
-      const payload: IncomingBlockPayload = {
-        number: 1,
-        day: 1,
-        timestamp: ts,
-        previousHash: prev.hash,
-        hash: computeBlockHash(1, prev.hash, ts, merkleRoot, 1, null),
-        merkleRoot,
-        transactionCount: 0,
-        rebaseEvent: null,
-        txIds: [],
-        transactions: [],
-      };
+      const payload = nextBlockPayload(env.db, ts);
 
       pm.emit('block:received', payload);
       assert.equal(
@@ -371,6 +387,26 @@ describe('Phase 50: Block timestamp bounds', () => {
         before + 1,
         'fresh-stamped block must enter the stash (size +1)',
       );
+
+      // A block at a height that is already decided is never stashed: it can
+      // never commit, so holding it only costs memory.
+      const head = getLatestBlock(env.db)!;
+      const stale: IncomingBlockPayload = {
+        ...payload,
+        number: head.number,
+        previousHash: getBlock(env.db, head.number - 1)!.hash,
+      };
+      stale.hash = computeBlockHash(stale.number, stale.previousHash, ts, stale.merkleRoot, 1, null);
+      delete stale.parentCertificate;
+      stale.prevCommitCertHash = null;
+      pm.emit('block:received', stale);
+      assert.equal(producer.stashSize(), before + 1, 'a block at a decided height is dropped');
+
+      // However many distinct candidates a peer sends, the stash stays bounded.
+      for (let i = 2; i < BftBlockProducer.MAX_STASH + 20; i++) {
+        pm.emit('block:received', nextBlockPayload(env.db, ts - i));
+      }
+      assert.equal(producer.stashSize(), BftBlockProducer.MAX_STASH, 'the stash is capped');
     } finally {
       producer.stop();
     }

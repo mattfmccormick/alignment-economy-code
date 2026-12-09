@@ -3,11 +3,10 @@
 // Followers must NOT trust whatever block bytes a peer sends them. They
 // re-derive everything that's derivable and only accept blocks that pass:
 //
-//   1. Producer authentication
-//      - Transport envelope's senderId AND publicKey must match what the
-//        consensus engine considers a valid block producer. (For Phase-1
-//        AuthorityConsensus that's the configured authority. For Phase-3
-//        BFT, that's any current validator.)
+//   1. Producer authentication (live gossip only)
+//      - Transport envelope's senderId AND publicKey must match a current
+//        validator. Catch-up sync skips this: a historical block is proven
+//        by its commit certificates, not by who relays it.
 //   2. Height contiguity
 //      - block.number must equal localPrev.number + 1. We don't accept
 //        gaps (sync handles missing-history fill); we don't accept rewrites
@@ -34,11 +33,8 @@
 //     a later session. This validator stops at "is the block structurally
 //     and authoritatively well-formed?"
 //   - It does NOT enforce a per-block producer signature separate from the
-//     transport envelope signature. The transport envelope (Session 8) is
-//     already authenticated end-to-end with the producer's Ed25519 key, so
-//     in the single-authority Phase-1 model that's sufficient. In Phase-3
-//     BFT we'll need detached block signatures + quorum precommits — but
-//     that's a different consensus engine and a different validator path.
+//     transport envelope signature. Finality comes from commit certificates
+//     (quorum precommits), checked in step 8 and by catch-up sync.
 
 import { DatabaseSync } from 'node:sqlite';
 import type { Block } from '../core/types.js';
@@ -165,9 +161,8 @@ export interface IncomingBlockPayload {
   accountRegistrations?: AccountRegistration[];
   /**
    * BFT commit certificate proving this block's PARENT (block N-1) was
-   * committed by 2/3+ of the validator set. Required for blocks N >= 2
-   * under BFT consensus; omitted under AuthorityConsensus and for block 1
-   * (whose parent is genesis). validateIncomingBlock cross-checks:
+   * committed by 2/3+ of the validator set. Required for blocks N >= 2;
+   * omitted for block 1 (whose parent is genesis). validateIncomingBlock cross-checks:
    *   - cert.height === block.number - 1
    *   - cert.blockHash === block.previousHash
    *   - verifyCommitCertificate succeeds against the supplied validator set
@@ -183,21 +178,17 @@ export interface IncomingBlockPayload {
    */
   commitCertificate?: CommitCertificate;
   /**
-   * Snapshot of the validator set as it was at block N-1 (when the
-   * parentCertificate was signed). When present, validateIncomingBlock
-   * verifies the parentCertificate against THIS snapshot rather than the
-   * current bftValidatorSet — necessary once validators get slashed
-   * or deregister, since the cert was signed by validators who may no
-   * longer be active. When absent, falls back to bftValidatorSet (the
-   * less-safe path; works only if the validator set hasn't changed
-   * since the cert was signed).
+   * The sender's copy of the validator set at block N-1 (when the
+   * parentCertificate was signed). Informational only and never trusted:
+   * validateIncomingBlock verifies the parentCertificate against the
+   * receiver's OWN snapshot for that height, because a sender-supplied set
+   * would let a dishonest peer certify a chain with keys it invented.
    */
   parentValidatorSnapshot?: ValidatorInfo[];
   /**
    * Hash of the parent block's commit certificate (computeCertHash).
    * Folded into this block's canonical hash. Required for BFT blocks
-   * N >= 2 with a parentCertificate; null/omitted for block 1, genesis,
-   * and AuthorityConsensus blocks. validateIncomingBlock cross-checks
+   * N >= 2 with a parentCertificate; null/omitted for block 1 and genesis. validateIncomingBlock cross-checks
    * computeCertHash(parentCertificate) against this field, so a tampered
    * cert can't ride alongside a valid block.
    */
@@ -289,12 +280,18 @@ export function validateIncomingBlock(
     allowMissingTxIds?: boolean;
     allowMissingTransactions?: boolean;
     /**
-     * BFT validator set used to verify payload.parentCertificate. When
-     * omitted, the cert check is skipped — that's the AuthorityConsensus
-     * path (no certs in Phase 1). When provided, every block N >= 2 MUST
-     * carry a valid parentCertificate or it's rejected.
+     * Validator set used to verify payload.parentCertificate. Every block
+     * N >= 2 MUST carry a valid parentCertificate or it's rejected.
      */
-    bftValidatorSet?: IValidatorSet;
+    bftValidatorSet: IValidatorSet;
+    /**
+     * Skip step 1 (is the SENDER a current validator). Catch-up sync sets
+     * this: the sender is whichever peer answered, and the local validator
+     * set is the set as of the old height being replayed, so a current
+     * validator who joined later would be wrongly refused. The block is
+     * proven by its certificates instead.
+     */
+    skipProducerCheck?: boolean;
     /** Forwarded to verifyCommitCertificate. */
     skipCertTimestampWindow?: boolean;
     /**
@@ -310,10 +307,10 @@ export function validateIncomingBlock(
     skipBlockTimestampWindow?: boolean;
     /** Override "now" for deterministic tests. */
     nowSec?: number;
-  } = {},
+  },
 ): ValidationResult {
   // 1. Producer authentication
-  if (!consensus.validateBlockProducer(senderId, senderPublicKey)) {
+  if (!opts.skipProducerCheck && !consensus.validateBlockProducer(senderId, senderPublicKey)) {
     return {
       valid: false,
       error: `Block producer ${senderId} (${senderPublicKey.slice(0, 16)}…) is not an accepted block producer`,
@@ -374,11 +371,10 @@ export function validateIncomingBlock(
   if (!integrity.valid) return integrity;
 
   // 8. BFT commit-certificate verification (Session 22).
-  //    Skipped entirely when bftValidatorSet is not supplied — that's the
-  //    AuthorityConsensus path. Skipped for block 1, whose parent is
-  //    genesis (which doesn't have a BFT cert because it predates the
-  //    validator set). Required for every later block.
-  if (opts.bftValidatorSet) {
+  //    Skipped for block 1, whose parent is genesis (which doesn't have a
+  //    BFT cert because it predates the validator set). Required for every
+  //    later block.
+  {
     if (payload.number === 1) {
       // Block 1 chains to genesis; no parent cert required. If a cert is
       // present we silently ignore it.
@@ -777,7 +773,7 @@ function checkBlockContentIntegrityInner(
 ): ValidationResult {
   // 4. Hash integrity. prevCommitCertHash (Session 39, cert-in-block-hash
   // promotion) folds the parent commit cert into the block hash. For
-  // back-compat with Authority/legacy blocks the field is treated as null
+  // for block 1 and genesis the field is treated as null
   // when missing — empty-string concatenation produces the same hash as
   // the legacy form. Cert/hash cross-check happens in step 8 below.
   //

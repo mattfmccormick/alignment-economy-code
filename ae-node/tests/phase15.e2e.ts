@@ -36,7 +36,9 @@ import {
   computeMerkleRoot,
   getLatestBlock,
 } from '../src/core/block.js';
-import { AuthorityConsensus } from '../src/network/consensus.js';
+import { BFTConsensus } from '../src/core/consensus/BFTConsensus.js';
+import { makeValidator, freshValidatorDb, type TestValidator } from './helpers/bft-chain.js';
+import type { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
 import { PeerManager } from '../src/network/peer.js';
 import { ChainSync } from '../src/network/sync.js';
 import { generateNodeIdentity } from '../src/network/node-identity.js';
@@ -44,7 +46,7 @@ import {
   validateIncomingBlock,
   type IncomingBlockPayload,
 } from '../src/network/block-validator.js';
-import { wait, waitForCondition } from './helpers/wait.js';
+import { waitForCondition } from './helpers/wait.js';
 
 function freshDb(): DatabaseSync {
   const db = new DatabaseSync(':memory:');
@@ -117,6 +119,20 @@ function createWsServer(): Promise<{ server: Server; wss: WebSocketServer; port:
 }
 
 // wait / waitForCondition come from the shared helper (deterministic polling).
+/**
+ * A follower that knows one validator, `v`. Blocks from `v` (its id and
+ * its registered key) pass producer authentication; anything else fails.
+ */
+function follower(): { db: DatabaseSync; set: SqliteValidatorSet; consensus: BFTConsensus; v: TestValidator } {
+  const v = makeValidator('validator-1');
+  const chain = freshValidatorDb(v);
+  const consensus = new BFTConsensus({
+    validatorSet: chain.set,
+    localAccountId: 'follower',
+    localNodePublicKey: generateNodeIdentity().publicKey,
+  });
+  return { db: chain.db, set: chain.set, consensus, v };
+}
 
 describe('Phase 15: Independent block validation', () => {
   const cleanup: Array<{ server: Server; wss: WebSocketServer }> = [];
@@ -131,111 +147,63 @@ describe('Phase 15: Independent block validation', () => {
 
   // ── Producer authentication ──────────────────────────────────────────
 
-  it('rejects a block from a sender that is not the authority', () => {
-    const db = freshDb();
-    createGenesisBlock(db);
-    const authorityKey = generateNodeIdentity();
-    const consensus = new AuthorityConsensus(
-      'authority',
-      'follower',
-      0,
-      authorityKey.publicKey,
-    );
-
+  it('rejects a block claiming a validator id but signed with another key', () => {
+    const { db, set, consensus, v } = follower();
     const payload = buildPayload(db);
-
-    // ROGUE sender claiming to be the authority — different publicKey
     const rogueKey = generateNodeIdentity();
-    const result = validateIncomingBlock(
-      db,
-      consensus,
-      payload,
-      'authority',
-      rogueKey.publicKey,
-    );
+    const result = validateIncomingBlock(db, consensus, payload, v.accountId, rogueKey.publicKey, {
+      bftValidatorSet: set,
+    });
     assert.equal(result.valid, false);
     assert.match(result.error ?? '', /not an accepted block producer/);
   });
 
-  it('rejects a block from an unknown nodeId even if publicKey looks plausible', () => {
-    const db = freshDb();
-    createGenesisBlock(db);
-    const consensus = new AuthorityConsensus('authority', 'follower');
-
+  it('rejects a block from a sender that is not a validator', () => {
+    const { db, set, consensus } = follower();
     const payload = buildPayload(db);
-
-    const result = validateIncomingBlock(
-      db,
-      consensus,
-      payload,
-      'rogue-node',
-      generateNodeIdentity().publicKey,
-    );
+    const result = validateIncomingBlock(db, consensus, payload, 'rogue-node', generateNodeIdentity().publicKey, {
+      bftValidatorSet: set,
+    });
     assert.equal(result.valid, false);
+    assert.match(result.error ?? '', /not an accepted block producer/);
   });
 
-  it('accepts a block from the authority when authorityPublicKey is bound and matches', () => {
-    const db = freshDb();
-    createGenesisBlock(db);
-    const authorityKey = generateNodeIdentity();
-    const consensus = new AuthorityConsensus(
-      'authority',
-      'follower',
-      0,
-      authorityKey.publicKey,
-    );
-
+  it('accepts a block from a validator whose registered key matches', () => {
+    const { db, set, consensus, v } = follower();
     const payload = buildPayload(db);
-
-    const result = validateIncomingBlock(
-      db,
-      consensus,
-      payload,
-      'authority',
-      authorityKey.publicKey,
-    );
+    const result = validateIncomingBlock(db, consensus, payload, v.accountId, v.identity.publicKey, {
+      bftValidatorSet: set,
+    });
     assert.equal(result.valid, true, result.error);
   });
 
-  it('falls back to nodeId-only check when authorityPublicKey is unset (legacy)', () => {
-    const db = freshDb();
-    createGenesisBlock(db);
-    const consensus = new AuthorityConsensus('authority', 'follower');
-
+  it('catch-up sync skips the sender check: certificates prove a block, not who relays it', () => {
+    const { db, set, consensus } = follower();
     const payload = buildPayload(db);
-
-    // Any publicKey works because consensus has no expected key bound
-    const result = validateIncomingBlock(
-      db,
-      consensus,
-      payload,
-      'authority',
-      generateNodeIdentity().publicKey,
-    );
-    assert.equal(result.valid, true);
+    const result = validateIncomingBlock(db, consensus, payload, 'any-peer', generateNodeIdentity().publicKey, {
+      bftValidatorSet: set,
+      skipProducerCheck: true,
+    });
+    assert.equal(result.valid, true, result.error);
   });
 
   // ── Height contiguity ────────────────────────────────────────────────
 
   it('rejects a block with a height gap', () => {
-    const db = freshDb();
-    createGenesisBlock(db);
-    const consensus = new AuthorityConsensus('authority', 'follower');
-    const authKey = generateNodeIdentity();
+    const { db, set, consensus, v } = follower();
 
     // Build a payload claiming to be block 5 when local head is genesis (0)
     const payload = buildPayload(db, { number: 5 });
 
-    const result = validateIncomingBlock(db, consensus, payload, 'authority', authKey.publicKey);
+    const result = validateIncomingBlock(db, consensus, payload, v.accountId, v.identity.publicKey, {
+      bftValidatorSet: set,
+    });
     assert.equal(result.valid, false);
     assert.match(result.error ?? '', /Height gap/);
   });
 
   it('rejects a block whose number duplicates an existing height', () => {
-    const db = freshDb();
-    createGenesisBlock(db);
-    const consensus = new AuthorityConsensus('authority', 'follower');
-    const authKey = generateNodeIdentity();
+    const { db, set, consensus, v } = follower();
 
     // Persist block 1, then try to validate another block claiming to be 1
     createBlock(db, 1, ['tx-1']);
@@ -245,7 +213,9 @@ describe('Phase 15: Independent block validation', () => {
     const genesis = getLatestBlock(db); // block 1 is now latest
     void genesis;
 
-    const result = validateIncomingBlock(db, consensus, payload, 'authority', authKey.publicKey);
+    const result = validateIncomingBlock(db, consensus, payload, v.accountId, v.identity.publicKey, {
+      bftValidatorSet: set,
+    });
     assert.equal(result.valid, false);
     assert.match(result.error ?? '', /Height gap/);
   });
@@ -253,17 +223,16 @@ describe('Phase 15: Independent block validation', () => {
   // ── PrevHash chain ───────────────────────────────────────────────────
 
   it('rejects a block whose previousHash does not link to local head', () => {
-    const db = freshDb();
-    createGenesisBlock(db);
-    const consensus = new AuthorityConsensus('authority', 'follower');
-    const authKey = generateNodeIdentity();
+    const { db, set, consensus, v } = follower();
 
     const payload = buildPayload(db);
     // Tamper previousHash to fork; rebuild hash so the hash check would still pass
     payload.previousHash = 'f'.repeat(64);
     payload.hash = computeBlockHash(payload.number, payload.previousHash, payload.timestamp, payload.merkleRoot, payload.day);
 
-    const result = validateIncomingBlock(db, consensus, payload, 'authority', authKey.publicKey);
+    const result = validateIncomingBlock(db, consensus, payload, v.accountId, v.identity.publicKey, {
+      bftValidatorSet: set,
+    });
     assert.equal(result.valid, false);
     assert.match(result.error ?? '', /Previous hash mismatch/);
   });
@@ -271,29 +240,27 @@ describe('Phase 15: Independent block validation', () => {
   // ── Hash integrity ───────────────────────────────────────────────────
 
   it('rejects a block whose hash field is wrong for the claimed contents', () => {
-    const db = freshDb();
-    createGenesisBlock(db);
-    const consensus = new AuthorityConsensus('authority', 'follower');
-    const authKey = generateNodeIdentity();
+    const { db, set, consensus, v } = follower();
 
     const payload = buildPayload(db);
     payload.hash = '0'.repeat(64); // tamper
 
-    const result = validateIncomingBlock(db, consensus, payload, 'authority', authKey.publicKey);
+    const result = validateIncomingBlock(db, consensus, payload, v.accountId, v.identity.publicKey, {
+      bftValidatorSet: set,
+    });
     assert.equal(result.valid, false);
     assert.match(result.error ?? '', /Block hash mismatch/);
   });
 
   it('rejects a block whose timestamp was tampered (changes hash)', () => {
-    const db = freshDb();
-    createGenesisBlock(db);
-    const consensus = new AuthorityConsensus('authority', 'follower');
-    const authKey = generateNodeIdentity();
+    const { db, set, consensus, v } = follower();
 
     const payload = buildPayload(db);
     payload.timestamp = payload.timestamp + 1; // hash field still says the OLD value
 
-    const result = validateIncomingBlock(db, consensus, payload, 'authority', authKey.publicKey);
+    const result = validateIncomingBlock(db, consensus, payload, v.accountId, v.identity.publicKey, {
+      bftValidatorSet: set,
+    });
     assert.equal(result.valid, false);
     assert.match(result.error ?? '', /Block hash mismatch/);
   });
@@ -301,112 +268,91 @@ describe('Phase 15: Independent block validation', () => {
   // ── Merkle integrity ─────────────────────────────────────────────────
 
   it('rejects a block whose txIds do not reproduce the merkleRoot', () => {
-    const db = freshDb();
-    createGenesisBlock(db);
-    const consensus = new AuthorityConsensus('authority', 'follower');
-    const authKey = generateNodeIdentity();
+    const { db, set, consensus, v } = follower();
 
     const payload = buildPayload(db, { txIds: ['tx-1', 'tx-2'] });
     // Swap txIds — same length, different content; merkleRoot field unchanged
     payload.txIds = ['tx-EVIL', 'tx-9'];
 
-    const result = validateIncomingBlock(db, consensus, payload, 'authority', authKey.publicKey);
+    const result = validateIncomingBlock(db, consensus, payload, v.accountId, v.identity.publicKey, {
+      bftValidatorSet: set,
+    });
     assert.equal(result.valid, false);
     assert.match(result.error ?? '', /Merkle root mismatch/);
   });
 
   it('rejects a block whose transactionCount disagrees with txIds.length', () => {
-    const db = freshDb();
-    createGenesisBlock(db);
-    const consensus = new AuthorityConsensus('authority', 'follower');
-    const authKey = generateNodeIdentity();
+    const { db, set, consensus, v } = follower();
 
     const payload = buildPayload(db, { txIds: ['tx-1', 'tx-2'] });
     payload.transactionCount = 99; // claimed in block, doesn't match txIds.length
 
-    const result = validateIncomingBlock(db, consensus, payload, 'authority', authKey.publicKey);
+    const result = validateIncomingBlock(db, consensus, payload, v.accountId, v.identity.publicKey, {
+      bftValidatorSet: set,
+    });
     assert.equal(result.valid, false);
     assert.match(result.error ?? '', /Transaction count mismatch/);
   });
 
   it('rejects a block missing txIds when allowMissingTxIds is false', () => {
-    const db = freshDb();
-    createGenesisBlock(db);
-    const consensus = new AuthorityConsensus('authority', 'follower');
-    const authKey = generateNodeIdentity();
+    const { db, set, consensus, v } = follower();
 
     const payload = buildPayload(db);
     delete (payload as Partial<IncomingBlockPayload>).txIds;
 
-    const result = validateIncomingBlock(db, consensus, payload, 'authority', authKey.publicKey);
+    const result = validateIncomingBlock(db, consensus, payload, v.accountId, v.identity.publicKey, {
+      bftValidatorSet: set,
+    });
     assert.equal(result.valid, false);
     assert.match(result.error ?? '', /missing txIds/);
   });
 
   it('accepts a block missing txIds when allowMissingTxIds is true (sync path)', () => {
-    const db = freshDb();
-    createGenesisBlock(db);
-    const consensus = new AuthorityConsensus('authority', 'follower');
-    const authKey = generateNodeIdentity();
+    const { db, set, consensus, v } = follower();
 
     const payload = buildPayload(db);
     delete (payload as Partial<IncomingBlockPayload>).txIds;
 
-    const result = validateIncomingBlock(
-      db,
-      consensus,
-      payload,
-      'authority',
-      authKey.publicKey,
-      { allowMissingTxIds: true },
-    );
+    const result = validateIncomingBlock(db, consensus, payload, v.accountId, v.identity.publicKey, {
+      bftValidatorSet: set,
+      allowMissingTxIds: true,
+    });
     assert.equal(result.valid, true);
   });
 
   // ── Sanity: a HAPPY PATH block validates end-to-end ──────────────────
 
   it('accepts a well-formed block with all checks enabled', () => {
-    const db = freshDb();
-    createGenesisBlock(db);
-    const authKey = generateNodeIdentity();
-    const consensus = new AuthorityConsensus('authority', 'follower', 0, authKey.publicKey);
+    const { db, set, consensus, v } = follower();
 
     const txIds = ['tx-a', 'tx-b', 'tx-c'];
     const payload = buildPayload(db, { txIds });
     // Sanity check our test setup
     assert.equal(computeMerkleRoot(txIds), payload.merkleRoot);
 
-    const result = validateIncomingBlock(db, consensus, payload, 'authority', authKey.publicKey);
+    const result = validateIncomingBlock(db, consensus, payload, v.accountId, v.identity.publicKey, {
+      bftValidatorSet: set,
+    });
     assert.equal(result.valid, true, result.error);
   });
 
   // ── Live gossip path: bad block bans the peer ────────────────────────
 
   it('bans a peer that gossips a block with an unauthorized producer', async () => {
-    // Setup: A is a follower whose consensus is bound to a known authority
-    // publicKey. B connects pretending to be the authority but signs with
-    // their own (different) key. validateIncomingBlock rejects on producer
-    // authentication; A must ban B.
-    const dbA = freshDb();
-    createGenesisBlock(dbA);
+    // Setup: A is a follower that knows one validator. B connects using
+    // that validator's id but its own (different) key. validateIncomingBlock
+    // rejects on producer authentication; A must ban B.
+    const { db: dbA, set: setA, consensus: consensusA, v } = follower();
 
     const idA = generateNodeIdentity();
     const idB = generateNodeIdentity();
-    const realAuthKey = generateNodeIdentity(); // the REAL authority's key
     const sharedGenesis = 'genesis-test-15';
-
-    const consensusA = new AuthorityConsensus(
-      'authority',
-      'follower-a',
-      0,
-      realAuthKey.publicKey,
-    );
 
     const peersA = new PeerManager(idA, 'follower-a', sharedGenesis);
     // ChainSync wires the listeners that perform validateIncomingBlock + ban
-    const _syncA = new ChainSync(dbA, peersA, consensusA);
+    const _syncA = new ChainSync(dbA, peersA, consensusA, setA);
 
-    const peersB = new PeerManager(idB, 'authority', sharedGenesis);
+    const peersB = new PeerManager(idB, v.accountId, sharedGenesis);
 
     const srv = await createWsServer();
     cleanup.push(srv);
@@ -419,7 +365,9 @@ describe('Phase 15: Independent block validation', () => {
     });
     peersB.connectToPeer('127.0.0.1', srv.port);
     await connected;
-    await waitForCondition(() => peersA.getPeerCount() >= 1);
+    // Both sides must have registered the other: B broadcasts only to peers
+    // it has finished the handshake with, so racing ahead drops the block.
+    await waitForCondition(() => peersA.getPeerCount() >= 1 && peersB.getPeerCount() >= 1);
 
     assert.equal(peersA.getPeerCount(), 1);
     assert.equal(peersA.isBanned(idB.publicKey), false);
@@ -447,7 +395,7 @@ describe('Phase 15: Independent block validation', () => {
     // the rare "ban never propagated" flake from burning the default 10s.
     await waitForCondition(() => peersA.isBanned(idB.publicKey), 3000);
 
-    assert.equal(peersA.isBanned(idB.publicKey), true, 'A must ban B for unauthorized block');
+    assert.equal(peersA.isBanned(idB.publicKey), true, 'A must ban B for a block from a non-validator key');
     assert.equal(peersA.getPeerCount(), 0, 'banned peer must be disconnected');
 
     peersA.disconnectAll();
@@ -455,28 +403,19 @@ describe('Phase 15: Independent block validation', () => {
   });
 
   it('bans a peer that gossips a block with a tampered merkleRoot', async () => {
-    // Even when B holds the legit authority key, if the txIds they ship
+    // Even when B is the real validator (id and key), if the txIds they ship
     // don't reproduce the merkleRoot, A rejects + bans.
-    const dbA = freshDb();
-    createGenesisBlock(dbA);
+    const { db: dbA, set: setA, consensus: consensusA, v } = follower();
+    const idAuthority = v.identity;
 
     const idA = generateNodeIdentity();
-    const idAuthority = generateNodeIdentity();
     const sharedGenesis = 'genesis-test-15-merkle';
 
-    // A trusts idAuthority as the authority key
-    const consensusA = new AuthorityConsensus(
-      'authority',
-      'follower-a',
-      0,
-      idAuthority.publicKey,
-    );
-
     const peersA = new PeerManager(idA, 'follower-a', sharedGenesis);
-    const _syncA = new ChainSync(dbA, peersA, consensusA);
+    const _syncA = new ChainSync(dbA, peersA, consensusA, setA);
 
-    // B IS the authority by key — but ships a tampered block
-    const peersB = new PeerManager(idAuthority, 'authority', sharedGenesis);
+    // B IS the validator by id and key, but ships a tampered block
+    const peersB = new PeerManager(idAuthority, v.accountId, sharedGenesis);
 
     const srv = await createWsServer();
     cleanup.push(srv);
@@ -489,7 +428,7 @@ describe('Phase 15: Independent block validation', () => {
     });
     peersB.connectToPeer('127.0.0.1', srv.port);
     await connected;
-    await wait(50);
+    await waitForCondition(() => peersA.getPeerCount() >= 1 && peersB.getPeerCount() >= 1);
 
     // Build a block whose txIds DON'T match its merkleRoot
     const aGenesis = getLatestBlock(dbA)!;

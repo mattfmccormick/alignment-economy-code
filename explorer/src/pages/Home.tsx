@@ -59,7 +59,7 @@ export function Home() {
                 <th className="text-left px-4 py-2 font-medium">#</th>
                 <th className="text-left px-4 py-2 font-medium">Time</th>
                 <th className="text-left px-4 py-2 font-medium">Hash</th>
-                <th className="text-left px-4 py-2 font-medium">Producer</th>
+                <th className="text-left px-4 py-2 font-medium">Payments</th>
               </tr>
             </thead>
             <tbody>
@@ -68,7 +68,7 @@ export function Home() {
                   <td className="px-4 py-2"><Link to={`/block/${b.number}`} className="text-teal-400 hover:text-teal-300 font-mono">{b.number}</Link></td>
                   <td className="px-4 py-2 text-slate-400">{formatTimestamp(b.timestamp)}</td>
                   <td className="px-4 py-2 font-mono text-xs">{truncateId(b.hash)}</td>
-                  <td className="px-4 py-2 font-mono text-xs">{truncateId(b.authorityNodeId ?? '')}</td>
+                  <td className="px-4 py-2 text-slate-400">{b.transaction_count}</td>
                 </tr>
               ))}
               {blocks.length === 0 && (

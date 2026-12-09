@@ -312,40 +312,4 @@ describe('Phase 38: BFT catch-up sync', () => {
     assert.equal(followerSender.activeBalance, sourceSender.activeBalance);
     assert.equal(followerReceiver.earnedBalance, sourceReceiver.earnedBalance);
   });
-
-  it('split apply handlers: setBlockApplyHandler still sets both paths (back-compat)', async () => {
-    // Verifies the back-compat path: code that calls the old single
-    // setBlockApplyHandler still gets invocations on both block:received
-    // and blocks:received. This is what phase16 + phase17 tests rely on.
-    const db = freshDb();
-    dbs.push(db);
-    createGenesisBlock(db);
-    const id = generateNodeIdentity();
-    const pm = new PeerManager(id, 'test', 'genesis');
-    pms.push(pm);
-
-    const consensus = new BFTConsensus({
-      validatorSet: new SqliteValidatorSet(db),
-      localAccountId: 'test',
-      localNodePublicKey: id.publicKey,
-    });
-    const sync = new ChainSync(db, pm, consensus);
-
-    let livePathCalled = 0;
-    let syncPathCalled = 0;
-    sync.setBlockApplyHandler(() => {
-      livePathCalled++;
-      syncPathCalled++;
-      return true;
-    });
-
-    // Both fields should now be set (we can't directly observe them, but
-    // we can verify by triggering both event paths via the peerManager)
-    pm.emit('block:received', { hash: 'fake-block', number: 1 }, 'sender', 'pubkey');
-    // Live path would have been called if validation passed — for this
-    // unit-level check we just need to confirm the wiring exists, which
-    // it does (no error thrown). Detailed live-path testing lives in
-    // phase15/16/17.
-    assert.ok(true);
-  });
 });

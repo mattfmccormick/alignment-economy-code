@@ -2,7 +2,6 @@ import { DatabaseSync } from 'node:sqlite';
 import { WebSocketServer } from 'ws';
 import { createServer, type Server } from 'http';
 import { PeerManager } from './peer.js';
-import { Mempool } from './mempool.js';
 import {
   verifyVouchOperation,
   enqueueVouchOperation,
@@ -25,7 +24,6 @@ import {
   type TaggingOperation,
 } from '../tagging/tagging-operation.js';
 import { getAccount } from '../core/account.js';
-import { AuthorityConsensus } from './consensus.js';
 import type { IConsensusEngine } from '../core/consensus/IConsensusEngine.js';
 import { BFTConsensus } from '../core/consensus/BFTConsensus.js';
 import type { IValidatorSet } from '../core/consensus/IValidatorSet.js';
@@ -54,17 +52,10 @@ export interface NodeConfig {
    */
   networkId: string;
   p2pPort: number;
-  authorityNodeId: string;
   seedNodes?: Array<{ host: string; port: number }>;
   maxPeers?: number;
   /** Long-lived Ed25519 keypair that authenticates this node on the P2P network. */
   identity: NodeIdentity;
-  /**
-   * Which consensus engine to plug in. Default is 'authority' (Phase 1
-   * single-authority chain). 'bft' switches in BFTConsensus + threads the
-   * validator set through ChainSync so incoming blocks get cert checks.
-   */
-  consensusMode?: 'authority' | 'bft';
   /**
    * When a gossiped transaction's balance effect happens. See ExecutionMode in
    * node/config.ts. 'commit' files it as pending for a future block; 'receipt'
@@ -72,17 +63,14 @@ export interface NodeConfig {
    * arrival-order double-spend hole. Defaults to 'commit'.
    */
   executionMode?: 'receipt' | 'commit';
-  /** Required when consensusMode === 'bft'. Live view of the validator table. */
-  bftValidatorSet?: IValidatorSet;
-  /** Required when consensusMode === 'bft'. This node's accountId in the validator set. */
-  bftLocalAccountId?: string;
+  /** Live view of the validator table. */
+  validatorSet: IValidatorSet;
+  /** This node's accountId in the validator set. Unset on an observer. */
+  localAccountId?: string;
 }
 
 export class AENode {
   readonly peerManager: PeerManager;
-  readonly mempool: Mempool;
-  // Typed as IConsensusEngine so swapping in BFTConsensus later is mechanical.
-  // Stored as AuthorityConsensus today because runner.ts uses notifyHeightAdvanced.
   readonly consensus: IConsensusEngine & { notifyHeightAdvanced?: (h: number) => void };
   readonly chainSync: ChainSync;
   readonly discovery: PeerDiscovery;
@@ -110,40 +98,20 @@ export class AENode {
     );
     this.peerManager.setBlockHeight(blockHeight);
 
-    this.mempool = new Mempool();
+    // BFTConsensus reads validators from the supplied IValidatorSet and
+    // answers canProduceBlock / validateBlockProducer / quorumSize. Block
+    // production itself runs through BftDriver, wired by the runner.
+    this.consensus = new BFTConsensus({
+      validatorSet: config.validatorSet,
+      localAccountId: config.localAccountId,
+      localNodePublicKey: config.identity.publicKey,
+      initialHeight: blockHeight,
+      initialSeed: latestBlock?.hash ?? '',
+    });
 
-    // Pick the consensus engine based on the configured mode.
-    // - 'authority' (default): Phase 1 single-authority chain. Existing
-    //   behavior; AuthorityConsensus still produces every block.
-    // - 'bft': Phase 3 multi-validator. BFTConsensus reads validators
-    //   from the supplied IValidatorSet and answers canProduceBlock /
-    //   validateBlockProducer / quorumSize accordingly. Block production
-    //   itself runs through BftDriver, wired by the runner one layer up.
-    if (config.consensusMode === 'bft') {
-      if (!config.bftValidatorSet || !config.bftLocalAccountId) {
-        throw new Error(
-          "consensusMode='bft' requires bftValidatorSet and bftLocalAccountId",
-        );
-      }
-      this.consensus = new BFTConsensus({
-        validatorSet: config.bftValidatorSet,
-        localAccountId: config.bftLocalAccountId,
-        localNodePublicKey: config.identity.publicKey,
-        initialHeight: blockHeight,
-        initialSeed: latestBlock?.hash ?? '',
-      });
-    } else {
-      this.consensus = new AuthorityConsensus(config.authorityNodeId, config.nodeId);
-    }
-
-    // ChainSync gets the validator set when in BFT mode so validateIncomingBlock
-    // can run cert checks on every incoming block.
-    this.chainSync = new ChainSync(
-      db,
-      this.peerManager,
-      this.consensus,
-      config.bftValidatorSet,
-    );
+    // ChainSync gets the validator set so validateIncomingBlock can run cert
+    // checks on every incoming block.
+    this.chainSync = new ChainSync(db, this.peerManager, this.consensus, config.validatorSet);
 
     const discoveryConfig: Partial<DiscoveryConfig> = {
       seedNodes: config.seedNodes ?? [],
@@ -154,52 +122,44 @@ export class AENode {
     // start() spins up the WebSocket server; tests that wire their own
     // server externally still need this listener active.
     //
-    // Authority mode: drop into the mempool. The next block-production
-    // tick on the authority will pull them in. Followers don't apply
-    // state until the block arrives via gossip or sync.
-    //
-    // BFT mode: APPLY locally (replayTransaction with blockNumber=null).
-    // Every node ends up with the tx in its unblocked queue, so whichever
+    // Record each gossiped transaction as pending (acceptPendingTransaction).
+    // Every node ends up with it in its unblocked queue, so whichever
     // validator gets elected proposer can include it in a block.
     this.peerManager.on('transaction:received', (txData: unknown) => {
       const tx = txData as Partial<WireTransaction>;
-      if (this.config.consensusMode === 'bft') {
-        const wire = {
-          id: String(tx.id ?? ''),
-          from: String(tx.from ?? ''),
-          to: String(tx.to ?? ''),
-          amount: BigInt(tx.amount ?? '0'),
-          fee: BigInt(tx.fee ?? '0'),
-          netAmount: BigInt(tx.netAmount ?? '0'),
-          pointType: (tx.pointType ?? 'earned') as WireTransaction['pointType'],
-          isInPerson: Boolean(tx.isInPerson),
-          recipientIsHuman: Boolean(tx.recipientIsHuman),
-          memo: String(tx.memo ?? ''),
-          signature: String(tx.signature ?? ''),
-          receiverSignature: tx.receiverSignature ?? null,
-          timestamp: Number(tx.timestamp ?? 0),
-        };
-        try {
-          if ((this.config.executionMode ?? 'commit') === 'commit') {
-            // Record it, do not apply it. Under commit-time execution a
-            // gossiped transaction is a candidate for a future block, nothing
-            // more — its effect lands when that block commits, in the order
-            // consensus fixed, identically on every node.
-            //
-            // Applying here is what made state depend on gossip arrival order,
-            // and with it came the double-spend hole: two conflicting spends
-            // sent to two validators at once are each accepted by whichever
-            // node saw them first, and the nodes then disagree.
-            acceptPendingTransaction(this.db, wire);
-          } else {
-            replayTransaction(this.db, wire);
-          }
-          this.peerManager.emit('transaction:applied', tx);
-        } catch (err) {
-          this.peerManager.emit('transaction:apply-failed', tx, err);
+      const wire = {
+        id: String(tx.id ?? ''),
+        from: String(tx.from ?? ''),
+        to: String(tx.to ?? ''),
+        amount: BigInt(tx.amount ?? '0'),
+        fee: BigInt(tx.fee ?? '0'),
+        netAmount: BigInt(tx.netAmount ?? '0'),
+        pointType: (tx.pointType ?? 'earned') as WireTransaction['pointType'],
+        isInPerson: Boolean(tx.isInPerson),
+        recipientIsHuman: Boolean(tx.recipientIsHuman),
+        memo: String(tx.memo ?? ''),
+        signature: String(tx.signature ?? ''),
+        receiverSignature: tx.receiverSignature ?? null,
+        timestamp: Number(tx.timestamp ?? 0),
+      };
+      try {
+        if ((this.config.executionMode ?? 'commit') === 'commit') {
+          // Record it, do not apply it. Under commit-time execution a
+          // gossiped transaction is a candidate for a future block, nothing
+          // more — its effect lands when that block commits, in the order
+          // consensus fixed, identically on every node.
+          //
+          // Applying here is what made state depend on gossip arrival order,
+          // and with it came the double-spend hole: two conflicting spends
+          // sent to two validators at once are each accepted by whichever
+          // node saw them first, and the nodes then disagree.
+          acceptPendingTransaction(this.db, wire);
+        } else {
+          replayTransaction(this.db, wire);
         }
-      } else {
-        this.mempool.add(tx as unknown as Parameters<typeof this.mempool.add>[0]);
+        this.peerManager.emit('transaction:applied', tx);
+      } catch (err) {
+        this.peerManager.emit('transaction:apply-failed', tx, err);
       }
     });
 
@@ -464,16 +424,14 @@ export class AENode {
     nodeId: string;
     blockHeight: number;
     peerCount: number;
-    mempoolSize: number;
-    isAuthority: boolean;
+    isValidator: boolean;
     isSyncing: boolean;
   } {
     return {
       nodeId: this.config.nodeId,
       blockHeight: this.peerManager.getBlockHeight(),
       peerCount: this.peerManager.getPeerCount(),
-      mempoolSize: this.mempool.size(),
-      isAuthority: this.consensus.isAuthority(),
+      isValidator: this.consensus.isLocalValidator(),
       isSyncing: this.chainSync.getState().isSyncing,
     };
   }

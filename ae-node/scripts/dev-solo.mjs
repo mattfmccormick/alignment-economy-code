@@ -76,7 +76,6 @@ if (!existsSync(configPath)) {
   const config = {
     _comment:
       'LOCAL ONE-VALIDATOR DEVNET, written by scripts/dev-solo.mjs. Own database, own P2P port. Never peers with a real network.',
-    consensusMode: 'bft',
     genesisConfigPath: './testnet/solo-dev/genesis.json',
     nodeKeyPath: `./testnet/solo-dev/keys/${accountId}.json`,
     bftLocalAccountId: accountId,

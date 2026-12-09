@@ -66,13 +66,12 @@ export class ChainSync {
   private peerManager: PeerManager;
   private consensus: IConsensusEngine;
   /**
-   * Validator set used for BFT cert checks on incoming blocks. When
-   * undefined, ChainSync runs in AuthorityConsensus mode and skips cert
-   * verification (parent cert is silently ignored). When set,
+   * Validator set used for cert checks on incoming blocks.
    * validateIncomingBlock REQUIRES every block N >= 2 to ship a valid
-   * parentCertificate.
+   * parentCertificate, and catch-up sync additionally requires proof that
+   * each block itself was certified.
    */
-  private validatorSet: IValidatorSet | undefined;
+  private validatorSet: IValidatorSet;
   private state: SyncState = {
     isSyncing: false,
     targetHeight: 0,
@@ -80,20 +79,10 @@ export class ChainSync {
     syncPeer: null,
   };
   /**
-   * Live-gossip apply handler — fires on 'block:received' (a freshly-
-   * proposed block arriving outside of a sync). In Authority mode this
-   * is the same handler as the sync path. In BFT mode this stays null
-   * because BftBlockProducer subscribes to 'block:received' directly
-   * and handles the block via its stash + onCommit pipeline; persisting
-   * here would commit gossip blocks BEFORE consensus had finalized them.
-   */
-  private onLiveBlockApply: ((block: Record<string, unknown>) => boolean) | null = null;
-
-  /**
    * Sync apply handler — fires on 'blocks:received' (historical blocks
    * arriving in response to a get_blocks request during catch-up sync).
-   * In BOTH Authority and BFT modes this should persist: the blocks
-   * have already been committed on the chain we're syncing from.
+   * These blocks were already committed on the chain we're syncing from;
+   * live gossip is owned by BftBlockProducer, never persisted here.
    */
   private onSyncBlockApply: ((block: Record<string, unknown>) => boolean) | null = null;
 
@@ -113,7 +102,7 @@ export class ChainSync {
     db: DatabaseSync,
     peerManager: PeerManager,
     consensus: IConsensusEngine,
-    validatorSet?: IValidatorSet,
+    validatorSet: IValidatorSet,
     options?: { batchTimeoutMs?: number; maxBatchRetries?: number },
   ) {
     this.db = db;
@@ -126,39 +115,13 @@ export class ChainSync {
   }
 
   /**
-   * Register a callback that applies a received block to the local chain.
-   * Returns true if the block was applied, false if it should be rejected.
-   *
-   * Sets BOTH the live-gossip and sync handlers — this is the
-   * back-compat one-handler-fits-both signature used by Authority-mode
-   * code and existing tests. BFT-mode callers should use
-   * setSyncBlockApplyHandler instead so live gossip stays out of the
-   * persistence path (BftBlockProducer handles those via its stash).
-   *
-   * NOTE: validateIncomingBlock has ALREADY run before this is called,
-   * so the handler can trust the block is structurally and
-   * authoritatively valid.
-   */
-  setBlockApplyHandler(handler: (block: Record<string, unknown>) => boolean): void {
-    this.onLiveBlockApply = handler;
-    this.onSyncBlockApply = handler;
-  }
-
-  /**
-   * Set ONLY the sync-path handler. Use this in BFT mode: catch-up
-   * sync persists historical blocks here, while live gossip is owned
-   * by BftBlockProducer (which subscribes to 'block:received' directly).
+   * Set the sync-path handler. Catch-up sync persists historical blocks
+   * here (after validateIncomingBlock and the certificate proof have
+   * passed), while live gossip is owned by BftBlockProducer, which
+   * subscribes to 'block:received' directly.
    */
   setSyncBlockApplyHandler(handler: (block: Record<string, unknown>) => boolean): void {
     this.onSyncBlockApply = handler;
-  }
-
-  /**
-   * Set ONLY the live-gossip handler. Rarely useful directly; provided
-   * for symmetry.
-   */
-  setLiveBlockApplyHandler(handler: (block: Record<string, unknown>) => boolean): void {
-    this.onLiveBlockApply = handler;
   }
 
   getState(): SyncState {
@@ -284,6 +247,15 @@ export class ChainSync {
             senderPublicKey,
             {
               bftValidatorSet: this.validatorSet,
+              // Who SENT a historical block says nothing about whether it is
+              // valid: the certificates do. The sender is whichever peer we
+              // asked, and checking it against the validator set we have
+              // replayed so far (the set as of an old height) rejected, and
+              // banned, every current validator once the original validators
+              // had all left. A new node could then never join. The block's
+              // own certificate (checked below) and its sealed parent
+              // certificate prove it was finalized whoever relays it.
+              skipProducerCheck: true,
               // Catch-up sync ships historical certs whose precommits are
               // older than the per-vote replay window — skip the timestamp
               // check on the inner votes, the outer checks (height, hash,
@@ -328,7 +300,7 @@ export class ChainSync {
           // (the set that votes on this height). With neither, stop here
           // without blaming the peer: the newest block's certificate may
           // simply not exist yet, and the next round of sync picks it up.
-          if (this.validatorSet) {
+          {
             const proof: CommitCertificate | undefined =
               blockData.commitCertificate ?? blocks[idx + 1]?.parentCertificate;
             if (!proof) {
@@ -512,12 +484,8 @@ export class ChainSync {
           return;
         }
 
-        if (this.onLiveBlockApply) {
-          const ok = this.onLiveBlockApply(blockData as unknown as Record<string, unknown>);
-          if (ok) {
-            this.peerManager.setBlockHeight(blockData.number);
-          }
-        }
+        // Valid next-height block: BftBlockProducer (also subscribed to
+        // 'block:received') stashes it and commits it once certified.
       },
     );
   }

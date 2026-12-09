@@ -103,8 +103,8 @@ function startAeNode() {
   const dataDir = path.join(app.getPath('userData'), 'ae-miner-data');
   fs.mkdirSync(dataDir, { recursive: true });
 
-  // Spawn env mirrors the wallet's: solo by default, BFT when a saved
-  // network config is present. Note the miner's userData is separate from
+  // Spawn env mirrors the wallet's: a private one-validator chain (Solo) by
+  // default, the saved network when a network config is present. Note the miner's userData is separate from
   // the wallet's, so each app has its own network choice; running both
   // apps on the same network requires configuring each individually.
   const cfg = readNetworkConfig();
@@ -116,7 +116,6 @@ function startAeNode() {
     // P2P port: miner uses 9001 so it doesn't collide with the wallet's
     // bundled node on 9000 when both apps are installed on the same machine.
     AE_P2P_PORT: '9001',
-    AE_DB_PATH: path.join(dataDir, 'ae-node.db'),
     AE_LOG_LEVEL: 'info',
     // The packaged app loads its pages from file://, which Chromium sends as
     // Origin "null" (older Electron sent "file://"). The node refuses browser
@@ -128,7 +127,7 @@ function startAeNode() {
   };
   if (cfg && cfg.mode === 'bft' && cfg.accountId) {
     Object.assign(env, {
-      AE_CONSENSUS_MODE: 'bft',
+      AE_DB_PATH: path.join(dataDir, 'ae-node.db'),
       AE_GENESIS_CONFIG_PATH: np.genesis,
       AE_NODE_KEY_PATH: np.keystore,
       AE_BFT_LOCAL_ACCOUNT_ID: cfg.accountId,
@@ -136,11 +135,13 @@ function startAeNode() {
     });
     console.log(`[ae-network] booting in BFT mode for ${cfg.networkId || '(unknown network)'} as ${cfg.accountId}`);
   } else {
+    // No genesis file: the node creates its own private one-validator chain
+    // on first start, with its own database, so a database left by the old
+    // single-authority Solo mode (ae-node.db) is never opened.
     Object.assign(env, {
-      AE_NODE_ID: 'desktop-authority',
-      AE_AUTHORITY_NODE_ID: 'desktop-authority',
+      AE_DB_PATH: path.join(dataDir, 'solo', 'ae-node.db'),
     });
-    console.log('[ae-network] booting in solo authority mode');
+    console.log('[ae-network] booting a private one-validator chain (Solo)');
   }
 
   nodeChild = spawn(process.execPath, [entry], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });

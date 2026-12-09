@@ -1,20 +1,11 @@
-// Phase 33: Runner-level BFT integration.
+// Phase 33: runner-level consensus integration.
 //
-// AENodeRunner can now boot in two modes:
-//   - 'authority' (default): existing setInterval-based block production
-//   - 'bft': spawns a BftBlockProducer driving propose/prevote/precommit
-//     rounds against the validator set stored in the DB
-//
-// What's verified:
-//   1. Default config (no consensusMode) still boots Authority mode and
-//      doesn't construct a BftBlockProducer.
-//   2. consensusMode='bft' boots and constructs a BftBlockProducer.
-//   3. consensusMode='bft' without bftLocalAccountId throws (the wiring
-//      catches misconfiguration before the chain can produce a fork).
-//   4. Stop tears down the BFT producer cleanly.
-//
-// We don't run a multi-runner end-to-end here — phase31 already proves
-// BftBlockProducer interop directly. This suite verifies the runner wiring.
+// Every node runs BFT: AENodeRunner always constructs a BftBlockProducer.
+// A node with a local account votes when that account is an active
+// validator; a node without one is an observer that follows and commits.
+// An empty database with no genesis file is refused rather than given a
+// throwaway chain (the command-line node makes a private one-validator
+// network instead, see solo-network.test.ts).
 
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -29,6 +20,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { initializeSchema } from '../src/db/schema.js';
 import { seedParams } from '../src/config/params.js';
 import { createAccount } from '../src/core/account.js';
+import { createGenesisBlock } from '../src/core/block.js';
 import { registerValidator } from '../src/core/consensus/registration.js';
 import { PRECISION } from '../src/core/constants.js';
 import type { AENodeConfig } from '../src/node/config.js';
@@ -70,6 +62,7 @@ function setupValidatorDb(identity: ReturnType<typeof generateNodeIdentity>): {
     vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
     stake: pts(200),
   });
+  createGenesisBlock(db);
   db.close();
   return { dir, dbPath, accountId };
 }
@@ -77,7 +70,8 @@ function setupValidatorDb(identity: ReturnType<typeof generateNodeIdentity>): {
 function baseConfig(dbPath: string): AENodeConfig {
   return {
     nodeId: 'runner-test',
-    authorityNodeId: '',
+    executionMode: 'commit',
+    corsOrigins: [],
     apiPort: 0, // ephemeral
     p2pPort: 0, // ephemeral
     apiHost: '127.0.0.1',
@@ -85,7 +79,6 @@ function baseConfig(dbPath: string): AENodeConfig {
     dbPath,
     seedNodes: [],
     maxPeers: 5,
-    dayCycleIntervalMs: 86_400_000,
     blockIntervalMs: 10_000,
     logLevel: 'error',
   };
@@ -106,28 +99,7 @@ describe('Phase 33: Runner-level BFT integration', () => {
     tempDirs.length = 0;
   });
 
-  it('default config (no consensusMode) does not start a BftBlockProducer', () => {
-    const id = generateNodeIdentity();
-    const setup = setupValidatorDb(id);
-    tempDirs.push(setup.dir);
-
-    const runner = new AENodeRunner({
-      ...baseConfig(setup.dbPath),
-      authorityNodeId: 'runner-test',
-      // authorityNodeId equals nodeId so this node is the authority for the
-      // default block-production path. consensusMode unset.
-      nodeKeyPath: join(setup.dir, 'node-key.json'),
-    });
-    // Stash the identity so the loadOrCreateNodeIdentity call matches.
-    // (Easier: just let it generate a fresh one — authority mode doesn't
-    // care about the validators table.)
-    runners.push(runner);
-
-    runner.start();
-    assert.equal(runner.getBftBlockProducer(), null, 'authority mode must not have a BFT producer');
-  });
-
-  it("consensusMode='bft' boots and starts a BftBlockProducer", () => {
+  it('a validator node boots and starts a BftBlockProducer', () => {
     const id = generateNodeIdentity();
     const setup = setupValidatorDb(id);
     tempDirs.push(setup.dir);
@@ -141,10 +113,9 @@ describe('Phase 33: Runner-level BFT integration', () => {
 
     const runner = new AENodeRunner({
       ...baseConfig(setup.dbPath),
-      // BFT mode requires nodeId === bftLocalAccountId (the wire-envelope
-      // senderId is what consensus.validateBlockProducer looks up).
+      // nodeId === bftLocalAccountId (the wire-envelope senderId is what
+      // consensus.validateBlockProducer looks up).
       nodeId: setup.accountId,
-      consensusMode: 'bft',
       bftLocalAccountId: setup.accountId,
       nodeKeyPath,
     });
@@ -152,27 +123,55 @@ describe('Phase 33: Runner-level BFT integration', () => {
 
     runner.start();
 
-    const producer = runner.getBftBlockProducer();
-    assert.ok(producer, 'BFT mode must construct a BftBlockProducer');
+    assert.ok(runner.getBftBlockProducer(), 'every node constructs a BftBlockProducer');
+    assert.equal(runner.getP2PNode().consensus.isLocalValidator(), true);
   });
 
-  it("consensusMode='bft' without bftLocalAccountId throws on start", () => {
+  it('a node with no bftLocalAccountId starts as an observer', () => {
     const id = generateNodeIdentity();
     const setup = setupValidatorDb(id);
     tempDirs.push(setup.dir);
 
+    const runner = new AENodeRunner({
+      ...baseConfig(setup.dbPath),
+      nodeId: 'observer-1',
+      // bftLocalAccountId intentionally omitted: follows, never votes
+      nodeKeyPath: join(setup.dir, 'observer-key.json'),
+    });
+    runners.push(runner);
+
+    runner.start();
+    assert.ok(runner.getBftBlockProducer(), 'an observer still follows rounds to commit blocks');
+    assert.equal(runner.getP2PNode().consensus.isLocalValidator(), false);
+    assert.equal(runner.getP2PNode().consensus.canProduceBlock(), false);
+  });
+
+  it('nodeId that differs from bftLocalAccountId is refused', () => {
+    const id = generateNodeIdentity();
+    const setup = setupValidatorDb(id);
+    tempDirs.push(setup.dir);
     const nodeKeyPath = join(setup.dir, 'node-key.json');
     writeFileSync(nodeKeyPath, JSON.stringify(id), { mode: 0o600 });
 
     const runner = new AENodeRunner({
       ...baseConfig(setup.dbPath),
-      consensusMode: 'bft',
-      // bftLocalAccountId intentionally omitted
+      nodeId: 'some-other-name',
+      bftLocalAccountId: setup.accountId,
       nodeKeyPath,
     });
     runners.push(runner);
+    assert.throws(() => runner.start(), /nodeId must equal bftLocalAccountId/);
+  });
 
-    assert.throws(() => runner.start(), /requires bftValidatorSet and bftLocalAccountId|bftLocalAccountId/);
+  it('an empty database with no genesis file is refused (no throwaway chain)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ae-runner-empty-'));
+    tempDirs.push(dir);
+    const runner = new AENodeRunner({
+      ...baseConfig(join(dir, 'empty.db')),
+      nodeKeyPath: join(dir, 'node-key.json'),
+    });
+    runners.push(runner);
+    assert.throws(() => runner.start(), /empty and no genesis file is configured/);
   });
 
   it('stop() tears down the BFT producer', () => {
@@ -186,7 +185,6 @@ describe('Phase 33: Runner-level BFT integration', () => {
     const runner = new AENodeRunner({
       ...baseConfig(setup.dbPath),
       nodeId: setup.accountId,
-      consensusMode: 'bft',
       bftLocalAccountId: setup.accountId,
       nodeKeyPath,
     });

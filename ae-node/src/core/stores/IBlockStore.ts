@@ -35,7 +35,6 @@ export interface IBlockStore {
 
   /**
    * Persist a BFT commit certificate alongside the existing block row.
-   * Only relevant for BFT consensus; AuthorityConsensus never calls this.
    * Idempotent — re-inserting the same cert overwrites the previous one.
    */
   saveCommitCertificate(blockNumber: number, cert: CommitCertificate): void;
@@ -43,7 +42,7 @@ export interface IBlockStore {
   /**
    * Look up the commit cert for a given block height. Returns null when:
    *   - the block is genesis (no cert)
-   *   - the block was committed under AuthorityConsensus (no cert)
+   *   - the block was made before certificates existed (old databases)
    *   - the block doesn't exist
    *
    * ChainSync uses this on the source side to ship parentCert in sync

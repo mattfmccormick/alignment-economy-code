@@ -1,0 +1,181 @@
+// The single-authority mode is gone (December 2026). These tests pin what
+// replaced it for a node started with no network settings, and that the old
+// settings are refused rather than silently ignored.
+
+import { describe, it, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ensureSoloNetwork, applySoloNetworkDefaults } from '../src/node/solo-network.js';
+import { loadConfig, type AENodeConfig } from '../src/node/config.js';
+import { loadGenesisSpec } from '../src/node/genesis-config.js';
+import { deriveAccountId } from '../src/core/crypto.js';
+import { AENodeRunner } from '../src/node/runner.js';
+import { getLatestBlock } from '../src/core/block.js';
+import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
+
+const dirs: string[] = [];
+function tempDir(): string {
+  const d = mkdtempSync(join(tmpdir(), 'ae-solo-test-'));
+  dirs.push(d);
+  return d;
+}
+
+function withEnv<T>(env: Record<string, string | undefined>, fn: () => T): T {
+  const saved: Record<string, string | undefined> = {};
+  for (const k of Object.keys(env)) {
+    saved[k] = process.env[k];
+    if (env[k] === undefined) delete process.env[k];
+    else process.env[k] = env[k];
+  }
+  try {
+    return fn();
+  } finally {
+    for (const k of Object.keys(saved)) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+  }
+}
+
+const CLEAN_ENV = {
+  AE_CONSENSUS_MODE: undefined,
+  AE_EXECUTION_MODE: undefined,
+  AE_GENESIS_CONFIG_PATH: undefined,
+  AE_DB_PATH: undefined,
+  AE_CONFIG_FILE: undefined,
+};
+
+afterEach(() => {
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+describe('solo network: a node started with no network settings', () => {
+  it('creates a one-validator network once and reuses it after', () => {
+    const dir = join(tempDir(), 'solo-network');
+    const first = ensureSoloNetwork(dir);
+    assert.equal(first.created, true);
+    assert.match(first.networkId, /^ae-solo-[0-9a-f]{8}$/);
+
+    const spec = loadGenesisSpec(first.genesisPath);
+    const validators = spec.accounts.filter((a) => a.validator);
+    assert.equal(validators.length, 1);
+    assert.equal(deriveAccountId(validators[0].publicKey), first.accountId);
+
+    const second = ensureSoloNetwork(dir);
+    assert.equal(second.created, false);
+    assert.equal(second.accountId, first.accountId);
+    assert.equal(second.networkId, first.networkId);
+    // No staging folders left behind.
+    assert.deepEqual(readdirSync(join(dir, '..')).filter((n) => n.includes('.tmp-')), []);
+  });
+
+  it('two separate solo networks get different network ids', () => {
+    const a = ensureSoloNetwork(join(tempDir(), 'n'));
+    const b = ensureSoloNetwork(join(tempDir(), 'n'));
+    assert.notEqual(a.networkId, b.networkId);
+    assert.notEqual(a.accountId, b.accountId);
+  });
+
+  it('refuses a folder that has files but no genesis.json', () => {
+    const dir = join(tempDir(), 'solo-network');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'stray.txt'), 'x');
+    assert.throws(() => ensureSoloNetwork(dir), /has no genesis\.json/);
+  });
+
+  it('refuses a network folder whose keystore was removed', () => {
+    const dir = join(tempDir(), 'solo-network');
+    const net = ensureSoloNetwork(dir);
+    rmSync(net.keystorePath);
+    assert.throws(() => ensureSoloNetwork(dir), /exactly one validator keystore/);
+  });
+
+  it('fills in a config that names no network, and leaves a configured one alone', () => {
+    const dir = tempDir();
+    const config = withEnv(CLEAN_ENV, () => loadConfig(join(dir, 'missing.json')));
+    config.dbPath = join(dir, 'solo', 'ae-node.db');
+    const solo = applySoloNetworkDefaults(config);
+    assert.ok(solo);
+    assert.equal(config.genesisConfigPath, solo.genesisPath);
+    assert.equal(config.bftLocalAccountId, solo.accountId);
+    assert.equal(config.nodeId, solo.accountId);
+    assert.equal(config.nodeKeyPath, solo.keystorePath);
+    assert.ok(existsSync(join(dir, 'solo', 'solo-network', 'genesis.json')));
+
+    const configured = { ...config, genesisConfigPath: '/some/real/genesis.json' } as AENodeConfig;
+    assert.equal(applySoloNetworkDefaults(configured), null);
+    assert.equal(configured.genesisConfigPath, '/some/real/genesis.json');
+  });
+
+  it('an in-memory database keeps its network files out of the working directory', () => {
+    const config = withEnv(CLEAN_ENV, () => loadConfig('/nonexistent.json'));
+    config.dbPath = ':memory:';
+    const solo = applySoloNetworkDefaults(config)!;
+    dirs.push(solo.dir);
+    assert.ok(solo.dir.startsWith(tmpdir()));
+  });
+
+  it('the solo node boots, is the only validator, and commits blocks on its own', async () => {
+    const dir = tempDir();
+    const config = withEnv(CLEAN_ENV, () => loadConfig('/nonexistent.json'));
+    Object.assign(config, {
+      dbPath: join(dir, 'solo', 'ae-node.db'),
+      apiPort: 0,
+      p2pPort: 0,
+      logLevel: 'error',
+      blockIntervalMs: 50,
+      bftStartupDelayMs: 0,
+    });
+    const solo = applySoloNetworkDefaults(config)!;
+    const runner = new AENodeRunner(config);
+    try {
+      runner.start();
+      const db = runner.getDb();
+      const active = new SqliteValidatorSet(db).listActive();
+      assert.deepEqual(active.map((v) => v.accountId), [solo.accountId]);
+      assert.equal(runner.getP2PNode().consensus.isLocalValidator(), true);
+      const deadline = Date.now() + 20_000;
+      while ((getLatestBlock(db)?.number ?? 0) < 2 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.ok((getLatestBlock(db)?.number ?? 0) >= 2, 'a quorum of one commits blocks');
+    } finally {
+      runner.stop();
+    }
+  });
+});
+
+describe('legacy settings are refused, not ignored', () => {
+  it('consensusMode "authority" in the environment', () => {
+    assert.throws(
+      () => withEnv({ ...CLEAN_ENV, AE_CONSENSUS_MODE: 'authority' }, () => loadConfig('/nonexistent.json')),
+      /no longer supported.*every node runs BFT/s,
+    );
+  });
+
+  it('consensusMode "authority" in a config file', () => {
+    const dir = tempDir();
+    const file = join(dir, 'cfg.json');
+    writeFileSync(file, JSON.stringify({ consensusMode: 'authority' }));
+    assert.throws(() => withEnv(CLEAN_ENV, () => loadConfig(file)), /no longer supported/);
+  });
+
+  it('executionMode "receipt"', () => {
+    assert.throws(
+      () => withEnv({ ...CLEAN_ENV, AE_EXECUTION_MODE: 'receipt' }, () => loadConfig('/nonexistent.json')),
+      /executionMode "receipt" is no longer supported/,
+    );
+  });
+
+  it('consensusMode "bft" is still accepted (it is the only mode)', () => {
+    const dir = tempDir();
+    const file = join(dir, 'cfg.json');
+    writeFileSync(file, JSON.stringify({ consensusMode: 'bft', genesisConfigPath: './g.json' }));
+    const config = withEnv(CLEAN_ENV, () => loadConfig(file));
+    assert.equal(config.genesisConfigPath, './g.json');
+    assert.equal(config.dbPath, './data/ae-node.db');
+    assert.equal((config as unknown as Record<string, unknown>).consensusMode, undefined);
+  });
+});

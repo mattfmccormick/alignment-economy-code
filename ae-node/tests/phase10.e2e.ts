@@ -1,25 +1,15 @@
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { DatabaseSync } from 'node:sqlite';
 import { WebSocketServer, WebSocket } from 'ws';
 import { createServer, type Server } from 'http';
-import { initializeSchema } from '../src/db/schema.js';
-import { seedParams } from '../src/config/params.js';
-import { createGenesisBlock, createBlock, getLatestBlock } from '../src/core/block.js';
+import { blockStore, getLatestBlock } from '../src/core/block.js';
 import { PeerManager } from '../src/network/peer.js';
-import { Mempool } from '../src/network/mempool.js';
-import { AuthorityConsensus } from '../src/network/consensus.js';
+import { BFTConsensus } from '../src/core/consensus/BFTConsensus.js';
+import { payloadToBlock, type IncomingBlockPayload } from '../src/network/block-validator.js';
+import { makeValidator, freshValidatorDb, appendCertifiedBlock } from './helpers/bft-chain.js';
 import { ChainSync } from '../src/network/sync.js';
 import { generateNodeIdentity } from '../src/network/node-identity.js';
 import { wait, waitForCondition } from './helpers/wait.js';
-
-function freshDb(): DatabaseSync {
-  const db = new DatabaseSync(':memory:');
-  db.exec('PRAGMA foreign_keys = ON');
-  initializeSchema(db);
-  seedParams(db);
-  return db;
-}
 
 function createWsServer(): Promise<{ server: Server; wss: WebSocketServer; port: number }> {
   return new Promise((resolve) => {
@@ -108,21 +98,23 @@ describe('Phase 10: P2P Networking', () => {
 
   // Test 3: Chain sync after restart - node catches up on missed blocks
   it('syncs chain from peer after restart', async () => {
-    // Authority node has 3 blocks. We use empty txIds because this test
-    // exercises chain-sync mechanics, not transaction linkage. Creating
-    // blocks with synthetic ids (e.g. 'tx1') would leave their stored
-    // txIds empty (nothing to link to) and fail the strong merkle check
-    // sync now performs.
-    const dbAuth = freshDb();
-    createGenesisBlock(dbAuth);
-    createBlock(dbAuth, 1, []);
-    createBlock(dbAuth, 1, []);
-    createBlock(dbAuth, 1, []);
-    assert.equal(getLatestBlock(dbAuth)!.number, 3);
+    // A validator's node has 3 certified blocks; a node with only the shared
+    // genesis block catches up from it. Every block is checked on the way in
+    // (hash, link, sealed parent certificate, its own certificate).
+    const v = makeValidator('validator-1');
+    const source = freshValidatorDb(v);
+    appendCertifiedBlock(source, v);
+    appendCertifiedBlock(source, v);
+    appendCertifiedBlock(source, v);
+    assert.equal(getLatestBlock(source.db)!.number, 3);
 
-    const authPeers = new PeerManager(generateNodeIdentity(), 'authority', 'sync-gen');
+    const authPeers = new PeerManager(v.identity, v.accountId, 'sync-gen');
     authPeers.setBlockHeight(3);
-    const authConsensus = new AuthorityConsensus('authority', 'authority');
+    const authConsensus = new BFTConsensus({
+      validatorSet: source.set,
+      localAccountId: v.accountId,
+      localNodePublicKey: v.identity.publicKey,
+    });
 
     const srv = await createWsServer();
     cleanup.push(srv);
@@ -130,51 +122,42 @@ describe('Phase 10: P2P Networking', () => {
       authPeers.handleIncomingConnection(ws, req.socket.remoteAddress ?? '127.0.0.1');
     });
 
-    // ChainSync on authority handles block requests
-    const _authSync = new ChainSync(dbAuth, authPeers, authConsensus);
+    // ChainSync on the validator's node answers block requests
+    const _authSync = new ChainSync(source.db, authPeers, authConsensus, source.set);
 
-    // New node with only genesis
-    const dbNew = freshDb();
-    createGenesisBlock(dbNew);
-
+    // New node with only the shared genesis block
+    const follower = freshValidatorDb(v, source.db);
     const newPeers = new PeerManager(generateNodeIdentity(), 'new-node', 'sync-gen');
     newPeers.setBlockHeight(0);
-    const newConsensus = new AuthorityConsensus('authority', 'new-node');
-    const newSync = new ChainSync(dbNew, newPeers, newConsensus);
+    const newConsensus = new BFTConsensus({
+      validatorSet: follower.set,
+      localNodePublicKey: generateNodeIdentity().publicKey,
+    });
+    const newSync = new ChainSync(follower.db, newPeers, newConsensus, follower.set);
 
     const appliedBlocks: number[] = [];
-    newSync.setBlockApplyHandler((blockData) => {
-      appliedBlocks.push(blockData.number as number);
-      dbNew.prepare(
-        `INSERT INTO blocks (number, day, timestamp, previous_hash, hash, merkle_root, transaction_count, rebase_event)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-      ).run(
-        blockData.number,
-        blockData.day,
-        blockData.timestamp,
-        blockData.previousHash ?? blockData.previous_hash,
-        blockData.hash,
-        blockData.merkleRoot ?? blockData.merkle_root,
-        blockData.transactionCount ?? blockData.transaction_count,
-        null,
-      );
+    newSync.setSyncBlockApplyHandler((blockData) => {
+      const payload = blockData as unknown as IncomingBlockPayload;
+      const block = payloadToBlock(payload);
+      blockStore(follower.db).insert(block, false);
+      if (payload.parentCertificate) {
+        blockStore(follower.db).saveCommitCertificate(block.number - 1, payload.parentCertificate);
+      }
+      blockStore(follower.db).saveValidatorSnapshot(block.number, follower.set.listAll());
+      appliedBlocks.push(block.number);
       return true;
     });
 
-    // Connect and wait for handshake
-    const connected = new Promise<void>((resolve) => {
-      newPeers.once('peer:connected', () => resolve());
-    });
+    // Connect and wait for both sides to finish the handshake
     newPeers.connectToPeer('127.0.0.1', srv.port);
-    await connected;
-    await wait(50);
+    await waitForCondition(() => newPeers.getPeerCount() >= 1 && authPeers.getPeerCount() >= 1);
 
     // Trigger sync
     newSync.startSync();
     await waitForCondition(() => appliedBlocks.length >= 3);
 
     assert.deepEqual(appliedBlocks, [1, 2, 3]);
-    assert.equal(newPeers.getBlockHeight(), 3);
+    assert.equal(getLatestBlock(follower.db)!.hash, getLatestBlock(source.db)!.hash);
 
     authPeers.disconnectAll();
     newPeers.disconnectAll();
@@ -222,42 +205,6 @@ describe('Phase 10: P2P Networking', () => {
     nodeA.disconnectAll();
     nodeB.disconnectAll();
     nodeC.disconnectAll();
-  });
-
-  // Test 5: Mempool determinism
-  it('returns deterministically sorted transactions from mempool', () => {
-    const mempool = new Mempool();
-
-    const mkTx = (id: string, ts: number) => ({
-      id, from: 'a', to: 'b', amount: 100n, fee: 1n, netAmount: 99n,
-      pointType: 'earned' as const, isInPerson: false, recipientIsHuman: false, memo: '', signature: '', timestamp: ts, blockNumber: null,
-    });
-
-    mempool.add(mkTx('zz-tx', 1000));
-    mempool.add(mkTx('aa-tx', 1000));
-    mempool.add(mkTx('mm-tx', 999));
-
-    const pending = mempool.getPending(10);
-    assert.equal(pending[0].id, 'mm-tx');  // earlier timestamp
-    assert.equal(pending[1].id, 'aa-tx');  // same ts, sorted by id
-    assert.equal(pending[2].id, 'zz-tx');
-
-    // Determinism check
-    const pending2 = mempool.getPending(10);
-    assert.deepEqual(pending.map((t) => t.id), pending2.map((t) => t.id));
-  });
-
-  // Test 6: Authority consensus
-  it('enforces authority consensus for block production', () => {
-    const authority = new AuthorityConsensus('auth-node', 'auth-node');
-    assert.equal(authority.canProduceBlock(), true);
-    assert.equal(authority.validateBlockProducer('auth-node'), true);
-    assert.equal(authority.validateBlockProducer('rogue'), false);
-
-    const follower = new AuthorityConsensus('auth-node', 'follower');
-    assert.equal(follower.canProduceBlock(), false);
-    assert.equal(follower.isAuthority(), false);
-    assert.equal(follower.validateBlockProducer('auth-node'), true);
   });
 
   // Test 7: Genesis hash mismatch rejection

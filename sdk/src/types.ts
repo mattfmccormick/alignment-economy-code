@@ -61,14 +61,21 @@ export interface NetworkStatus {
   feePoolBalance: string;
 }
 
+/**
+ * A block as GET /network/blocks returns it: the stored row, snake_case.
+ * Who signed it is in commit_certificate (the validators' precommits), absent
+ * for genesis and block 1.
+ */
 export interface Block {
   number: number;
-  hash: string;
-  parentHash: string;
   day: number;
   timestamp: number;
-  authorityNodeId: string;
-  authoritySignature: string;
+  hash: string;
+  previous_hash: string;
+  merkle_root: string;
+  transaction_count: number;
+  rebase_event: string | null;
+  commit_certificate: string | null;
 }
 
 /** The transaction body the API expects on POST /transactions. */

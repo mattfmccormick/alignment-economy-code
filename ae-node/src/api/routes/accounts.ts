@@ -16,9 +16,8 @@ import * as schemas from '../schemas.js';
 import type { AccountType } from '../../core/types.js';
 
 /**
- * Broadcasts a newly created account to peers. Supplied by the runner in BFT
- * mode. Omitted for single-node/Authority setups, where there is nobody to
- * tell.
+ * Broadcasts a newly created account to peers. Supplied by the runner;
+ * hand-built test apps omit it.
  */
 export type AccountBroadcaster = (reg: PeerAccountRegistration) => void;
 
@@ -154,9 +153,8 @@ export function accountRoutes(db: DatabaseSync, accountBroadcaster?: AccountBroa
         // registration for the next block we propose is what reaches a peer
         // that is offline at this moment and catches up later by syncing:
         // ChainSync ships blocks and certs only, so an account that never
-        // rode a block is invisible to it forever. The presence of a
-        // broadcaster is the BFT-mode signal — in Authority/single-node mode
-        // there is nobody to tell and no queue to drain.
+        // rode a block is invisible to it forever. Only a real node (which
+        // always supplies a broadcaster) has a producer draining this queue.
         try {
           queueAccountRegistration(db, {
             accountId: result.account.id,

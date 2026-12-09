@@ -203,7 +203,7 @@ export interface BftDriverConfig {
    * roughly every 2.7 seconds whether or not anything had happened. Measured on
    * the real chain: 30,932 blocks carrying 4 transactions, 64 MB on disk, and
    * ~32,400 blocks a day. `blockIntervalMs` in node/config.ts looks like the
-   * knob for this but is only read on the legacy Authority path.
+   * knob for this but was only read by the retired single-authority producer.
    *
    * That is not merely wasteful. A joining node has to replay every block, so
    * if sync runs slower than blocks are produced, a node that falls behind can

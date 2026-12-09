@@ -171,7 +171,6 @@ function main(): void {
   console.log('  AE_NODE_KEY_PATH=<path/to/keys/<accountId>.json>');
   console.log('  AE_BFT_LOCAL_ACCOUNT_ID=<accountId>');
   console.log('  AE_NODE_ID=<accountId>');
-  console.log('  AE_CONSENSUS_MODE=bft');
   console.log('');
   console.log('All operators must compare spec hashes out-of-band before trying to peer.');
   console.log('');

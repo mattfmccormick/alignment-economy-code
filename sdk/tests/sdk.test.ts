@@ -59,8 +59,6 @@ before(async () => {
       AE_P2P_PORT: '4621',
       AE_DB_PATH: ':memory:',
       AE_LOG_LEVEL: 'error',
-      AE_NODE_ID: 'sdk-smoke-authority',
-      AE_AUTHORITY_NODE_ID: 'sdk-smoke-authority',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
