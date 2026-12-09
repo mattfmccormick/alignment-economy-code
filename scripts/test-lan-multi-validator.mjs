@@ -38,6 +38,7 @@
  */
 
 import { spawn, spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
@@ -150,13 +151,53 @@ async function getAccount(apiPort, accountId) {
   }
 }
 
+// The node's network id, read once per node from GET /status. Request and
+// payment signatures both name it, so a signature for one network is useless
+// on another.
+const networkIds = new Map();
+async function networkIdFor(apiPort) {
+  if (!networkIds.has(apiPort)) {
+    const r = await fetchJson(`http://127.0.0.1:${apiPort}/api/v1/status`);
+    const id = r.networkId ?? r.data?.networkId;
+    if (typeof id !== 'string' || id.length === 0) throw new Error(`node on port ${apiPort} reported no networkId`);
+    networkIds.set(apiPort, id);
+  }
+  return networkIds.get(apiPort);
+}
+
+// POST to an auth-gated route with an ae-request-v2 signature: network id,
+// method, path, account, time, a single-use nonce and the payload. Uses the
+// node's own compiled signer so the bytes match exactly what the node verifies.
+async function signedPost(apiPort, path, ks, payload) {
+  const signingUrl = pathToFileURL(join(aeNodeRoot, 'dist', 'core', 'request-signing.js')).href;
+  const { signRequest } = await import(signingUrl);
+  const networkId = await networkIdFor(apiPort);
+  const timestamp = Math.floor(Date.now() / 1000);
+  const nonce = randomBytes(16).toString('hex');
+  const signature = signRequest(
+    { networkId, method: 'POST', path, accountId: ks.accountId, timestamp, nonce, payload },
+    ks.account.privateKey,
+  );
+  return fetch(`http://127.0.0.1:${apiPort}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ accountId: ks.accountId, timestamp, nonce, signature, payload }),
+    signal: AbortSignal.timeout(3000),
+  });
+}
+
 // Sign and submit an earned-point transfer between two genesis validators, so
 // the convergence checks below run on state that transactions actually moved -
 // not just the static genesis + mint state. Uses the node's own compiled
-// signPayload so the bytes match exactly what the node verifies.
+// payment signer (ae-tx-v2: tag, network id, payload JSON, timestamp) so the
+// bytes match exactly what the node verifies.
 async function submitValidatorTransfer(apiPort, fromKs, toKs, amountBaseUnits) {
   const cryptoUrl = pathToFileURL(join(aeNodeRoot, 'dist', 'core', 'crypto.js')).href;
-  const { signPayload } = await import(cryptoUrl);
+  const { signTransactionPayload } = await import(cryptoUrl);
+  if (typeof signTransactionPayload !== 'function') {
+    throw new Error('ae-node/dist has no signTransactionPayload: rebuild ae-node from a commit with ae-tx-v2 payment signatures');
+  }
+  const networkId = await networkIdFor(apiPort);
   const timestamp = Math.floor(Date.now() / 1000);
   // The SIGNED payload is the 7-key internal form (includes from); the WIRE
   // payload drops from (it is the top-level accountId). Mirror Send.tsx.
@@ -169,7 +210,7 @@ async function submitValidatorTransfer(apiPort, fromKs, toKs, amountBaseUnits) {
     recipientIsHuman: false,
     memo: '',
   };
-  const signature = signPayload(internal, timestamp, fromKs.account.privateKey);
+  const signature = signTransactionPayload(internal, timestamp, fromKs.account.privateKey, networkId);
   const res = await fetch(`http://127.0.0.1:${apiPort}/api/v1/transactions`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -196,9 +237,7 @@ async function submitValidatorTransfer(apiPort, fromKs, toKs, amountBaseUnits) {
 // applies deterministically at commit on every node. Proves the vouch
 // chain-ordering converges across the network.
 async function submitVouch(apiPort, voucherKs, vouchedKs, stakePercent) {
-  const cryptoUrl = pathToFileURL(join(aeNodeRoot, 'dist', 'core', 'crypto.js')).href;
   const opUrl = pathToFileURL(join(aeNodeRoot, 'dist', 'verification', 'vouch-operation.js')).href;
-  const { signPayload } = await import(cryptoUrl);
   const { signVouchCreate } = await import(opUrl);
   const timestamp = Math.floor(Date.now() / 1000);
   const op = signVouchCreate({
@@ -209,41 +248,19 @@ async function submitVouch(apiPort, voucherKs, vouchedKs, stakePercent) {
     voucherPrivateKey: voucherKs.account.privateKey,
   });
   const payload = { op };
-  const res = await fetch(`http://127.0.0.1:${apiPort}/api/v1/miners/vouches`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      accountId: voucherKs.accountId,
-      timestamp,
-      signature: signPayload(payload, timestamp, voucherKs.account.privateKey),
-      payload,
-    }),
-    signal: AbortSignal.timeout(3000),
-  });
+  const res = await signedPost(apiPort, `/api/v1/miners/vouches`, voucherKs, payload);
   return { ok: res.ok, status: res.status, body: await res.json().catch(() => null) };
 }
 
 // Sign and submit a miner registration operation (audit #5/#6/#7). Proves the
 // miner set converges across nodes via the chain, not node-local writes.
 async function submitMinerRegister(apiPort, ks) {
-  const cryptoUrl = pathToFileURL(join(aeNodeRoot, 'dist', 'core', 'crypto.js')).href;
   const opUrl = pathToFileURL(join(aeNodeRoot, 'dist', 'mining', 'miner-operation.js')).href;
-  const { signPayload } = await import(cryptoUrl);
   const { signMinerRegister } = await import(opUrl);
   const timestamp = Math.floor(Date.now() / 1000);
   const op = signMinerRegister({ accountId: ks.accountId, timestamp, accountPrivateKey: ks.account.privateKey });
   const payload = { op };
-  const res = await fetch(`http://127.0.0.1:${apiPort}/api/v1/miners/register`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      accountId: ks.accountId,
-      timestamp,
-      signature: signPayload(payload, timestamp, ks.account.privateKey),
-      payload,
-    }),
-    signal: AbortSignal.timeout(3000),
-  });
+  const res = await signedPost(apiPort, `/api/v1/miners/register`, ks, payload);
   return { ok: res.ok, status: res.status, body: await res.json().catch(() => null) };
 }
 
@@ -270,24 +287,12 @@ async function waitForMinerOnAllNodes(ports, accountId, deadlineMs = 30000) {
 // the panel is created deterministically at commit on every node. Returns the
 // derived panel id.
 async function submitPanelCreate(apiPort, applicantKs) {
-  const cryptoUrl = pathToFileURL(join(aeNodeRoot, 'dist', 'core', 'crypto.js')).href;
   const opUrl = pathToFileURL(join(aeNodeRoot, 'dist', 'verification', 'panel-operation.js')).href;
-  const { signPayload } = await import(cryptoUrl);
   const { signPanelCreate } = await import(opUrl);
   const timestamp = Math.floor(Date.now() / 1000);
   const op = signPanelCreate({ accountId: applicantKs.accountId, timestamp, accountPrivateKey: applicantKs.account.privateKey });
   const payload = { op };
-  const res = await fetch(`http://127.0.0.1:${apiPort}/api/v1/verification/panels`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      accountId: applicantKs.accountId,
-      timestamp,
-      signature: signPayload(payload, timestamp, applicantKs.account.privateKey),
-      payload,
-    }),
-    signal: AbortSignal.timeout(3000),
-  });
+  const res = await signedPost(apiPort, `/api/v1/verification/panels`, applicantKs, payload);
   const body = await res.json().catch(() => null);
   return { ok: res.ok, status: res.status, panelId: body?.data?.panelId ?? null, body };
 }
@@ -296,24 +301,12 @@ async function submitPanelCreate(apiPort, applicantKs) {
 // applies at commit, and when the target is met, completion writes the
 // applicant's percentHuman on every node.
 async function submitPanelScore(apiPort, minerKs, panelId, score) {
-  const cryptoUrl = pathToFileURL(join(aeNodeRoot, 'dist', 'core', 'crypto.js')).href;
   const opUrl = pathToFileURL(join(aeNodeRoot, 'dist', 'verification', 'panel-operation.js')).href;
-  const { signPayload } = await import(cryptoUrl);
   const { signPanelScore } = await import(opUrl);
   const timestamp = Math.floor(Date.now() / 1000);
   const op = signPanelScore({ accountId: minerKs.accountId, panelId, score, timestamp, accountPrivateKey: minerKs.account.privateKey });
   const payload = { op };
-  const res = await fetch(`http://127.0.0.1:${apiPort}/api/v1/verification/panels/${panelId}/score`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      accountId: minerKs.accountId,
-      timestamp,
-      signature: signPayload(payload, timestamp, minerKs.account.privateKey),
-      payload,
-    }),
-    signal: AbortSignal.timeout(3000),
-  });
+  const res = await signedPost(apiPort, `/api/v1/verification/panels/${panelId}/score`, minerKs, payload);
   return { ok: res.ok, status: res.status, body: await res.json().catch(() => null) };
 }
 
@@ -335,48 +328,24 @@ async function waitForPercentHumanOnAllNodes(ports, accountId, expected, deadlin
 // consensus state now (tag finalization credits their manufacturer), so this
 // proves the product set converges via the chain, not node-local writes.
 async function submitProductRegister(apiPort, ks, name, category, manufacturerId) {
-  const cryptoUrl = pathToFileURL(join(aeNodeRoot, 'dist', 'core', 'crypto.js')).href;
   const opUrl = pathToFileURL(join(aeNodeRoot, 'dist', 'tagging', 'tagging-operation.js')).href;
-  const { signPayload } = await import(cryptoUrl);
   const { signProductRegister } = await import(opUrl);
   const timestamp = Math.floor(Date.now() / 1000);
   const op = signProductRegister({ accountId: ks.accountId, name, category, manufacturerId, timestamp, accountPrivateKey: ks.account.privateKey });
   const payload = { op };
-  const res = await fetch(`http://127.0.0.1:${apiPort}/api/v1/tags/products`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      accountId: ks.accountId,
-      timestamp,
-      signature: signPayload(payload, timestamp, ks.account.privateKey),
-      payload,
-    }),
-    signal: AbortSignal.timeout(3000),
-  });
+  const res = await signedPost(apiPort, `/api/v1/tags/products`, ks, payload);
   const body = await res.json().catch(() => null);
   return { ok: res.ok, status: res.status, productId: body?.data?.productId ?? null, body };
 }
 
 // Sign and submit a supportive_tag_submit operation for one product on a day.
 async function submitSupportiveTag(apiPort, ks, day, productId, minutesUsed) {
-  const cryptoUrl = pathToFileURL(join(aeNodeRoot, 'dist', 'core', 'crypto.js')).href;
   const opUrl = pathToFileURL(join(aeNodeRoot, 'dist', 'tagging', 'tagging-operation.js')).href;
-  const { signPayload } = await import(cryptoUrl);
   const { signSupportiveSubmit } = await import(opUrl);
   const timestamp = Math.floor(Date.now() / 1000);
   const op = signSupportiveSubmit({ accountId: ks.accountId, day, tags: [{ productId, minutesUsed }], timestamp, accountPrivateKey: ks.account.privateKey });
   const payload = { op };
-  const res = await fetch(`http://127.0.0.1:${apiPort}/api/v1/tags/supportive`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      accountId: ks.accountId,
-      timestamp,
-      signature: signPayload(payload, timestamp, ks.account.privateKey),
-      payload,
-    }),
-    signal: AbortSignal.timeout(3000),
-  });
+  const res = await signedPost(apiPort, `/api/v1/tags/supportive`, ks, payload);
   return { ok: res.ok, status: res.status, body: await res.json().catch(() => null) };
 }
 

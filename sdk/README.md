@@ -28,19 +28,22 @@ const client = new AlignmentEconomyClient({
 const h = await client.getHealth();
 console.log(h.status); // "ok"
 
-// New wallet (client-custody — private key never reaches the server).
+// New wallet (client custody: the private key never reaches the server, and
+// the node no longer generates keys, so publicKey is required).
 const phrase = newMnemonic();
 const { publicKey, privateKey } = mnemonicToKeypair(phrase);
 const created = await client.createAccount('individual', publicKey);
 const me = created.account;
 
-// Send a transaction.
+// Send a transaction. The signature names the node's network (ae-tx-v2), so
+// read the network id first; the client caches it.
 const { timestamp, signature } = signTransaction({
   from: me.id,
   to: '<recipient-account-id>',
   amountBaseUnits: 100_00000000n, // 100.00 points; PRECISION = 10^8
   pointType: 'earned',
   privateKey,
+  networkId: await client.getNetworkId(),
 });
 const submitted = await client.submitTransaction({
   accountId: me.id,
@@ -48,8 +51,11 @@ const submitted = await client.submitTransaction({
   signature,
   payload: {
     to: '<recipient-account-id>',
-    amount: 100,
+    amount: '10000000000', // base units, as a string, the same value signed above
     pointType: 'earned',
+    isInPerson: false,
+    recipientIsHuman: false,
+    memo: '',
   },
 });
 console.log('committed', submitted.transaction.id);
@@ -64,7 +70,10 @@ console.log('committed', submitted.transaction.id);
   - `generateGenesis` (founder ceremony)
 - Crypto primitives (re-exported from `@noble/post-quantum` + `@scure/bip39`):
   - `generateKeyPair`, `deriveAccountId`
-  - `signPayload`, `verifyPayload`
+  - `signRequest` / `requestSigningString` (ae-request-v2, for authenticated API calls; `client.signedRequest` does this for you)
+  - `signSubscribe` (ae-ws-subscribe-v2, for the WebSocket subscribe handshake)
+  - `signTransactionPayload` / `verifyTransactionPayload` (ae-tx-v2 payments)
+  - `signPayload`, `verifyPayload` (old untagged format; not accepted for payments or API requests)
   - `newMnemonic`, `isValidMnemonic`, `mnemonicToKeypair`
   - `hexToBytes`, `bytesToHex`
 - A `signTransaction` convenience that builds the canonical signing payload
@@ -76,6 +85,32 @@ console.log('committed', submitted.transaction.id);
 - In-person transactions — submitted txs work, but the receiver-countersignature handshake is up to the caller
 - Court / verification / mining / vouching / tag endpoints (coming in v0.2)
 - Browser-bundle build (today the SDK targets Node 20+; the wallet uses its own bundler)
+
+## Signatures
+
+Every signature the node checks starts with a tag naming what it is for and
+includes the node's network id (`client.getNetworkId()`, read from
+`GET /api/v1/status`). A signature made for one purpose or one network is
+rejected everywhere else.
+
+Authenticated API calls (ae-request-v2) sign these lines, joined with `\n`:
+
+```
+ae-request-v2
+<networkId>
+<METHOD>
+<path as the node sees it, e.g. /api/v1/miners/vouches>
+<accountId>
+<unix timestamp, seconds>
+<nonce: 32+ lowercase hex chars, never reused>
+<sha256 hex of the payload as sorted-key JSON>
+```
+
+GETs send the signature in `X-AE-Account`, `X-AE-Timestamp`, `X-AE-Nonce`
+and `X-AE-Signature` headers over an empty payload. Other methods send
+`{ accountId, timestamp, nonce, signature, payload }` as the JSON body.
+`client.signedRequest(method, path, { accountId, privateKey }, payload)`
+builds either one.
 
 ## API conventions
 

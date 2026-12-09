@@ -48,8 +48,13 @@ export function deriveAccountId(publicKeyHex: string): string {
  * Sign a JSON payload + timestamp with an ML-DSA-65 private key.
  * Compatible with ae-node's verifyPayload. The canonical bytes are
  * `JSON.stringify(payload) + timestamp`. Both sides must agree on
- * key ordering — the SDK trusts the caller to pass `payload` in the
+ * key ordering: the SDK trusts the caller to pass `payload` in the
  * exact shape the server expects (the API route docs spell it out).
+ *
+ * Not for payments or API requests. The node no longer accepts this
+ * untagged format for either: payments use signTransaction /
+ * signTransactionPayload (ae-tx-v2) and authenticated API calls use
+ * signRequest (ae-request-v2), both in signing.ts.
  */
 export function signPayload(payload: object, timestamp: number, privateKeyHex: string): string {
   const message = JSON.stringify(payload) + timestamp.toString();
