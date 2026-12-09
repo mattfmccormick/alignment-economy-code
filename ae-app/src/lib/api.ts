@@ -323,9 +323,13 @@ export const api = {
   // Withdraw a vouch you gave (WP §7.2: vouchers may withdraw at any time).
   // Returns your locked stake AND immediately drops the vouched account's
   // percentHuman by this vouch's weight, so the UI must state that cost before
-  // calling it. Auth-gated server-side to the voucher.
-  withdrawVouch: (vouchId: string, signer: Signer, payload: { vouchId: string; op?: unknown }) =>
+  // calling it. Auth-gated server-side to the voucher. The payload carries a
+  // signed vouch_withdraw chain operation (crypto.ts signVouchWithdraw); the
+  // route refuses anything else with 400 INVALID_OP. Like a vouch, the
+  // withdrawal is queued and applies when the next block commits.
+  withdrawVouch: (vouchId: string, signer: Signer, payload: { op: unknown }) =>
     signedRequest<{
+      status: string;
       withdrawn: string;
       vouchedId: string;
       returnedStake: string;
@@ -474,22 +478,24 @@ export const api = {
   getTodayDay: () =>
     request<{ day: number; cyclePhase: string }>('GET', '/tags/today'),
 
-  // Founder: generate a fresh genesis ceremony from inside the wallet.
-  // The response includes the public spec, one keystore per validator
-  // (the founder's is the first), and the spec hash for out-of-band
-  // confirmation across operators. The wallet UI is responsible for
-  // letting the user save/share these.
+  // Founder ceremony. No private key travels in either call.
+  //
+  // createValidatorKeys asks the node this wallet talks to (in the desktop app,
+  // the one running on this computer) to make a node key and a VRF key for a
+  // validator it will run. The node keeps the private halves in a key file in
+  // its own data folder and returns only the public keys.
+  createValidatorKeys: () =>
+    request<{ nodePublicKey: string; vrfPublicKey: string }>('POST', '/founder/validator-keys', {}),
+
+  // generateGenesis builds the public network spec from every founding
+  // validator's public keys (see lib/validator-card.ts) and returns it with the
+  // spec hash operators compare out-of-band.
   generateGenesis: (body: {
     networkId: string;
-    validatorCount?: number;
-    names?: string[];
+    validators: Array<{ name: string; accountPublicKey: string; nodePublicKey: string; vrfPublicKey: string }>;
     initialEarnedDisplay?: number;
     stakeDisplay?: number;
     genesisTimestamp?: number;
   }) =>
-    request<{
-      spec: unknown;
-      keystores: Array<{ name: string; accountId: string; publicKey: string; secretKey: string }>;
-      specHash: string;
-    }>('POST', '/founder/generate-genesis', body),
+    request<{ spec: unknown; specHash: string }>('POST', '/founder/generate-genesis', body),
 };

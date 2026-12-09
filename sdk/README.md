@@ -67,7 +67,7 @@ console.log('committed', submitted.transaction.id);
   - `getHealth`, `createAccount`, `getAccount`, `getTransactions`
   - `submitTransaction`
   - `getNetworkStatus`, `getBlocks`
-  - `generateGenesis` (founder ceremony)
+  - `createValidatorKeys`, `generateGenesis` (founder ceremony, public keys only)
 - Crypto primitives (re-exported from `@noble/post-quantum` + `@scure/bip39`):
   - `generateKeyPair`, `deriveAccountId`
   - `signRequest` / `requestSigningString` (ae-request-v2, for authenticated API calls; `client.signedRequest` does this for you)
@@ -117,6 +117,34 @@ builds either one.
 - All API methods return the unwrapped `data` field from ae-node's `{success, data, error}` envelope. Failures throw `SDKError` with `.code` and `.httpStatus`.
 - Bigints (balances, amounts, fees) round-trip as base-10 strings to survive JSON. Display amounts (what your UI shows) are smaller numbers; multiply by `10^8` to get base units before signing.
 - Timestamps are unix seconds, integer.
+
+## Changes
+
+### 0.4.0
+
+Breaking. Update code that calls the node directly or uses the founder calls.
+
+- Authenticated API calls use ae-request-v2 signatures (see Signatures above):
+  tagged, bound to the network id, with a nonce and a payload hash.
+  `client.signedRequest` builds them. A nonce is accepted once; the node keeps
+  used nonces on disk, so a replay also fails after a node restart.
+- Payments use ae-tx-v2 (`signTransactionPayload`); `signTransaction` takes the
+  network id. The old untagged `signPayload` format is refused for payments and
+  API calls.
+- `createAccount` requires a public key. `submitVouch` sends a signed
+  `vouch_create` op. Error bodies keep the node's error code.
+- Founder ceremony: `generateGenesis` now takes
+  `{ networkId, validators: [{ name, accountPublicKey, nodePublicKey, vrfPublicKey }] }`
+  and returns `{ spec, specHash }`. It no longer takes `validatorCount` / `names`
+  and no longer returns keystores: the node refuses to make keys for anyone, and
+  refuses any request that carries a private key. Each validator makes their
+  own account key in their wallet and asks their own node for its node and VRF
+  keys with the new `createValidatorKeys`, which keeps the private halves in a
+  key file on that node and returns only the public keys.
+- Behind a reverse proxy that adds a path prefix (for example
+  `https://example.org/ae/api/v1`), the SDK signs the path in its `baseUrl`.
+  The node accepts that when its operator sets `AE_API_PUBLIC_PATH_PREFIX`
+  (see docs/running-a-node.md).
 
 ## License
 

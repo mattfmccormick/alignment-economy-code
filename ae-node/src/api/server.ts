@@ -21,9 +21,12 @@ import { setupWebSocket } from './websocket.js';
 import { buildOpenApiSpec } from './openapi.js';
 import { logger } from '../node/logger.js';
 import { DEFAULT_CORS_ORIGINS } from '../node/config.js';
+import { API_PUBLIC_PATH_PREFIX_SETTING, normalizeApiPublicPathPrefix } from './middleware/auth.js';
+import { DESKTOP_TOKEN_HEADER, buildOriginPolicy, isDesktopOrigin, isOriginAllowed } from './origin-policy.js';
 
 // Request headers a browser may send cross-origin. The X-AE-* four carry the
-// signature on signed GET requests (see middleware/auth.ts); X-Admin-Secret
+// signature on signed GET requests (see middleware/auth.ts); X-AE-Desktop-Token
+// is the desktop app's per-launch token (origin-policy.ts); X-Admin-Secret
 // gates /admin; X-Request-Id lets a client supply its own trace id.
 const CORS_ALLOWED_HEADERS = [
   'Content-Type',
@@ -31,6 +34,7 @@ const CORS_ALLOWED_HEADERS = [
   'X-AE-Timestamp',
   'X-AE-Nonce',
   'X-AE-Signature',
+  DESKTOP_TOKEN_HEADER,
   'X-Admin-Secret',
   'X-Request-Id',
 ].join(', ');
@@ -43,15 +47,17 @@ const CORS_ALLOWED_HEADERS = [
  *   - no Origin header (curl, scripts, node-to-node, same-origin GETs): allowed,
  *     exactly as before. CORS is a browser rule; these callers are not browsers.
  *   - Origin on the list: allowed, and the response names that one origin.
- *   - Origin not on the list: refused with 403, before any route runs. Refusing
+ *   - Origin "null" or "file://" (the desktop apps' pages, but also sandboxed
+ *     iframes on any web page): allowed only with the desktop app's per-launch
+ *     token in X-AE-Desktop-Token. See origin-policy.ts.
+ *   - Any other Origin: refused with 403, before any route runs. Refusing
  *     (rather than only leaving the CORS header off) also stops a web page that
  *     re-points its own domain name at 127.0.0.1 (DNS rebinding) from driving
  *     the node with requests the browser treats as same-origin.
  * A list containing '*' allows every origin (operator opt-in).
  */
-export function corsMiddleware(allowedOrigins: readonly string[]) {
-  const allowAll = allowedOrigins.includes('*');
-  const allowed = new Set(allowedOrigins);
+export function corsMiddleware(allowedOrigins: readonly string[], desktopToken?: string | null) {
+  const policy = buildOriginPolicy(allowedOrigins, desktopToken);
   return (req: Request, res: Response, next: NextFunction): void => {
     const origin = req.get('origin');
     if (origin === undefined) {
@@ -59,14 +65,18 @@ export function corsMiddleware(allowedOrigins: readonly string[]) {
       next();
       return;
     }
-    if (!allowAll && !allowed.has(origin)) {
+    // A desktop app's preflight is answered even without the token (it may not
+    // ride on the preflight); the request that follows still needs it.
+    const desktopPreflight = req.method === 'OPTIONS' && isDesktopOrigin(origin) && policy.desktopToken !== null;
+    if (!desktopPreflight && !isOriginAllowed(policy, origin, req.get(DESKTOP_TOKEN_HEADER))) {
       res.status(403).json({
         success: false,
         error: {
           code: 'CORS_ORIGIN_DENIED',
-          message:
-            `Origin ${origin} is not allowed to call this node. ` +
-            'The node operator can add it with AE_CORS_ORIGINS (or corsOrigins in the node config).',
+          message: isDesktopOrigin(origin)
+            ? `Origin ${origin} is accepted only from the desktop app that started this node.`
+            : `Origin ${origin} is not allowed to call this node. ` +
+              'The node operator can add it with AE_CORS_ORIGINS (or corsOrigins in the node config).',
         },
       });
       return;
@@ -150,6 +160,36 @@ export interface CreateAppOptions {
    * dev servers).
    */
   corsOrigins?: readonly string[];
+  /**
+   * The desktop app's per-launch token (see origin-policy.ts): with it, the
+   * "null" / "file://" origin of the app's own window is accepted when the
+   * request carries the token in X-AE-Desktop-Token. Defaults to the
+   * AE_DESKTOP_ORIGIN_TOKEN environment variable, which the desktop apps set
+   * on the node they spawn. Unset means those origins are always refused.
+   */
+  desktopOriginToken?: string;
+  /**
+   * The path a reverse proxy puts in front of /api/v1, for example '/ae' when
+   * the public address is https://example.org/ae/api/v1. Signed requests may
+   * then cover either the public path or the path this node sees (see
+   * middleware/auth.ts). Defaults to AE_API_PUBLIC_PATH_PREFIX; see also
+   * AENodeConfig.apiPublicPathPrefix.
+   */
+  apiPublicPathPrefix?: string;
+  /**
+   * Folder for the validator key files POST /founder/validator-keys writes.
+   * Defaults to AE_VALIDATOR_KEY_DIR, else `validator-keys` next to the
+   * database file (see routes/founder.ts).
+   */
+  validatorKeyDir?: string;
+}
+
+/** Body size limit for POST /founder/generate-genesis (50 validators with room to spare). */
+const FOUNDER_GENESIS_BODY_LIMIT = '512kb';
+
+/** Desktop token from the options, else from the environment. */
+function desktopOriginTokenFor(opts: CreateAppOptions): string | undefined {
+  return opts.desktopOriginToken ?? process.env.AE_DESKTOP_ORIGIN_TOKEN;
 }
 
 export interface StartServerOptions extends CreateAppOptions {
@@ -164,11 +204,22 @@ export interface StartServerOptions extends CreateAppOptions {
 export function createApp(db: DatabaseSync, opts: CreateAppOptions = {}) {
   const app = express();
 
+  // Read by authMiddleware through req.app. Validated here so a bad value
+  // stops the node at startup rather than failing every signed request.
+  app.set(
+    API_PUBLIC_PATH_PREFIX_SETTING,
+    normalizeApiPublicPathPrefix(opts.apiPublicPathPrefix ?? process.env.AE_API_PUBLIC_PATH_PREFIX),
+  );
+
   // Middleware. requestId runs first so every later step (and the error
   // handler) can log and return a stable request id. CORS runs before body
   // parsing so a refused origin costs the node nothing.
   app.use(requestIdMiddleware);
-  app.use(corsMiddleware(opts.corsOrigins ?? DEFAULT_CORS_ORIGINS));
+  app.use(corsMiddleware(opts.corsOrigins ?? DEFAULT_CORS_ORIGINS, desktopOriginTokenFor(opts)));
+  // A genesis request carries each founding validator's ML-DSA public key
+  // (about 4 KB of hex), so 50 validators pass the default 100 KB limit. Only
+  // this path gets more room; the parser below skips a body already parsed.
+  app.use('/api/v1/founder/generate-genesis', express.json({ limit: FOUNDER_GENESIS_BODY_LIMIT }));
   app.use(express.json());
   app.use(rateLimitMiddleware());
 
@@ -188,7 +239,10 @@ export function createApp(db: DatabaseSync, opts: CreateAppOptions = {}) {
   app.use('/api/v1/court', courtRoutes(db));
   app.use('/api/v1/validators', validatorRoutes(db, { allowDirectWrites: opts.validatorDirectWrites }));
   app.use('/api/v1/tags', tagRoutes(db, opts.taggingOpBroadcaster));
-  app.use('/api/v1/founder', founderRoutes());
+  app.use(
+    '/api/v1/founder',
+    founderRoutes(db, { validatorKeyDir: opts.validatorKeyDir ?? process.env.AE_VALIDATOR_KEY_DIR }),
+  );
 
   // Machine-readable API contract, generated from the same zod schemas the
   // write routes validate against.
@@ -209,7 +263,7 @@ export function startServer(
 ) {
   const app = createApp(db, opts);
   const server = createServer(app);
-  const wss = setupWebSocket(server, db, opts.corsOrigins ?? DEFAULT_CORS_ORIGINS);
+  const wss = setupWebSocket(server, db, opts.corsOrigins ?? DEFAULT_CORS_ORIGINS, desktopOriginTokenFor(opts));
 
   // The host used to be ignored (server.listen(port) binds every interface),
   // so a node meant for one computer was reachable by anyone on the same

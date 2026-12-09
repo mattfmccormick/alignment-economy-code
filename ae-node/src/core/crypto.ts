@@ -93,20 +93,13 @@ export function verifyTransactionPayload(
   return verify(transactionMessage(payload, timestamp, networkId), signatureHex, publicKeyHex);
 }
 
-// ── Generic signed messages ───────────────────────────────────────────
+// ── The old untagged format ───────────────────────────────────────────
 //
-// JSON + timestamp, with no domain prefix. Still used for things that are not
-// payments (inheritance claims). Payments must use the transaction functions
-// above, which the node now requires.
+// JSON + timestamp, with no domain prefix and no network id. Nothing in the
+// node verifies this format any more: payments are ae-tx-v2 (above), signed
+// requests ae-request-v2 (request-signing.ts), inheritance claims
+// ae-inheritance-claim-v1 (inheritance.ts). The signer stays only so tests can
+// build an old-format signature and prove every verifier refuses it.
 export function signPayload(payload: object, timestamp: number, privateKeyHex: string): string {
   return sign(new TextEncoder().encode(JSON.stringify(payload) + timestamp.toString()), privateKeyHex);
-}
-
-export function verifyPayload(
-  payload: object,
-  timestamp: number,
-  signatureHex: string,
-  publicKeyHex: string,
-): boolean {
-  return verify(new TextEncoder().encode(JSON.stringify(payload) + timestamp.toString()), signatureHex, publicKeyHex);
 }

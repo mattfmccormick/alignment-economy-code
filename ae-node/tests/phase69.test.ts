@@ -32,7 +32,14 @@ import { seedParams } from '../src/config/params.js';
 import { createAccount, getAccount, updateBalance } from '../src/core/account.js';
 import { signPayload, signTransactionPayload } from '../src/core/crypto.js';
 import { processTransaction } from '../src/core/transaction.js';
-import { setInheritance, claimInheritance, InheritanceError } from '../src/core/inheritance.js';
+import {
+  setInheritance,
+  claimInheritance,
+  InheritanceError,
+  signInheritanceClaim,
+  inheritanceClaimSigningString,
+} from '../src/core/inheritance.js';
+import { DEFAULT_NETWORK_ID, getNetworkId, setNetworkId } from '../src/core/network-id.js';
 import { PRECISION } from '../src/core/constants.js';
 
 function freshDb(): DatabaseSync {
@@ -59,10 +66,38 @@ function makeParty(db: DatabaseSync, earnedDisplay: number = 0): Party {
   return { accountId: r.account.id, publicKey: r.publicKey, privateKey: r.privateKey };
 }
 
-function signClaim(deceasedId: string, timestamp: number, beneficiary: Party): { beneficiaryId: string; signature: string } {
-  const sig = signPayload({ action: 'claim_inheritance', deceasedId }, timestamp, beneficiary.privateKey);
+// Claims are ae-inheritance-claim-v1 signatures bound to the network id. A
+// fresh test database is never bound to a network, so it verifies against
+// DEFAULT_NETWORK_ID.
+function signClaim(
+  deceasedId: string,
+  timestamp: number,
+  beneficiary: Party,
+  networkId: string = DEFAULT_NETWORK_ID,
+): { beneficiaryId: string; signature: string } {
+  const sig = signInheritanceClaim(
+    { networkId, deceasedId, beneficiaryId: beneficiary.accountId, timestamp },
+    beneficiary.privateKey,
+  );
   return { beneficiaryId: beneficiary.accountId, signature: sig };
 }
+
+/** An owner with 1,000 points whose dead-man-switch (30 days, 1-of-1 to `heir`) has armed. */
+function armedOneOfOne(db: DatabaseSync): { owner: Party; heir: Party; claimTs: number } {
+  const owner = makeParty(db, 1000);
+  const heir = makeParty(db);
+  const ts0 = 1_700_000_000;
+  const payload = { from: owner.accountId, to: heir.accountId, amount: pts(1).toString(), pointType: 'earned', isInPerson: false, recipientIsHuman: false, memo: '' };
+  processTransaction(db, {
+    from: owner.accountId, to: heir.accountId, amount: pts(1), pointType: 'earned',
+    isInPerson: false, recipientIsHuman: false, memo: '', timestamp: ts0,
+    signature: signTransactionPayload(payload, ts0, owner.privateKey, getNetworkId(db)),
+  });
+  setInheritance(db, owner.accountId, { beneficiaries: [heir.accountId], threshold: 1, deadManSwitchDays: 30 }, ts0);
+  return { owner, heir, claimTs: ts0 + 31 * 86_400 };
+}
+
+const insufficient = (err: unknown) => err instanceof InheritanceError && err.code === 'INSUFFICIENT_SIGNATURES';
 
 describe('Phase 69: inheritance + dead-man-switch', () => {
 
@@ -329,12 +364,62 @@ describe('Phase 69: inheritance + dead-man-switch', () => {
     // Eve forges a signature claiming to be `a`, signing with her own key.
     const forged = {
       beneficiaryId: a.accountId,
-      signature: signPayload({ action: 'claim_inheritance', deceasedId: owner.accountId }, claimTs, eve.privateKey),
+      signature: signInheritanceClaim(
+        { networkId: DEFAULT_NETWORK_ID, deceasedId: owner.accountId, beneficiaryId: a.accountId, timestamp: claimTs },
+        eve.privateKey,
+      ),
     };
     assert.throws(
       () => claimInheritance(db, owner.accountId, claimTs, [forged], claimTs),
       (err: unknown) => err instanceof InheritanceError && err.code === 'INSUFFICIENT_SIGNATURES',
     );
+    db.close();
+  });
+});
+
+// Claims used to be signed in the untagged JSON + timestamp format, which named
+// neither what the signature was for nor which network. They now have their
+// own tagged format, ae-inheritance-claim-v1, bound to the network id.
+describe('Phase 69: inheritance claim signatures (ae-inheritance-claim-v1)', () => {
+  it('pins the signed string: tag, network, deceased, beneficiary, timestamp', () => {
+    assert.equal(
+      inheritanceClaimSigningString({ networkId: 'ae-testnet-1', deceasedId: 'd'.repeat(40), beneficiaryId: 'b'.repeat(40), timestamp: 1_700_000_000 }),
+      `ae-inheritance-claim-v1\nae-testnet-1\n${'d'.repeat(40)}\n${'b'.repeat(40)}\n1700000000`,
+    );
+  });
+
+  it('refuses a claim in the old untagged format, and accepts the same claim tagged', () => {
+    const db = freshDb();
+    const { owner, heir, claimTs } = armedOneOfOne(db);
+    const old = {
+      beneficiaryId: heir.accountId,
+      signature: signPayload({ action: 'claim_inheritance', deceasedId: owner.accountId }, claimTs, heir.privateKey),
+    };
+    assert.throws(() => claimInheritance(db, owner.accountId, claimTs, [old], claimTs), insufficient);
+    assert.equal(getAccount(db, owner.accountId)!.isActive, true, 'a refused claim changes nothing');
+
+    const result = claimInheritance(db, owner.accountId, claimTs, [signClaim(owner.accountId, claimTs, heir)], claimTs);
+    assert.deepEqual(result.signers, [heir.accountId]);
+    db.close();
+  });
+
+  it('refuses a claim signed for another network', () => {
+    const db = freshDb();
+    setNetworkId(db, 'ae-mainnet-1');
+    const { owner, heir, claimTs } = armedOneOfOne(db);
+    const testnetClaim = signClaim(owner.accountId, claimTs, heir, 'ae-testnet-1');
+    assert.throws(() => claimInheritance(db, owner.accountId, claimTs, [testnetClaim], claimTs), insufficient);
+
+    const mainnetClaim = signClaim(owner.accountId, claimTs, heir, 'ae-mainnet-1');
+    assert.equal(claimInheritance(db, owner.accountId, claimTs, [mainnetClaim], claimTs).signers.length, 1);
+    db.close();
+  });
+
+  it('refuses a signature made at a different timestamp than the claim', () => {
+    const db = freshDb();
+    const { owner, heir, claimTs } = armedOneOfOne(db);
+    const signedEarlier = signClaim(owner.accountId, claimTs - 1, heir);
+    assert.throws(() => claimInheritance(db, owner.accountId, claimTs, [signedEarlier], claimTs), insufficient);
     db.close();
   });
 });

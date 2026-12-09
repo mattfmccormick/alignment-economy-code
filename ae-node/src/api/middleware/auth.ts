@@ -35,6 +35,40 @@ const AUTH_HEADERS = {
   signature: 'x-ae-signature',
 } as const;
 
+/**
+ * Express app setting holding the public path prefix a reverse proxy puts in
+ * front of /api/v1 ('' when there is none). createApp sets it; authMiddleware
+ * reads it through req.app, so no route has to pass it along.
+ */
+export const API_PUBLIC_PATH_PREFIX_SETTING = 'ae.apiPublicPathPrefix';
+
+/**
+ * Check and tidy an operator's apiPublicPathPrefix. Returns '' for "no proxy
+ * prefix" (unset, empty or "/"), otherwise a path that starts with "/" and has
+ * no trailing "/", for example "/ae". Throws on anything else, so a typo stops
+ * the node at startup instead of failing every signed request.
+ */
+export function normalizeApiPublicPathPrefix(raw: string | undefined): string {
+  if (raw === undefined) return '';
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (trimmed === '') return '';
+  if (!/^(\/[A-Za-z0-9._~-]+)+$/.test(trimmed) || trimmed.split('/').some((seg) => seg === '.' || seg === '..')) {
+    throw new Error(
+      `apiPublicPathPrefix ${JSON.stringify(raw)} is not a plain URL path. Use the part a reverse proxy puts ` +
+        'in front of /api/v1, for example "/ae" when the public address is https://example.org/ae/api/v1.',
+    );
+  }
+  // Express matches routes without regard to case, so compare the same way.
+  const lower = trimmed.toLowerCase();
+  if (lower === '/api/v1' || lower.startsWith('/api/v1/')) {
+    throw new Error(
+      `apiPublicPathPrefix ${JSON.stringify(raw)} starts with /api/v1, the node's own path. Give only the part ` +
+        'in front of /api/v1, for example "/ae".',
+    );
+  }
+  return trimmed;
+}
+
 function deny(res: Response, status: number, code: string, message: string): void {
   res.status(status).json({ success: false, error: { code, message } });
 }
@@ -144,22 +178,31 @@ export function authMiddleware(db: DatabaseSync) {
       return;
     }
 
-    // req.originalUrl is the request target exactly as it arrived (path plus
-    // query string), before any router stripped its mount prefix. That is the
-    // same string the client signed.
-    const valid = verifyRequestSignature(
-      {
-        networkId: getNetworkId(db),
-        method: req.method,
-        path: req.originalUrl,
-        accountId,
-        timestamp,
-        nonce,
-        payload,
-      },
-      signature,
-      account.publicKey,
-    );
+    // req.originalUrl is the request target exactly as it arrived here (path
+    // plus query string), before any router stripped its mount prefix. With
+    // no proxy in between, that is the string the client signed.
+    //
+    // Behind a reverse proxy that serves the API under a prefix (the public
+    // /ae/api/v1/x reaches this node as /api/v1/x), a client that signs the
+    // URL it calls (the SDK, scripts) signed /ae/api/v1/x. The operator names
+    // that prefix (apiPublicPathPrefix / AE_API_PUBLIC_PATH_PREFIX) and the
+    // signature may then cover either form. The wallet and miner always sign
+    // the path from /api/v1 on, which is what arrives here, so they keep
+    // working too. Both forms name this one route: the prefix may not itself
+    // start with /api/v1, so prefix + path can never read as another route.
+    const signed = {
+      networkId: getNetworkId(db),
+      method: req.method,
+      accountId,
+      timestamp,
+      nonce,
+      payload,
+    };
+    const publicPrefix = req.app.get(API_PUBLIC_PATH_PREFIX_SETTING) as string | undefined;
+    const valid =
+      verifyRequestSignature({ ...signed, path: req.originalUrl }, signature, account.publicKey) ||
+      (!!publicPrefix &&
+        verifyRequestSignature({ ...signed, path: publicPrefix + req.originalUrl }, signature, account.publicKey));
     if (!valid) {
       // One code for every mismatch (wrong key, wrong route, wrong network,
       // altered payload): the signature simply does not cover this request.

@@ -177,6 +177,24 @@ gets `403 CORS_ORIGIN_DENIED`. Scripts, curl and other nodes send no Origin and
 are not affected. `*` allows every origin; do not use it on a node whose API
 other people can reach.
 
+**Behind a reverse proxy.** Every signed request covers the path it was sent
+to. If a proxy serves the API under an extra path, for example the public
+`https://example.org/ae/api/v1/...` forwarded to this node as `/api/v1/...`,
+a client that signs the address it calls (the SDK, scripts) signs
+`/ae/api/v1/...`, the node sees `/api/v1/...`, and every signed request fails
+with `401 AUTH_INVALID`. Tell the node the part in front of `/api/v1`:
+
+```
+AE_API_PUBLIC_PATH_PREFIX=/ae
+```
+
+(or `"apiPublicPathPrefix": "/ae"` in `node-config.json`). A signature may then
+cover either the public path or the path the node sees, so the wallet and miner
+(which always sign from `/api/v1` on) keep working too. Leave it unset when the
+proxy forwards paths unchanged. The value must start with `/`, may not start
+with `/api/v1`, and is checked at startup; a bad one stops the node with a
+message saying why.
+
 ---
 
 ## When something is actually wrong

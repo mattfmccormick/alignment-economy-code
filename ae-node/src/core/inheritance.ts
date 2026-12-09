@@ -24,10 +24,29 @@
 //     pathways.
 //   - The dead account is deactivated after a successful claim so it
 //     stops appearing in rebase / daily mint / etc.
+//
+// Claim signatures ("ae-inheritance-claim-v1")
+// --------------------------------------------
+// Each beneficiary signs five lines joined with "\n" (no trailing newline),
+// UTF-8 encoded, with their account's ML-DSA-65 key:
+//
+//   ae-inheritance-claim-v1
+//   <networkId>        the network the claim is for, from GET /api/v1/status
+//   <deceasedId>       the account being claimed
+//   <beneficiaryId>    the signer's own account id
+//   <timestamp>        unix seconds, base-10 integer, the same for every signer
+//
+// The first line is a fixed tag, so a claim signature can never verify as a
+// payment (ae-tx-v2), a signed request (ae-request-v2), a chain operation or
+// the WebSocket handshake, and none of those can verify as a claim. The
+// network id stops a claim signed on a test network from working on the real
+// one. The old format (JSON of {action, deceasedId} plus the timestamp, no
+// tag, no network) is refused.
 
 import { DatabaseSync } from 'node:sqlite';
 import { v4 as uuid } from 'uuid';
-import { verifyPayload } from './crypto.js';
+import { sign, verify } from './crypto.js';
+import { getNetworkId } from './network-id.js';
 import { runTransaction } from '../db/connection.js';
 import { accountStore, getAccount, updateBalance, deactivateAccount } from './account.js';
 import { recordLog } from './transaction.js';
@@ -35,6 +54,45 @@ import type { AccountInheritance } from './types.js';
 
 const MIN_DEAD_MAN_SWITCH_DAYS = 30;
 const SECONDS_PER_DAY = 86_400;
+
+export const INHERITANCE_CLAIM_PREFIX = 'ae-inheritance-claim-v1';
+
+export interface InheritanceClaimSigningInput {
+  networkId: string;
+  deceasedId: string;
+  beneficiaryId: string;
+  timestamp: number;
+}
+
+/** The exact string a claim signature covers. See the header comment. */
+export function inheritanceClaimSigningString(input: InheritanceClaimSigningInput): string {
+  return [
+    INHERITANCE_CLAIM_PREFIX,
+    input.networkId,
+    input.deceasedId,
+    input.beneficiaryId,
+    String(input.timestamp),
+  ].join('\n');
+}
+
+/** Sign a claim as one beneficiary. Clients do this; the node only verifies. */
+export function signInheritanceClaim(input: InheritanceClaimSigningInput, privateKeyHex: string): string {
+  return sign(new TextEncoder().encode(inheritanceClaimSigningString(input)), privateKeyHex);
+}
+
+export function verifyInheritanceClaim(
+  input: InheritanceClaimSigningInput,
+  signatureHex: string,
+  publicKeyHex: string,
+): boolean {
+  // A field carrying a line break could be lined up to read as another layout.
+  for (const field of [input.networkId, input.deceasedId, input.beneficiaryId]) {
+    if (typeof field !== 'string' || field.includes('\n') || field.includes('\r')) return false;
+  }
+  if (!Number.isSafeInteger(input.timestamp)) return false;
+  if (typeof signatureHex !== 'string') return false;
+  return verify(new TextEncoder().encode(inheritanceClaimSigningString(input)), signatureHex, publicKeyHex);
+}
 
 export class InheritanceError extends Error {
   constructor(public readonly code: string, message: string) {
@@ -102,7 +160,7 @@ export function setInheritance(
 
 export interface InheritanceClaimSignature {
   beneficiaryId: string;
-  /** Signature over `{action:'claim_inheritance', deceasedId}` + timestamp. */
+  /** ae-inheritance-claim-v1 signature by this beneficiary (signInheritanceClaim). */
   signature: string;
 }
 
@@ -155,11 +213,9 @@ export function claimInheritance(
     );
   }
 
-  // Verify each signature against the canonical claim payload. The
-  // signed bytes are `{action:'claim_inheritance', deceasedId}` plus
-  // the timestamp argument, mirroring the verifyPayload contract used
-  // elsewhere in the protocol.
-  const payload = { action: 'claim_inheritance' as const, deceasedId };
+  // Verify each signature over the ae-inheritance-claim-v1 string (see the
+  // header comment), bound to this database's network id.
+  const networkId = getNetworkId(db);
   const validSigners = new Set<string>();
   for (const entry of signatures) {
     if (!cfg.beneficiaries.includes(entry.beneficiaryId)) {
@@ -171,7 +227,11 @@ export function claimInheritance(
     if (validSigners.has(entry.beneficiaryId)) continue; // dedupe
     const beneficiary = getAccount(db, entry.beneficiaryId);
     if (!beneficiary || !beneficiary.isActive) continue;
-    const ok = verifyPayload(payload, timestamp, entry.signature, beneficiary.publicKey);
+    const ok = verifyInheritanceClaim(
+      { networkId, deceasedId, beneficiaryId: entry.beneficiaryId, timestamp },
+      entry.signature,
+      beneficiary.publicKey,
+    );
     if (ok) validSigners.add(entry.beneficiaryId);
   }
 

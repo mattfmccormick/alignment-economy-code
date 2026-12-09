@@ -25,6 +25,7 @@ const { spawn } = require('node:child_process');
 const path = require('node:path');
 const fs = require('node:fs');
 const http = require('node:http');
+const crypto = require('node:crypto');
 
 let autoUpdater = null;
 try {
@@ -36,6 +37,11 @@ try {
 const isDev = process.env.ELECTRON_DEV === '1';
 const NODE_PORT = 3001;
 const HEALTH_URL = `http://localhost:${NODE_PORT}/api/v1/health`;
+
+// A fresh random secret for every launch, so the node accepts our window's
+// "null" (file://) origin and no web page's. Same scheme as the wallet; see
+// ae-app/electron/main.cjs and ae-node/src/api/origin-policy.ts.
+const DESKTOP_ORIGIN_TOKEN = crypto.randomBytes(32).toString('hex');
 
 let nodeChild = null;
 let mainWindow = null;
@@ -117,13 +123,9 @@ function startAeNode() {
     // bundled node on 9000 when both apps are installed on the same machine.
     AE_P2P_PORT: '9001',
     AE_LOG_LEVEL: 'info',
-    // The packaged app loads its pages from file://, which Chromium sends as
-    // Origin "null" (older Electron sent "file://"). The node refuses browser
-    // origins that are not on its allow-list, so name both here. This is the
-    // node this app spawned for itself, listening on 127.0.0.1 only. Note
-    // that sandboxed iframes on any web page also send "null"; they still
-    // cannot sign requests, so they can read only what is public anyway.
-    AE_CORS_ORIGINS: process.env.AE_CORS_ORIGINS ?? 'null,file://',
+    // Our window's Origin is "null" (file://). The node accepts it only with
+    // this launch's token, which attachDesktopToken() adds to our requests.
+    AE_DESKTOP_ORIGIN_TOKEN: DESKTOP_ORIGIN_TOKEN,
   };
   if (cfg && cfg.mode === 'bft' && cfg.accountId) {
     Object.assign(env, {
@@ -183,6 +185,25 @@ function stopAeNode() {
   }
 }
 
+// Add this launch's token to the requests our own windows make to the node we
+// spawned (HTTP and the WebSocket upgrade), nothing else. Same as the wallet.
+const ownWebContentsIds = new Set();
+let desktopTokenHookInstalled = false;
+function attachDesktopToken(win) {
+  const id = win.webContents.id;
+  ownWebContentsIds.add(id);
+  win.on('closed', () => ownWebContentsIds.delete(id));
+  if (desktopTokenHookInstalled) return;
+  desktopTokenHookInstalled = true;
+  const urls = ['http', 'ws'].flatMap((scheme) =>
+    ['localhost', '127.0.0.1'].map((host) => `${scheme}://${host}:${NODE_PORT}/*`),
+  );
+  win.webContents.session.webRequest.onBeforeSendHeaders({ urls }, (details, callback) => {
+    if (!ownWebContentsIds.has(details.webContentsId)) return callback({});
+    callback({ requestHeaders: { ...details.requestHeaders, 'X-AE-Desktop-Token': DESKTOP_ORIGIN_TOKEN } });
+  });
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1280,
@@ -200,6 +221,7 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.cjs'),
     },
   });
+  attachDesktopToken(mainWindow);
 
   if (isDev) {
     mainWindow.loadURL('http://localhost:5174');

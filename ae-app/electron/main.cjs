@@ -16,6 +16,7 @@ const { spawn } = require('node:child_process');
 const path = require('node:path');
 const fs = require('node:fs');
 const http = require('node:http');
+const crypto = require('node:crypto');
 
 // Auto-update via electron-updater. Loaded lazily so plain dev runs without
 // a published GitHub release just no-op the update check; the require()
@@ -31,6 +32,15 @@ try {
 const isDev = process.env.ELECTRON_DEV === '1';
 const NODE_PORT = 3000;
 const HEALTH_URL = `http://localhost:${NODE_PORT}/api/v1/health`;
+
+// A fresh random secret for every launch. The packaged app's pages load from
+// file://, so their requests reach the node as Origin "null". Sandboxed iframes
+// on any web page send "null" too, so the node accepts that origin only when
+// the request carries this token (ae-node/src/api/origin-policy.ts). The node
+// learns it from AE_DESKTOP_ORIGIN_TOKEN at spawn; our own window sends it as
+// the X-AE-Desktop-Token header (attachDesktopToken below). No web page ever
+// sees it.
+const DESKTOP_ORIGIN_TOKEN = crypto.randomBytes(32).toString('hex');
 
 // Network config layout. When the user finishes the Start-new or Join-existing
 // onboarding flow, the renderer pushes the spec + keystore + chosen mode here
@@ -126,19 +136,20 @@ function startAeNode() {
     // both installed apps on one machine each get their own listening port.
     AE_P2P_PORT: '9000',
     AE_LOG_LEVEL: 'info',
-    // The packaged app loads its pages from file://, which Chromium sends as
-    // Origin "null" (older Electron sent "file://"). The node refuses browser
-    // origins that are not on its allow-list, so name both here. This is the
-    // node this app spawned for itself, listening on 127.0.0.1 only. Note
-    // that sandboxed iframes on any web page also send "null"; they still
-    // cannot sign requests, so they can read only what is public anyway.
-    AE_CORS_ORIGINS: process.env.AE_CORS_ORIGINS ?? 'null,file://',
+    // Our window's Origin is "null" (file://). The node accepts it only with
+    // this launch's token, which attachDesktopToken() adds to our requests.
+    // Listing "null" in AE_CORS_ORIGINS, as this app used to, no longer opens
+    // it: that let any web page's sandboxed iframe read from this node.
+    AE_DESKTOP_ORIGIN_TOKEN: DESKTOP_ORIGIN_TOKEN,
   };
   if (cfg && cfg.mode === 'bft' && cfg.accountId) {
     Object.assign(env, {
       AE_DB_PATH: path.join(dataDir, 'ae-node.db'),
       AE_GENESIS_CONFIG_PATH: np.genesis,
-      AE_NODE_KEY_PATH: np.keystore,
+      // The key file this node made for itself during the founder ceremony
+      // (cfg.nodeKeyPath), or a keystore an operator loaded from the
+      // command-line genesis tool.
+      AE_NODE_KEY_PATH: cfg.nodeKeyPath || np.keystore,
       AE_BFT_LOCAL_ACCOUNT_ID: cfg.accountId,
       AE_NODE_ID: cfg.accountId,
     });
@@ -268,6 +279,27 @@ function stopPlatformServer() {
   }
 }
 
+// Add this launch's token (DESKTOP_ORIGIN_TOKEN) to the requests our own
+// windows make to the node we spawned: HTTP and the WebSocket upgrade, nothing
+// else. The URL filter names only the node's address, and a request from any
+// other web contents passes through untouched.
+const ownWebContentsIds = new Set();
+let desktopTokenHookInstalled = false;
+function attachDesktopToken(win) {
+  const id = win.webContents.id;
+  ownWebContentsIds.add(id);
+  win.on('closed', () => ownWebContentsIds.delete(id));
+  if (desktopTokenHookInstalled) return;
+  desktopTokenHookInstalled = true;
+  const urls = ['http', 'ws'].flatMap((scheme) =>
+    ['localhost', '127.0.0.1'].map((host) => `${scheme}://${host}:${NODE_PORT}/*`),
+  );
+  win.webContents.session.webRequest.onBeforeSendHeaders({ urls }, (details, callback) => {
+    if (!ownWebContentsIds.has(details.webContentsId)) return callback({});
+    callback({ requestHeaders: { ...details.requestHeaders, 'X-AE-Desktop-Token': DESKTOP_ORIGIN_TOKEN } });
+  });
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 420,
@@ -287,6 +319,7 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.cjs'),
     },
   });
+  attachDesktopToken(mainWindow);
 
   if (isDev) {
     mainWindow.loadURL('http://localhost:5173');
@@ -321,12 +354,19 @@ function createWindow() {
   });
 }
 
+// Where the bundled node keeps the validator key files it makes
+// (POST /api/v1/founder/validator-keys writes validator-keys/ next to its
+// database). Must match defaultValidatorKeyDir in ae-node/src/api/routes/founder.ts.
+function validatorKeyFilePath(nodePublicKey) {
+  return path.join(app.getPath('userData'), 'ae-node-data', 'validator-keys', `${nodePublicKey}.json`);
+}
+
 // Renderer asks main to write the active network config + spec + keystore to
 // userData. We validate the shape just enough to keep junk off disk; the
 // renderer is the source of truth for what's a valid spec/keystore.
 ipcMain.handle('aeNetwork:saveConfig', async (_event, opts) => {
   if (!opts || typeof opts !== 'object') return { ok: false, error: 'opts required' };
-  const { mode, spec, keystore } = opts;
+  const { mode, spec, keystore, accountId, nodePublicKey } = opts;
   if (mode !== 'solo' && mode !== 'bft') return { ok: false, error: "mode must be 'solo' or 'bft'" };
   const np = networkPaths();
   fs.mkdirSync(np.dir, { recursive: true });
@@ -337,9 +377,37 @@ ipcMain.handle('aeNetwork:saveConfig', async (_event, opts) => {
     if (fs.existsSync(np.keystore)) fs.unlinkSync(np.keystore);
     return { ok: true, mode: 'solo' };
   }
-  // BFT: spec + keystore both required.
+  // BFT: a spec, plus either the key file our own node made (nodePublicKey)
+  // or a keystore an operator loaded from the command-line genesis tool.
   if (!spec || typeof spec !== 'object' || typeof spec.networkId !== 'string') {
     return { ok: false, error: 'BFT mode requires a valid spec' };
+  }
+  if (nodePublicKey !== undefined) {
+    if (typeof nodePublicKey !== 'string' || !/^[0-9a-f]{64}$/.test(nodePublicKey)) {
+      return { ok: false, error: 'nodePublicKey must be 64 lower-case hex characters' };
+    }
+    if (typeof accountId !== 'string' || !/^[0-9a-f]{40}$/.test(accountId)) {
+      return { ok: false, error: 'accountId must be 40 lower-case hex characters' };
+    }
+    const accounts = Array.isArray(spec.accounts) ? spec.accounts : [];
+    if (!accounts.some((a) => a && a.validator && a.validator.nodePublicKey === nodePublicKey)) {
+      return { ok: false, error: 'This network does not list this computer as a validator' };
+    }
+    const nodeKeyPath = validatorKeyFilePath(nodePublicKey);
+    if (!isDev && !fs.existsSync(nodeKeyPath)) {
+      return { ok: false, error: 'This computer does not hold the validator key for this network' };
+    }
+    fs.writeFileSync(np.genesis, JSON.stringify(spec, null, 2));
+    // A keystore from an earlier setup is no longer used; do not leave it around.
+    if (fs.existsSync(np.keystore)) fs.unlinkSync(np.keystore);
+    fs.writeFileSync(np.config, JSON.stringify({
+      mode: 'bft',
+      networkId: spec.networkId,
+      accountId,
+      nodeKeyPath,
+      savedAt: new Date().toISOString(),
+    }, null, 2));
+    return { ok: true, mode: 'bft', configPath: np.config };
   }
   if (!keystore || typeof keystore !== 'object' || typeof keystore.accountId !== 'string') {
     return { ok: false, error: 'BFT mode requires a valid keystore' };

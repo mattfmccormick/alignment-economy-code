@@ -33,7 +33,7 @@ import assert from 'node:assert/strict';
 import { generateKeyPair, signTransactionPayload, verifyTransactionPayload } from '../src/core/crypto.js';
 
 // The canonical transaction signing payload, in the exact order
-// src/core/transaction.ts builds it before calling verifyPayload.
+// src/core/transaction.ts builds it before calling verifyTransactionPayload.
 // Changing this list is a breaking protocol change for every client.
 const CANONICAL_TX_KEYS = [
   'from',

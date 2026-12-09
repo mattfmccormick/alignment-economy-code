@@ -40,6 +40,28 @@ export function signVouchCreate(
   return { type: 'vouch_create', voucherId, vouchedId, stakePercent, timestamp, signature: bytesToHex(sig) };
 }
 
+// Taking a stake back rides the chain too. POST /miners/vouches/:id/withdraw
+// wants a signed vouch_withdraw operation in payload.op, signed over the same
+// pipe-joined bytes ae-node's canonicalBytesFor builds for a withdrawal.
+export interface VouchOpWithdraw {
+  type: 'vouch_withdraw';
+  voucherId: string;
+  vouchId: string;
+  timestamp: number;
+  signature: string;
+}
+
+export function signVouchWithdraw(
+  voucherId: string,
+  vouchId: string,
+  timestamp: number,
+  privateKeyHex: string,
+): VouchOpWithdraw {
+  const canonical = `vouch_withdraw|${voucherId}|${vouchId}|${timestamp}`;
+  const sig = ml_dsa65.sign(new TextEncoder().encode(canonical), hexToBytes(privateKeyHex));
+  return { type: 'vouch_withdraw', voucherId, vouchId, timestamp, signature: bytesToHex(sig) };
+}
+
 export function signMinerRegister(
   accountId: string,
   timestamp: number,

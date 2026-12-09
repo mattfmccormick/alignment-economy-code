@@ -21,6 +21,22 @@ const PANEL_CALL_MESSAGES = `
   CREATE INDEX IF NOT EXISTS idx_panel_call_messages_from ON panel_call_messages(from_id, created_at);
 `;
 
+// Single-use nonces of signed API requests and WebSocket subscribe handshakes
+// this node has accepted (api/middleware/nonce-cache.ts), kept on disk so a
+// restart does not reopen a replay window. Node-local: never in a block, the
+// state root or any consensus check. A row is needed only until its signed
+// timestamp leaves the signature window (expires_at); after that the
+// timestamp check alone refuses a replay, and the row is pruned. Shared by
+// TABLES and nonce-cache.ts, which also creates it on a database made before
+// the table existed.
+export const REQUEST_NONCES_TABLE = `
+  CREATE TABLE IF NOT EXISTS request_nonces (
+    nonce_key TEXT PRIMARY KEY,
+    expires_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_request_nonces_expiry ON request_nonces(expires_at);
+`;
+
 const TABLES = `
   CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER NOT NULL
@@ -483,6 +499,7 @@ const TABLES = `
     FOREIGN KEY (to_id) REFERENCES accounts(id)
   );
 ${PANEL_CALL_MESSAGES}
+${REQUEST_NONCES_TABLE}
   -- WP v2: human-tag credits. When a sender marks recipientIsHuman=true
   -- on a transaction, we snapshot the tagger's percentHuman and compute
   -- the credit (2.5 * tagger_ph / 100). The decay engine sums credits

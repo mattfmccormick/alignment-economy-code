@@ -1,5 +1,5 @@
 import { WebSocketServer, WebSocket } from 'ws';
-import type { Server } from 'http';
+import type { IncomingMessage, Server } from 'http';
 import { EventEmitter } from 'events';
 import type { DatabaseSync } from 'node:sqlite';
 import { getAccount } from '../core/account.js';
@@ -10,6 +10,7 @@ import {
   verifySubscribeSignature,
 } from '../core/request-signing.js';
 import { consumeNonce, nonceSeen } from './middleware/nonce-cache.js';
+import { DESKTOP_TOKEN_HEADER, buildOriginPolicy, isOriginAllowed } from './origin-policy.js';
 
 export const eventBus = new EventEmitter();
 
@@ -84,22 +85,29 @@ function verifySubscribe(
 // and the WS tests in phase7 / phase65) already passes it; this signature
 // just makes that contract explicit.
 //
-// `allowedOrigins` applies the same browser-origin allowlist as the HTTP API
-// (corsMiddleware in server.ts). Browsers do not apply CORS to WebSockets, so
-// without this any web page could open a socket to the local node. Clients
-// that send no Origin (Node scripts, tests) are unaffected. Omitted means no
-// origin check, which only hand-built test servers do.
+// `allowedOrigins` applies the same browser-origin rule as the HTTP API
+// (corsMiddleware in server.ts, both built on api/origin-policy.ts). Browsers
+// do not apply CORS to WebSockets, so without this any web page could open a
+// socket to the local node. "null" / "file://" (the desktop apps, but also
+// sandboxed iframes on any web page) connect only when the upgrade request
+// carries the desktop app's per-launch token (`desktopToken`) in
+// X-AE-Desktop-Token. Clients that send no Origin (Node scripts, tests) are
+// unaffected. Omitted means no origin check, which only hand-built test
+// servers do.
 export function setupWebSocket(
   server: Server,
   db: DatabaseSync,
   allowedOrigins?: readonly string[],
+  desktopToken?: string | null,
 ): WebSocketServer {
-  const allowAll = !allowedOrigins || allowedOrigins.includes('*');
-  const allowed = new Set(allowedOrigins ?? []);
+  const policy = allowedOrigins ? buildOriginPolicy(allowedOrigins, desktopToken) : null;
   const wss = new WebSocketServer({
     server,
     path: '/ws',
-    verifyClient: (info: { origin?: string }) => allowAll || !info.origin || allowed.has(info.origin),
+    verifyClient: (info: { origin?: string; req: IncomingMessage }) =>
+      !policy ||
+      !info.origin ||
+      isOriginAllowed(policy, info.origin, info.req.headers[DESKTOP_TOKEN_HEADER.toLowerCase()]),
   });
 
   wss.on('connection', (ws) => {
