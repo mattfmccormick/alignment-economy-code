@@ -59,12 +59,33 @@ export const OFFLINE_REMOVAL_MIN_BLOCKS = 500;
 /**
  * A validator always appears in the certificate it seals itself when it next
  * proposes, but a certificate built by someone else holds only the first
- * signatures to arrive, so a slow, low-stake validator can be missing from
- * most of them while online. So never remove a validator before it has had,
- * on average, this many turns to propose (proposer choice is weighted by
- * stake): the block requirement grows for small stakes.
+ * signatures to arrive, so a slow validator with a small share of proposing
+ * turns can be missing from most of them while online. So never remove a
+ * validator before it has had, on average, this many turns to propose. The
+ * share is the same proposer weight the chain picks proposers by
+ * (SqliteValidatorSet.listActive: miner accuracy, 1 to 100, else stake).
  */
 export const OFFLINE_REMOVAL_EXPECTED_TURNS = 20n;
+
+/**
+ * Upper bound on the block requirement, so a validator with a tiny share
+ * cannot sit in the set for weeks after going dark (roughly 6 days at 10
+ * second blocks; the 24 hour rule still applies on top).
+ */
+export const OFFLINE_REMOVAL_MAX_BLOCKS = 50_000;
+
+/**
+ * How many certificates in a row a validator must be missing from before it
+ * can be removed: enough blocks for OFFLINE_REMOVAL_EXPECTED_TURNS proposing
+ * turns at its share of the total proposer weight, at least
+ * OFFLINE_REMOVAL_MIN_BLOCKS and at most OFFLINE_REMOVAL_MAX_BLOCKS.
+ */
+export function offlineRemovalRequiredBlocks(weight: bigint, totalWeight: bigint): number {
+  if (weight <= 0n || totalWeight <= 0n) return OFFLINE_REMOVAL_MAX_BLOCKS;
+  const turns = (OFFLINE_REMOVAL_EXPECTED_TURNS * totalWeight + weight - 1n) / weight;
+  const capped = turns > BigInt(OFFLINE_REMOVAL_MAX_BLOCKS) ? OFFLINE_REMOVAL_MAX_BLOCKS : Number(turns);
+  return Math.max(OFFLINE_REMOVAL_MIN_BLOCKS, capped);
+}
 
 /** Never shrink the active set below this by removal. */
 export const MIN_ACTIVE_VALIDATORS_AFTER_REMOVAL = 3;
@@ -129,14 +150,12 @@ export function applyValidatorLiveness(
     )
     .all() as unknown as LivenessRow[];
 
-  const totalStake = active.reduce((sum, v) => sum + v.stake, 0n);
-  const stakeOf = new Map(active.map((v) => [v.accountId, v.stake]));
-  const requiredBlocks = (accountId: string): number => {
-    const stake = stakeOf.get(accountId) ?? 0n;
-    if (stake <= 0n) return OFFLINE_REMOVAL_MIN_BLOCKS;
-    const turns = (OFFLINE_REMOVAL_EXPECTED_TURNS * totalStake + stake - 1n) / stake;
-    return Math.max(OFFLINE_REMOVAL_MIN_BLOCKS, Number(turns));
-  };
+  // Same weight proposer selection uses (proposer-selection.ts weightOf).
+  const weightOf = (v: (typeof active)[number]): bigint => v.proposerWeight ?? v.stake;
+  const totalWeight = active.reduce((sum, v) => sum + weightOf(v), 0n);
+  const weightById = new Map(active.map((v) => [v.accountId, weightOf(v)]));
+  const requiredBlocks = (accountId: string): number =>
+    offlineRemovalRequiredBlocks(weightById.get(accountId) ?? 0n, totalWeight);
 
   const removed: string[] = [];
   let activeCount = active.length;

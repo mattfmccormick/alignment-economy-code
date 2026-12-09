@@ -389,7 +389,6 @@ import { signMinerRegister, signMinerDeregister } from '../src/mining/miner-oper
 import { getMinerByAccount } from '../src/mining/registration.js';
 import { rebaseValidatorStakes, deregisterValidator } from '../src/core/consensus/registration.js';
 import { checkBlockOperationSignatures } from '../src/network/block-validator.js';
-import { OFFLINE_REMOVAL_EXPECTED_TURNS } from '../src/core/consensus/validator-liveness.js';
 
 function signer(db: DatabaseSync, earnedPoints = 500) {
   const kp = generateKeyPair();
@@ -425,7 +424,7 @@ describe('old signed validator and miner changes cannot be replayed', () => {
     assert.equal(getAccount(db, s.id)!.lockedBalance, 0n, 'and must not lock its funds');
   });
 
-  it('a change signed more than an hour before the block is skipped', () => {
+  it('a change signed more than a day before the block is skipped', () => {
     const db = freshDb();
     const s = signer(db);
     const reg = signValidatorChangeRegister({
@@ -436,7 +435,7 @@ describe('old signed validator and miner changes cannot be replayed', () => {
       timestamp: T0,
       accountPrivateKey: s.priv,
     });
-    commit(db, { validatorChanges: [reg] }, T0 + 2 * 3600);
+    commit(db, { validatorChanges: [reg] }, T0 + 2 * 86_400);
     assert.equal(new SqliteValidatorSet(db).findByAccountId(s.id), null);
   });
 
@@ -501,26 +500,118 @@ describe('validator stakes follow the rebase', () => {
   });
 });
 
-describe('small-stake validators get more time before removal', () => {
-  it('needs enough blocks for its expected proposing turns', () => {
+describe('validators with a small proposing share get more time before removal', () => {
+  it('the block requirement follows the proposer weight share, within bounds', () => {
+    // Equal shares on a small network: the 500-block floor.
+    assert.equal(offlineRemovalRequiredBlocks(100n, 400n), OFFLINE_REMOVAL_MIN_BLOCKS);
+    // A 1-in-1,000 share: about 20 expected turns needs 20,000 blocks.
+    assert.equal(offlineRemovalRequiredBlocks(1n, 1000n), 20_000);
+    // A tiny share is capped, so a dark validator cannot linger for weeks.
+    assert.equal(offlineRemovalRequiredBlocks(1n, 1_000_000n), OFFLINE_REMOVAL_MAX_BLOCKS);
+    assert.equal(offlineRemovalRequiredBlocks(0n, 100n), OFFLINE_REMOVAL_MAX_BLOCKS);
+  });
+
+  it('uses the proposer weight the chain picks proposers by, not stake', () => {
     const db = freshDb();
     const vals = seatValidators(db, 4);
     const small = vals[3];
-    // Make the fourth validator's stake 1/100 of each other's.
-    db.prepare('UPDATE validators SET stake = ? WHERE account_id = ?').run((pts(200) / 100n).toString(), small.accountId);
+    // A tiny stake does not shrink its proposing share (that comes from miner
+    // accuracy, 100 for everyone here), so the normal threshold applies.
+    db.prepare('UPDATE validators SET stake = ? WHERE account_id = ?').run('1', small.accountId);
     applyValidatorLiveness(db, certSignedBy(1, vals), 2, T0);
     const others = vals.slice(0, 3);
-    // 600 blocks and a full day: enough for a normal stake, not for this one
-    // (it would expect about 20 turns only after ~6000 blocks).
-    const h = 602;
-    assert.deepEqual(applyValidatorLiveness(db, certSignedBy(h, others), h + 1, T0 + OFFLINE_REMOVAL_AFTER_SEC + 1), []);
-    const needed = Number((OFFLINE_REMOVAL_EXPECTED_TURNS * 301n + 0n));
-    const h2 = 2 + needed + 5;
+    const h = 2 + OFFLINE_REMOVAL_MIN_BLOCKS + 5;
     assert.deepEqual(
-      applyValidatorLiveness(db, certSignedBy(h2, others), h2 + 1, T0 + OFFLINE_REMOVAL_AFTER_SEC + 2),
+      applyValidatorLiveness(db, certSignedBy(h, others), h + 1, T0 + OFFLINE_REMOVAL_AFTER_SEC + 1),
       [small.accountId],
     );
   });
 });
 
+describe('malformed blocks and operations cannot stop the chain', () => {
+  it('a vouch carrying an extra non-string accountId is skipped, not fatal', () => {
+    const db = freshDb();
+    const voucher = signer(db);
+    const vouched = signer(db);
+    const op = signVouchCreate({
+      voucherId: voucher.id,
+      vouchedId: vouched.id,
+      stakePercent: 5,
+      timestamp: T0,
+      voucherPrivateKey: voucher.priv,
+    });
+    const odd = { ...op, accountId: 0 } as unknown as typeof op;
+    assert.doesNotThrow(() => commit(db, { vouchOperations: [odd] }, T0 + 5));
+  });
+
+  it('a lane that is not a list, or a bad registration, makes the block invalid instead of throwing', () => {
+    const base = { number: 1, day: 1, timestamp: T0, previousHash: 'x', hash: 'y', merkleRoot: 'z', transactionCount: 0, rebaseEvent: null, txIds: [], transactions: [] } as unknown as IncomingBlockPayload;
+    for (const bad of [
+      { validatorChanges: {} },
+      { minerOperations: 5 },
+      { vouchOperations: [null] },
+      { accountRegistrations: {} },
+      { accountRegistrations: [{ accountId: 0, publicKey: 'aa', type: 'individual', joinedDay: 1 }] },
+    ]) {
+      const r = checkBlockContentIntegrity({ ...base, ...bad } as unknown as IncomingBlockPayload);
+      assert.equal(r.valid, false, JSON.stringify(bad));
+    }
+    const kp = generateKeyPair();
+    const huge = {
+      ...base,
+      accountRegistrations: [{ accountId: deriveAccountIdFor(kp.publicKey), publicKey: kp.publicKey, type: 'individual', joinedDay: 2 ** 60 }],
+    } as unknown as IncomingBlockPayload;
+    assert.match(checkBlockContentIntegrity(huge).error ?? '', /joinedDay/);
+    assert.equal(checkBlockOperationSignatures(freshDb(), { ...base, accountRegistrations: {} } as unknown as IncomingBlockPayload).valid, false);
+  });
+
+  it('a disk or lock failure halts the block; an ordinary error is skipped', () => {
+    const db = freshDb();
+    const diskFull = Object.assign(new Error('database or disk is full'), { errcode: 13 });
+    assert.throws(() => runTransaction(db, () => applyOrSkip(db, 'miner', 'x', 1, () => { throw diskFull; })), /disk is full/);
+    assert.equal(runTransaction(db, () => applyOrSkip(db, 'miner', 'x', 1, () => { throw new RangeError('out of range'); })), false);
+  });
+});
+
+describe('tag submissions cannot be replayed', () => {
+  it('an older submission arriving after a newer one is skipped', () => {
+    const db = freshDb();
+    const t = signer(db);
+    const maker = signer(db);
+    const product = signProductRegister({ accountId: maker.id, name: 'chair', category: 'furniture', timestamp: T0, accountPrivateKey: maker.priv });
+    commit(db, { taggingOperations: [product] }, T0 + 1);
+    const productId = deriveProductId(product);
+    const older = signSupportiveSubmit({ accountId: t.id, day: 1, tags: [{ productId, minutesUsed: 60 }], timestamp: T0 + 10, accountPrivateKey: t.priv });
+    const newer = signSupportiveSubmit({ accountId: t.id, day: 1, tags: [{ productId, minutesUsed: 120 }], timestamp: T0 + 20, accountPrivateKey: t.priv });
+    commit(db, { taggingOperations: [newer] }, T0 + 21);
+    commit(db, { taggingOperations: [older] }, T0 + 30);
+    const rows = db.prepare('SELECT minutes_used FROM supportive_tags WHERE account_id = ? AND day = 1').all(t.id) as Array<{ minutes_used: number }>;
+    assert.deepEqual(rows.map((r) => r.minutes_used), [120]);
+  });
+});
+
+describe('old databases are refused even with a network id', () => {
+  it('a database without this rules version and with blocks is refused', () => {
+    const db = freshDb();
+    createGenesisBlock(db);
+    createBlock(db, 1, []);
+    db.prepare("INSERT INTO chain_meta (key, value) VALUES ('network_id', 'ae-local')").run();
+    assert.throws(() => bindNetworkId(db, 'ae-local'), /older version/);
+  });
+});
+
+import { signVouchCreate } from '../src/verification/vouch-operation.js';
+import { checkBlockContentIntegrity } from '../src/network/block-validator.js';
+import { applyOrSkip } from '../src/core/consensus/apply-operations.js';
+import {
+  signProductRegister,
+  signSupportiveSubmit,
+  deriveProductId,
+} from '../src/tagging/tagging-operation.js';
+import { createBlock } from '../src/core/block.js';
+import { bindNetworkId } from '../src/core/network-id.js';
+import {
+  offlineRemovalRequiredBlocks,
+  OFFLINE_REMOVAL_MAX_BLOCKS,
+} from '../src/core/consensus/validator-liveness.js';
 import { deriveAccountId as deriveAccountIdFor } from '../src/core/crypto.js';

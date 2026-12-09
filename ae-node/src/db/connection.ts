@@ -86,7 +86,11 @@ export function runTransaction<T>(database: DatabaseSync, fn: () => T): T {
 // re-thrown for the caller to handle. Outside any transaction this is just
 // runTransaction.
 let savepointSeq = 0;
-export function runSavepoint<T>(database: DatabaseSync, fn: () => T): T {
+export function runSavepoint<T>(
+  database: DatabaseSync,
+  fn: () => T,
+  onRollbackFailure?: (rollbackError: unknown) => never,
+): T {
   const depth = txDepth.get(database) ?? 0;
   if (depth === 0) return runTransaction(database, fn);
 
@@ -100,8 +104,16 @@ export function runSavepoint<T>(database: DatabaseSync, fn: () => T): T {
     return result;
   } catch (e) {
     txDepth.set(database, depth);
-    database.exec(`ROLLBACK TO ${name}`);
-    database.exec(`RELEASE ${name}`);
+    try {
+      database.exec(`ROLLBACK TO ${name}`);
+      database.exec(`RELEASE ${name}`);
+    } catch (rollbackError) {
+      // SQLite may already have rolled back the whole transaction (disk full,
+      // I/O error, out of memory), taking the savepoint with it. The caller
+      // must not carry on as if only this step failed.
+      if (onRollbackFailure) onRollbackFailure(rollbackError);
+      throw rollbackError;
+    }
     throw e;
   }
 }

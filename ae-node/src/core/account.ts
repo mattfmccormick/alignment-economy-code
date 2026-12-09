@@ -110,6 +110,11 @@ export interface PeerAccountRegistration {
  * a zero-balance, zero-score account whose key the sender may not even hold.
  * Spam bounding is the gossip layer's dedupe plus peer authentication.
  */
+/** Every account type the protocol knows. */
+export const VALID_ACCOUNT_TYPES: readonly string[] = ['individual', 'company', 'government', 'ai_bot'];
+/** Far beyond any real day number (about 27,000 years), far below 2^53. */
+export const MAX_JOINED_DAY = 10_000_000;
+
 export function applyPeerAccountRegistration(
   store: IAccountStore,
   reg: PeerAccountRegistration,
@@ -119,6 +124,15 @@ export function applyPeerAccountRegistration(
       'Account registration publicKey must be a 1952-byte hex string (ML-DSA-65)',
       'INVALID_PUBLIC_KEY',
     );
+  }
+  // Checked here, not only at the edge: a joinedDay too big for SQLite's
+  // safe-integer range is stored fine but throws on every later read of the
+  // row (mint, rebase), on every node, which would stop the day cycle.
+  if (!VALID_ACCOUNT_TYPES.includes(reg.type)) {
+    throw new ValidationError(`Account registration type ${String(reg.type)} is not valid`, 'INVALID_ACCOUNT_TYPE');
+  }
+  if (!Number.isSafeInteger(reg.joinedDay) || reg.joinedDay < 0 || reg.joinedDay > MAX_JOINED_DAY) {
+    throw new ValidationError('Account registration joinedDay must be a whole day number', 'INVALID_JOINED_DAY');
   }
   const derived = deriveAccountId(reg.publicKey);
   if (derived !== reg.id) {

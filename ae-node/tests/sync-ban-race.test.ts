@@ -44,6 +44,9 @@ describe('sync: ordering races are not misbehaviour', () => {
       'Merkle root mismatch',
       'Commit certificate has insufficient quorum',
       'Producer is not a current validator',
+      // A wrong parent certificate is not a race, even though it says "parent".
+      'parentCertificate verification failed: insufficient quorum',
+      'Block 5 parent certificate is for a different block',
     ]) {
       assert.equal(isOrderingFailure(e), false, `must still ban: ${e}`);
     }

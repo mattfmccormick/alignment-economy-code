@@ -29,7 +29,7 @@
 
 import { DatabaseSync } from 'node:sqlite';
 import { sha256, deriveAccountId } from './crypto.js';
-import { accountStore, applyPeerAccountRegistration } from './account.js';
+import { accountStore, applyPeerAccountRegistration, VALID_ACCOUNT_TYPES, MAX_JOINED_DAY } from './account.js';
 import { ValidationError } from './errors.js';
 import type { AccountType } from './types.js';
 
@@ -68,6 +68,23 @@ function canonicalBytesFor(reg: AccountRegistration): string {
  * Mirrors computeValidatorChangesHash, including the empty-set sentinel, so
  * the two behave identically at every call site.
  */
+/**
+ * Why this registration is malformed, or null. Checked before a block's hash
+ * is even recomputed, so a proposer cannot ship a registration whose fields
+ * would throw later, outside any per-operation protection.
+ */
+export function accountRegistrationShapeProblem(reg: unknown): string | null {
+  if (reg === null || typeof reg !== 'object') return 'registration is not an object';
+  const r = reg as Record<string, unknown>;
+  if (typeof r.accountId !== 'string' || !/^[0-9a-f]{40}$/.test(r.accountId)) return 'accountId must be 40 hex characters';
+  if (typeof r.publicKey !== 'string' || !/^[0-9a-f]{3904}$/i.test(r.publicKey)) return 'publicKey must be an ML-DSA-65 key in hex';
+  if (typeof r.type !== 'string' || !VALID_ACCOUNT_TYPES.includes(r.type)) return 'type is not a valid account type';
+  if (!Number.isSafeInteger(r.joinedDay) || (r.joinedDay as number) < 0 || (r.joinedDay as number) > MAX_JOINED_DAY) {
+    return 'joinedDay must be a whole day number';
+  }
+  return null;
+}
+
 export function computeAccountRegistrationsHash(regs: AccountRegistration[]): string {
   if (regs.length === 0) return sha256('no-account-registrations');
   // In shipped (= apply) order: two registrations for one account id with

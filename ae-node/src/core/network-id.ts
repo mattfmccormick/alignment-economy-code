@@ -66,18 +66,36 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
         `"${networkId}". Point the node at the right genesis file, or use a different database.`,
     );
   }
-  if (stored === null) {
+  const storedRules = (
+    db.prepare("SELECT value FROM chain_meta WHERE key = 'chain_rules'").get() as { value: string } | undefined
+  )?.value;
+  if (storedRules !== CHAIN_RULES_VERSION) {
     const history = db.prepare('SELECT 1 AS x FROM blocks WHERE number > 0 LIMIT 1').get();
     if (history) {
       throw new Error(
-        'This database was made by an older version of the node: its payments use the old ' +
-          'signature format (from before payment signatures named their network) and its ' +
-          'blocks follow older rules. This chain cannot be synced or continued. Stop the node, ' +
-          'delete the database file (and its -wal/-shm files) and start fresh. For a ' +
-          'multi-computer network, every node needs a fresh database and a new genesis.',
+        'This database was made by an older version of the node: its blocks follow older ' +
+          'consensus rules (and, before December 2026, an older payment signature format), so ' +
+          'this version would replay them differently. This chain cannot be synced or continued. ' +
+          'Stop the node, delete the database file (and its -wal/-shm files) and start fresh. ' +
+          'For a multi-computer network, every node needs a fresh database and a new genesis.',
       );
     }
+    db.prepare(
+      `INSERT INTO chain_meta (key, value) VALUES ('chain_rules', ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+    ).run(CHAIN_RULES_VERSION);
+  }
+  if (stored === null) {
     db.prepare("INSERT INTO chain_meta (key, value) VALUES ('network_id', ?)").run(networkId);
   }
   setNetworkId(db, networkId);
 }
+
+/**
+ * Which consensus rules this database's blocks were built under. Bump it in
+ * any change that makes an existing chain replay differently (block hash
+ * contents, what applies or skips), so an old database is refused at boot
+ * instead of failing in confusing ways later. Refused only when the database
+ * already has blocks past genesis; an empty one is simply stamped.
+ */
+export const CHAIN_RULES_VERSION = '2026-12-09';

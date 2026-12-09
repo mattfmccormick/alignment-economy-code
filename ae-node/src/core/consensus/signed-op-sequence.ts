@@ -9,17 +9,25 @@
 //
 // The rule: for each account and kind of change, the chain remembers the
 // timestamp of the last one it applied, and a change applies only if its
-// timestamp is strictly later. It must also have been signed recently
-// (txTimestampProblem: within the last hour of the block's time, at most five
-// minutes ahead), so a signed change cannot sit unused for months either.
+// timestamp is strictly later. It must also have been signed recently (within
+// a day before the block's time, at most five minutes ahead), so a signed
+// change cannot sit unused for months either. A day, not the hour payments
+// get: validator changes are not gossiped, they ride only when the node that
+// took them proposes, which on a big or uneven network can take a while.
+//
+// Tag submissions use the same table for ordering only (see
+// tagging-operation.ts): an older submission must never overwrite a newer one.
 //
 // Both inputs (the stored timestamp and the block's) are chain state, so every
 // node decides the same way.
 
 import type { DatabaseSync } from 'node:sqlite';
-import { txTimestampProblem } from '../tx-expiry.js';
+export type SignedOpLane = 'validator' | 'miner' | 'tag_supportive' | 'tag_ambient';
 
-export type SignedOpLane = 'validator' | 'miner';
+/** How long a signed validator or miner change stays usable. */
+export const SIGNED_OP_MAX_AGE_SEC = 86_400;
+/** How far ahead of the block's time it may be signed (clock skew). */
+export const SIGNED_OP_MAX_FUTURE_SEC = 300;
 
 export function lastAppliedSignedOp(db: DatabaseSync, lane: SignedOpLane, accountId: string): number | null {
   const row = db
@@ -36,8 +44,13 @@ export function signedOpSequenceProblem(
   timestamp: number,
   nowSec: number,
 ): string | null {
-  const timeProblem = txTimestampProblem(timestamp, nowSec);
-  if (timeProblem) return timeProblem.replace('transaction', 'signed change');
+  if (!Number.isSafeInteger(timestamp)) return 'signed change has no valid timestamp';
+  if (timestamp > nowSec + SIGNED_OP_MAX_FUTURE_SEC) {
+    return `signed change is dated ${timestamp - nowSec}s in the future, the limit is ${SIGNED_OP_MAX_FUTURE_SEC}s`;
+  }
+  if (nowSec - timestamp > SIGNED_OP_MAX_AGE_SEC) {
+    return `signed change expired: signed ${nowSec - timestamp}s before, the limit is ${SIGNED_OP_MAX_AGE_SEC}s`;
+  }
   const last = lastAppliedSignedOp(db, lane, accountId);
   if (last !== null && timestamp <= last) {
     return `a newer ${lane} change from this account was already applied (signed at ${last}); this one is a replay or out of date`;

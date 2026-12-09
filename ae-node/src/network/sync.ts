@@ -34,8 +34,22 @@ export function isOrderingFailure(error?: string): boolean {
     e.includes('previous hash mismatch') ||
     e.includes('previous block') ||
     e.includes('already') ||
-    e.includes('parent')
+    // A MISSING parent certificate can be a race; a wrong one cannot (a bad
+    // certificate, a seal mismatch, one for a different block), so those ban.
+    (e.includes('parent') && e.includes('missing'))
   );
+}
+
+/**
+ * Failures that say something about THIS node, not the peer: the block is
+ * signed by an account this node has not heard of. Accounts still reach
+ * nodes by gossip as well as on chain, so an honest block can name one that
+ * a given node missed. Refuse the block, but do not ban the sender for it: a
+ * ban here cut honest validators off each other, and on a network of three
+ * or fewer that alone stops the chain.
+ */
+function isLocalKnowledgeGap(error?: string): boolean {
+  return !!error && error.includes('is not a known account');
 }
 
 const BATCH_SIZE = 100;
@@ -293,7 +307,7 @@ export class ChainSync {
             //
             // Cryptographic failures are different: a bad hash, signature or
             // certificate cannot happen by accident.
-            if (isOrderingFailure(result.error)) {
+            if (isOrderingFailure(result.error) || isLocalKnowledgeGap(result.error)) {
               this.finishSync();
               return;
             }
@@ -490,7 +504,7 @@ export class ChainSync {
           // height guards above are checked before validation, so the chain can
           // still advance underneath us in between, and punishing that race
           // permanently partitions two honest nodes.
-          if (isOrderingFailure(result.error)) return;
+          if (isOrderingFailure(result.error) || isLocalKnowledgeGap(result.error)) return;
           this.peerManager.banPeer(
             senderPublicKey,
             `bad gossip block: ${result.error ?? 'unknown'}`,

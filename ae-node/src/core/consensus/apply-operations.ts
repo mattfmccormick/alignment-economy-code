@@ -65,12 +65,14 @@ export type OperationLane =
 export function applyOrSkip(
   db: DatabaseSync,
   lane: OperationLane,
-  ref: string,
+  ref: string | (() => string),
   height: number,
   fn: () => unknown,
 ): boolean {
   try {
-    runSavepoint(db, fn);
+    runSavepoint(db, fn, () => {
+      throw new LocalFailureError('could not roll back a failed operation; the database cannot continue safely');
+    });
     return true;
   } catch (err) {
     // A failure of THIS machine (disk full, I/O error, out of memory, a locked
@@ -79,9 +81,15 @@ export function applyOrSkip(
     // the rest; rethrow so the block fails here and the node halts loudly
     // instead, the same "halt rather than diverge" rule the commit path uses.
     if (isLocalFailure(err)) throw err;
+    let label = '?';
+    try {
+      label = typeof ref === 'function' ? ref() : ref;
+    } catch {
+      /* a label is only for the log */
+    }
     logger.warn(
       'bft',
-      `Skipped a ${lane} operation (${ref}) in block ${height}: ` +
+      `Skipped a ${lane} operation (${label}) in block ${height}: ` +
         `${err instanceof Error ? err.message : String(err)}. ` +
         `Every node skips it the same way; the rest of the block applied.`,
     );
@@ -89,18 +97,42 @@ export function applyOrSkip(
   }
 }
 
+// SQLite result codes that describe this machine, not the operation: busy,
+// locked, out of memory, read-only, I/O error, corrupt, disk full, cannot open,
+// not a database. (Extended codes carry the primary code in the low byte.)
+const LOCAL_SQLITE_CODES = new Set([5, 6, 7, 8, 10, 11, 13, 14, 26]);
+const LOCAL_SQLITE_MESSAGES =
+  /database is locked|database table is locked|out of memory|attempt to write a readonly database|disk I.O error|database disk image is malformed|database or disk is full|unable to open database file|file is not a database/i;
+
 function isLocalFailure(err: unknown): boolean {
-  if (err instanceof RangeError) return true; // includes allocation failures
+  if (err instanceof LocalFailureError) return true;
+  const code = (err as { errcode?: unknown } | null)?.errcode;
+  if (typeof code === 'number' && LOCAL_SQLITE_CODES.has(code & 0xff)) return true;
   const msg = err instanceof Error ? err.message : String(err);
-  return /SQLITE_(IOERR|FULL|NOMEM|CORRUPT|BUSY|LOCKED|CANTOPEN|READONLY)|disk I.O error|database or disk is full|out of memory|database is locked|malformed/i.test(
-    msg,
-  );
+  return LOCAL_SQLITE_MESSAGES.test(msg);
 }
 
-function shortRef(o: { signature?: string; accountId?: string; voucherId?: string; type?: string }): string {
-  const who = o.accountId ?? o.voucherId ?? '?';
-  const sig = typeof o.signature === 'string' ? o.signature.slice(0, 12) : '?';
-  return `${o.type ?? 'op'} by ${who.slice(0, 12)} sig ${sig}`;
+/** Thrown when a savepoint cannot even be rolled back: the database is not in a state to continue. */
+class LocalFailureError extends Error {}
+
+/**
+ * A short label for log lines. Ops arrive from peers and may carry fields of
+ * any type (a vouch with an extra numeric "accountId" passes every signature
+ * check, because the signature covers only the fields the op defines), so
+ * nothing here may assume a type. It also runs inside applyOrSkip's try: a
+ * throw while building a log label once halted every node.
+ */
+function shortRef(op: unknown): string {
+  const o = (op ?? {}) as Record<string, unknown>;
+  const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
+  const who = str(o.accountId) ?? str(o.voucherId) ?? '?';
+  const sig = str(o.signature)?.slice(0, 12) ?? '?';
+  return `${str(o.type) ?? 'op'} by ${who.slice(0, 12)} sig ${sig}`;
+}
+
+/** A lane that is not an array is treated as empty (block validation already refuses it). */
+function asList<T>(v: T[] | null | undefined): T[] {
+  return Array.isArray(v) ? v : [];
 }
 
 /** Account registrations go first in a block (a new account can be paid in it). */
@@ -110,8 +142,8 @@ export function applyBlockAccountRegistrations(
   blockTimestampSec: number,
   height: number,
 ): void {
-  for (const reg of regs) {
-    applyOrSkip(db, 'account_registration', `account ${reg.accountId.slice(0, 12)}`, height, () =>
+  for (const reg of asList(regs)) {
+    applyOrSkip(db, 'account_registration', () => `account ${String(reg?.accountId).slice(0, 12)}`, height, () =>
       applyAccountRegistration(db, reg, blockTimestampSec),
     );
   }
@@ -153,22 +185,22 @@ export function applyBlockOperations(
   blockTimestampSec: number,
   height: number,
 ): void {
-  for (const change of ops.validatorChanges ?? []) {
-    applyOrSkip(db, 'validator_change', shortRef(change), height, () =>
+  for (const change of asList(ops.validatorChanges)) {
+    applyOrSkip(db, 'validator_change', () => shortRef(change), height, () =>
       applyValidatorChange(db, change, blockTimestampSec),
     );
   }
-  for (const op of ops.vouchOperations ?? []) {
-    applyOrSkip(db, 'vouch', shortRef(op), height, () => applyVouchOperation(db, op, blockTimestampSec));
+  for (const op of asList(ops.vouchOperations)) {
+    applyOrSkip(db, 'vouch', () => shortRef(op), height, () => applyVouchOperation(db, op, blockTimestampSec));
   }
-  for (const op of ops.minerOperations ?? []) {
-    applyOrSkip(db, 'miner', shortRef(op), height, () => applyMinerOperation(db, op, blockTimestampSec));
+  for (const op of asList(ops.minerOperations)) {
+    applyOrSkip(db, 'miner', () => shortRef(op), height, () => applyMinerOperation(db, op, blockTimestampSec));
   }
-  for (const op of ops.panelOperations ?? []) {
-    applyOrSkip(db, 'panel', shortRef(op), height, () => applyPanelOperation(db, op, blockTimestampSec));
+  for (const op of asList(ops.panelOperations)) {
+    applyOrSkip(db, 'panel', () => shortRef(op), height, () => applyPanelOperation(db, op, blockTimestampSec));
   }
-  for (const op of orderTaggingOperationsForApply(ops.taggingOperations ?? [])) {
-    applyOrSkip(db, 'tagging', shortRef(op), height, () => applyTaggingOperation(db, op, blockTimestampSec));
+  for (const op of orderTaggingOperationsForApply(asList(ops.taggingOperations))) {
+    applyOrSkip(db, 'tagging', () => shortRef(op), height, () => applyTaggingOperation(db, op, blockTimestampSec));
   }
   if (ops.parentCertificate) {
     const cert = ops.parentCertificate;

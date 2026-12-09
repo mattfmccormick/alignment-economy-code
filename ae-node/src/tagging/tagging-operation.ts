@@ -46,6 +46,7 @@
 // parent) is rejected at validate; at apply the whole op is skipped (never a
 // per-row skip — that would change totalMinutes and fork the share denominator).
 
+import { lastAppliedSignedOp, recordSignedOp } from '../core/consensus/signed-op-sequence.js';
 import { DatabaseSync } from 'node:sqlite';
 import { sha256, sign, verify } from '../core/crypto.js';
 import { getAccount } from '../core/account.js';
@@ -347,14 +348,26 @@ export function applyTaggingOperation(
     case 'supportive_tag_submit': {
       const rowIds = op.tags.map((_, i) => deriveSupportiveRowId(op, i));
       submitSupportiveTags(db, op.accountId, op.day, op.tags, { rowIds });
+      recordSignedOp(db, 'tag_supportive', op.accountId, op.timestamp);
       return;
     }
     case 'ambient_tag_submit': {
       const rowIds = op.tags.map((_, i) => deriveAmbientRowId(op, i));
       submitAmbientTags(db, op.accountId, op.day, op.tags, { rowIds });
+      recordSignedOp(db, 'tag_ambient', op.accountId, op.timestamp);
       return;
     }
   }
+}
+
+function isOutOfOrderSubmit(
+  db: DatabaseSync,
+  lane: 'tag_supportive' | 'tag_ambient',
+  op: { accountId: string; timestamp: number },
+): boolean {
+  if (!Number.isSafeInteger(op.timestamp)) return true;
+  const last = lastAppliedSignedOp(db, lane, op.accountId);
+  return last !== null && op.timestamp <= last;
 }
 
 /**
@@ -372,6 +385,10 @@ function intrinsicSkip(db: DatabaseSync, op: TaggingOperation): boolean {
       return typeof op.collectionRate !== 'number' || op.collectionRate < 0 || op.collectionRate > 100;
     case 'supportive_tag_submit': {
       if (!Array.isArray(op.tags) || op.tags.length === 0) return true;
+      // A submission replaces the day's earlier one, so an older signed
+      // submission replayed later would restore tags the user replaced.
+      // Only one signed later than the last applied one counts.
+      if (isOutOfOrderSubmit(db, 'tag_supportive', op)) return true;
       // Idempotent re-delivery: this op's first derived row already present.
       if (db.prepare('SELECT 1 FROM supportive_tags WHERE id = ? LIMIT 1').get(deriveSupportiveRowId(op, 0))) {
         return true;
@@ -386,6 +403,7 @@ function intrinsicSkip(db: DatabaseSync, op: TaggingOperation): boolean {
     }
     case 'ambient_tag_submit': {
       if (!Array.isArray(op.tags) || op.tags.length === 0) return true;
+      if (isOutOfOrderSubmit(db, 'tag_ambient', op)) return true;
       if (db.prepare('SELECT 1 FROM ambient_tags WHERE id = ? LIMIT 1').get(deriveAmbientRowId(op, 0))) {
         return true;
       }
@@ -454,6 +472,7 @@ export function validateTaggingOperationApplicable(
       return null;
     case 'supportive_tag_submit': {
       if (!Array.isArray(op.tags) || op.tags.length === 0) return 'tags[] is required';
+      if (isOutOfOrderSubmit(db, 'tag_supportive', op)) return 'a newer tag submission from this account was already applied';
       let total = 0;
       for (const t of op.tags) {
         if (!Number.isInteger(t.minutesUsed) || t.minutesUsed <= 0) return 'minutesUsed must be a positive integer';
@@ -465,6 +484,7 @@ export function validateTaggingOperationApplicable(
     }
     case 'ambient_tag_submit': {
       if (!Array.isArray(op.tags) || op.tags.length === 0) return 'tags[] is required';
+      if (isOutOfOrderSubmit(db, 'tag_ambient', op)) return 'a newer tag submission from this account was already applied';
       let total = 0;
       for (const t of op.tags) {
         if (!Number.isInteger(t.minutesOccupied) || t.minutesOccupied <= 0) return 'minutesOccupied must be a positive integer';

@@ -81,6 +81,7 @@ import {
 import {
   computeAccountRegistrationsHash,
   type AccountRegistration,
+  accountRegistrationShapeProblem,
 } from '../core/account-registration.js';
 
 /**
@@ -476,6 +477,24 @@ export function checkBlockOperationSignatures(
   db: DatabaseSync,
   payload: IncomingBlockPayload,
 ): ValidationResult {
+  // Whatever a malformed op does to the verifiers, it is a bad block, never a
+  // crash of the validator checking it.
+  try {
+    const shape = checkOperationListShapes(payload);
+    if (!shape.valid) return shape;
+    return checkBlockOperationSignaturesInner(db, payload);
+  } catch (err) {
+    return {
+      valid: false,
+      error: `operation signatures could not be checked: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
+function checkBlockOperationSignaturesInner(
+  db: DatabaseSync,
+  payload: IncomingBlockPayload,
+): ValidationResult {
   const aStore = accountStore(db);
   const registeredHere = new Map<string, string>();
   for (const reg of payload.accountRegistrations ?? []) {
@@ -702,6 +721,59 @@ export function payloadToBlock(payload: IncomingBlockPayload): Block {
 export function checkBlockContentIntegrity(
   payload: IncomingBlockPayload,
   opts: { allowMissingTxIds?: boolean; allowMissingTransactions?: boolean } = {},
+): ValidationResult {
+  // Shape first. Every lane must be a list of objects with a string
+  // signature (registrations: fully formed). Before this, a lane shipped as
+  // {} or 5 hashed as "empty", skipped the signature checks, and then threw
+  // while being applied on every node, outside any per-operation protection:
+  // one malicious proposer could stop the chain.
+  const shape = checkOperationListShapes(payload);
+  if (!shape.valid) return shape;
+  try {
+    return checkBlockContentIntegrityInner(payload, opts);
+  } catch (err) {
+    return {
+      valid: false,
+      error: `block contents could not be checked: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
+const OPERATION_LANES = [
+  'validatorChanges',
+  'vouchOperations',
+  'minerOperations',
+  'panelOperations',
+  'taggingOperations',
+] as const;
+
+function checkOperationListShapes(payload: IncomingBlockPayload): ValidationResult {
+  const p = payload as unknown as Record<string, unknown>;
+  for (const lane of OPERATION_LANES) {
+    const list = p[lane];
+    if (list === undefined || list === null) continue;
+    if (!Array.isArray(list)) return { valid: false, error: `${lane} must be an array` };
+    for (let i = 0; i < list.length; i++) {
+      const op = list[i] as Record<string, unknown> | null;
+      if (op === null || typeof op !== 'object' || Array.isArray(op) || typeof op.signature !== 'string') {
+        return { valid: false, error: `${lane}[${i}] is not a signed operation` };
+      }
+    }
+  }
+  const regs = p.accountRegistrations;
+  if (regs !== undefined && regs !== null) {
+    if (!Array.isArray(regs)) return { valid: false, error: 'accountRegistrations must be an array' };
+    for (let i = 0; i < regs.length; i++) {
+      const problem = accountRegistrationShapeProblem(regs[i]);
+      if (problem) return { valid: false, error: `accountRegistrations[${i}]: ${problem}` };
+    }
+  }
+  return { valid: true };
+}
+
+function checkBlockContentIntegrityInner(
+  payload: IncomingBlockPayload,
+  opts: { allowMissingTxIds?: boolean; allowMissingTransactions?: boolean },
 ): ValidationResult {
   // 4. Hash integrity. prevCommitCertHash (Session 39, cert-in-block-hash
   // promotion) folds the parent commit cert into the block hash. For
