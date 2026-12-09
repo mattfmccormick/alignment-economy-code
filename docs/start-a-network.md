@@ -24,6 +24,28 @@ The founder runs the ceremony, distributes keystores privately to invitees, and 
 > --validators <n> --names <a,b>` from `ae-node/`. It writes `genesis.json` plus
 > one keystore per validator under `keys/`, and prints the spec hash.
 
+## Network settings
+
+A network's settings (panel size, jury size, fee splits, slashing and so on)
+are part of its genesis file, so every node starts with the same values and
+the spec hash covers them. A handful of people should add `--small-network`
+to `genesis:init` (a verification panel of 1, a jury of 1), or set any single
+setting with `--param key=value`. A genesis file may start a setting below
+its normal floor; the floor only limits later changes.
+
+To change a setting later, validators holding more than two thirds of the
+stake each sign the same change, and anyone submits the bundle to a node:
+
+```
+npm run param:approve -- --keystore <keystore> --genesis genesis.json --key mining.panel_size --value 5 --out a1.json
+# each other validator: same command plus --proposal-id <id printed above>
+npm run param:bundle -- --submit http://127.0.0.1:3000 a1.json a2.json a3.json
+```
+
+The change rides the next block and applies on every node. Current values and
+the change history are at `GET /api/v1/governance/params`. (The white paper's
+citizen referendum is not built yet; for now validators decide.)
+
 ## What you need
 
 - The Alignment Economy Wallet installed on each machine (download links in the project README).

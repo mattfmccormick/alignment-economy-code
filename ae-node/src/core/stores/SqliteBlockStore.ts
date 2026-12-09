@@ -16,6 +16,8 @@ import type { VouchOperation } from '../../verification/vouch-operation.js';
 import type { MinerOperation } from '../../mining/miner-operation.js';
 import type { PanelOperation } from '../../verification/panel-operation.js';
 import type { TaggingOperation } from '../../tagging/tagging-operation.js';
+import type { EquivocationEvidence } from '../consensus/vote-aggregator.js';
+import type { ParamChange } from '../consensus/param-change.js';
 
 /**
  * JSON encoder/decoder for ValidatorInfo[] that survives the bigint stake.
@@ -46,6 +48,8 @@ function rowToBlock(row: Record<string, unknown>): Block {
   const rawMinerOps = row.miner_operations as string | null | undefined;
   const rawPanelOps = row.panel_operations as string | null | undefined;
   const rawTaggingOps = row.tagging_operations as string | null | undefined;
+  const rawEvidence = row.evidence as string | null | undefined;
+  const rawParamChanges = row.param_changes as string | null | undefined;
   return {
     number: row.number as number,
     day: row.day as number,
@@ -64,6 +68,8 @@ function rowToBlock(row: Record<string, unknown>): Block {
     minerOperations: rawMinerOps ? (JSON.parse(rawMinerOps) as MinerOperation[]) : null,
     panelOperations: rawPanelOps ? (JSON.parse(rawPanelOps) as PanelOperation[]) : null,
     taggingOperations: rawTaggingOps ? (JSON.parse(rawTaggingOps) as TaggingOperation[]) : null,
+    evidence: rawEvidence ? (JSON.parse(rawEvidence) as EquivocationEvidence[]) : null,
+    paramChanges: rawParamChanges ? (JSON.parse(rawParamChanges) as ParamChange[]) : null,
   };
 }
 
@@ -100,6 +106,16 @@ function taggingOperationsToColumn(block: Block): string | null {
   return JSON.stringify(block.taggingOperations);
 }
 
+function evidenceToColumn(block: Block): string | null {
+  if (!block.evidence || block.evidence.length === 0) return null;
+  return JSON.stringify(block.evidence);
+}
+
+function paramChangesToColumn(block: Block): string | null {
+  if (!block.paramChanges || block.paramChanges.length === 0) return null;
+  return JSON.stringify(block.paramChanges);
+}
+
 function rebaseEventToColumn(block: Block): string | null {
   if (!block.rebaseEvent) return null;
   // bigint values must be stringified to survive JSON.stringify.
@@ -133,10 +149,11 @@ export class SqliteBlockStore implements IBlockStore {
   insert(block: Block, isGenesis: boolean): void {
     const cols =
       'number, day, timestamp, previous_hash, hash, merkle_root, transaction_count, ' +
-      'rebase_event, prev_commit_cert_hash, validator_changes, account_registrations, vouch_operations, miner_operations, panel_operations, tagging_operations';
+      'rebase_event, prev_commit_cert_hash, validator_changes, account_registrations, vouch_operations, miner_operations, panel_operations, tagging_operations, ' +
+      'evidence, param_changes';
     const sql = isGenesis
-      ? `INSERT OR IGNORE INTO blocks (${cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      : `INSERT INTO blocks (${cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+      ? `INSERT OR IGNORE INTO blocks (${cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      : `INSERT INTO blocks (${cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
     this.db
       .prepare(sql)
       .run(
@@ -155,6 +172,8 @@ export class SqliteBlockStore implements IBlockStore {
         minerOperationsToColumn(block),
         panelOperationsToColumn(block),
         taggingOperationsToColumn(block),
+        evidenceToColumn(block),
+        paramChangesToColumn(block),
       );
   }
 

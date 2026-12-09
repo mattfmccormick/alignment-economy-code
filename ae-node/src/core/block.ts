@@ -108,6 +108,10 @@ export function computeBlockHash(
   // prior hash. Carries product/space/tag rows that day-boundary finalization
   // reads, so this lane makes tag finalization consensus-consistent (audit #16).
   taggingOperationsHash: string | null = null,
+  // Appended last, '' for empty: double-sign evidence (schema v25).
+  evidenceHash: string | null = null,
+  // Appended last, '' for empty: approved protocol parameter changes (schema v25).
+  paramChangesHash: string | null = null,
 ): string {
   const certPart = prevCommitCertHash ?? '';
   const changesPart = validatorChangesHash ?? '';
@@ -116,8 +120,10 @@ export function computeBlockHash(
   const minerPart = minerOperationsHash ?? '';
   const panelPart = panelOperationsHash ?? '';
   const taggingPart = taggingOperationsHash ?? '';
+  const evidencePart = evidenceHash ?? '';
+  const paramPart = paramChangesHash ?? '';
   return sha256(
-    `${number}${previousHash}${timestamp}${merkleRoot}${day}${certPart}${changesPart}${registrationsPart}${vouchPart}${minerPart}${panelPart}${taggingPart}`,
+    `${number}${previousHash}${timestamp}${merkleRoot}${day}${certPart}${changesPart}${registrationsPart}${vouchPart}${minerPart}${panelPart}${taggingPart}${evidencePart}${paramPart}`,
   );
 }
 

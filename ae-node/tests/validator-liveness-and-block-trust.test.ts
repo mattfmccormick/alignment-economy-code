@@ -28,6 +28,7 @@ import { generateNodeIdentity, type NodeIdentity } from '../src/network/node-ide
 import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js';
 import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
 import { registerValidator } from '../src/core/consensus/registration.js';
+import { getJail } from '../src/core/consensus/jail.js';
 import {
   applyValidatorLiveness,
   OFFLINE_REMOVAL_AFTER_SEC,
@@ -176,13 +177,23 @@ describe('offline validator removal', () => {
     assert.deepEqual(applyValidatorLiveness(db, certSignedBy(h, [a, b, c]), h + 1, tRemove), [gone.accountId]);
 
     const v = new SqliteValidatorSet(db).findByAccountId(gone.accountId)!;
-    registerValidator(db, {
+    // Removal for downtime jails it (consensus.jail_blocks): it cannot come
+    // straight back, only from the release height on.
+    const jail = getJail(db, gone.accountId)!;
+    assert.equal(jail.reason, 'downtime');
+    assert.equal(jail.jailedAtHeight, h + 1);
+    const rejoin = {
       accountId: gone.accountId,
       nodePublicKey: v.nodePublicKey,
       vrfPublicKey: v.vrfPublicKey,
       stake: pts(200),
       now: tRemove + 10,
-    });
+    };
+    assert.throws(
+      () => registerValidator(db, { ...rejoin, atHeight: jail.jailedUntilHeight - 1 }),
+      /may not register again until block/,
+    );
+    registerValidator(db, { ...rejoin, atHeight: jail.jailedUntilHeight });
     // Next block: it has not signed yet (it just rejoined), but it is not
     // removed again on its stale record.
     assert.deepEqual(applyValidatorLiveness(db, certSignedBy(h + 1, [a, b, c]), h + 2, tRemove + 20), []);

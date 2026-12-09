@@ -21,6 +21,7 @@ import { PeerManagerBftTransport } from './PeerManagerBftTransport.js';
 import type { IValidatorSet } from './IValidatorSet.js';
 import type { LocalValidator, TimeoutConfig } from './round-controller.js';
 import type { CommitCertificate } from './commit-certificate.js';
+import type { EquivocationEvidence } from './vote-aggregator.js';
 import type { PeerManager } from '../../network/peer.js';
 
 export interface BftRuntimeConfig {
@@ -56,6 +57,8 @@ export interface BftRuntimeConfig {
    * BftDriverConfig.onApplyFailed for the rationale.
    */
   onApplyFailed?: (height: number, blockHash: string, err: unknown) => void;
+  /** Two conflicting votes from one validator were seen. See BftDriverConfig.onEquivocation. */
+  onEquivocation?: (evidence: EquivocationEvidence) => void;
   /** Per-phase timeouts. Defaults to BftDriver's defaults. */
   timeouts?: Partial<TimeoutConfig>;
   /** Inject a clock for deterministic tests. Defaults to RealClock. */
@@ -90,6 +93,7 @@ export class BftRuntime {
       onCommit: config.onCommit,
       onRoundFailed: config.onRoundFailed,
       onApplyFailed: config.onApplyFailed,
+      onEquivocation: config.onEquivocation,
       timeouts: config.timeouts,
       startupDelayMs: config.startupDelayMs,
       blockIntervalMs: config.blockIntervalMs,

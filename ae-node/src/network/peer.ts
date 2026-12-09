@@ -109,6 +109,8 @@ export class PeerManager extends EventEmitter {
   private seenMinerOps = new Set<string>();
   private seenPanelOps = new Set<string>();
   private seenTaggingOps = new Set<string>();
+  private seenParamChanges = new Set<string>();
+  private seenEvidence = new Set<string>();
   private seenProposals = new Set<string>();
   private seenVotes = new Set<string>();
   private maxPeers: number;
@@ -510,6 +512,29 @@ export class PeerManager extends EventEmitter {
         if (!key || !this.markSeenAndAccept(this.seenTaggingOps, key, 5000)) return;
         this.emit('tagging_op:received', msg.data, msg.senderId);
         this.relayGossip('new_tagging_op', msg.data, msg.senderId);
+        break;
+      }
+      case 'new_param_change': {
+        // An approved parameter change bundle. Deduped by proposal id; the
+        // node checks the approvals before queueing it (node.ts).
+        if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
+        const change = msg.data as { proposalId?: unknown };
+        const key = typeof change?.proposalId === 'string' ? change.proposalId : '';
+        if (!key || !this.markSeenAndAccept(this.seenParamChanges, key, 1000)) return;
+        this.emit('param_change:received', msg.data, msg.senderId);
+        this.relayGossip('new_param_change', msg.data, msg.senderId);
+        break;
+      }
+      case 'new_evidence': {
+        // Double-sign evidence. Deduped by the offense (validator and vote
+        // slot); the node verifies both votes before queueing it (node.ts).
+        if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
+        const first = (msg.data as { first?: Record<string, unknown> })?.first;
+        if (!first || typeof first !== 'object') return;
+        const key = `${String(first.validatorAccountId)}|${String(first.kind)}|${String(first.height)}|${String(first.round)}`;
+        if (!this.markSeenAndAccept(this.seenEvidence, key, 1000)) return;
+        this.emit('evidence:received', msg.data, msg.senderId);
+        this.relayGossip('new_evidence', msg.data, msg.senderId);
         break;
       }
       case 'new_vouch_op': {

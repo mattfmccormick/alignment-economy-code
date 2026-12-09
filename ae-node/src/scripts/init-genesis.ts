@@ -21,6 +21,10 @@
  *     --initial-earned 500 \
  *     --stake 200
  *
+ *   # a test network of a few people, plus one custom starting param
+ *   npm run genesis:init -- --output ./testnet --network-id ae-devnet-x \
+ *     --small-network --param network.max_peers=10
+ *
  * On a successful run the CLI prints the genesis spec hash so operators
  * can confirm out-of-band ("text me your genesis hash") that they all
  * loaded the same file before they try to peer.
@@ -30,6 +34,7 @@ import { resolve } from 'node:path';
 import { existsSync } from 'node:fs';
 import { buildGenesisSet, writeGenesisSet } from '../node/genesis-init.js';
 import { genesisSpecHash } from '../node/genesis-config.js';
+import { SMALL_NETWORK_PARAMS } from '../node/solo-network.js';
 
 interface ParsedArgs {
   output: string;
@@ -39,6 +44,24 @@ interface ParsedArgs {
   initialEarned: number;
   stake: number;
   genesisTimestamp?: number;
+  /** Starting protocol params written into the genesis file. */
+  protocolParams: Record<string, unknown>;
+}
+
+/** `key=value`, where value is JSON when it parses as JSON and a plain string otherwise. */
+function parseParamFlag(raw: string | undefined): [string, unknown] {
+  const eq = raw ? raw.indexOf('=') : -1;
+  if (!raw || eq <= 0) {
+    console.error(`--param expects key=value, got ${JSON.stringify(raw)}`);
+    usage();
+  }
+  const key = raw.slice(0, eq);
+  const text = raw.slice(eq + 1);
+  try {
+    return [key, JSON.parse(text)];
+  } catch {
+    return [key, text];
+  }
 }
 
 function usage(): never {
@@ -54,6 +77,11 @@ Options:
   --initial-earned <pts>       Initial earned balance per validator in display units. Default 500.
   --stake <pts>                Stake per validator in display units. Default 200.
   --genesis-timestamp <unix>   Pin a specific genesis unix timestamp. Default = now.
+  --small-network              Start with small-network params (panel of 1, jury of 1,
+                               1 miner for a jury) so a few people can test everything.
+  --param <key=value>          Set one starting protocol param (repeatable). Value is
+                               JSON (10, 0.5, true, {"a":1}) or a plain string.
+                               Applied after --small-network.
   --help, -h                   Show this message.
 `);
   process.exit(1);
@@ -61,6 +89,8 @@ Options:
 
 function parseArgs(argv: string[]): ParsedArgs {
   const out: Partial<ParsedArgs> = {};
+  let smallNetwork = false;
+  const params: Record<string, unknown> = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const next = argv[i + 1];
@@ -95,6 +125,15 @@ function parseArgs(argv: string[]): ParsedArgs {
         out.genesisTimestamp = parseInt(next, 10);
         i++;
         break;
+      case '--small-network':
+        smallNetwork = true;
+        break;
+      case '--param': {
+        const [key, value] = parseParamFlag(next);
+        params[key] = value;
+        i++;
+        break;
+      }
       case '--help':
       case '-h':
         usage();
@@ -120,6 +159,7 @@ function parseArgs(argv: string[]): ParsedArgs {
     initialEarned: out.initialEarned ?? 500,
     stake: out.stake ?? 200,
     genesisTimestamp: out.genesisTimestamp,
+    protocolParams: { ...(smallNetwork ? SMALL_NETWORK_PARAMS : {}), ...params },
   };
 }
 
@@ -141,6 +181,7 @@ function main(): void {
     initialEarnedDisplay: args.initialEarned,
     stakeDisplay: args.stake,
     genesisTimestamp: args.genesisTimestamp,
+    protocolParams: args.protocolParams,
   });
 
   const { specPath, keystorePaths } = writeGenesisSet(outputDir, set);
@@ -153,6 +194,8 @@ function main(): void {
   console.log(`Spec:        ${specPath}`);
   console.log(`Spec hash:   ${specHash}`);
   console.log(`Validators:  ${set.keystores.length}`);
+  const paramKeys = Object.keys(set.spec.protocolParams ?? {}).sort();
+  console.log(`Params:      ${paramKeys.length === 0 ? 'all defaults' : paramKeys.map((k) => `${k}=${JSON.stringify(set.spec.protocolParams![k])}`).join(', ')}`);
   console.log('');
   for (const ks of set.keystores) {
     const path = keystorePaths.find((p) => p.endsWith(`${ks.accountId}.json`))!;

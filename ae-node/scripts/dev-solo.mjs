@@ -57,6 +57,8 @@ if (!existsSync(join(netDir, 'genesis.json'))) {
       '--names', 'validator-1',
       '--initial-earned', '5000',
       '--stake', '1000',
+      // Panel of 1, jury of 1: a one-person chain can verify and hold trials.
+      '--small-network',
     ],
     { cwd: root, stdio: 'inherit' },
   );

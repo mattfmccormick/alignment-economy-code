@@ -108,4 +108,8 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
 // signed bytes), panel_withdraw exists, no score counts after a panel's deadline
 // and expired panels close; panel and tagging ops with unsigned extra fields are
 // refused in block validation.
+// Also 2026-12-09.3 (merged): protocol params come from genesis and change only through an
+// approved block lane; double-sign evidence rides blocks and slashes, removes
+// and jails the signer; offline removal jails too. Both new lanes are folded
+// into the block hash, and the genesis block now commits to the genesis file.
 export const CHAIN_RULES_VERSION = '2026-12-09.3';

@@ -1,59 +1,63 @@
 #!/usr/bin/env node
 /**
  * Seed script for 2-person testing.
- * Creates 2 verified accounts, lowers minimums, runs one day cycle.
+ * Creates a private one-validator network, 2 verified accounts, and runs one
+ * day cycle.
+ *
+ * It writes NO protocol params. The small-network values (panel of 1, jury of
+ * 1) are in the private network's genesis file, which is where a chain's
+ * params come from, so the node started afterwards agrees with this database.
  *
  * Usage: npx tsx src/scripts/seed-test.ts
+ *        AE_SEED_DATA_DIR=<dir> npx tsx src/scripts/seed-test.ts   (default ./data)
  */
 
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, existsSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { initializeSchema } from '../db/schema.js';
-import { seedParams, setParam } from '../config/params.js';
 import { createAccount } from '../core/account.js';
-import { createGenesisBlock, getLatestBlock } from '../core/block.js';
+import { getLatestBlock } from '../core/block.js';
 import { runDayCycle, getCycleState } from '../core/day-cycle.js';
 import { registerMiner } from '../mining/registration.js';
+import { ensureSoloNetwork } from '../node/solo-network.js';
+import { loadGenesisSpec, applyGenesisSpec } from '../node/genesis-config.js';
+import { bindNetworkId } from '../core/network-id.js';
 
-const DB_PATH = './data/ae-node.db';
+const dir = resolve(process.env.AE_SEED_DATA_DIR ?? './data');
+const DB_PATH = join(dir, 'ae-node.db');
 
 // Ensure data directory exists
-const dir = './data';
 if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-
-// Check if DB already has data
-const isNew = !existsSync(DB_PATH);
 
 const db = new DatabaseSync(DB_PATH);
 db.exec('PRAGMA journal_mode = WAL');
 db.exec('PRAGMA foreign_keys = ON');
 initializeSchema(db);
-seedParams(db);
 
-if (!isNew) {
-  const latest = getLatestBlock(db);
-  if (latest && latest.number > 0) {
-    console.log('');
-    console.log('Database already has data. To start fresh, delete ./data/ae-node.db and run again.');
-    console.log('');
-    db.close();
-    process.exit(0);
-  }
+if (getLatestBlock(db)) {
+  console.log('');
+  console.log(`Database already has a chain. To start fresh, delete ${DB_PATH} (and ${join(dir, 'solo-network')}) and run again.`);
+  console.log('');
+  db.close();
+  process.exit(0);
 }
 
 console.log('');
 console.log('=== AE Test Seed ===');
 console.log('');
 
-// 1. Lower minimums for small-network testing (skipGovernance: dev override)
-setParam(db, 'court.jury_size', 1, undefined, undefined, true);
-setParam(db, 'mining.panel_size', 1, undefined, undefined, true);
-setParam(db, 'mining.min_miners_for_jury', 1, undefined, undefined, true);
-console.log('Lowered court/mining minimums for 2-person testing.');
+// 1. A private one-validator network, in the folder the node looks in when it
+// is started on this database with no network settings (solo-network.ts). Its
+// genesis carries the small-network params.
+const solo = ensureSoloNetwork(join(dir, 'solo-network'));
+const spec = loadGenesisSpec(solo.genesisPath);
 
-// 2. Create genesis block
-createGenesisBlock(db);
-console.log('Created genesis block.');
+// 2. Genesis block, starting params and the validator, exactly as the node
+// would write them.
+applyGenesisSpec(db, spec);
+bindNetworkId(db, spec.networkId);
+console.log(`Created private network ${spec.networkId} (small-network params from its genesis file).`);
 
 // 3. Create two verified accounts
 const matt = createAccount(db, 'individual', 1, 100);
@@ -89,7 +93,7 @@ const keyFile = {
   ],
 };
 
-writeFileSync('./data/test-keys.json', JSON.stringify(keyFile, null, 2));
+writeFileSync(join(dir, 'test-keys.json'), JSON.stringify(keyFile, null, 2));
 
 console.log('');
 console.log('--- ACCOUNT 1 (Matt) ---');
@@ -110,7 +114,7 @@ console.log(`  Human Score: 100%`);
 console.log('');
 console.log(`Current Day: ${state.currentDay}`);
 console.log('');
-console.log('Keys saved to: ./data/test-keys.json');
+console.log(`Keys saved to: ${join(dir, 'test-keys.json')}`);
 console.log('');
 console.log('Start the node:  npm run dev');
 console.log('Then open:       http://localhost:5173 (wallet)');

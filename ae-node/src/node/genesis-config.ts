@@ -36,6 +36,8 @@ import { blockStore, getLatestBlock } from '../core/block.js';
 import { accountStore } from '../core/account.js';
 import { registerValidator, MIN_VALIDATOR_STAKE } from '../core/consensus/registration.js';
 import type { Block, AccountType } from '../core/types.js';
+import { applyGenesisParams } from '../config/params.js';
+import { canonicalParamJson, genesisParamProblem } from '../config/governance.js';
 
 export interface GenesisAccountSpec {
   /** ML-DSA-65 account signing key, hex-encoded. */
@@ -88,6 +90,20 @@ export interface GenesisSpec {
   genesisDay: number;
   /** Accounts created at genesis. Non-empty for any usable network. */
   accounts: GenesisAccountSpec[];
+  /**
+   * Starting protocol params for this network, overriding DEFAULT_PARAMS key
+   * by key. Every node writes the same values at genesis, and the map is part
+   * of the spec hash (and so of the genesis block hash): two nodes with
+   * different starting params can never peer.
+   *
+   * Keys must be governable (registered in PARAM_GOVERNANCE, neither
+   * constitutional nor algorithmic). A bounded param must be a number, but it
+   * may sit OUTSIDE its governance range: the range limits later changes
+   * voted on-chain, not the starting point. That is what lets a tiny test
+   * network start with a verification panel of 1 while a live change can
+   * never go below the floor. Absent or empty means "all defaults".
+   */
+  protocolParams?: Record<string, unknown>;
 }
 
 /** Canonical regex for valid networkId values. */
@@ -126,8 +142,43 @@ export function genesisSpecHash(spec: GenesisSpec): string {
           }
         : null,
     })),
+    // Only present when the spec sets params, so a spec without them keeps the
+    // hash it always had. canonicalParamJson sorts keys at every level.
+    ...(spec.protocolParams && Object.keys(spec.protocolParams).length > 0
+      ? { protocolParams: canonicalParamJson(spec.protocolParams) }
+      : {}),
   };
   return sha256(JSON.stringify(canonical));
+}
+
+/**
+ * The genesis block's merkle root: commits to the whole spec (accounts,
+ * validators, starting params), so the genesis hash peers compare at
+ * handshake proves they started from the same state, not just the same
+ * timestamp.
+ */
+export function genesisMerkleRoot(spec: GenesisSpec): string {
+  return sha256(`genesis\n${genesisSpecHash(spec)}`);
+}
+
+/** The hash of the genesis block a spec produces. Used to build it and to check a database against it. */
+export function genesisBlockHash(spec: GenesisSpec): string {
+  return computeBlockHash(0, '0'.repeat(64), spec.genesisTimestamp, genesisMerkleRoot(spec), spec.genesisDay);
+}
+
+function validateProtocolParams(raw: unknown): Record<string, unknown> | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('protocolParams must be an object of { "param.key": value }');
+  }
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(raw as Record<string, unknown>).sort()) {
+    const value = (raw as Record<string, unknown>)[key];
+    const problem = genesisParamProblem(key, value);
+    if (problem) throw new Error(`protocolParams.${key}: ${problem}`);
+    out[key] = value;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 // â”€â”€â”€ Loading â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -179,6 +230,7 @@ export function validateGenesisSpec(parsed: unknown): GenesisSpec {
   if (!Array.isArray(s.accounts) || s.accounts.length === 0) {
     throw new Error('accounts must be a non-empty array');
   }
+  const protocolParams = validateProtocolParams(s.protocolParams);
 
   const seenPublicKeys = new Set<string>();
   const seenNodeKeys = new Set<string>();
@@ -271,6 +323,7 @@ export function validateGenesisSpec(parsed: unknown): GenesisSpec {
     genesisTimestamp: s.genesisTimestamp,
     genesisDay: s.genesisDay,
     accounts,
+    ...(protocolParams ? { protocolParams } : {}),
   };
 }
 
@@ -283,7 +336,9 @@ export function validateGenesisSpec(parsed: unknown): GenesisSpec {
  *
  * Application order:
  *   1. Insert the deterministic genesis block (timestamp from spec â†’ hash
- *      is reproducible across operators).
+ *      is reproducible across operators; its merkle root commits to the
+ *      whole spec, see genesisMerkleRoot).
+ *   1b. Write the starting protocol params (defaults + spec overrides).
  *   2. Insert every account row directly via the store, using the spec's
  *      genesisTimestamp as createdAt so two operators get byte-identical
  *      account rows.
@@ -313,7 +368,7 @@ export function applyGenesisSpec(db: DatabaseSync, spec: GenesisSpec): Block {
     timestamp: spec.genesisTimestamp,
     previousHash: '0'.repeat(64),
     hash: '',
-    merkleRoot: sha256('genesis'),
+    merkleRoot: genesisMerkleRoot(spec),
     transactionCount: 0,
     rebaseEvent: null,
     prevCommitCertHash: null,
@@ -337,6 +392,10 @@ export function applyGenesisSpec(db: DatabaseSync, spec: GenesisSpec): Block {
     genesis.prevCommitCertHash,
   );
   blockStore(db).insert(genesis, /* isGenesis */ true);
+
+  // 1b. Starting protocol params: defaults overridden by the spec, stamped
+  // with the genesis timestamp so every node writes identical rows.
+  applyGenesisParams(db, spec.protocolParams, spec.genesisTimestamp);
 
   // 2. Accounts. Direct store.insert with deterministic createdAt + balance.
   const aStore = accountStore(db);
