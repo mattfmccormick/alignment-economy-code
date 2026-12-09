@@ -8,6 +8,8 @@
   "nodeId": "REPLACE-WITH-YOUR-ACCOUNT-ID",
   "apiPort": 3000,
   "p2pPort": 9000,
+  "_apiHost": "0.0.0.0 lets other machines call this node's API (validator registration, snapshot checks). Use 127.0.0.1 to keep it private to this computer, which is the node's default when apiHost is left out. See docs/running-a-node.md, 'Who can reach the API'.",
+  "apiHost": "0.0.0.0",
   "dbPath": "./data/ae-node.db",
   "seedNodes": [
     {

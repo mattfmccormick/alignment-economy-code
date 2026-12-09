@@ -149,6 +149,18 @@ week or more).
    window. A captured signature for one action can authorize another. Bind
    them, in the node and both apps together.
 
+   **Signatures: fixed (December 2026, branch fix/api-auth).** Request auth is
+   now ae-request-v2: the signed bytes are a tag, the network id, the method,
+   the path with query, the account, the timestamp, a single-use nonce and a
+   hash of the payload (`ae-node/src/core/request-signing.ts`). The v1 format
+   is gone. Nonces are remembered per node, in memory, until the timestamp
+   window closes. The WebSocket subscribe has its own tag
+   (ae-ws-subscribe-v2), the network id and a nonce. Both apps, the SDK and
+   the LAN script sign the new way. Still open: the legacy direct
+   `/validators/register` and `/deregister` routes (they now need a v2
+   signature, but still write one node's table), and the nonce cache does not
+   survive a restart or span nodes.
+
 7. **Sync trusts whoever answers.** [M] REPORTED. A joining node verifies the
    parent certificate against a validator snapshot the same peer supplies, and
    the tip block of a batch has no certificate check. One dishonest validator
@@ -160,6 +172,17 @@ week or more).
    vouch-request messages, and where and how long someone was in a space.
    `POST /accounts` with no public key generates the private key on the
    server and returns it over HTTP.
+
+   **Fixed (December 2026, branch fix/api-auth).** The API binds to
+   127.0.0.1 unless `apiHost` / `AE_API_HOST` says otherwise (docker-compose
+   and validator configs set 0.0.0.0 on purpose). CORS is an allow-list
+   (`corsOrigins` / `AE_CORS_ORIGINS`; default the local dev servers), a
+   disallowed browser origin gets 403 on HTTP and is refused on the
+   WebSocket. Contacts, recurring transfers, vouch requests and supportive /
+   ambient tag reads need the owner's signature (signed GET headers).
+   `POST /accounts` requires a public key and never returns a private key.
+   Still open: tag operations remain readable in public block contents, and
+   `/founder/generate-genesis` still generates validator keys on the server.
 
 9. **Pending transactions never expire.** [S] REPORTED. A pending transaction
    that can never apply is re-checked every round and counted against the

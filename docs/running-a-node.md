@@ -58,6 +58,9 @@ notepad .\node-config.json
   without `.json`)
 - `seedNodes` — the IP and port of a node already on the network. Leave `[]` if
   you are the first.
+- `apiHost`: already `"0.0.0.0"` in the example, because other operators
+  call a validator's API (registration, snapshot checks). See "Who can reach
+  the API" below before you leave it that way.
 
 **5. Start.**
 
@@ -128,6 +131,51 @@ ipconfig | Select-String 'IPv4'
 ```
 
 Set a DHCP reservation for each node in your router and this stops happening.
+
+---
+
+## Who can reach the API
+
+The API (port 3000 by default) listens on **127.0.0.1 only** unless you say
+otherwise. That means only programs on the same computer can call it. The P2P
+port (9000) is separate and is what peers use to sync blocks, so a node with a
+private API still takes part in the network normally.
+
+Open the API to other machines only when something needs it:
+
+- other operators will run `validator:register --node http://<this machine>:3000`
+  against you (you are an active validator they register through), or
+- other operators will check snapshots against you
+  (`snapshot.mjs verify --peer http://<this machine>:3000`) or curl your
+  state root.
+
+To open it, set `"apiHost": "0.0.0.0"` in `node-config.json` (or
+`AE_API_HOST=0.0.0.0`), and allow the port inbound, Private profile only:
+
+```powershell
+New-NetFirewallRule -DisplayName "AE Node API 3000" -Direction Inbound `
+  -Protocol TCP -LocalPort 3000 -Action Allow -Profile Private
+```
+
+Do not open it on a network you do not control. Every write is signed, and
+private reads (contacts, scheduled transfers, vouch requests, tags) need the
+owner's signature, but the public ledger, court records and network state are
+readable by anyone who can reach the port.
+
+**Browser pages.** The node only answers browser pages on its allow-list. The
+default list is the wallet and miner dev servers (`http://localhost:5173`,
+`5174`, `5175` and the same on `127.0.0.1`). The desktop apps add their own
+entries for the node they start. If you serve the wallet from anywhere else,
+add its origin:
+
+```
+AE_CORS_ORIGINS=https://wallet.example.org,https://miner.example.org
+```
+
+(or `"corsOrigins": [...]` in `node-config.json`). A page from any other origin
+gets `403 CORS_ORIGIN_DENIED`. Scripts, curl and other nodes send no Origin and
+are not affected. `*` allows every origin; do not use it on a node whose API
+other people can reach.
 
 ---
 

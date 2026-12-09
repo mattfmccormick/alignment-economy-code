@@ -173,6 +173,11 @@ function main(): void {
     consensusMode: 'bft',
     apiPort: args.apiPort,
     p2pPort: args.p2pPort,
+    // A validator is a server: other operators send it validator
+    // registrations (npm run validator:register --node http://<this host>:PORT)
+    // and fetch snapshots from it, so its API listens on every interface. The
+    // node's own default is 127.0.0.1; change this to keep the API private,
+    // and firewall the port either way (see docs/running-a-node.md).
     apiHost: '0.0.0.0',
     p2pHost: '0.0.0.0',
     dbPath,
