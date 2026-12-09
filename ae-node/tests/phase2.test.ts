@@ -10,8 +10,9 @@ import {
   expireDaily, mintDaily, rebase, runDayCycle, getCycleState,
 } from '../src/core/day-cycle.js';
 import {
-  createGenesisBlock, createBlock, getLatestBlock, validateBlock, validateChain,
+  createGenesisBlock, createBlock, getLatestBlock,
 } from '../src/core/block.js';
+import { assertChainLinked } from './helpers/chain.js';
 import {
   DAILY_ACTIVE_POINTS, DAILY_SUPPORTIVE_POINTS, DAILY_AMBIENT_POINTS,
   TARGET_EARNED_PER_PERSON, PRECISION,
@@ -276,8 +277,7 @@ describe('Phase 2: Daily Cycle', () => {
       createBlock(db, i, [`tx-${i}-a`, `tx-${i}-b`]);
     }
 
-    const result = validateChain(db);
-    assert.equal(result.valid, true);
+    assertChainLinked(db);
 
     // Verify chain length
     const latest = getLatestBlock(db)!;
@@ -286,7 +286,8 @@ describe('Phase 2: Daily Cycle', () => {
     db.close();
   });
 
-  // Test 6: Tampered block detected
+  // Test 6: Tampered block detected (by the linkage check the other tests rely
+  // on; incoming blocks are checked by network/block-validator.ts)
   it('detects tampered block data', () => {
     const db = freshDb();
     createGenesisBlock(db);
@@ -296,9 +297,7 @@ describe('Phase 2: Daily Cycle', () => {
     // Tamper with block 1's hash
     db.prepare("UPDATE blocks SET hash = 'deadbeef' WHERE number = 1").run();
 
-    const result = validateChain(db);
-    assert.equal(result.valid, false);
-    assert.ok(result.error, 'Should have error message');
+    assert.throws(() => assertChainLinked(db), /block 1 hash does not match|block 2 does not link/);
 
     db.close();
   });

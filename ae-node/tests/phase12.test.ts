@@ -6,7 +6,8 @@ import { seedParams } from '../src/config/params.js';
 import { createAccount, getAccount, updateBalance, countActiveParticipants } from '../src/core/account.js';
 import { processTransaction } from '../src/core/transaction.js';
 import { signTransactionPayload } from '../src/core/crypto.js';
-import { createGenesisBlock, createBlock, getLatestBlock, validateChain } from '../src/core/block.js';
+import { createGenesisBlock, createBlock, getLatestBlock } from '../src/core/block.js';
+import { assertChainLinked } from './helpers/chain.js';
 import { runDayCycle, getCycleState } from '../src/core/day-cycle.js';
 import { registerMiner } from '../src/mining/registration.js';
 import { calculateScore } from '../src/verification/scoring.js';
@@ -80,7 +81,7 @@ describe('Phase 12: Integration Tests', () => {
       }
     }
 
-    assert.equal(validateChain(db).valid, true);
+    assertChainLinked(db);
 
     for (const acct of accounts) {
       assert.equal(getAccount(db, acct.account.id)!.isActive, true);
@@ -230,7 +231,7 @@ describe('Phase 12: Integration Tests', () => {
       createBlock(db, getCycleState(db).currentDay, [`tx-${i}`]);
     }
 
-    assert.equal(validateChain(db).valid, true);
+    assertChainLinked(db);
     assert.equal(getLatestBlock(db)!.number, 10);
   });
 });

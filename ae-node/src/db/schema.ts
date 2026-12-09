@@ -448,22 +448,6 @@ const TABLES = `
     FOREIGN KEY (space_id) REFERENCES spaces(id)
   );
 
-  CREATE TABLE IF NOT EXISTS smart_contracts (
-    id TEXT PRIMARY KEY,
-    account_id TEXT NOT NULL,
-    type TEXT NOT NULL,
-    target_id TEXT NOT NULL,
-    schedule TEXT NOT NULL DEFAULT 'daily',
-    start_minute INTEGER,
-    end_minute INTEGER,
-    days_of_week TEXT,
-    allocation_percent REAL NOT NULL,
-    is_active INTEGER NOT NULL DEFAULT 1,
-    overridden_today INTEGER NOT NULL DEFAULT 0,
-    created_at INTEGER NOT NULL,
-    FOREIGN KEY (account_id) REFERENCES accounts(id)
-  );
-
   CREATE TABLE IF NOT EXISTS contacts (
     id TEXT PRIMARY KEY,
     owner_id TEXT NOT NULL,
@@ -698,7 +682,6 @@ const INDEXES = `
   CREATE INDEX IF NOT EXISTS idx_spaces_parent ON spaces(parent_id);
   CREATE INDEX IF NOT EXISTS idx_supportive_tags_account_day ON supportive_tags(account_id, day);
   CREATE INDEX IF NOT EXISTS idx_ambient_tags_account_day ON ambient_tags(account_id, day);
-  CREATE INDEX IF NOT EXISTS idx_smart_contracts_account ON smart_contracts(account_id);
   CREATE INDEX IF NOT EXISTS idx_contacts_owner ON contacts(owner_id);
   CREATE INDEX IF NOT EXISTS idx_contacts_favorite ON contacts(owner_id, is_favorite);
   CREATE INDEX IF NOT EXISTS idx_recurring_from ON recurring_transfers(from_id);
