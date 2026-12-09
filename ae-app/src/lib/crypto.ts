@@ -72,16 +72,44 @@ export function signMinerRegister(
   return { type: 'miner_register', accountId, timestamp, signature: bytesToHex(sig) };
 }
 
+export interface PanelCreateOp {
+  type: 'panel_create';
+  accountId: string;
+  evidenceHashes: string[];
+  evidenceHost: string;
+  timestamp: number;
+  signature: string;
+}
+
 // A signed panel_create operation (the applicant requests verification of their
-// own account). Canonical bytes must match ae-node canonicalBytesFor exactly.
+// own account). It commits to the sha256 of each evidence file and the address
+// of the node holding them; both are empty for a request with no files.
+// Canonical bytes must match ae-node canonicalBytesFor exactly: hashes sorted
+// ascending, joined with commas.
 export function signPanelCreate(
   accountId: string,
   timestamp: number,
   privateKeyHex: string,
-): { type: 'panel_create'; accountId: string; timestamp: number; signature: string } {
-  const canonical = `panel_create|${accountId}|${timestamp}`;
+  evidence: { hashes: string[]; host: string } = { hashes: [], host: '' },
+): PanelCreateOp {
+  const evidenceHashes = [...evidence.hashes].sort();
+  const evidenceHost = evidenceHashes.length > 0 ? evidence.host : '';
+  const canonical = `panel_create|${accountId}|${timestamp}|${evidenceHost}|${evidenceHashes.join(',')}`;
   const sig = ml_dsa65.sign(new TextEncoder().encode(canonical), hexToBytes(privateKeyHex));
-  return { type: 'panel_create', accountId, timestamp, signature: bytesToHex(sig) };
+  return { type: 'panel_create', accountId, evidenceHashes, evidenceHost, timestamp, signature: bytesToHex(sig) };
+}
+
+// A signed panel_withdraw operation: the applicant takes back their own open
+// review. The node holding the files deletes them at once.
+export function signPanelWithdraw(
+  accountId: string,
+  panelId: string,
+  timestamp: number,
+  privateKeyHex: string,
+): { type: 'panel_withdraw'; accountId: string; panelId: string; timestamp: number; signature: string } {
+  const canonical = `panel_withdraw|${accountId}|${panelId}|${timestamp}`;
+  const sig = ml_dsa65.sign(new TextEncoder().encode(canonical), hexToBytes(privateKeyHex));
+  return { type: 'panel_withdraw', accountId, panelId, timestamp, signature: bytesToHex(sig) };
 }
 
 // ─── Tagging operations (audit #16) ─────────────────────────────────────────
@@ -157,7 +185,9 @@ export function signTagSupportiveSubmit(
     'supportive_tag_submit', accountId, day, tags.map((t) => [t.productId, t.minutesUsed]), timestamp,
   ]);
   const sig = ml_dsa65.sign(new TextEncoder().encode(canonical), hexToBytes(privateKeyHex));
-  return { type: 'supportive_tag_submit', accountId, day, tags, timestamp, signature: bytesToHex(sig) };
+  // Only the two signed fields per entry: the node refuses any other field.
+  const entries = tags.map((t) => ({ productId: t.productId, minutesUsed: t.minutesUsed }));
+  return { type: 'supportive_tag_submit', accountId, day, tags: entries, timestamp, signature: bytesToHex(sig) };
 }
 
 export function signTagAmbientSubmit(
@@ -171,7 +201,8 @@ export function signTagAmbientSubmit(
     'ambient_tag_submit', accountId, day, tags.map((t) => [t.spaceId, t.minutesOccupied]), timestamp,
   ]);
   const sig = ml_dsa65.sign(new TextEncoder().encode(canonical), hexToBytes(privateKeyHex));
-  return { type: 'ambient_tag_submit', accountId, day, tags, timestamp, signature: bytesToHex(sig) };
+  const entries = tags.map((t) => ({ spaceId: t.spaceId, minutesOccupied: t.minutesOccupied }));
+  return { type: 'ambient_tag_submit', accountId, day, tags: entries, timestamp, signature: bytesToHex(sig) };
 }
 
 // ─── Payment signatures (ae-tx-v2) ──────────────────────────────────────

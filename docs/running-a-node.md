@@ -195,6 +195,32 @@ proxy forwards paths unchanged. The value must start with `/`, may not start
 with `/api/v1`, and is checked at startup; a bad one stops the node with a
 message saying why.
 
+**Verification photos and video.** When someone asks for a verification
+review, the photos and short video they add stay on the node they uploaded
+them to. Only each file's fingerprint (sha256) goes on chain, together with
+this node's address, so miners on other nodes know where to fetch the files.
+On a network with more than one validator, set the address other computers
+use to reach this node's API, the part in front of `/api/v1`:
+
+```
+AE_API_PUBLIC_URL=https://node.example.org
+```
+
+(or `"apiPublicUrl": "https://node.example.org"` in `node-config.json`).
+Until it is set, the node refuses evidence uploads with
+`409 EVIDENCE_HOST_NOT_CONFIGURED`, because miners elsewhere could not reach
+the files. A one-validator test network uses the local address instead. The
+value must be a plain `http` or `https` address with no `/api/v1`, query
+or `#`, and is checked at startup.
+
+What this does and does not protect: the node hands a file only to the person
+who uploaded it, or to an active miner while the review is open, and deletes
+it when the review finishes, is withdrawn, or runs out of time. It is access
+control on this one node, not end-to-end encryption: whoever runs the node can
+read the files. If the node is offline, miners cannot review the request and
+it closes at its deadline. Snapshot exports (`npm run snapshot`) leave the
+files out.
+
 ---
 
 ## When something is actually wrong

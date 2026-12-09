@@ -51,6 +51,7 @@ const KNOWN_ORPHANS: Record<string, string> = {
   pendingMinerOperationCount: 'test/observability helper for the miner-op queue',
   signPanelCreate: 'client-side (ae-app) + test signing of a panel operation',
   signPanelScore: 'client-side (ae-miner) + test signing of a panel operation',
+  signPanelWithdraw: 'client-side (ae-app) + test signing of a panel operation',
   pendingPanelOperationCount: 'test/observability helper for the panel-op queue',
   signProductRegister: 'client-side (ae-app) + test signing of a tagging operation',
   signSpaceRegister: 'client-side (ae-app) + test signing of a tagging operation',

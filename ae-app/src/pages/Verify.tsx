@@ -1,14 +1,50 @@
-import { useState, useEffect, useCallback, type ChangeEvent } from 'react';
+import { useState, useEffect, useCallback, useRef, type ChangeEvent } from 'react';
 import { loadWallet } from '../lib/keys';
 import { useAccount } from '../hooks/useAccount';
 import { api } from '../lib/api';
-import type { CallMessage, PanelSummary, VouchData } from '../lib/types';
-import { signVouchCreate, signVouchWithdraw, signPanelCreate } from '../lib/crypto';
+import type { CallMessage, EvidenceFile, MyEvidence, PanelSummary, VouchData } from '../lib/types';
+import { signVouchCreate, signVouchWithdraw, signPanelCreate, signPanelWithdraw } from '../lib/crypto';
 import { wsClient } from '../lib/websocket';
 import { truncateId, displayPoints } from '../lib/formatting';
-import { hashFileSHA256 } from '../lib/hash';
 
 type Modal = null | 'request-vouch' | 'submit-evidence';
+
+// What the node accepts (it checks again, by the file's contents). Used to
+// give a plain answer before a slow upload, and when the node has not said.
+const DEFAULT_EVIDENCE_LIMITS = {
+  maxFileBytes: 5 * 1024 * 1024,
+  maxApplicationBytes: 20 * 1024 * 1024,
+  maxFiles: 10,
+  mediaTypes: ['image/jpeg', 'image/png', 'image/webp', 'video/mp4', 'video/webm'],
+};
+
+const EVIDENCE_KINDS: Array<{ id: string; label: string }> = [
+  { id: 'gov_id', label: 'Photo ID (passport, driver\'s license)' },
+  { id: 'biometric', label: 'Photo of your face' },
+  { id: 'video_call', label: 'Short video of you' },
+];
+
+function isOpenPanel(p: PanelSummary): boolean {
+  return p.status === 'pending' || p.status === 'in_progress';
+}
+
+function formatSize(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+/** The file as base64, without the data: prefix. */
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const url = String(reader.result);
+      resolve(url.slice(url.indexOf(',') + 1));
+    };
+    reader.onerror = () => reject(reader.error ?? new Error('read failed'));
+    reader.readAsDataURL(file);
+  });
+}
 
 /**
  * Server minimum for a vouch stake (`minStakePercent` on the vouch evidence
@@ -44,14 +80,18 @@ export function Verify() {
   const [vouchError, setVouchError] = useState<string | null>(null);
   const [vouchSuccess, setVouchSuccess] = useState(false);
 
-  // Evidence form
+  // Evidence: real photos and video, kept on this account's node. Only each
+  // file's sha256 goes on chain, with the review request.
   const [evidenceType, setEvidenceType] = useState('gov_id');
-  const [evidenceHash, setEvidenceHash] = useState('');
-  const [evidenceFileName, setEvidenceFileName] = useState('');
-  const [evidenceHashing, setEvidenceHashing] = useState(false);
-  const [evidenceLoading, setEvidenceLoading] = useState(false);
+  const [myEvidence, setMyEvidence] = useState<MyEvidence | null>(null);
+  const [uploading, setUploading] = useState(false);
   const [evidenceError, setEvidenceError] = useState<string | null>(null);
-  const [evidenceSuccess, setEvidenceSuccess] = useState(false);
+  const [evidenceNotice, setEvidenceNotice] = useState<string | null>(null);
+  // Preview addresses (object URLs) by file hash, released on unmount.
+  const [previews, setPreviews] = useState<Record<string, string>>({});
+  const previewsRef = useRef<Record<string, string>>({});
+  const [panelWithdrawConfirming, setPanelWithdrawConfirming] = useState(false);
+  const [panelWithdrawBusy, setPanelWithdrawBusy] = useState(false);
 
   // Vouch data
   const [incomingRequests, setIncomingRequests] = useState<VouchRequest[]>([]);
@@ -84,6 +124,34 @@ export function Verify() {
     } catch { /* ignore */ }
   }, [wallet?.accountId]);
 
+  const addPreview = useCallback((hash: string, blob: Blob) => {
+    if (previewsRef.current[hash]) return;
+    const url = URL.createObjectURL(blob);
+    previewsRef.current = { ...previewsRef.current, [hash]: url };
+    setPreviews(previewsRef.current);
+  }, []);
+
+  useEffect(() => () => {
+    for (const url of Object.values(previewsRef.current)) URL.revokeObjectURL(url);
+  }, []);
+
+  const loadMyEvidence = useCallback(async () => {
+    if (!wallet?.accountId || !wallet.privateKey) return;
+    try {
+      const res = await api.getMyEvidence(wallet);
+      if (!res?.success) return;
+      setMyEvidence(res.data);
+      // Fetch a preview for anything uploaded in an earlier visit.
+      for (const f of res.data.files) {
+        if (previewsRef.current[f.hash]) continue;
+        void api.getMyEvidenceFile(f.hash, wallet).then((blob) => {
+          if (blob) addPreview(f.hash, blob);
+        });
+      }
+    } catch { /* the screen shows what it has */ }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wallet?.accountId, addPreview]);
+
   // Notes from miners about a live call. The miner sets the call up on their
   // own tool and sends the link; the wallet only shows it.
   const [callMessages, setCallMessages] = useState<CallMessage[]>([]);
@@ -101,6 +169,7 @@ export function Verify() {
     loadVouchData();
     loadPanels();
     loadCallMessages();
+    loadMyEvidence();
 
     // Refresh on panel completion (server emits verification:complete + score:changed)
     const offComplete = wsClient.on('verification:complete', () => loadPanels());
@@ -186,50 +255,94 @@ export function Verify() {
     setVouchLoading(false);
   }
 
-  async function handleFilePick(e: ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  /**
+   * Upload the chosen photos or videos to this account's node. Each is checked
+   * here first (type, size) for a quick plain answer; the node checks again by
+   * the file's actual contents. A file waits on the node until the person
+   * sends a review request, which commits to it on chain.
+   */
+  async function handleEvidencePick(e: ChangeEvent<HTMLInputElement>) {
+    const input = e.target;
+    const chosen = Array.from(input.files ?? []);
+    input.value = ''; // so picking the same file again still fires
+    if (!wallet?.accountId || !wallet.privateKey || chosen.length === 0) return;
     setEvidenceError(null);
-    setEvidenceSuccess(false);
-    setEvidenceFileName(file.name);
-    setEvidenceHashing(true);
-    try {
-      // Hash on-device. Only the digest is ever sent; the file stays here.
-      const hash = await hashFileSHA256(file);
-      setEvidenceHash(hash);
-    } catch {
-      setEvidenceError('Could not read that file. Try another.');
-      setEvidenceHash('');
-      setEvidenceFileName('');
-    }
-    setEvidenceHashing(false);
-  }
+    setEvidenceNotice(null);
+    const limits = myEvidence?.limits ?? DEFAULT_EVIDENCE_LIMITS;
+    const drafts = (myEvidence?.files ?? []).filter((f) => f.panelId === null);
+    let count = drafts.length;
+    let total = drafts.reduce((sum, f) => sum + f.sizeBytes, 0);
 
-  async function handleSubmitEvidence() {
-    if (!wallet?.accountId || !evidenceHash.trim()) return;
-    setEvidenceLoading(true);
-    setEvidenceError(null);
-    setEvidenceSuccess(false);
+    setUploading(true);
     try {
-      const res = await api.submitEvidence(wallet, { evidenceTypeId: evidenceType, evidenceHash: evidenceHash.trim() });
-      if (res.success) {
-        setEvidenceSuccess(true);
-        setEvidenceHash('');
-        setEvidenceFileName('');
-        // "Just upload, then submit": kick off the miner review automatically
-        // so there's no separate "request a panel" step. Only when one isn't
-        // already open (extra evidence rides the existing panel).
-        if (!panels.some((p) => p.status !== 'complete')) {
-          handleRequestPanel();
+      for (const file of chosen) {
+        if (!limits.mediaTypes.includes(file.type)) {
+          setEvidenceError(`"${file.name}" is not a type we accept. Use a JPEG, PNG or WebP photo, or an MP4 or WebM video.`);
+          continue;
         }
-        setTimeout(() => setModal(null), 1500);
-      } else {
-        setEvidenceError(res.error?.message || 'Failed to submit evidence');
+        if (file.size > limits.maxFileBytes) {
+          setEvidenceError(`"${file.name}" is ${formatSize(file.size)}. Each file can be at most ${formatSize(limits.maxFileBytes)}.`);
+          continue;
+        }
+        if (count + 1 > limits.maxFiles || total + file.size > limits.maxApplicationBytes) {
+          setEvidenceError(`That is more than one request can hold (${limits.maxFiles} files, ${formatSize(limits.maxApplicationBytes)} in all).`);
+          break;
+        }
+        const data = await fileToBase64(file);
+        const res = await api.uploadEvidence(wallet, { mimeType: file.type, data });
+        if (!res.success) {
+          setEvidenceError(res.error?.message ?? `Could not upload "${file.name}".`);
+          continue;
+        }
+        count++;
+        total += file.size;
+        addPreview(res.data.file.hash, file);
+        // Also record the fingerprint as evidence of this kind, which feeds
+        // the Evidence Score miners see alongside the files.
+        const scored = await api.submitEvidence(wallet, { evidenceTypeId: evidenceType, evidenceHash: res.data.file.hash });
+        if (!scored.success && scored.error?.message) setEvidenceNotice(scored.error.message);
       }
     } catch {
-      setEvidenceError('Network error');
+      setEvidenceError('Could not read that file. Try another.');
+    } finally {
+      setUploading(false);
+      await loadMyEvidence();
     }
-    setEvidenceLoading(false);
+  }
+
+  async function handleRemoveEvidence(f: EvidenceFile) {
+    if (!wallet?.accountId || !wallet.privateKey) return;
+    setEvidenceError(null);
+    const res = await api.deleteEvidence(f.hash, wallet);
+    if (!res.success) setEvidenceError(res.error?.message ?? 'Could not remove that file.');
+    await loadMyEvidence();
+  }
+
+  /**
+   * Take back the open review. The node deletes its photos and video at once;
+   * the withdrawal rides the chain so no miner's score counts after it.
+   */
+  async function handleWithdrawPanel(panelId: string) {
+    if (!wallet?.accountId || !wallet.privateKey) return;
+    setPanelWithdrawBusy(true);
+    setPanelError(null);
+    try {
+      const op = signPanelWithdraw(wallet.accountId, panelId, Math.floor(Date.now() / 1000), wallet.privateKey);
+      const res = await api.withdrawPanel(panelId, wallet, { op });
+      if (!res.success) {
+        setPanelError(res.error?.message ?? 'Could not withdraw the review.');
+        return;
+      }
+      setPanelWithdrawConfirming(false);
+      setPanelRequested(false);
+      setEvidenceNotice('Review withdrawn. Its photos and video were deleted.');
+      setTimeout(() => { void loadPanels(); }, 1500);
+      await Promise.all([loadPanels(), loadMyEvidence()]);
+    } catch (e) {
+      setPanelError(e instanceof Error ? e.message : 'Network error');
+    } finally {
+      setPanelWithdrawBusy(false);
+    }
   }
 
   /**
@@ -305,22 +418,36 @@ export function Verify() {
   }
 
   // Request a verification panel — signed with the wallet's private key.
-  // Backend FIFO-assigns available miners; they review the evidence already on
-  // file and submit %Human scores. When all assigned reviews are in, the median
-  // becomes our percentHuman.
+  // Miners review the evidence and submit %Human scores; the median becomes
+  // our percentHuman. Any photos or video waiting on the node go with it: the
+  // request commits to their fingerprints and names the node holding them.
   async function handleRequestPanel() {
     if (!wallet?.accountId || !wallet?.privateKey) return;
     setPanelLoading(true);
     setPanelError(null);
     try {
+      const drafts = (myEvidence?.files ?? []).filter((f) => f.panelId === null);
+      if (drafts.length > 0 && !myEvidence?.host.ready) {
+        setPanelError(myEvidence?.host.message ?? 'This node cannot share files yet.');
+        return;
+      }
       // The panel rides the chain now: sign a panel_create operation and send
       // it. It is created deterministically at block commit on every node (panel
       // completion writes percentHuman, which must be consensus state). The op
       // travels inside a signed request.
       const timestamp = Math.floor(Date.now() / 1000);
-      const op = signPanelCreate(wallet.accountId, timestamp, wallet.privateKey);
+      const op = signPanelCreate(
+        wallet.accountId,
+        timestamp,
+        wallet.privateKey,
+        drafts.length > 0 ? { hashes: drafts.map((f) => f.hash), host: myEvidence!.host.url ?? '' } : undefined,
+      );
       const res = await api.requestPanel(wallet, { op });
       if (res.success) {
+        void loadMyEvidence();
+        if (drafts.length > 0) {
+          setEvidenceNotice('Sent. Miners can open your files once the request is on the chain, usually within a few seconds.');
+        }
         // Chain-ordered: the panel appears once the block commits, up to one
         // block interval later. Show "Requested" now so the tap visibly did
         // something, then poll until the panel shows up.
@@ -338,8 +465,12 @@ export function Verify() {
     }
   }
 
-  const openPanel = panels.find((p) => p.status !== 'complete') || null;
+  const openPanel = panels.find(isOpenPanel) || null;
   const reviewRequested = !!openPanel || panelRequested;
+  const evidenceFiles = myEvidence?.files ?? [];
+  const draftFiles = evidenceFiles.filter((f) => f.panelId === null);
+  const sharedFiles = evidenceFiles.filter((f) => f.panelId !== null);
+  const evidenceLimits = myEvidence?.limits ?? DEFAULT_EVIDENCE_LIMITS;
 
   const score = account?.percentHuman ?? 0;
   const scoreColor = score >= 80 ? 'text-green-400' : score >= 50 ? 'text-yellow-400' : 'text-red-400';
@@ -420,10 +551,10 @@ export function Verify() {
           />
           <ProveStep
             n={2}
-            title="Upload evidence"
-            detail="A photo ID, a selfie, a voice clip, etc. The file itself never leaves this device."
-            action="Upload evidence"
-            onClick={() => { setModal('submit-evidence'); setEvidenceSuccess(false); setEvidenceError(null); }}
+            title="Add photos or a short video"
+            detail="A photo of your ID, a photo of your face, or a short video of you. Only the miners reviewing you can see them."
+            action={draftFiles.length > 0 ? `Photos and video (${draftFiles.length} ready)` : 'Add photos or video'}
+            onClick={() => { setModal('submit-evidence'); setEvidenceError(null); setEvidenceNotice(null); void loadMyEvidence(); }}
           />
           <ProveStep
             n={3}
@@ -435,6 +566,16 @@ export function Verify() {
           />
         </ol>
         {panelError && !panelLoading && <p className="text-xs text-gold">{panelError}</p>}
+        {openPanel && (
+          <OpenReviewNotice
+            panel={openPanel}
+            confirming={panelWithdrawConfirming}
+            busy={panelWithdrawBusy}
+            onAsk={() => setPanelWithdrawConfirming(true)}
+            onCancel={() => setPanelWithdrawConfirming(false)}
+            onConfirm={() => handleWithdrawPanel(openPanel.id)}
+          />
+        )}
         {reviewRequested && !panelError && !panelLoading && callMessages.length === 0 && (
           <p className="text-xs text-teal">Request sent. When a miner sends you a call link, it shows up here.</p>
         )}
@@ -685,62 +826,136 @@ export function Verify() {
         </div>
       )}
 
-      {/* Submit Evidence Modal */}
+      {/* Evidence screen: real photos and video for the miners. */}
       {modal === 'submit-evidence' && (
         <div className="fixed inset-0 bg-black/60 z-50 flex items-end sm:items-center justify-center p-4">
-          <div className="bg-navy-dark rounded-2xl w-full max-w-md p-6 border border-navy-light">
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-lg font-serif text-white">Submit Evidence</h3>
-              <button onClick={() => setModal(null)} className="text-gray-500 hover:text-white text-xl">&times;</button>
+          <div className="bg-navy-dark rounded-2xl w-full max-w-md p-6 border border-navy-light max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center gap-3 mb-4">
+              <button
+                onClick={() => setModal(null)}
+                className="text-sm text-teal hover:underline"
+                aria-label="Back"
+              >
+                &larr; Back
+              </button>
+              <h3 className="text-lg font-serif text-white">Photos and video</h3>
             </div>
 
             <div className="space-y-4">
-              <div>
-                <label className="text-xs text-gray-400 block mb-1">Evidence Type</label>
-                <select
-                  value={evidenceType}
-                  onChange={(e) => setEvidenceType(e.target.value)}
-                  className="w-full bg-navy border border-navy-light rounded-xl px-4 py-3 text-white text-sm focus:border-teal focus:outline-none"
-                >
-                  <option value="gov_id">Government ID</option>
-                  <option value="biometric">Biometric Scan</option>
-                  <option value="video_call">Video Call Verification</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="text-xs text-gray-400 block mb-1">Evidence File</label>
-                <label className="flex items-center justify-center gap-2 w-full bg-navy border border-dashed border-navy-light rounded-xl px-4 py-4 text-sm text-gray-400 cursor-pointer hover:border-teal transition-colors">
-                  <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
-                  </svg>
-                  {evidenceFileName ? 'Choose a different file' : 'Choose a file (ID, selfie, document)'}
-                  <input type="file" className="hidden" onChange={handleFilePick} />
-                </label>
-                {evidenceHashing && (
-                  <p className="text-[11px] text-gray-400 mt-2">Hashing on your device...</p>
-                )}
-                {evidenceFileName && !evidenceHashing && (
-                  <div className="mt-2 space-y-1">
-                    <p className="text-xs text-white truncate">{evidenceFileName}</p>
-                    <p className="text-[10px] text-gray-500 font-mono break-all">SHA-256: {evidenceHash.slice(0, 32)}…</p>
-                  </div>
-                )}
-                <p className="text-[10px] text-gray-600 mt-2">
-                  Your file is hashed on your device. Only the hash is sent as proof, the document itself never leaves this device.
+              <div className="bg-navy rounded-xl p-3 border border-navy-light space-y-2 text-xs text-gray-300 leading-relaxed">
+                <p>
+                  Miners look at these to decide you are a real person with only one account.
+                </p>
+                <p>
+                  <span className="text-white">Who can see them:</span> the miners reviewing your request, only
+                  while it is open, and the person who runs the Alignment Economy computer your app connects to.
+                  They are not put on the public record. Only a fingerprint of each file is, so miners can check
+                  nothing was swapped.
+                </p>
+                <p>
+                  They are deleted when your review finishes, runs out of time, or you withdraw it. If that
+                  computer is switched off, miners cannot see them, and the review closes on its own.
                 </p>
               </div>
 
-              {evidenceError && <p className="text-xs text-red-400">{evidenceError}</p>}
-              {evidenceSuccess && <p className="text-xs text-teal">Evidence submitted!</p>}
+              {myEvidence && !myEvidence.host.ready && (
+                <p className="text-xs text-gold">{myEvidence.host.message ?? 'This node cannot take photos or video yet.'}</p>
+              )}
 
-              <button
-                onClick={handleSubmitEvidence}
-                disabled={evidenceLoading || evidenceHashing || !evidenceHash.trim()}
-                className="w-full py-3 bg-teal text-white rounded-xl text-sm font-medium hover:bg-teal-dark transition-colors disabled:opacity-50"
-              >
-                {evidenceLoading ? 'Submitting...' : 'Submit Evidence'}
-              </button>
+              {!openPanel && (
+                <>
+                  <div>
+                    <label htmlFor="evidence-kind" className="text-xs text-gray-400 block mb-1">What are you adding?</label>
+                    <select
+                      id="evidence-kind"
+                      value={evidenceType}
+                      onChange={(e) => setEvidenceType(e.target.value)}
+                      className="w-full bg-navy border border-navy-light rounded-xl px-4 py-3 text-white text-sm focus:border-teal focus:outline-none"
+                    >
+                      {EVIDENCE_KINDS.map((k) => (
+                        <option key={k.id} value={k.id}>{k.label}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="flex items-center justify-center text-center bg-navy border border-dashed border-navy-light rounded-xl px-3 py-4 text-sm text-gray-300 cursor-pointer hover:border-teal transition-colors">
+                      {uploading ? 'Uploading…' : 'Choose a photo or video'}
+                      <input
+                        type="file"
+                        className="hidden"
+                        multiple
+                        accept={evidenceLimits.mediaTypes.join(',')}
+                        onChange={handleEvidencePick}
+                        disabled={uploading}
+                        data-testid="evidence-file-input"
+                      />
+                    </label>
+                    <label className="flex items-center justify-center text-center bg-navy border border-dashed border-navy-light rounded-xl px-3 py-4 text-sm text-gray-300 cursor-pointer hover:border-teal transition-colors">
+                      Take a photo
+                      {/* capture opens the camera on a phone; a computer shows the file picker. */}
+                      <input
+                        type="file"
+                        className="hidden"
+                        accept="image/jpeg,image/png,image/webp"
+                        capture="user"
+                        onChange={handleEvidencePick}
+                        disabled={uploading}
+                      />
+                    </label>
+                  </div>
+                  <p className="text-[11px] text-gray-500">
+                    Photos: JPEG, PNG or WebP. Video: MP4 or WebM. Up to {formatSize(evidenceLimits.maxFileBytes)} each,
+                    {' '}{formatSize(evidenceLimits.maxApplicationBytes)} in all.
+                  </p>
+                </>
+              )}
+
+              {evidenceFiles.length > 0 && (
+                <ul className="space-y-2" aria-label="Your photos and video">
+                  {[...draftFiles, ...sharedFiles].map((f) => (
+                    <li key={f.hash} className="flex items-center gap-3 bg-navy rounded-xl p-2 border border-navy-light">
+                      <EvidenceThumb file={f} url={previews[f.hash]} />
+                      <div className="flex-1 min-w-0">
+                        <p className="text-xs text-white">{f.mimeType.startsWith('video/') ? 'Video' : 'Photo'} · {formatSize(f.sizeBytes)}</p>
+                        <p className="text-[11px] text-gray-500">
+                          {f.panelId === null ? 'Ready to send' : 'Shared with your open review'}
+                        </p>
+                      </div>
+                      {f.panelId === null && (
+                        <button
+                          onClick={() => handleRemoveEvidence(f)}
+                          className="text-xs text-red-400 hover:underline px-2"
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              {evidenceError && <p className="text-xs text-red-400">{evidenceError}</p>}
+              {evidenceNotice && <p className="text-xs text-teal">{evidenceNotice}</p>}
+
+              {openPanel ? (
+                <p className="text-xs text-gray-400">
+                  Your review is open, so its files are fixed. To change them, withdraw the review on the
+                  Prove Human screen and start a new one.
+                </p>
+              ) : (
+                <>
+                  <button
+                    onClick={async () => { await handleRequestPanel(); }}
+                    disabled={panelLoading || uploading || draftFiles.length === 0}
+                    className="w-full py-3 bg-teal text-white rounded-xl text-sm font-medium hover:bg-teal-dark transition-colors disabled:opacity-50"
+                  >
+                    {panelLoading ? 'Sending…' : 'Send to miners for review'}
+                  </button>
+                  <p className="text-[11px] text-gray-500">Once sent, these files are fixed for this review.</p>
+                  {panelError && <p className="text-xs text-gold">{panelError}</p>}
+                </>
+              )}
             </div>
           </div>
         </div>
@@ -801,5 +1016,68 @@ function ProveStep({
         </button>
       </div>
     </li>
+  );
+}
+
+function EvidenceThumb({ file, url }: { file: EvidenceFile; url: string | undefined }) {
+  const box = 'w-14 h-14 rounded-lg bg-navy-dark shrink-0 object-cover';
+  if (!url) return <div className={box} aria-hidden="true" />;
+  if (file.mimeType.startsWith('video/')) {
+    return <video src={url} className={box} muted playsInline aria-label="Your video" />;
+  }
+  return <img src={url} className={box} alt="Your upload" />;
+}
+
+/**
+ * The open review: when it closes on its own, and a two-step withdraw. The
+ * confirm step says what withdrawing does before the tap, because it deletes
+ * the files and any scores already in stop counting.
+ */
+function OpenReviewNotice({
+  panel,
+  confirming,
+  busy,
+  onAsk,
+  onCancel,
+  onConfirm,
+}: {
+  panel: PanelSummary;
+  confirming: boolean;
+  busy: boolean;
+  onAsk: () => void;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const files = panel.evidenceHashes?.length ?? 0;
+  return (
+    <div className="border-t border-navy-light pt-3 space-y-2">
+      <p className="text-xs text-gray-300">
+        Your review is open{panel.deadline ? ` until ${new Date(panel.deadline * 1000).toLocaleString()}` : ''}.
+        {files > 0 ? ` Miners can see your ${files === 1 ? 'file' : `${files} files`} until then.` : ''}
+      </p>
+      {confirming ? (
+        <div className="bg-navy-dark rounded-lg p-3 space-y-2">
+          <p className="text-xs text-gold">
+            Withdraw this review? Your photos and video are deleted, and no miner's score counts after this.
+          </p>
+          <div className="flex gap-2">
+            <button
+              onClick={onConfirm}
+              disabled={busy}
+              className="flex-1 py-2 bg-red-900/30 text-red-300 rounded-lg text-xs disabled:opacity-50"
+            >
+              {busy ? 'Withdrawing…' : 'Yes, withdraw'}
+            </button>
+            <button onClick={onCancel} disabled={busy} className="flex-1 py-2 bg-navy-light text-gray-300 rounded-lg text-xs">
+              Keep it open
+            </button>
+          </div>
+        </div>
+      ) : (
+        <button onClick={onAsk} className="text-xs text-red-400 hover:underline">
+          Withdraw my review
+        </button>
+      )}
+    </div>
   );
 }

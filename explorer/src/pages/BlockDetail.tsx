@@ -5,6 +5,22 @@ import type { Block } from '@alignmenteconomy/sdk';
 import { Loading, ErrorBox } from '../components/Loading';
 import { formatTimestamp } from '../lib/format';
 
+/**
+ * Newer nodes return per-lane operation counts instead of the lanes
+ * themselves: the tagging lane says where people were, so the public API
+ * never lists it. Older nodes omit the field.
+ */
+type BlockWithCounts = Block & { operation_counts?: Record<string, number> };
+
+const LANE_LABELS: Record<string, string> = {
+  account_registrations: 'New accounts',
+  validator_changes: 'Validator changes',
+  vouch_operations: 'Vouches',
+  miner_operations: 'Miner changes',
+  panel_operations: 'Verification requests and scores',
+  tagging_operations: 'Tag updates (count only, entries are private)',
+};
+
 export function BlockDetail() {
   const { number } = useParams<{ number: string }>();
   const [block, setBlock] = useState<Block | null>(null);
@@ -57,6 +73,9 @@ export function BlockDetail() {
       <Field label="Payments root" value={block.merkle_root} mono />
       <Field label="Payments" value={String(block.transaction_count)} />
       <Field label="Signed by" value={signers(block.commit_certificate)} />
+      {otherActivity(block as BlockWithCounts).map(([label, n]) => (
+        <Field key={label} label={label} value={String(n)} />
+      ))}
 
       <div className="flex gap-3 pt-4 border-t border-slate-800 text-sm">
         {showPrev && <Link to={`/block/${prevNum}`} className="text-teal-400 hover:text-teal-300">← Block {prevNum}</Link>}
@@ -91,4 +110,12 @@ function signers(cert: string | null): string {
   } catch {
     return 'Unreadable certificate';
   }
+}
+
+/** Non-zero operation counts, labelled. */
+function otherActivity(block: BlockWithCounts): Array<[string, number]> {
+  const counts = block.operation_counts ?? {};
+  return Object.entries(LANE_LABELS)
+    .map(([lane, label]) => [label, counts[lane] ?? 0] as [string, number])
+    .filter(([, n]) => n > 0);
 }

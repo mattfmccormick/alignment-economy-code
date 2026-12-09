@@ -21,6 +21,22 @@
 // includes it, folded into the block hash, and applied deterministically at
 // commit on every node.
 //
+// Evidence (December 2026)
+// ------------------------
+// Miners used to score a fingerprint and nothing else: there was no file to
+// look at. Now panel_create commits to the evidence the applicant uploaded:
+// the sha256 of each file and the public API base URL of the node holding them
+// (verification/evidence-files.ts, evidence-host.ts). The files stay off chain
+// on that node, which serves them only to the applicant and to miners allowed to
+// score the panel while it is open. Both fields are signed by the applicant and
+// shape-checked in the block lane (panelOperationShapeProblem), so a proposer
+// cannot swap a file or park junk on chain.
+//
+// Lifecycle on chain: pending -> in_progress -> complete (median written), or
+// withdrawn (panel_withdraw by the applicant), or expired (no score counts after
+// the deadline; expireOverduePanels marks it at the first block past it). The
+// host node deletes the files when it applies the block that closes the panel.
+//
 // Determinism
 // -----------
 // Three node-local inputs had to go:
@@ -39,12 +55,12 @@
 //
 // What is NOT here yet (documented, follow-up)
 // --------------------------------------------
-// If fewer than `target` miners ever submit, the panel does not complete — the
-// deadline-driven sweep that lets a short-staffed panel finish with whoever
-// showed up (mirroring the chain-driven day-cycle boundary) is the next slice.
-// The `deadline` column is written now so that slice needs no migration.
-// The FIFO conflict-of-interest filter remains a node-local hint; it no longer
-// feeds the consensus threshold. (Heartbeat liveness is gone entirely.)
+// If fewer than `target` miners submit before the deadline, the panel expires
+// with no score; a short-staffed panel does not yet finish with whoever showed
+// up. There is no per-panel miner assignment on chain either: any active miner
+// other than the applicant may score an open panel, so "assigned" means exactly
+// that. The FIFO conflict-of-interest filter remains a node-local hint; it no
+// longer feeds the consensus threshold. (Heartbeat liveness is gone entirely.)
 
 import { DatabaseSync } from 'node:sqlite';
 import { sha256, sign, verify } from '../core/crypto.js';
@@ -52,11 +68,24 @@ import { getAccount, updatePercentHuman } from '../core/account.js';
 import { getActiveMiners, getMinerByAccount } from '../mining/registration.js';
 import { getParam } from '../config/params.js';
 import { verificationStore } from './panel.js';
+import { isValidEvidenceHostUrl } from './evidence-host.js';
+import { EVIDENCE_MAX_FILES } from './evidence-files.js';
 
 export interface PanelOpCreate {
   type: 'panel_create';
   /** The individual requesting verification of their own account. Signer. */
   accountId: string;
+  /**
+   * sha256 (64 lower-case hex) of each evidence file, strictly ascending, at
+   * most EVIDENCE_MAX_FILES. Empty for a request with no files (a live call
+   * only). The files themselves never ride the chain.
+   */
+  evidenceHashes: string[];
+  /**
+   * Public API base URL of the node holding the files (in front of /api/v1),
+   * or '' when evidenceHashes is empty.
+   */
+  evidenceHost: string;
   timestamp: number;
   signature: string;
 }
@@ -73,12 +102,92 @@ export interface PanelOpScore {
   signature: string;
 }
 
-export type PanelOperation = PanelOpCreate | PanelOpScore;
+export interface PanelOpWithdraw {
+  type: 'panel_withdraw';
+  /** The applicant taking back their own open request. Signer. */
+  accountId: string;
+  panelId: string;
+  timestamp: number;
+  signature: string;
+}
 
+export type PanelOperation = PanelOpCreate | PanelOpScore | PanelOpWithdraw;
+
+/** Panels in these states still accept scores (until their deadline). */
+export const OPEN_PANEL_STATUSES: ReadonlySet<string> = new Set(['pending', 'in_progress']);
+
+// Defensive about types: this also runs on ops straight off the wire (hashing,
+// queue cleanup) before or without a shape check, and must never throw there.
 function canonicalBytesFor(op: PanelOperation): string {
-  return op.type === 'panel_create'
-    ? `panel_create|${op.accountId}|${op.timestamp}`
-    : `panel_score|${op.accountId}|${op.panelId}|${op.score}|${op.timestamp}`;
+  switch (op.type) {
+    case 'panel_create': {
+      const hashes = Array.isArray(op.evidenceHashes) ? op.evidenceHashes.join(',') : '';
+      return `panel_create|${op.accountId}|${op.timestamp}|${String(op.evidenceHost ?? '')}|${hashes}`;
+    }
+    case 'panel_score':
+      return `panel_score|${op.accountId}|${op.panelId}|${op.score}|${op.timestamp}`;
+    case 'panel_withdraw':
+      return `panel_withdraw|${op.accountId}|${op.panelId}|${op.timestamp}`;
+    default:
+      return `unknown|${JSON.stringify(op)}`;
+  }
+}
+
+const HASH_RE = /^[0-9a-f]{64}$/;
+const ID_RE = /^[0-9a-f]{40}$/;
+
+// Exactly the fields each op defines. A signature covers only these, so any
+// other field could be added by whoever relays the op (a proposer included)
+// and would ride the block unsigned. Refusing them keeps the lane minimal.
+const PANEL_OP_KEYS: Record<PanelOperation['type'], readonly string[]> = {
+  panel_create: ['type', 'accountId', 'evidenceHashes', 'evidenceHost', 'timestamp', 'signature'],
+  panel_score: ['type', 'accountId', 'panelId', 'score', 'timestamp', 'signature'],
+  panel_withdraw: ['type', 'accountId', 'panelId', 'timestamp', 'signature'],
+};
+
+/**
+ * Why this op is malformed, or null when its shape is acceptable. Pure and
+ * deterministic: runs in block validation (checkOperationListShapes), in
+ * verifyPanelOperation (so gossip and the API refuse the same ops) and at apply.
+ */
+export function panelOperationShapeProblem(raw: unknown): string | null {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return 'not an object';
+  const op = raw as Record<string, unknown>;
+  const type = op.type;
+  if (type !== 'panel_create' && type !== 'panel_score' && type !== 'panel_withdraw') return 'unknown panel operation type';
+  const allowed = PANEL_OP_KEYS[type];
+  for (const key of Object.keys(op)) {
+    if (!allowed.includes(key)) return `unexpected field "${key}"`;
+  }
+  if (typeof op.accountId !== 'string' || op.accountId.length === 0) return 'accountId must be a string';
+  if (typeof op.timestamp !== 'number' || !Number.isSafeInteger(op.timestamp)) return 'timestamp must be an integer';
+  if (typeof op.signature !== 'string' || op.signature.length === 0) return 'signature must be a string';
+  if (type === 'panel_create') {
+    const hashes = op.evidenceHashes;
+    if (!Array.isArray(hashes)) return 'evidenceHashes must be a list';
+    if (hashes.length > EVIDENCE_MAX_FILES) return `at most ${EVIDENCE_MAX_FILES} evidence files`;
+    for (let i = 0; i < hashes.length; i++) {
+      const h = hashes[i];
+      if (typeof h !== 'string' || !HASH_RE.test(h)) return 'each evidence hash must be 64 lower-case hex characters';
+      // Strictly ascending: one canonical order and no duplicates, so the same
+      // set of files always signs and hashes the same way.
+      if (i > 0 && !(h > (hashes[i - 1] as string))) return 'evidence hashes must be sorted and unique';
+    }
+    if (typeof op.evidenceHost !== 'string') return 'evidenceHost must be a string';
+    if (hashes.length === 0) {
+      if (op.evidenceHost !== '') return 'evidenceHost must be empty when no files are shared';
+    } else if (!isValidEvidenceHostUrl(op.evidenceHost)) {
+      return 'evidenceHost must be a plain http(s) address with no query string';
+    }
+    return null;
+  }
+  if (typeof op.panelId !== 'string' || !ID_RE.test(op.panelId)) return 'panelId must be a panel id';
+  if (type === 'panel_score') {
+    if (typeof op.score !== 'number' || !Number.isInteger(op.score) || op.score < 0 || op.score > 100) {
+      return 'score must be a whole number 0-100';
+    }
+  }
+  return null;
 }
 
 /**
@@ -95,7 +204,15 @@ export function deriveReviewId(op: PanelOpScore): string {
   return sha256(`panel.review.v1\n${op.signature}`).slice(0, 40);
 }
 
-export type SignPanelCreateInput = { accountId: string; timestamp: number; accountPrivateKey: string };
+export type SignPanelCreateInput = {
+  accountId: string;
+  timestamp: number;
+  accountPrivateKey: string;
+  /** Defaults to none. Sorted here, so callers may pass them in any order. */
+  evidenceHashes?: string[];
+  /** Required when evidenceHashes is non-empty. */
+  evidenceHost?: string;
+};
 export type SignPanelScoreInput = {
   accountId: string;
   panelId: string;
@@ -103,11 +220,20 @@ export type SignPanelScoreInput = {
   timestamp: number;
   accountPrivateKey: string;
 };
+export type SignPanelWithdrawInput = {
+  accountId: string;
+  panelId: string;
+  timestamp: number;
+  accountPrivateKey: string;
+};
 
 export function signPanelCreate(input: SignPanelCreateInput): PanelOpCreate {
+  const evidenceHashes = [...(input.evidenceHashes ?? [])].sort();
   const unsigned: Omit<PanelOpCreate, 'signature'> = {
     type: 'panel_create',
     accountId: input.accountId,
+    evidenceHashes,
+    evidenceHost: evidenceHashes.length > 0 ? (input.evidenceHost ?? '') : '',
     timestamp: input.timestamp,
   };
   const bytes = new TextEncoder().encode(canonicalBytesFor(unsigned as PanelOperation));
@@ -126,18 +252,20 @@ export function signPanelScore(input: SignPanelScoreInput): PanelOpScore {
   return { ...unsigned, signature: sign(bytes, input.accountPrivateKey) };
 }
 
+export function signPanelWithdraw(input: SignPanelWithdrawInput): PanelOpWithdraw {
+  const unsigned: Omit<PanelOpWithdraw, 'signature'> = {
+    type: 'panel_withdraw',
+    accountId: input.accountId,
+    panelId: input.panelId,
+    timestamp: input.timestamp,
+  };
+  const bytes = new TextEncoder().encode(canonicalBytesFor(unsigned as PanelOperation));
+  return { ...unsigned, signature: sign(bytes, input.accountPrivateKey) };
+}
+
 export function verifyPanelOperation(op: PanelOperation, accountPublicKey: string): boolean {
   try {
-    if (op.type !== 'panel_create' && op.type !== 'panel_score') return false;
-    if (typeof op.accountId !== 'string' || op.accountId.length === 0) return false;
-    if (typeof op.timestamp !== 'number' || !Number.isFinite(op.timestamp)) return false;
-    if (typeof op.signature !== 'string') return false;
-    if (op.type === 'panel_score') {
-      if (typeof op.panelId !== 'string' || op.panelId.length === 0) return false;
-      if (typeof op.score !== 'number' || !Number.isInteger(op.score) || op.score < 0 || op.score > 100) {
-        return false;
-      }
-    }
+    if (panelOperationShapeProblem(op) !== null) return false;
     const bytes = new TextEncoder().encode(canonicalBytesFor(op));
     return verify(bytes, op.signature, accountPublicKey);
   } catch {
@@ -170,6 +298,12 @@ function completionTarget(db: DatabaseSync): number {
   return Math.max(1, effective);
 }
 
+/** Open and not past its deadline at `nowSec`. */
+function isPanelOpenAt(panel: { status: string; deadline: number | null }, nowSec: number): boolean {
+  if (!OPEN_PANEL_STATUSES.has(panel.status)) return false;
+  return panel.deadline === null || nowSec <= panel.deadline;
+}
+
 /**
  * Apply one panel operation deterministically at commit. Idempotent: a
  * re-delivered create (same panel id already present) or a re-delivered score
@@ -185,6 +319,9 @@ export function applyPanelOperation(
   op: PanelOperation,
   blockTimestampSec: number,
 ): void {
+  // Block validation already refused a malformed op; this keeps apply safe if
+  // a caller skips that (tests, a future path) and is a pure function of the op.
+  if (panelOperationShapeProblem(op) !== null) return;
   const verif = verificationStore(db);
 
   if (op.type === 'panel_create') {
@@ -195,16 +332,37 @@ export function applyPanelOperation(
     const deadline = blockTimestampSec + deadlineHours * 3600;
     db.prepare(
       `INSERT INTO verification_panels
-         (id, account_id, status, created_at, completed_at, median_score, target_reviews, deadline)
-       VALUES (?, ?, 'pending', ?, NULL, NULL, ?, ?)`,
-    ).run(id, op.accountId, blockTimestampSec, target, deadline);
+         (id, account_id, status, created_at, completed_at, median_score, target_reviews, deadline,
+          evidence_hashes, evidence_host)
+       VALUES (?, ?, 'pending', ?, NULL, NULL, ?, ?, ?, ?)`,
+    ).run(
+      id,
+      op.accountId,
+      blockTimestampSec,
+      target,
+      deadline,
+      op.evidenceHashes.length > 0 ? JSON.stringify(op.evidenceHashes) : null,
+      op.evidenceHashes.length > 0 ? op.evidenceHost : null,
+    );
+    return;
+  }
+
+  if (op.type === 'panel_withdraw') {
+    const panel = verif.findPanelById(op.panelId);
+    if (!panel) return;
+    if (panel.accountId !== op.accountId) return; // only the applicant may withdraw
+    if (!OPEN_PANEL_STATUSES.has(panel.status)) return; // already over
+    verif.withdrawPanel(op.panelId, blockTimestampSec);
     return;
   }
 
   // panel_score
   const panel = verif.findPanelById(op.panelId);
   if (!panel) return; // create not yet applied on this node, or unknown panel
-  if (panel.status === 'complete') return; // a finished panel is finished
+  // A finished, withdrawn or expired panel takes no more scores, and nothing
+  // counts after the deadline (judged by this block's timestamp, so every node
+  // draws the line at the same block).
+  if (!isPanelOpenAt(panel, blockTimestampSec)) return;
   // Nobody scores their own panel. The API refuses this, but a block can carry
   // an op that never went through this node's API, so apply checks it too.
   if (panel.accountId === op.accountId) return;
@@ -252,32 +410,87 @@ export function applyPanelOperation(
 }
 
 /**
- * Can this node apply the op? Used by the proposer to avoid queueing — and a
- * follower to avoid voting for — a block carrying an operation that no honest
- * node can apply. Returns an error string or null.
+ * Close every open panel whose deadline passed before this block. Runs once per
+ * block after the panel lane, keyed on the block timestamp, so every node (and a
+ * node replaying the block later) closes the same panels.
  */
-export function validatePanelOperationApplicable(db: DatabaseSync, op: PanelOperation): string | null {
+export function expireOverduePanels(db: DatabaseSync, blockTimestampSec: number): number {
+  return verificationStore(db).expireOverduePanels(blockTimestampSec);
+}
+
+/**
+ * Can this node apply the op? Used by the API before queueing so a proposer
+ * never ships an operation no honest node can apply. Returns an error string or
+ * null. `nowSec` is this node's clock: admission only, never consensus.
+ */
+export function validatePanelOperationApplicable(
+  db: DatabaseSync,
+  op: PanelOperation,
+  nowSec: number = Math.floor(Date.now() / 1000),
+): string | null {
+  const shape = panelOperationShapeProblem(op);
+  if (shape) return shape;
   const acct = getAccount(db, op.accountId);
   if (!acct) return `account not found: ${op.accountId}`;
+  const verif = verificationStore(db);
   if (op.type === 'panel_create') {
     if (acct.type !== 'individual') return 'only individual accounts can be verified';
+    const open = verif.findPanelsByAccount(op.accountId).find((p) => isPanelOpenAt(p, nowSec));
+    if (open) return 'you already have a review open; withdraw it first to start a new one';
+    return null;
+  }
+  const panel = verif.findPanelById(op.panelId);
+  if (!panel) return `panel not found: ${op.panelId}`;
+  if (op.type === 'panel_withdraw') {
+    if (panel.accountId !== op.accountId) return 'only the applicant can withdraw this review';
+    if (!OPEN_PANEL_STATUSES.has(panel.status)) return 'this review is already closed';
     return null;
   }
   // panel_score
-  if (!Number.isInteger(op.score) || op.score < 0 || op.score > 100) {
-    return 'score must be a whole number 0-100';
-  }
   const miner = getMinerByAccount(db, op.accountId);
   if (!miner) return 'signer is not an active miner';
-  const panel = verificationStore(db).findPanelById(op.panelId);
-  if (!panel) return `panel not found: ${op.panelId}`;
   if (panel.status === 'complete') return 'panel already complete';
+  if (!isPanelOpenAt(panel, nowSec)) return 'this review is closed';
   if (panel.accountId === op.accountId) return 'cannot score your own verification panel';
   const already = db
     .prepare('SELECT 1 FROM panel_reviews WHERE panel_id = ? AND miner_id = ? LIMIT 1')
     .get(op.panelId, miner.id);
   if (already) return 'miner already scored this panel';
   return null;
+}
+
+/**
+ * Who may open a panel's evidence files on the host node: the applicant, or an
+ * active miner (any active miner other than the applicant may score an open
+ * panel on chain, so that is the set) while the panel is open. `nowSec` is the
+ * host's clock; this is access control, not consensus.
+ */
+export function panelEvidenceAccess(
+  db: DatabaseSync,
+  panelId: string,
+  accountId: string,
+  nowSec: number,
+): { ok: true; role: 'applicant' | 'miner' } | { ok: false; status: number; code: string; message: string } {
+  const panel = verificationStore(db).findPanelById(panelId);
+  if (!panel) return { ok: false, status: 404, code: 'NOT_FOUND', message: 'No such review on this chain.' };
+  if (panel.accountId === accountId) return { ok: true, role: 'applicant' };
+  if (!isPanelOpenAt(panel, nowSec)) {
+    return {
+      ok: false,
+      status: 410,
+      code: 'PANEL_CLOSED',
+      message: 'This review is closed, so its files are no longer shared.',
+    };
+  }
+  if (!getMinerByAccount(db, accountId)) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'NOT_ASSIGNED',
+      message: 'Only miners reviewing this request can open its files.',
+    };
+  }
+  return { ok: true, role: 'miner' };
 }
 
 // ─── Persisted queue (mirror of pending_miner_operations) ──────────────────

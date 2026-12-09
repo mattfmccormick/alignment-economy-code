@@ -194,6 +194,22 @@ async function doExport() {
   db.exec(`VACUUM INTO '${outPath.replace(/'/g, "''")}'`);
   db.close();
 
+  // Verification evidence (photos, ID scans, video) is node-local and private:
+  // it is never chain state and must not travel in a file meant to bootstrap
+  // other nodes. Strip it from the copy, then compact so the deleted pages are
+  // really gone from the file.
+  {
+    const copy = new DatabaseSync(outPath);
+    const hasTable = copy
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'evidence_files'")
+      .get();
+    if (hasTable) {
+      copy.exec('DELETE FROM evidence_files');
+      copy.exec('VACUUM');
+    }
+    copy.close();
+  }
+
   const size = statSync(outPath).size;
   const digest = sha256File(outPath);
 

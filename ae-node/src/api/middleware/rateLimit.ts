@@ -5,8 +5,8 @@ interface RateEntry {
   windowStart: number;
 }
 
-// Retained for resetRateLimits (tests) and the future post-auth limiter; not
-// consulted in the request path today.
+// accountLimits backs accountRateLimit (post-auth, per route family); ipLimits
+// the app-wide pre-auth limiter.
 const accountLimits = new Map<string, RateEntry>();
 const ipLimits = new Map<string, RateEntry>();
 
@@ -62,6 +62,46 @@ export function rateLimitMiddleware() {
     void isWrite;
 
         next();
+  };
+}
+
+/**
+ * Per-account limit for one route family, placed AFTER authMiddleware so the
+ * key is the signed-in account, not an attacker-supplied id (the flaw that
+ * retired the old pre-auth limiter above). `name` keeps families apart, so
+ * heavy use of one route does not lock an account out of the others.
+ * In memory, like the IP limiter: a restart forgets it.
+ */
+export function accountRateLimit(name: string, limit: number, windowMs: number) {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const accountId = req.accountId;
+    if (!accountId) {
+      next();
+      return;
+    }
+    const now = Date.now();
+    const key = `${name}:${accountId}`;
+    const entry = accountLimits.get(key);
+    if (!entry || now - entry.windowStart > windowMs) {
+      accountLimits.set(key, { count: 1, windowStart: now });
+      next();
+      return;
+    }
+    entry.count++;
+    if (entry.count > limit) {
+      const retryAfter = Math.max(1, Math.ceil((entry.windowStart + windowMs - now) / 1000));
+      res.set('Retry-After', String(retryAfter));
+      res.status(429).json({
+        success: false,
+        error: {
+          code: 'RATE_LIMITED',
+          message: 'Too many requests from this account. Wait a little and try again.',
+          details: { retryAfter },
+        },
+      });
+      return;
+    }
+    next();
   };
 }
 

@@ -14,6 +14,8 @@ import { courtRoutes } from './routes/court.js';
 import { validatorRoutes } from './routes/validators.js';
 import { tagRoutes } from './routes/tags.js';
 import { founderRoutes } from './routes/founder.js';
+import { evidenceRoutes, EVIDENCE_OPEN_CORS_PREFIX } from './routes/evidence.js';
+import type { EvidenceHostConfig } from '../verification/evidence-host.js';
 import { rateLimitMiddleware } from './middleware/rateLimit.js';
 import { requestIdMiddleware } from './middleware/requestId.js';
 import { errorHandler } from './middleware/errorHandler.js';
@@ -55,12 +57,37 @@ const CORS_ALLOWED_HEADERS = [
  *     re-points its own domain name at 127.0.0.1 (DNS rebinding) from driving
  *     the node with requests the browser treats as same-origin.
  * A list containing '*' allows every origin (operator opt-in).
+ *
+ * Open paths: GET (and its preflight) under a prefix in `openPathPrefixes` is
+ * answered for any Origin. Used for evidence files, which a miner app attached
+ * to ANOTHER node fetches from the node that holds them. Safe because those
+ * routes return nothing without a valid signature from an account the chain
+ * allows to see the panel, and no cookie or ambient credential exists for a
+ * hostile page to borrow.
  */
-export function corsMiddleware(allowedOrigins: readonly string[], desktopToken?: string | null) {
+export function corsMiddleware(
+  allowedOrigins: readonly string[],
+  desktopToken?: string | null,
+  openPathPrefixes: readonly string[] = [],
+) {
   const policy = buildOriginPolicy(allowedOrigins, desktopToken);
   return (req: Request, res: Response, next: NextFunction): void => {
     const origin = req.get('origin');
     if (origin === undefined) {
+      if (req.method === 'OPTIONS') { res.status(204).end(); return; }
+      next();
+      return;
+    }
+    if (
+      (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') &&
+      openPathPrefixes.some((prefix) => req.path.startsWith(prefix))
+    ) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', CORS_ALLOWED_HEADERS);
+      res.setHeader('Access-Control-Expose-Headers', 'X-Request-Id, Retry-After, Content-Type');
+      res.setHeader('Access-Control-Max-Age', '600');
       if (req.method === 'OPTIONS') { res.status(204).end(); return; }
       next();
       return;
@@ -166,6 +193,14 @@ export interface CreateAppOptions {
    */
   apiPublicPathPrefix?: string;
   /**
+   * Where this node tells miners to fetch evidence files it holds: the
+   * operator's public API base URL (apiPublicUrl / AE_API_PUBLIC_URL) and, for
+   * a one-validator chain, this node's local address. See
+   * verification/evidence-host.ts. Hand-built test apps may omit it; the
+   * address a request arrived on is then used on a solo chain.
+   */
+  evidenceHost?: EvidenceHostConfig;
+  /**
    * Folder for the validator key files POST /founder/validator-keys writes.
    * Defaults to AE_VALIDATOR_KEY_DIR, else `validator-keys` next to the
    * database file (see routes/founder.ts).
@@ -222,6 +257,12 @@ function founderLocalOnly(req: Request, res: Response, next: NextFunction): void
 /** Body size limit for POST /founder/generate-genesis (50 validators with room to spare). */
 const FOUNDER_GENESIS_BODY_LIMIT = '512kb';
 
+/**
+ * Body size limit for POST /evidence/uploads: one 5 MB file as base64 (about
+ * 6.7 MB) plus the signed envelope. The route still checks the decoded bytes.
+ */
+const EVIDENCE_UPLOAD_BODY_LIMIT = '7mb';
+
 /** Desktop token from the options, else from the environment. */
 function desktopOriginTokenFor(opts: CreateAppOptions): string | undefined {
   return opts.desktopOriginToken ?? process.env.AE_DESKTOP_ORIGIN_TOKEN;
@@ -253,7 +294,9 @@ export function createApp(db: DatabaseSync, opts: CreateAppOptions = {}) {
   if (trustProxy !== undefined) app.set('trust proxy', trustProxy);
 
   app.use(requestIdMiddleware);
-  app.use(corsMiddleware(opts.corsOrigins ?? DEFAULT_CORS_ORIGINS, desktopOriginTokenFor(opts)));
+  app.use(
+    corsMiddleware(opts.corsOrigins ?? DEFAULT_CORS_ORIGINS, desktopOriginTokenFor(opts), [EVIDENCE_OPEN_CORS_PREFIX]),
+  );
   // The rate limiter runs before any body is read, so a flood of large
   // bodies is refused before the node spends memory parsing them.
   app.use(rateLimitMiddleware());
@@ -262,6 +305,8 @@ export function createApp(db: DatabaseSync, opts: CreateAppOptions = {}) {
   // (about 4 KB of hex), so 50 validators pass the default 100 KB limit. Only
   // this path gets more room; the parser below skips a body already parsed.
   app.use('/api/v1/founder/generate-genesis', express.json({ limit: FOUNDER_GENESIS_BODY_LIMIT }));
+  // An evidence upload is one photo or short video as base64; same pattern.
+  app.use('/api/v1/evidence/uploads', express.json({ limit: EVIDENCE_UPLOAD_BODY_LIMIT }));
   app.use(express.json());
 
   // Routes
@@ -280,7 +325,8 @@ export function createApp(db: DatabaseSync, opts: CreateAppOptions = {}) {
   app.use('/api/v1/contacts', contactRoutes(db));
   app.use('/api/v1/miners', minerRoutes(db, opts.vouchOpBroadcaster, opts.minerOpBroadcaster));
   app.use('/api/v1/recurring', recurringRoutes(db));
-  app.use('/api/v1/verification', verificationRoutes(db, opts.panelOpBroadcaster));
+  app.use('/api/v1/verification', verificationRoutes(db, opts.panelOpBroadcaster, opts.evidenceHost));
+  app.use('/api/v1/evidence', evidenceRoutes(db, opts.evidenceHost));
   app.use('/api/v1/court', courtRoutes(db));
   app.use('/api/v1/validators', validatorRoutes(db, { allowDirectWrites: opts.validatorDirectWrites }));
   app.use('/api/v1/tags', tagRoutes(db, opts.taggingOpBroadcaster));

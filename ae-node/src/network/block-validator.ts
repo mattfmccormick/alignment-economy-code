@@ -66,11 +66,13 @@ import {
 } from '../mining/miner-operation.js';
 import {
   computePanelOperationsHash,
+  panelOperationShapeProblem,
   verifyPanelOperation,
   type PanelOperation,
 } from '../verification/panel-operation.js';
 import {
   computeTaggingOperationsHash,
+  taggingOperationShapeProblem,
   verifyTaggingOperation,
   type TaggingOperation,
 } from '../tagging/tagging-operation.js';
@@ -761,6 +763,16 @@ function checkOperationListShapes(payload: IncomingBlockPayload): ValidationResu
       if (op === null || typeof op !== 'object' || Array.isArray(op) || typeof op.signature !== 'string') {
         return { valid: false, error: `${lane}[${i}] is not a signed operation` };
       }
+      // Panel and tagging ops are checked field by field: only the fields the
+      // op signs may ride (no unsigned extras), and a panel's evidence host must
+      // be a plain web address, so a proposer cannot park junk on chain.
+      const problem =
+        lane === 'panelOperations'
+          ? panelOperationShapeProblem(op)
+          : lane === 'taggingOperations'
+            ? taggingOperationShapeProblem(op)
+            : null;
+      if (problem) return { valid: false, error: `${lane}[${i}]: ${problem}` };
     }
   }
   const regs = p.accountRegistrations;

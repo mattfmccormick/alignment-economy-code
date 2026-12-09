@@ -257,7 +257,8 @@ export interface LedgerEntry {
 export interface PanelAssignment {
   panelId: string;
   applicantAccountId: string;
-  panelStatus: 'pending' | 'in_progress' | 'complete';
+  /** withdrawn: the applicant took it back. expired: its deadline passed first. */
+  panelStatus: 'pending' | 'in_progress' | 'complete' | 'withdrawn' | 'expired';
   panelCreatedAt: number;
   panelCompletedAt: number | null;
   medianScore: number | null;
@@ -276,6 +277,12 @@ export interface PanelDetail {
     createdAt: number;
     completedAt: number | null;
     medianScore: number | null;
+    /** Scores after this (unix seconds) do not count. Older nodes omit it. */
+    deadline?: number | null;
+    /** sha256 of each photo or video the applicant committed to, on chain. */
+    evidenceHashes?: string[];
+    /** The node holding those files, where they are fetched from. */
+    evidenceHost?: string | null;
   };
   evidence: Array<{ id: string; evidenceTypeId: string; evidenceHash: string; submittedAt: number }>;
   reviews: Array<{ id: string; minerId: string; score: number; submittedAt: number }>;
@@ -379,6 +386,71 @@ export interface ActiveCaseSummary {
 }
 
 // --- API functions ---
+
+export type EvidenceFetchResult =
+  | { ok: true; bytes: ArrayBuffer; mimeType: string }
+  | { ok: false; reason: 'unreachable' | 'closed' | 'forbidden' | 'missing' | 'error'; message: string };
+
+/**
+ * Fetch one evidence file of a panel from the node holding it, which is
+ * usually NOT this miner's own node: the applicant's node, named on chain in
+ * the panel's evidenceHost. The request is signed as this miner (same network
+ * id, path from /api/v1), so that node can check on chain that the signer is
+ * an active miner and the panel is still open. The caller checks the bytes'
+ * sha256 against the on-chain commitment; this function only fetches.
+ */
+export async function fetchEvidenceFile(
+  host: string,
+  panelId: string,
+  hash: string,
+  signer: Signer,
+): Promise<EvidenceFetchResult> {
+  if (!/^https?:\/\/[^\s?#]+$/.test(host)) {
+    return { ok: false, reason: 'error', message: 'The address of the computer holding these files is not valid.' };
+  }
+  let networkId: string;
+  try {
+    networkId = await getNetworkId();
+  } catch {
+    return { ok: false, reason: 'error', message: 'Could not reach your own node to sign the request.' };
+  }
+  const path = `/evidence/panels/${encodeURIComponent(panelId)}/files/${encodeURIComponent(hash)}`;
+  const timestamp = Math.floor(Date.now() / 1000);
+  const nonce = randomNonce();
+  const signature = signRequest(
+    { networkId, method: 'GET', path: signedPathFor(path), accountId: signer.accountId, timestamp, nonce, payload: {} },
+    signer.privateKey,
+  );
+  let res: Response;
+  try {
+    res = await fetch(`${host}/api/v1${path}`, {
+      credentials: 'omit',
+      headers: {
+        'X-AE-Account': signer.accountId,
+        'X-AE-Timestamp': String(timestamp),
+        'X-AE-Nonce': nonce,
+        'X-AE-Signature': signature,
+      },
+    });
+  } catch {
+    return {
+      ok: false,
+      reason: 'unreachable',
+      message: 'Could not reach the computer holding these files.',
+    };
+  }
+  if (res.ok) {
+    return { ok: true, bytes: await res.arrayBuffer(), mimeType: res.headers.get('content-type') ?? '' };
+  }
+  let message = `The computer holding these files answered ${res.status}.`;
+  try {
+    const body = (await res.json()) as { error?: { message?: string } };
+    if (body.error?.message) message = body.error.message;
+  } catch { /* not JSON */ }
+  const reason =
+    res.status === 410 ? 'closed' : res.status === 401 || res.status === 403 ? 'forbidden' : res.status === 404 ? 'missing' : 'error';
+  return { ok: false, reason, message };
+}
 
 export const api = {
   // Health

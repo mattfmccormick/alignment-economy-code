@@ -34,6 +34,7 @@ vi.mock('../lib/api', () => ({
     getPanel: vi.fn(),
     submitPanelScore: vi.fn(),
   },
+  fetchEvidenceFile: vi.fn(),
 }));
 
 const mockApi = vi.mocked(api);
@@ -160,5 +161,48 @@ describe('Verify panel arrives with no answer pre-filled', () => {
 
     const submit = await screen.findByRole('button', { name: /Submit 30% human score/ });
     expect((submit as HTMLButtonElement).disabled).toBe(false);
+  });
+});
+
+// A withdrawn or expired review is closed: it moves to history, says why, and
+// offers no score form (the chain would skip the score anyway).
+describe('Verify closed reviews', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+  afterEach(() => cleanup());
+
+  it('shows a withdrawn review as closed, with no score form and no files', async () => {
+    mockApi.getAssignedPanels.mockResolvedValue({
+      success: true,
+      data: { minerRegistered: true, assignments: [{ ...assignment, panelStatus: 'withdrawn' }] },
+    });
+    mockApi.getPanel.mockResolvedValue({
+      success: true,
+      data: {
+        ...panelDetail,
+        panel: { ...panelDetail.panel, status: 'withdrawn', evidenceHashes: ['a'.repeat(64)], evidenceHost: 'https://node.example.org' },
+      },
+    });
+
+    render(<Verify />);
+    expect(await screen.findByText('Withdrawn by the applicant')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /applicant-xyz/ }));
+    expect(await screen.findByText(/This review is closed/)).toBeTruthy();
+    expect(screen.queryByRole('slider')).toBeNull();
+    expect(screen.queryByText('Photos and video')).toBeNull();
+  });
+
+  it('has a back button that returns to the queue', async () => {
+    mockApi.getAssignedPanels.mockResolvedValue({
+      success: true,
+      data: { minerRegistered: true, assignments: [assignment] },
+    });
+    mockApi.getPanel.mockResolvedValue({ success: true, data: panelDetail });
+
+    render(<Verify />);
+    fireEvent.click(await screen.findByRole('button', { name: /applicant-xyz/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Back to queue/ }));
+    expect(await screen.findByText(/Select a panel to review/)).toBeTruthy();
   });
 });

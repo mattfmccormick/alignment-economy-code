@@ -104,4 +104,8 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
 // carries proof of work and the account key's signature (new block-hash bytes),
 // a block holds at most accounts.max_registrations_per_block, and joinedDay
 // comes from the chain instead of the submitter.
+// Also 2026-12-09.3 (merged, a chain never ran the parts apart): panel_create commits to evidence (file hashes + host URL, new
+// signed bytes), panel_withdraw exists, no score counts after a panel's deadline
+// and expired panels close; panel and tagging ops with unsigned extra fields are
+// refused in block validation.
 export const CHAIN_RULES_VERSION = '2026-12-09.3';

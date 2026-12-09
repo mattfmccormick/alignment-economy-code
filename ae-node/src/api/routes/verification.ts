@@ -10,18 +10,29 @@ import { getEvidenceForAccount, submitEvidence } from '../../verification/eviden
 import { calculateScore } from '../../verification/scoring.js';
 import { getMinerByAccount } from '../../mining/registration.js';
 import { getAccount } from '../../core/account.js';
+import { runTransaction } from '../../db/connection.js';
 import {
   verifyPanelOperation,
   validatePanelOperationApplicable,
+  panelOperationShapeProblem,
   enqueuePanelOperation,
   derivePanelId,
   deriveReviewId,
   type PanelOperation,
 } from '../../verification/panel-operation.js';
+import {
+  EVIDENCE_MAX_APPLICATION_BYTES,
+  attachDraftsToPanel,
+  deleteEvidenceForPanel,
+  findDrafts,
+} from '../../verification/evidence-files.js';
+import { resolveEvidenceHost, type EvidenceHostConfig } from '../../verification/evidence-host.js';
+import { requestOrigin } from './evidence.js';
 
 export function verificationRoutes(
   db: DatabaseSync,
   panelOpBroadcaster?: (op: unknown) => void,
+  evidenceHost: EvidenceHostConfig = {},
 ): Router {
   const router = Router();
 
@@ -33,6 +44,12 @@ export function verificationRoutes(
   // commit on every node, because panel completion writes percentHuman and that
   // must be consensus state, not a node-local write. Returns the derived panel
   // id so the client can poll for it once the block commits.
+  //
+  // When the op commits to evidence files, every one must be a draft this
+  // account uploaded to THIS node (POST /evidence/uploads), and evidenceHost
+  // must be this node's address: the op tells miners on every node where to
+  // fetch the files, so it must point at the node that actually has them. The
+  // drafts are linked to the derived panel id here, before the block commits.
   router.post('/panels', authMiddleware(db), (req, res, next) => {
     try {
       const accountId = req.accountId!;
@@ -57,6 +74,11 @@ export function verificationRoutes(
         });
         return;
       }
+      const shape = panelOperationShapeProblem(op);
+      if (shape) {
+        res.status(400).json({ success: false, error: { code: 'INVALID_OP', message: shape } });
+        return;
+      }
       if (!verifyPanelOperation(op, acct.publicKey)) {
         res.status(401).json({
           success: false,
@@ -69,11 +91,122 @@ export function verificationRoutes(
         res.status(400).json({ success: false, error: { code: 'OP_NOT_APPLICABLE', message: problem } });
         return;
       }
-      enqueuePanelOperation(db, op);
+      const panelId = derivePanelId(op);
+      if (op.evidenceHashes.length > 0) {
+        const host = resolveEvidenceHost(db, evidenceHost, requestOrigin(req));
+        if (!host.ok) {
+          res.status(409).json({ success: false, error: { code: host.code, message: host.message } });
+          return;
+        }
+        if (op.evidenceHost !== host.url) {
+          res.status(400).json({
+            success: false,
+            error: {
+              code: 'EVIDENCE_HOST_MISMATCH',
+              message: `Your files are kept on this node, so the request must name it as their host: ${host.url}`,
+            },
+          });
+          return;
+        }
+        const { found, missing } = findDrafts(db, accountId, op.evidenceHashes);
+        if (missing.length > 0) {
+          res.status(400).json({
+            success: false,
+            error: {
+              code: 'EVIDENCE_NOT_UPLOADED',
+              message: 'Some files in this request are not waiting on this node. Upload them again, then retry.',
+            },
+          });
+          return;
+        }
+        if (found.reduce((sum, f) => sum + f.sizeBytes, 0) > EVIDENCE_MAX_APPLICATION_BYTES) {
+          res.status(413).json({
+            success: false,
+            error: { code: 'EVIDENCE_APPLICATION_TOO_LARGE', message: 'All files together can be at most 20 MB.' },
+          });
+          return;
+        }
+        for (const h of op.evidenceHashes) {
+          if (verificationStore(db).findPanelAccountsByEvidenceHash(h, accountId).length > 0) {
+            res.status(409).json({
+              success: false,
+              error: { code: 'DUPLICATE_CREDENTIAL', message: 'One of these files was already used to verify another account.' },
+            });
+            return;
+          }
+        }
+      }
+      // Queue the op and link the files in one step, so a failure cannot leave
+      // a queued request whose files are still loose drafts (or the reverse).
+      runTransaction(db, () => {
+        enqueuePanelOperation(db, op);
+        if (op.evidenceHashes.length > 0) {
+          attachDraftsToPanel(db, accountId, op.evidenceHashes, panelId, Math.floor(Date.now() / 1000));
+        }
+      });
       panelOpBroadcaster?.(op);
       res.json({
         success: true,
-        data: { status: 'pending', panelId: derivePanelId(op) },
+        data: { status: 'pending', panelId },
+        meta: { timestamp: Math.floor(Date.now() / 1000) },
+      });
+    } catch (e) { next(e); }
+  });
+
+  // POST /verification/panels/:id/withdraw - the applicant takes back their own
+  // open request. Carries a signed panel_withdraw op (payload.op) that closes
+  // the panel on every node at commit, so no score can count after it. Any
+  // evidence files this node holds for the panel are deleted right away; the
+  // files live only on the node they were uploaded to.
+  router.post('/panels/:id/withdraw', authMiddleware(db), (req, res, next) => {
+    try {
+      const accountId = req.accountId!;
+      const panelId = req.params.id as string;
+      const acct = getAccount(db, accountId);
+      if (!acct) {
+        res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Account not found' } });
+        return;
+      }
+      const op = (req.body.payload?.op ?? req.body.op) as PanelOperation | undefined;
+      if (!op || op.type !== 'panel_withdraw') {
+        res.status(400).json({
+          success: false,
+          error: { code: 'INVALID_OP', message: 'payload.op must be a signed panel_withdraw operation' },
+        });
+        return;
+      }
+      if (op.accountId !== accountId) {
+        res.status(403).json({
+          success: false,
+          error: { code: 'ACCOUNT_MISMATCH', message: 'op.accountId does not match the authenticated account' },
+        });
+        return;
+      }
+      if (op.panelId !== panelId) {
+        res.status(400).json({ success: false, error: { code: 'PANEL_MISMATCH', message: 'op.panelId does not match the URL' } });
+        return;
+      }
+      if (!verifyPanelOperation(op, acct.publicKey)) {
+        res.status(401).json({
+          success: false,
+          error: { code: 'INVALID_OP_SIGNATURE', message: 'panel operation signature does not verify' },
+        });
+        return;
+      }
+      const problem = validatePanelOperationApplicable(db, op);
+      if (problem) {
+        res.status(400).json({ success: false, error: { code: 'OP_NOT_APPLICABLE', message: problem } });
+        return;
+      }
+      let deletedFiles = 0;
+      runTransaction(db, () => {
+        enqueuePanelOperation(db, op);
+        deletedFiles = deleteEvidenceForPanel(db, panelId);
+      });
+      panelOpBroadcaster?.(op);
+      res.json({
+        success: true,
+        data: { status: 'pending', panelId, deletedFiles },
         meta: { timestamp: Math.floor(Date.now() / 1000) },
       });
     } catch (e) { next(e); }
@@ -146,7 +279,7 @@ export function verificationRoutes(
                 EXISTS(SELECT 1 FROM panel_reviews r WHERE r.panel_id = p.id AND r.miner_id = ?) AS reviewed
          FROM verification_panels p
          WHERE p.account_id != ?
-           AND (p.status != 'complete'
+           AND (p.status IN ('pending', 'in_progress')
                 OR EXISTS(SELECT 1 FROM panel_reviews r2 WHERE r2.panel_id = p.id AND r2.miner_id = ?))
          ORDER BY p.created_at DESC`
       ).all(minerId, accountId, minerId) as Array<Record<string, unknown>>;
@@ -176,6 +309,9 @@ export function verificationRoutes(
   // GET /verification/panels/:id - public panel detail with the applicant's
   // submitted evidence and any reviews already in. Used by both the miner
   // (to review evidence before scoring) and the applicant (to see progress).
+  // panel.evidenceHashes / panel.evidenceHost are the on-chain commitment; the
+  // files themselves are fetched from that host with a signed request
+  // (routes/evidence.ts) and checked against these hashes.
   router.get('/panels/:id', (req, res, next) => {
     try {
       const panel = verificationStore(db).findPanelById(req.params.id as string);

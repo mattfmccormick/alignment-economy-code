@@ -46,7 +46,8 @@ import { applyValidatorLiveness } from './validator-liveness.js';
 import type { CommitCertificate } from './commit-certificate.js';
 import { applyVouchOperation, type VouchOperation } from '../../verification/vouch-operation.js';
 import { applyMinerOperation, type MinerOperation } from '../../mining/miner-operation.js';
-import { applyPanelOperation, type PanelOperation } from '../../verification/panel-operation.js';
+import { applyPanelOperation, expireOverduePanels, type PanelOperation } from '../../verification/panel-operation.js';
+import { purgeEvidenceAfterBlock } from '../../verification/evidence-files.js';
 import {
   applyTaggingOperation,
   orderTaggingOperationsForApply,
@@ -116,6 +117,29 @@ function shortRef(op: unknown): string {
   return `${str(o.type) ?? 'op'} by ${who.slice(0, 12)} sig ${sig}`;
 }
 
+/**
+ * Delete evidence files this node hosts for panels that are now over
+ * (verification/evidence-files.ts). A local side effect, not consensus: it
+ * writes only the node-local evidence_files table, which no block, state root
+ * or vote reads, so nodes with different files still agree on everything else.
+ * Runs in its own savepoint so a failure undoes only the cleanup; a failure of
+ * this machine's database still halts, same as every other step.
+ */
+function purgeLocalEvidence(db: DatabaseSync, blockTimestampSec: number, height: number): void {
+  try {
+    runSavepoint(db, () => purgeEvidenceAfterBlock(db, blockTimestampSec), () => {
+      throw new LocalDatabaseFailure('could not roll back a failed evidence cleanup; the database cannot continue safely');
+    });
+  } catch (err) {
+    if (isLocalDatabaseFailure(err)) throw err;
+    logger.warn(
+      'evidence',
+      `Could not delete closed-review evidence files after block ${height}: ` +
+        `${err instanceof Error ? err.message : String(err)}. Retried after the next block.`,
+    );
+  }
+}
+
 /** A lane that is not an array is treated as empty (block validation already refuses it). */
 function asList<T>(v: T[] | null | undefined): T[] {
   return Array.isArray(v) ? v : [];
@@ -166,7 +190,8 @@ export interface BlockOperations {
  *   1. validator changes (after transactions, so stakes see settled balances)
  *   2. vouches
  *   3. miner sign-ups (before panels, which read the miner set)
- *   4. verification panels
+ *   4. verification panels, then the deadline sweep (expired panels) and
+ *      deletion of this node's evidence files for closed panels (local only)
  *   5. tags, in canonical order (matches the sorted hash, so a proposer cannot
  *      fork followers by shipping two orderings that hash the same)
  *   6. validator liveness: who signed the parent block, and removal of any
@@ -193,6 +218,10 @@ export function applyBlockOperations(
   for (const op of asList(ops.panelOperations)) {
     applyOrSkip(db, 'panel', () => shortRef(op), height, () => applyPanelOperation(db, op, blockTimestampSec));
   }
+  // Every block, not only blocks carrying panel ops: a panel's deadline passes
+  // with the clock, so the first block past it closes the panel on every node.
+  applyOrSkip(db, 'panel', 'panel deadline sweep', height, () => expireOverduePanels(db, blockTimestampSec));
+  purgeLocalEvidence(db, blockTimestampSec, height);
   for (const op of orderTaggingOperationsForApply(asList(ops.taggingOperations))) {
     applyOrSkip(db, 'tagging', () => shortRef(op), height, () => applyTaggingOperation(db, op, blockTimestampSec));
   }

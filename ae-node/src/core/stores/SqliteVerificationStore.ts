@@ -18,6 +18,19 @@ import type {
   VouchRequestInsert,
 } from './IVerificationStore.js';
 
+// evidence_hashes is written by the panel lane from a validated op, so it is
+// always a JSON array of hex strings; read defensively anyway so one bad row
+// shows as "no files" rather than breaking every panel read.
+function parseEvidenceHashes(raw: unknown): string[] {
+  if (typeof raw !== 'string' || raw === '') return [];
+  try {
+    const v = JSON.parse(raw) as unknown;
+    return Array.isArray(v) ? v.filter((h): h is string => typeof h === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
 function rowToPanel(row: Record<string, unknown>): VerificationPanel {
   return {
     id: row.id as string,
@@ -26,6 +39,9 @@ function rowToPanel(row: Record<string, unknown>): VerificationPanel {
     createdAt: row.created_at as number,
     completedAt: row.completed_at as number | null,
     medianScore: row.median_score as number | null,
+    deadline: (row.deadline as number | null | undefined) ?? null,
+    evidenceHashes: parseEvidenceHashes(row.evidence_hashes),
+    evidenceHost: (row.evidence_host as string | null | undefined) || null,
   };
 }
 
@@ -138,6 +154,36 @@ export class SqliteVerificationStore implements IVerificationStore {
         "UPDATE verification_panels SET status = 'complete', completed_at = ?, median_score = ? WHERE id = ?",
       )
       .run(completedAt, medianScore, panelId);
+  }
+
+  withdrawPanel(panelId: string, closedAt: number): void {
+    this.db
+      .prepare(
+        `UPDATE verification_panels SET status = 'withdrawn', completed_at = ?
+          WHERE id = ? AND status IN ('pending', 'in_progress')`,
+      )
+      .run(closedAt, panelId);
+  }
+
+  expireOverduePanels(nowSec: number): number {
+    const r = this.db
+      .prepare(
+        `UPDATE verification_panels SET status = 'expired', completed_at = ?
+          WHERE status IN ('pending', 'in_progress') AND deadline IS NOT NULL AND deadline < ?`,
+      )
+      .run(nowSec, nowSec);
+    return Number(r.changes);
+  }
+
+  findPanelAccountsByEvidenceHash(evidenceHash: string, excludeAccountId: string): string[] {
+    const rows = this.db
+      .prepare(
+        `SELECT DISTINCT p.account_id AS account_id
+           FROM verification_panels p, json_each(p.evidence_hashes) j
+          WHERE p.evidence_hashes IS NOT NULL AND j.value = ? AND p.account_id != ?`,
+      )
+      .all(evidenceHash, excludeAccountId) as Array<{ account_id: string }>;
+    return rows.map((r) => r.account_id);
   }
 
   // ── panel_reviews ──────────────────────────────────────────────

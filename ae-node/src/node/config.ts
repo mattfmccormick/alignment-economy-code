@@ -1,5 +1,6 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { normalizeApiPublicUrl } from '../verification/evidence-host.js';
 
 
 export interface AENodeConfig {
@@ -43,6 +44,16 @@ export interface AENodeConfig {
   apiPublicPathPrefix?: string;
   /** Express trust-proxy setting for a node behind a reverse proxy (env AE_TRUST_PROXY). See CreateAppOptions.trustProxy. */
   trustProxy?: string;
+  /**
+   * The address other computers use to reach this node's API, in front of
+   * /api/v1 (for example "https://node.example.org" or
+   * "https://example.org/ae"). Env AE_API_PUBLIC_URL. A verification request
+   * names it as the host of the applicant's photos and video, so miners on
+   * other nodes know where to fetch them. Required on a multi-validator network
+   * before this node accepts evidence uploads; a one-validator network falls
+   * back to the local address. Checked at startup.
+   */
+  apiPublicUrl?: string;
 
   // Database
   dbPath: string;
@@ -229,6 +240,7 @@ export function loadConfig(configPath?: string): AENodeConfig {
       : (Array.isArray(fileConfig.corsOrigins) ? fileConfig.corsOrigins : DEFAULT_CONFIG.corsOrigins),
     apiPublicPathPrefix: process.env.AE_API_PUBLIC_PATH_PREFIX ?? fileConfig.apiPublicPathPrefix,
     trustProxy: process.env.AE_TRUST_PROXY ?? fileConfig.trustProxy,
+    apiPublicUrl: normalizeApiPublicUrl(process.env.AE_API_PUBLIC_URL ?? fileConfig.apiPublicUrl),
     dbPath:
       process.env.AE_DB_PATH ??
       fileConfig.dbPath ??
