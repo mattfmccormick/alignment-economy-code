@@ -244,21 +244,34 @@ export class AlignmentEconomyClient {
   // ─── Founder ────────────────────────────────────────────────────────
 
   /**
-   * Run a genesis ceremony from the API. Returns the spec + per-validator
-   * keystores + spec hash. The spec is public; keystores must be sent to
-   * each named operator privately (one keystore per recipient, never
-   * share).
+   * Ask the node to make a node identity key and a VRF key for a validator
+   * THAT node will run. The node writes the private halves to a key file in its
+   * own data folder (start it with AE_NODE_KEY_PATH pointing there) and returns
+   * only the public keys. Call it on the validator's own node, never someone
+   * else's.
+   */
+  async createValidatorKeys(): Promise<{ nodePublicKey: string; vrfPublicKey: string }> {
+    return this.request('POST', '/founder/validator-keys', {});
+  }
+
+  /**
+   * Build a genesis spec from the founding validators' PUBLIC keys: each one's
+   * account key (from their own wallet) and node and VRF keys (from their own
+   * node, see createValidatorKeys). Returns the public spec and its hash for
+   * the out-of-band check. No private key is sent or returned; the node refuses
+   * a request that carries one.
+   *
+   * Changed in 0.4.0: this used to take validatorCount / names and return every
+   * validator's keystore, private keys included. The node now refuses that.
    */
   async generateGenesis(opts: {
     networkId: string;
-    validatorCount?: number;
-    names?: string[];
+    validators: Array<{ name: string; accountPublicKey: string; nodePublicKey: string; vrfPublicKey: string }>;
     initialEarnedDisplay?: number;
     stakeDisplay?: number;
     genesisTimestamp?: number;
   }): Promise<{
     spec: { networkId: string; accounts: Array<{ publicKey: string; validator?: unknown }> };
-    keystores: Array<{ name: string; accountId: string; account: { publicKey: string; privateKey: string } }>;
     specHash: string;
   }> {
     return this.request('POST', '/founder/generate-genesis', opts);

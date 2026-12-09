@@ -478,22 +478,24 @@ export const api = {
   getTodayDay: () =>
     request<{ day: number; cyclePhase: string }>('GET', '/tags/today'),
 
-  // Founder: generate a fresh genesis ceremony from inside the wallet.
-  // The response includes the public spec, one keystore per validator
-  // (the founder's is the first), and the spec hash for out-of-band
-  // confirmation across operators. The wallet UI is responsible for
-  // letting the user save/share these.
+  // Founder ceremony. No private key travels in either call.
+  //
+  // createValidatorKeys asks the node this wallet talks to (in the desktop app,
+  // the one running on this computer) to make a node key and a VRF key for a
+  // validator it will run. The node keeps the private halves in a key file in
+  // its own data folder and returns only the public keys.
+  createValidatorKeys: () =>
+    request<{ nodePublicKey: string; vrfPublicKey: string }>('POST', '/founder/validator-keys', {}),
+
+  // generateGenesis builds the public network spec from every founding
+  // validator's public keys (see lib/validator-card.ts) and returns it with the
+  // spec hash operators compare out-of-band.
   generateGenesis: (body: {
     networkId: string;
-    validatorCount?: number;
-    names?: string[];
+    validators: Array<{ name: string; accountPublicKey: string; nodePublicKey: string; vrfPublicKey: string }>;
     initialEarnedDisplay?: number;
     stakeDisplay?: number;
     genesisTimestamp?: number;
   }) =>
-    request<{
-      spec: unknown;
-      keystores: Array<{ name: string; accountId: string; publicKey: string; secretKey: string }>;
-      specHash: string;
-    }>('POST', '/founder/generate-genesis', body),
+    request<{ spec: unknown; specHash: string }>('POST', '/founder/generate-genesis', body),
 };

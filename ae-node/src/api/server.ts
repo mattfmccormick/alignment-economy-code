@@ -177,7 +177,16 @@ export interface CreateAppOptions {
    * AENodeConfig.apiPublicPathPrefix.
    */
   apiPublicPathPrefix?: string;
+  /**
+   * Folder for the validator key files POST /founder/validator-keys writes.
+   * Defaults to AE_VALIDATOR_KEY_DIR, else `validator-keys` next to the
+   * database file (see routes/founder.ts).
+   */
+  validatorKeyDir?: string;
 }
+
+/** Body size limit for POST /founder/generate-genesis (50 validators with room to spare). */
+const FOUNDER_GENESIS_BODY_LIMIT = '512kb';
 
 /** Desktop token from the options, else from the environment. */
 function desktopOriginTokenFor(opts: CreateAppOptions): string | undefined {
@@ -208,6 +217,10 @@ export function createApp(db: DatabaseSync, opts: CreateAppOptions = {}) {
   // parsing so a refused origin costs the node nothing.
   app.use(requestIdMiddleware);
   app.use(corsMiddleware(opts.corsOrigins ?? DEFAULT_CORS_ORIGINS, desktopOriginTokenFor(opts)));
+  // A genesis request carries each founding validator's ML-DSA public key
+  // (about 4 KB of hex), so 50 validators pass the default 100 KB limit. Only
+  // this path gets more room; the parser below skips a body already parsed.
+  app.use('/api/v1/founder/generate-genesis', express.json({ limit: FOUNDER_GENESIS_BODY_LIMIT }));
   app.use(express.json());
   app.use(rateLimitMiddleware());
 
@@ -227,7 +240,10 @@ export function createApp(db: DatabaseSync, opts: CreateAppOptions = {}) {
   app.use('/api/v1/court', courtRoutes(db));
   app.use('/api/v1/validators', validatorRoutes(db, { allowDirectWrites: opts.validatorDirectWrites }));
   app.use('/api/v1/tags', tagRoutes(db, opts.taggingOpBroadcaster));
-  app.use('/api/v1/founder', founderRoutes());
+  app.use(
+    '/api/v1/founder',
+    founderRoutes(db, { validatorKeyDir: opts.validatorKeyDir ?? process.env.AE_VALIDATOR_KEY_DIR }),
+  );
 
   // Machine-readable API contract, generated from the same zod schemas the
   // write routes validate against.

@@ -215,13 +215,17 @@ export function saveWallet(wallet: { accountId: string; publicKey: string; priva
 }
 
 /**
- * Save the founder's wallet from a genesis keystore. Founder accounts come
- * out of the genesis ceremony as raw ML-DSA keypairs (no BIP39 derivation),
- * so we persist them in the same shape as a V1 legacy wallet. The keystore
- * file the founder downloaded IS the recovery artifact for this account;
- * losing it loses the account, just like losing a mnemonic loses a V2.
+ * Save a wallet from a keystore file an operator made with the command-line
+ * genesis tool (`npm run genesis:init`) on their own machine. Those accounts
+ * are raw ML-DSA keypairs (no 12 words), so they are stored in the V1 legacy
+ * shape.
+ * The keystore file IS the recovery artifact for this account.
+ *
+ * The desktop founder ceremony no longer produces keystores: each validator's
+ * wallet makes its own 12-word account and its node makes its own node keys
+ * (see lib/validator-card.ts).
  */
-export function saveFounderWallet(keystore: { accountId: string; account: { publicKey: string; privateKey: string } }): void {
+export function saveJoinerWallet(keystore: { accountId: string; account: { publicKey: string; privateKey: string } }): void {
   const wallet: StoredWalletV1 = {
     accountId: keystore.accountId,
     publicKey: keystore.account.publicKey,
@@ -231,12 +235,6 @@ export function saveFounderWallet(keystore: { accountId: string; account: { publ
   localStorage.removeItem(LEGACY_KEY);
   unlockedSecret = null;
 }
-
-// Joiner-side persistence. A joiner has the same wallet shape as a founder
-// (raw ML-DSA keypair, no mnemonic) — they just got their keystore from the
-// founder instead of generating it inline. Same save function, different
-// name at call sites for readability.
-export const saveJoinerWallet = saveFounderWallet;
 
 const JOINED_NETWORK_KEY = 'ae_joined_network';
 

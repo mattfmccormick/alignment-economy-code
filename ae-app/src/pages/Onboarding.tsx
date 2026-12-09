@@ -1,10 +1,19 @@
 ﻿import { useState, useMemo } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { api } from '../lib/api';
-import { saveWalletFromMnemonic, saveFounderWallet, saveJoinerWallet, saveJoinedNetwork } from '../lib/keys';
+import { saveWalletFromMnemonic, saveJoinerWallet, saveJoinedNetwork, loadWallet, hasWallet } from '../lib/keys';
 import { newMnemonic, mnemonicToKeypair, isValidMnemonic, deriveAccountId } from '../lib/crypto';
 import { truncateId } from '../lib/formatting';
 import { encodeInviteLink, decodeInviteLink } from '../lib/invite';
+import {
+  makeValidatorCard,
+  parseValidatorCard,
+  cardToGenesisKeys,
+  saveOwnValidatorKeys,
+  loadOwnValidatorKeys,
+  specListsOwnValidator,
+  type ValidatorCard,
+} from '../lib/validator-card';
 import { platformClient, savePlatformSession, sessionFromSdk, PLATFORM_ENABLED } from '../lib/platform';
 import { PlatformError } from '@alignmenteconomy/sdk';
 
@@ -21,6 +30,7 @@ type Flow =
   | 'start-new-generating'
   | 'start-new-result'
   | 'join-existing-form'
+  | 'validator-card'
   | 'restart-to-apply'
   | 'creating'
   | 'learn-recovery'
@@ -29,18 +39,29 @@ type Flow =
   | 'get-verified'
   | 'login';
 
+// The founder ceremony's result. Everything here is public: the spec, its
+// hash, and the cards it was built from. No private key is ever part of it.
 interface GeneratedGenesis {
   spec: unknown;
   specHash: string;
-  keystores: Array<{
-    name: string;
-    accountId: string;
-    publicKey: string;
-    secretKey: string;
-    account: { publicKey: string; privateKey: string };
-    vrf: { publicKey: string; secretKey: string };
-  }>;
+  validators: ValidatorCard[];
 }
+
+// This computer's validator identity while the founder or validator-card flow
+// runs: the account key (from the existing wallet, or a fresh 12 words that go
+// through the backup screens first) plus the public halves of the node and VRF
+// keys the local node made and kept.
+interface LocalValidator {
+  accountId: string;
+  publicKey: string;
+  /** Set only for a fresh wallet, which still has to be backed up and saved. */
+  mnemonic?: string;
+  nodePublicKey: string;
+  vrfPublicKey: string;
+}
+
+// What to do once the 12 words are backed up and the wallet is saved.
+type AfterBackup = { kind: 'found-network' } | { kind: 'show-card' } | null;
 
 // Trigger a browser download of a JSON object as a file.
 function downloadJson(filename: string, data: unknown): void {
@@ -104,11 +125,22 @@ export function Onboarding() {
   // Login state â€” paste a mnemonic phrase
   const [loginMnemonic, setLoginMnemonic] = useState('');
 
-  // Founder flow state.
+  // Founder flow state. The founder's own keys are made on this computer; the
+  // other founding validators send cards with their public keys.
   const [founderNetworkId, setFounderNetworkId] = useState('');
-  const [founderValidatorCount, setFounderValidatorCount] = useState(2);
-  const [founderNames, setFounderNames] = useState<string[]>(['founder', 'invitee-1']);
+  const [founderName, setFounderName] = useState('');
+  const [inviteeCards, setInviteeCards] = useState<ValidatorCard[]>([]);
+  const [cardInput, setCardInput] = useState('');
+  const [cardError, setCardError] = useState<string | null>(null);
   const [genesis, setGenesis] = useState<GeneratedGenesis | null>(null);
+  // This computer's validator keys for the ceremony in progress. Kept across
+  // "Generate again" so a retry does not make another key file on the node.
+  const [localValidator, setLocalValidator] = useState<LocalValidator | null>(null);
+  const [afterBackup, setAfterBackup] = useState<AfterBackup>(null);
+  // Validator-card flow (a founding validator who is not the founder).
+  const [cardName, setCardName] = useState('');
+  const [ownCard, setOwnCard] = useState<ValidatorCard | null>(null);
+  const [cardCopied, setCardCopied] = useState(false);
 
   // Joiner flow state. The user feeds in two files received from the
   // founder: genesis.json (public, the network spec) and their personal
@@ -410,18 +442,77 @@ export function Onboarding() {
     }
   }
 
+  /**
+   * This computer's validator identity: the account key from the wallet already
+   * here (or fresh 12 words if there is none) plus a node key and VRF key the
+   * local node makes and keeps. Only public keys come back from the node.
+   * Reused within one ceremony so retries do not pile up key files.
+   */
+  async function getLocalValidator(): Promise<LocalValidator> {
+    if (localValidator) return localValidator;
+    let account: { accountId: string; publicKey: string; mnemonic?: string };
+    const existing = loadWallet();
+    if (existing) {
+      if (!existing.publicKey) {
+        throw new Error('This wallet is too old to run a validator. Create a new account first.');
+      }
+      account = { accountId: existing.accountId, publicKey: existing.publicKey };
+    } else if (hasWallet()) {
+      // Locked: the wallet is here but we cannot read it. Never make a new one
+      // over it.
+      throw new Error('Your wallet is locked. Unlock it, then come back to network setup.');
+    } else {
+      const mnemonic = newMnemonic();
+      const { publicKey } = mnemonicToKeypair(mnemonic);
+      account = { accountId: deriveAccountId(publicKey), publicKey, mnemonic };
+    }
+    const keys = await api.createValidatorKeys();
+    if (!keys.success || !keys.data) {
+      throw new Error(keys.error?.message || 'The node on this computer could not make validator keys.');
+    }
+    const lv: LocalValidator = { ...account, ...keys.data };
+    setLocalValidator(lv);
+    return lv;
+  }
+
+  function addInviteeCard() {
+    setCardError(null);
+    try {
+      const card = parseValidatorCard(cardInput.trim());
+      if (inviteeCards.some((c) => c.accountId === card.accountId || c.nodePublicKey === card.nodePublicKey)) {
+        throw new Error(`You already added a card for ${card.name}.`);
+      }
+      setInviteeCards((prev) => [...prev, card]);
+      setCardInput('');
+    } catch (e) {
+      setCardError(e instanceof Error ? e.message : 'Could not read that card');
+    }
+  }
+
+  async function handleCardFile(file: File) {
+    setCardInput(await file.text());
+    setCardError(null);
+  }
+
   async function runGenesisCeremony() {
     setLoading(true);
     setError(null);
     setFlow('start-new-generating');
     try {
+      const me = await getLocalValidator();
+      const founderCard = makeValidatorCard({
+        name: founderName.trim(),
+        accountPublicKey: me.publicKey,
+        nodePublicKey: me.nodePublicKey,
+        vrfPublicKey: me.vrfPublicKey,
+      });
+      const validators = [founderCard, ...inviteeCards];
       const res = await api.generateGenesis({
         networkId: founderNetworkId.trim(),
-        validatorCount: founderValidatorCount,
-        names: founderNames.map((n) => n.trim()).filter((n) => n.length > 0),
+        validators: validators.map(cardToGenesisKeys),
       });
       if (res.success && res.data) {
-        setGenesis(res.data as GeneratedGenesis);
+        setGenesis({ spec: res.data.spec, specHash: res.data.specHash, validators });
         setFlow('start-new-result');
       } else {
         setError(res.error?.message || 'Failed to generate genesis');
@@ -435,34 +526,95 @@ export function Onboarding() {
     }
   }
 
-  async function continueAsFounder() {
-    if (!genesis || genesis.keystores.length === 0) return;
-    // The first keystore is the founder's. Subsequent keystores are for the
-    // invitees and remain the founder's responsibility to deliver.
-    const founderKeystore = genesis.keystores[0];
-    saveFounderWallet(founderKeystore);
-    saveJoinedNetwork(genesis.spec);
-    let savedToDisk = false;
-    if (window.aeNetwork) {
-      try {
-        await window.aeNetwork.saveConfig({ mode: 'bft', spec: genesis.spec, keystore: founderKeystore });
-        savedToDisk = true;
-      } catch { /* non-fatal; localStorage is still set */ }
-    }
-    // After the spec is on disk, the running ae-node is still in solo mode
-    // until a relaunch picks up the new spawn env. Surface that explicitly
-    // so the founder doesn't expect peering to start without a restart.
-    // In plain browser dev (no Electron), there's nothing to relaunch and
-    // ae-node config-on-disk doesn't exist, so we skip straight to /.
-    if (savedToDisk) {
-      const specWithId = genesis.spec as { networkId?: string };
-      setPendingNetworkSummary({
-        networkId: specWithId.networkId ?? '(unknown)',
-        accountId: founderKeystore.accountId,
-      });
-      setFlow('restart-to-apply');
-    } else {
+  /**
+   * Point the desktop app at the new network and this computer's own key file,
+   * then ask for a restart. Called once the wallet is saved, so the network
+   * config never names an account whose key is not stored anywhere.
+   */
+  async function applyNetworkAsValidator(spec: unknown, accountId: string, nodePublicKey: string) {
+    saveJoinedNetwork(spec);
+    // In plain browser dev (no Electron) there is no node config to write and
+    // nothing to relaunch, so go straight to the wallet.
+    if (!window.aeNetwork) {
       navigate('/');
+      return;
+    }
+    let result: { ok: boolean; error?: string };
+    try {
+      result = await window.aeNetwork.saveConfig({ mode: 'bft', spec, accountId, nodePublicKey });
+    } catch (e) {
+      result = { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+    if (!result.ok) {
+      throw new Error(`Could not save the network settings: ${result.error ?? 'unknown error'}`);
+    }
+    // The running node is still in solo mode until a relaunch picks up the new
+    // settings. Say so, so the founder does not expect peering yet.
+    setPendingNetworkSummary({
+      networkId: (spec as { networkId?: string }).networkId ?? '(unknown)',
+      accountId,
+    });
+    setFlow('restart-to-apply');
+  }
+
+  async function finishFounding() {
+    if (!genesis || !localValidator) return;
+    persistNetworkMode('start');
+    saveOwnValidatorKeys({
+      accountId: localValidator.accountId,
+      nodePublicKey: localValidator.nodePublicKey,
+      vrfPublicKey: localValidator.vrfPublicKey,
+    });
+    try {
+      await applyNetworkAsValidator(genesis.spec, localValidator.accountId, localValidator.nodePublicKey);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setFlow('start-new-result');
+    }
+  }
+
+  async function continueAsFounder() {
+    if (!genesis || !localValidator) return;
+    setError(null);
+    if (localValidator.mnemonic) {
+      // A fresh wallet: back up the 12 words first. handleConfirmKey saves the
+      // wallet and then calls finishFounding.
+      setWallet({ accountId: localValidator.accountId, publicKey: localValidator.publicKey, mnemonic: localValidator.mnemonic });
+      setAfterBackup({ kind: 'found-network' });
+      setFlow('learn-recovery');
+      return;
+    }
+    await finishFounding();
+  }
+
+  /**
+   * A founding validator who is not the founder: make this computer's keys and
+   * a card with the public halves to send to the founder.
+   */
+  async function makeOwnValidatorCard() {
+    setLoading(true);
+    setJoinError(null);
+    try {
+      const me = await getLocalValidator();
+      const card = makeValidatorCard({
+        name: cardName.trim(),
+        accountPublicKey: me.publicKey,
+        nodePublicKey: me.nodePublicKey,
+        vrfPublicKey: me.vrfPublicKey,
+      });
+      setOwnCard(card);
+      if (me.mnemonic) {
+        setWallet({ accountId: me.accountId, publicKey: me.publicKey, mnemonic: me.mnemonic });
+        setAfterBackup({ kind: 'show-card' });
+        setFlow('learn-recovery');
+      } else {
+        saveOwnValidatorKeys({ accountId: me.accountId, nodePublicKey: me.nodePublicKey, vrfPublicKey: me.vrfPublicKey });
+        setFlow('validator-card');
+      }
+    } catch (e) {
+      setJoinError(e instanceof Error ? e.message : 'Could not make your validator card');
+    } finally {
+      setLoading(false);
     }
   }
 
@@ -512,8 +664,36 @@ export function Onboarding() {
     return spec.accounts.some((a) => a.validator && a.publicKey === ks.account!.publicKey);
   }
 
+  /**
+   * Is this computer one of the validators in the loaded spec? It is when the
+   * saved wallet's account key and this node's own validator keys (made when
+   * the user made their card) are listed together. Returns what saveConfig
+   * needs, or null.
+   */
+  function ownValidatorInSpec(spec: SpecShape | null): { accountId: string; nodePublicKey: string } | null {
+    if (!spec) return null;
+    const own = loadOwnValidatorKeys();
+    const w = loadWallet();
+    if (!own || !w || w.accountId !== own.accountId) return null;
+    return specListsOwnValidator(spec, w.publicKey, own) ? { accountId: own.accountId, nodePublicKey: own.nodePublicKey } : null;
+  }
+
   async function joinNetworkAsValidator(): Promise<void> {
-    if (!joinSpec || !joinKeystore) return;
+    if (!joinSpec) return;
+    setJoinError(null);
+    // Preferred path: this computer made its own keys and sent a card. The
+    // node already holds the key file; only public keys were ever shared.
+    const own = ownValidatorInSpec(joinSpec);
+    if (own) {
+      persistNetworkMode('join');
+      try {
+        await applyNetworkAsValidator(joinSpec, own.accountId, own.nodePublicKey);
+      } catch (e) {
+        setJoinError(e instanceof Error ? e.message : String(e));
+      }
+      return;
+    }
+    if (!joinKeystore) return;
     // Final sanity check before persisting: the keystore must correspond to
     // one of the validators in the spec, otherwise this keystore is for
     // some other network or got crossed in the mail.
@@ -624,7 +804,22 @@ export function Onboarding() {
     const allCorrect = confirmIndices.every((i) => (confirmInputs[i] || '').trim().toLowerCase() === words[i]);
     if (allCorrect) {
       saveWalletFromMnemonic(wallet.accountId, wallet.publicKey, wallet.mnemonic);
-      setFlow('get-verified');
+      const next = afterBackup;
+      setAfterBackup(null);
+      // Saved now: a retry after this must not walk through the phrase again.
+      setLocalValidator((lv) => (lv ? { ...lv, mnemonic: undefined } : lv));
+      if (next?.kind === 'found-network') {
+        void finishFounding();
+      } else if (next?.kind === 'show-card' && localValidator) {
+        saveOwnValidatorKeys({
+          accountId: localValidator.accountId,
+          nodePublicKey: localValidator.nodePublicKey,
+          vrfPublicKey: localValidator.vrfPublicKey,
+        });
+        setFlow('validator-card');
+      } else {
+        setFlow('get-verified');
+      }
     } else {
       setConfirmError(true);
       setTimeout(() => setConfirmError(false), 2000);
@@ -829,6 +1024,7 @@ export function Onboarding() {
   // "Start a new network" â€” step 1: collect inputs.
   if (flow === 'start-new-form') {
     const networkIdValid = /^[a-z0-9-]{3,32}$/.test(founderNetworkId.trim());
+    const nameValid = founderName.trim().length > 0 && !inviteeCards.some((c) => c.name === founderName.trim());
     return (
       <div className="flex flex-col items-center justify-start min-h-dvh px-6 bg-navy-dark py-10 overflow-y-auto">
         <div className="w-12 h-12 rounded-full bg-gold/20 flex items-center justify-center mb-4">
@@ -836,7 +1032,7 @@ export function Onboarding() {
         </div>
         <h2 className="text-2xl font-serif text-white mb-2 text-center">Start a new network</h2>
         <p className="text-gray-400 text-sm mb-6 max-w-sm text-center">
-          Set up the genesis ceremony. You'll get a network spec to share with everyone, plus one keystore per validator (yours and the people you invite).
+          Set up the genesis ceremony. Your own keys are made on this computer. Everyone else who will run a validator from day one makes a validator card in their own app and sends it to you. You&apos;ll get a network spec to share with all of them.
         </p>
 
         <div className="w-full max-w-sm space-y-4 mb-6">
@@ -852,41 +1048,67 @@ export function Onboarding() {
           </div>
 
           <div className="text-left">
-            <label className="text-xs text-gray-400 block mb-1.5">Number of validators</label>
+            <label className="text-xs text-gray-400 block mb-1.5">Your validator name</label>
             <input
-              type="number"
-              min={1}
-              max={50}
-              value={founderValidatorCount}
-              onChange={(e) => {
-                const n = Math.max(1, Math.min(50, parseInt(e.target.value, 10) || 1));
-                setFounderValidatorCount(n);
-                // Resize the names list to match.
-                setFounderNames((prev) => {
-                  const next = [...prev];
-                  while (next.length < n) next.push(`invitee-${next.length}`);
-                  return next.slice(0, n);
-                });
-              }}
-              className="w-full bg-navy border border-navy-light rounded-xl px-4 py-3 text-white text-sm font-mono focus:border-teal focus:outline-none"
+              value={founderName}
+              onChange={(e) => setFounderName(e.target.value)}
+              placeholder="alice"
+              className="w-full bg-navy border border-navy-light rounded-xl px-4 py-3 text-white text-sm font-mono placeholder-gray-600 focus:border-teal focus:outline-none"
             />
-            <p className="text-[11px] text-gray-500 mt-1">Includes you. So 3 = you + 2 invitees.</p>
+            <p className="text-[11px] text-gray-500 mt-1">A label the other validators will see. It must differ from theirs.</p>
           </div>
 
           <div className="text-left">
-            <label className="text-xs text-gray-400 block mb-1.5">Validator names</label>
-            <div className="space-y-2">
-              {founderNames.map((name, i) => (
+            <label className="text-xs text-gray-400 block mb-1.5">Other validators ({inviteeCards.length})</label>
+            {inviteeCards.length > 0 && (
+              <div className="space-y-2 mb-2">
+                {inviteeCards.map((c) => (
+                  <div key={c.accountId} className="flex items-center justify-between gap-2 bg-navy rounded-lg p-2 border border-navy-light">
+                    <div className="flex-1 min-w-0">
+                      <p className="text-sm text-white truncate">{c.name}</p>
+                      <p className="text-[10px] text-gray-500 font-mono break-all">{c.accountId}</p>
+                    </div>
+                    <button
+                      onClick={() => setInviteeCards((prev) => prev.filter((x) => x.accountId !== c.accountId))}
+                      className="text-xs text-gray-400 hover:text-red-400 px-2 py-1 shrink-0"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            <textarea
+              value={cardInput}
+              onChange={(e) => { setCardInput(e.target.value); setCardError(null); }}
+              placeholder="Paste a validator card here"
+              rows={3}
+              className="w-full bg-navy border border-navy-light rounded-xl px-3 py-2 text-xs text-white font-mono focus:border-teal focus:outline-none resize-none placeholder-gray-600"
+            />
+            <div className="flex items-center gap-2 mt-2">
+              <label className="flex-1">
                 <input
-                  key={i}
-                  value={name}
-                  onChange={(e) => setFounderNames((prev) => prev.map((n, j) => (j === i ? e.target.value : n)))}
-                  placeholder={i === 0 ? 'You (founder)' : `Invitee ${i}`}
-                  className="w-full bg-navy border border-navy-light rounded-xl px-4 py-2.5 text-white text-sm font-mono focus:border-teal focus:outline-none"
+                  type="file"
+                  accept="application/json,.json"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void handleCardFile(f);
+                  }}
+                  className="block w-full text-xs text-gray-400 file:mr-3 file:py-1.5 file:px-3 file:rounded-md file:border-0 file:text-xs file:bg-teal/15 file:text-teal hover:file:bg-teal/25 file:cursor-pointer"
                 />
-              ))}
+              </label>
+              <button
+                onClick={addInviteeCard}
+                disabled={!cardInput.trim() || inviteeCards.length >= 49}
+                className="text-xs bg-teal/15 text-teal px-3 py-1.5 rounded-lg hover:bg-teal/25 transition-colors disabled:opacity-50 shrink-0"
+              >
+                Add card
+              </button>
             </div>
-            <p className="text-[11px] text-gray-500 mt-1">First name is yours. The rest label each invitee's keystore so you don't mix them up.</p>
+            {cardError && <p className="text-[11px] text-red-400 mt-1">{cardError}</p>}
+            <p className="text-[11px] text-gray-500 mt-1">
+              Each person opens network setup in their own app, picks Join an existing network, and makes a validator card. A card holds only public keys, so it can be sent any way. Running alone? Leave this empty.
+            </p>
           </div>
         </div>
 
@@ -894,7 +1116,7 @@ export function Onboarding() {
 
         <button
           onClick={runGenesisCeremony}
-          disabled={loading || !networkIdValid}
+          disabled={loading || !networkIdValid || !nameValid}
           className="w-full max-w-xs py-3.5 bg-teal text-white rounded-xl font-medium hover:bg-teal-dark transition-colors disabled:opacity-50 mb-3"
         >
           {loading ? 'Generating...' : 'Generate genesis'}
@@ -911,7 +1133,7 @@ export function Onboarding() {
   }
 
   // "Start a new network" â€” step 2: working state while ae-node generates.
-  // buildGenesisSet is fast (key generation + spec assembly), so this is a
+  // Making this computer's keys and assembling the spec is fast, so this is a
   // brief flicker most of the time. Showing it explicitly avoids a blank
   // moment if the API is slow.
   if (flow === 'start-new-generating') {
@@ -922,21 +1144,22 @@ export function Onboarding() {
         </div>
         <h2 className="text-xl font-serif text-white mb-2">Generating genesis</h2>
         <p className="text-gray-400 text-sm max-w-sm">
-          Creating validator keystores and the shared network spec.
+          Making your validator keys on this computer and building the shared network spec.
         </p>
       </div>
     );
   }
 
-  // "Start a new network" â€” step 3: result. Show the spec hash, let the
-  // founder download the public spec and each private keystore, then
-  // continue to the wallet using their own keystore as the wallet identity.
+  // "Start a new network" step 3: result. Show the spec hash and the
+  // validators in it, let the founder share the public spec, then continue.
+  // Nothing on this screen is secret: every validator's private keys stayed on
+  // their own computer.
   if (flow === 'start-new-result' && genesis) {
     return (
       <div className="flex flex-col items-center justify-start min-h-dvh px-6 bg-navy-dark py-10 overflow-y-auto">
         <h2 className="text-2xl font-serif text-white mb-2 text-center">Network ready</h2>
         <p className="text-gray-400 text-sm mb-6 max-w-sm text-center">
-          Save these files. The genesis spec is public; each keystore is private to one validator only.
+          Send the invite link or genesis.json to every validator below. Nothing in it is secret.
         </p>
 
         <div className="w-full max-w-sm bg-navy rounded-xl p-4 border border-gold/30 mb-4">
@@ -962,7 +1185,7 @@ export function Onboarding() {
               {inviteCopied ? 'Copied!' : 'Copy invite link'}
             </button>
             <p className="text-[10px] text-gray-500 mt-2">
-              Send this to invitees alongside their personal keystore. The link contains the public spec; pasting it into their wallet pre-fills the join form.
+              The link holds the public network spec. Pasting it into a validator&apos;s app fills in the join form, and their app checks that they are in it.
             </p>
           </div>
 
@@ -970,42 +1193,32 @@ export function Onboarding() {
             onClick={() => downloadJson('genesis.json', genesis.spec)}
             className="w-full bg-teal/20 text-teal rounded-xl py-3 text-sm font-medium hover:bg-teal/30 transition-colors"
           >
-            Download genesis.json (public)
+            Download genesis.json
           </button>
 
           <div className="bg-navy rounded-xl p-3 border border-navy-light">
-            <p className="text-xs text-gray-400 mb-2">Validator keystores (private)</p>
+            <p className="text-xs text-gray-400 mb-2">Validators in this network</p>
             <div className="space-y-2">
-              {genesis.keystores.map((ks, i) => (
-                <div key={ks.accountId} className="flex items-center justify-between gap-2 bg-navy-dark rounded-lg p-2">
-                  <div className="flex-1 min-w-0">
-                    <p className="text-sm text-white truncate">
-                      {ks.name}
-                      {i === 0 && <span className="text-[10px] text-teal ml-2">(yours)</span>}
-                    </p>
-                    <p className="text-[10px] text-gray-500 font-mono truncate">{truncateId(ks.accountId, 12)}</p>
-                  </div>
-                  <button
-                    onClick={() => downloadJson(`${ks.name}.keystore.json`, ks)}
-                    className="text-xs bg-gold/15 text-gold px-3 py-1.5 rounded-lg hover:bg-gold/25 transition-colors shrink-0"
-                  >
-                    Download
-                  </button>
+              {genesis.validators.map((v, i) => (
+                <div key={v.accountId} className="bg-navy-dark rounded-lg p-2">
+                  <p className="text-sm text-white truncate">
+                    {v.name}
+                    {i === 0 && <span className="text-[10px] text-teal ml-2">(you)</span>}
+                  </p>
+                  <p className="text-[10px] text-gray-500 font-mono break-all">{v.accountId}</p>
                 </div>
               ))}
             </div>
           </div>
-
-          <p className="text-[11px] text-red-400 leading-relaxed">
-            Send each keystore privately to its named operator only (DM, encrypted email). Anyone with a keystore controls that validator. Share the genesis.json publicly.
-          </p>
         </div>
+
+        {error && <p className="text-sm text-red-400 mb-4 max-w-sm text-center">{error}</p>}
 
         <button
           onClick={continueAsFounder}
           className="w-full max-w-xs py-3.5 bg-teal text-white rounded-xl font-medium hover:bg-teal-dark transition-colors mb-3"
         >
-          I&apos;ve saved everything, continue
+          {localValidator?.mnemonic ? 'Continue to your recovery phrase' : 'Continue'}
         </button>
 
         <button
@@ -1018,24 +1231,75 @@ export function Onboarding() {
     );
   }
 
-  // "Join an existing network." The user has been pre-allocated as a
-  // validator by the founder of some network. They received two files
-  // privately: the public genesis spec and their own keystore. We load
-  // both, sanity-check that the keystore is in the spec's validator set,
-  // and persist them as the wallet identity + network choice.
-  //
-  // Note: this does NOT yet boot ae-node against the chosen genesis. That
-  // wiring is the next milestone task ("wire main.cjs to honor network
-  // choice"). For now the wallet has the right identity and the right
-  // spec stashed; the bundled node is still in solo authority mode under
-  // the hood until that piece lands.
+  // A founding validator's card, to send to the founder. Public keys only:
+  // the account key stays in this wallet and the node and VRF keys stay in
+  // the node's key file on this computer.
+  if (flow === 'validator-card' && ownCard) {
+    const cardText = JSON.stringify(ownCard, null, 2);
+    return (
+      <div className="flex flex-col items-center justify-start min-h-dvh px-6 bg-navy-dark py-10 overflow-y-auto">
+        <h2 className="text-2xl font-serif text-white mb-2 text-center">Your validator card</h2>
+        <p className="text-gray-400 text-sm mb-6 max-w-sm text-center">
+          Send this card to the person starting the network. It holds only public keys, so any channel is fine. Your private keys never leave this computer.
+        </p>
+
+        <div className="w-full max-w-sm bg-navy rounded-xl p-4 border border-gold/30 mb-4">
+          <p className="text-sm text-white mb-1">{ownCard.name}</p>
+          <p className="text-[11px] text-gray-500 mb-0.5">Account ID</p>
+          <p className="text-xs text-white font-mono break-all">{ownCard.accountId}</p>
+        </div>
+
+        <div className="w-full max-w-sm space-y-3 mb-6">
+          <button
+            onClick={() => {
+              navigator.clipboard.writeText(cardText);
+              setCardCopied(true);
+              setTimeout(() => setCardCopied(false), 2000);
+            }}
+            className="w-full bg-teal/20 text-teal rounded-xl py-3 text-sm font-medium hover:bg-teal/30 transition-colors"
+          >
+            {cardCopied ? 'Copied!' : 'Copy card'}
+          </button>
+          <button
+            onClick={() => downloadJson(`${ownCard.name}.validator-card.json`, ownCard)}
+            className="w-full bg-teal/20 text-teal rounded-xl py-3 text-sm font-medium hover:bg-teal/30 transition-colors"
+          >
+            Download card
+          </button>
+          <p className="text-[11px] text-gray-500 leading-relaxed">
+            When the founder sends you an invite link or genesis.json, come back to network setup, pick Join an existing network, load it, and press Join network. Your app checks that you are in it.
+          </p>
+        </div>
+
+        <button
+          onClick={() => setFlow('join-existing-form')}
+          className="w-full max-w-xs py-3.5 bg-teal text-white rounded-xl font-medium hover:bg-teal-dark transition-colors mb-3"
+        >
+          I&apos;ve sent it
+        </button>
+        <button onClick={() => navigate('/')} className="text-xs text-gray-500 hover:text-gray-300">
+          Go to my wallet
+        </button>
+      </div>
+    );
+  }
+
+  // "Join an existing network." Three ways in:
+  //   - a new member: create a wallet on the network (no validator keys);
+  //   - a founding validator: first make a validator card and send it to the
+  //     founder; once genesis.json arrives, the app finds this computer in it
+  //     and starts the node with the key file the node made for itself;
+  //   - an operator with a keystore file from the command-line genesis tool,
+  //     made on their own machine.
   if (flow === 'join-existing-form') {
     const validatorAccounts = joinSpec?.accounts?.filter((a) => a.validator) ?? [];
     const keystoreInSpec = !!(
       joinSpec && joinKeystore &&
       keystoreMatchesValidator(joinSpec, joinKeystore)
     );
-    const ready = keystoreInSpec;
+    const ownKeys = loadOwnValidatorKeys();
+    const ownInSpec = ownValidatorInSpec(joinSpec);
+    const ready = keystoreInSpec || !!ownInSpec;
 
     return (
       <div className="flex flex-col items-center justify-start min-h-dvh px-6 bg-navy-dark py-10 overflow-y-auto">
@@ -1126,11 +1390,52 @@ export function Onboarding() {
             <div className="flex-1 h-px bg-navy-light" />
           </div>
 
+          {/* Founding validator: make this computer's keys and a card for the
+              founder. After genesis.json arrives, Join network below finds this
+              computer in it. */}
+          <div className="bg-navy rounded-xl p-4 border border-gold/30">
+            {ownKeys ? (
+              <>
+                <p className="text-sm text-white font-medium mb-1">Your validator keys are on this computer</p>
+                <p className="text-[11px] text-gray-400 mb-1">
+                  Account <span className="font-mono text-white break-all">{ownKeys.accountId}</span>
+                </p>
+                <p className="text-[11px] text-gray-500">
+                  {joinSpec
+                    ? ownInSpec
+                      ? 'This network lists you as a validator.'
+                      : 'This network does not list you. Check that the founder used your latest card.'
+                    : 'Load the invite link or genesis.json from the founder above, then press Join network.'}
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="text-sm text-white font-medium mb-1">Starting a network with someone?</p>
+                <p className="text-[11px] text-gray-400 mb-3">
+                  Make a validator card and send it to the founder. Your keys are made here and stay here; the card holds only public keys.
+                </p>
+                <input
+                  value={cardName}
+                  onChange={(e) => setCardName(e.target.value)}
+                  placeholder="Your validator name, for example bob"
+                  className="w-full bg-navy-dark border border-navy-light rounded-lg px-3 py-2 text-sm text-white font-mono focus:border-teal focus:outline-none placeholder-gray-600 mb-2"
+                />
+                <button
+                  onClick={makeOwnValidatorCard}
+                  disabled={loading || !cardName.trim()}
+                  className="w-full py-2.5 bg-gold/15 text-gold rounded-lg text-sm font-medium hover:bg-gold/25 transition-colors disabled:opacity-50"
+                >
+                  {loading ? 'Making your keys...' : 'Make my validator card'}
+                </button>
+              </>
+            )}
+          </div>
+
           <div className="bg-navy rounded-xl p-4 border border-navy-light">
             <div className="flex items-start justify-between mb-2">
               <div>
-                <p className="text-sm text-white font-medium">Your keystore</p>
-                <p className="text-[11px] text-gray-500">Private. Holds your validator + account keys.</p>
+                <p className="text-sm text-white font-medium">Keystore file</p>
+                <p className="text-[11px] text-gray-500">Only if you made your own keys with the command-line genesis tool. Private: never send it to anyone.</p>
               </div>
               {joinKeystoreFilename && <span className="text-[10px] text-teal bg-teal/15 px-2 py-1 rounded-full shrink-0">Loaded</span>}
             </div>
@@ -1530,7 +1835,12 @@ export function Onboarding() {
         </p>
 
         <button
-          onClick={() => setFlow(PLATFORM_ENABLED ? 'platform-signup' : 'welcome')}
+          onClick={() => {
+            // Network setup keeps its place: back to the screen that led here.
+            if (afterBackup?.kind === 'found-network') setFlow('start-new-result');
+            else if (afterBackup?.kind === 'show-card') setFlow('join-existing-form');
+            else setFlow(PLATFORM_ENABLED ? 'platform-signup' : 'welcome');
+          }}
           className="text-sm text-gray-500 hover:text-gray-300 mt-4"
         >
           Back

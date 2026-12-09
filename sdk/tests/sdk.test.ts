@@ -9,7 +9,9 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { dirname, resolve as resolvePath } from 'node:path';
+import { dirname, join, resolve as resolvePath } from 'node:path';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
@@ -32,6 +34,9 @@ const aeNodeRoot = resolvePath(here, '..', '..', 'ae-node');
 
 let nodeProc: ChildProcess | null = null;
 let baseUrl = '';
+// Where the spawned node keeps validator key files (its database is in memory,
+// so it has no data folder of its own).
+const validatorKeyDir = mkdtempSync(join(tmpdir(), 'sdk-validator-keys-'));
 
 async function waitForHealth(url: string, deadlineMs = 30_000): Promise<void> {
   const deadline = Date.now() + deadlineMs;
@@ -61,6 +66,7 @@ before(async () => {
       AE_LOG_LEVEL: 'error',
       AE_NODE_ID: 'sdk-smoke-authority',
       AE_AUTHORITY_NODE_ID: 'sdk-smoke-authority',
+      AE_VALIDATOR_KEY_DIR: validatorKeyDir,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -78,6 +84,7 @@ after(async () => {
     await new Promise((r) => setTimeout(r, 200));
     if (!nodeProc.killed) nodeProc.kill('SIGKILL');
   }
+  rmSync(validatorKeyDir, { recursive: true, force: true });
 });
 
 describe('SDK v0.1 smoke', () => {
@@ -301,15 +308,32 @@ describe('SDK v0.1 smoke', () => {
     assert.equal(verifyPayload(payload, timestamp, signature, sender.publicKey), false);
   });
 
-  it('client.generateGenesis returns spec + keystores + matching hash', async () => {
+  it('founder ceremony: the node makes and keeps its keys, the spec is built from public keys', async () => {
     const client = new AlignmentEconomyClient({ baseUrl });
+    const nodeKeys = await client.createValidatorKeys();
+    assert.deepEqual(Object.keys(nodeKeys).sort(), ['nodePublicKey', 'vrfPublicKey']);
+    // The private halves stayed in the node's key file.
+    assert.deepEqual(readdirSync(validatorKeyDir), [`${nodeKeys.nodePublicKey}.json`]);
+
+    const wallet = generateKeyPair(); // the founder's own wallet key, never sent
     const out = await client.generateGenesis({
       networkId: 'ae-sdk-smoke',
-      validatorCount: 2,
-      names: ['alpha', 'beta'],
+      validators: [{ name: 'alice', accountPublicKey: wallet.publicKey, ...nodeKeys }],
     });
     assert.equal(out.spec.networkId, 'ae-sdk-smoke');
-    assert.equal(out.keystores.length, 2);
-    assert.match(out.specHash, /^[0-9a-f]+$/);
+    assert.equal(out.spec.accounts[0].publicKey, wallet.publicKey);
+    assert.match(out.specHash, /^[0-9a-f]{64}$/);
+    assert.doesNotMatch(JSON.stringify(out), /private|secret/i);
+  });
+
+  it('founder ceremony: the old request for server-made keystores is refused', async () => {
+    const client = new AlignmentEconomyClient({ baseUrl });
+    await assert.rejects(
+      () => client.generateGenesis({ networkId: 'ae-sdk-smoke', validatorCount: 2 } as never),
+      (err: Error & { code?: string }) => {
+        assert.equal(err.code, 'KEYS_STAY_WITH_THEIR_OWNERS');
+        return true;
+      },
+    );
   });
 });
