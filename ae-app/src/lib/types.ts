@@ -38,7 +38,7 @@ export interface AccountData {
 
 /**
  * What `GET /accounts/:id` returns: the serialized account plus the derived
- * `percentOfEconomy` (the account's share of the total Earned pool), which the
+ * route computes on the fly. `POST /accounts` returns the plain `AccountData` only for an account that already exists.
  * route computes on the fly. `createAccount` returns the plain `AccountData`.
  */
 export interface AccountDetail extends AccountData {

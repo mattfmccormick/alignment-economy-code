@@ -42,6 +42,7 @@ import {
   type CommitCertificate,
 } from '../src/core/consensus/commit-certificate.js';
 import { computeStateRoot } from '../src/core/state-root.js';
+import { lowerRegistrationPow, testRegistration } from './helpers/registration.js';
 import {
   createGenesisBlock,
   createBlock,
@@ -469,6 +470,7 @@ describe('block hashes commit to signatures and order', () => {
 
   it('an operation from an account registered in the same block verifies', () => {
     const db = freshDb();
+    lowerRegistrationPow(db);
     const kp = generateKeyPair();
     const id = deriveAccountIdFor(kp.publicKey);
     const op = signMinerRegister({ accountId: id, timestamp: T0, accountPrivateKey: kp.privateKey });
@@ -477,7 +479,7 @@ describe('block hashes commit to signatures and order', () => {
     const withReg = {
       ...base,
       minerOperations: [op],
-      accountRegistrations: [{ accountId: id, publicKey: kp.publicKey, type: 'individual' as const, joinedDay: 1 }],
+      accountRegistrations: [testRegistration(db, kp)],
     };
     assert.equal(checkBlockOperationSignatures(db, withReg).valid, true);
     const forged = { ...withReg, minerOperations: [{ ...op, timestamp: T0 + 1 }] };
@@ -556,10 +558,11 @@ describe('malformed blocks and operations cannot stop the chain', () => {
       const r = checkBlockContentIntegrity({ ...base, ...bad } as unknown as IncomingBlockPayload);
       assert.equal(r.valid, false, JSON.stringify(bad));
     }
+    // joinedDay comes from the chain; a registration that names one is malformed.
     const kp = generateKeyPair();
     const huge = {
       ...base,
-      accountRegistrations: [{ accountId: deriveAccountIdFor(kp.publicKey), publicKey: kp.publicKey, type: 'individual', joinedDay: 2 ** 60 }],
+      accountRegistrations: [{ accountId: deriveAccountIdFor(kp.publicKey), publicKey: kp.publicKey, type: 'individual', nonce: 0, signature: 'ab'.repeat(3309), joinedDay: 2 ** 60 }],
     } as unknown as IncomingBlockPayload;
     assert.match(checkBlockContentIntegrity(huge).error ?? '', /joinedDay/);
     assert.equal(checkBlockOperationSignatures(freshDb(), { ...base, accountRegistrations: {} } as unknown as IncomingBlockPayload).valid, false);

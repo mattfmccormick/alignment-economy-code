@@ -78,6 +78,7 @@ import {
   computeAccountRegistrationsHash,
   type AccountRegistration,
   accountRegistrationShapeProblem,
+  blockAccountRegistrationsProblem,
 } from '../core/account-registration.js';
 
 /**
@@ -149,14 +150,15 @@ export interface IncomingBlockPayload {
    */
   parentStateRoot?: string;
   /**
-   * Accounts joining the ledger in this block (schema v13). Folded into the
-   * block hash via computeAccountRegistrationsHash, so dropping an entry or
-   * substituting one whose id does not match its public key breaks hash
-   * verification on every receiver.
+   * Accounts joining the ledger in this block, the only way an account comes
+   * to exist. Folded into the block hash via computeAccountRegistrationsHash
+   * (signatures included), so dropping, adding or altering an entry breaks
+   * hash verification on every receiver. Each entry must carry valid proof of
+   * work and its own key's signature, and a block may carry at most
+   * `accounts.max_registrations_per_block`; checkBlockOperationSignatures
+   * refuses the block otherwise.
    *
-   * Absent on the vast majority of blocks and on payloads from nodes that
-   * predate the feature; absent hashes as empty, so those blocks verify
-   * exactly as they always did.
+   * Absent on most blocks; absent hashes as empty.
    */
   accountRegistrations?: AccountRegistration[];
   /**
@@ -478,6 +480,11 @@ export function checkBlockOperationSignatures(
   try {
     const shape = checkOperationListShapes(payload);
     if (!shape.valid) return shape;
+    // Account registrations: at most the per-block cap, no account twice, and
+    // each one's proof of work and own-key signature. Any failure makes the
+    // whole block invalid (core/account-registration.ts).
+    const registrations = blockAccountRegistrationsProblem(db, payload.accountRegistrations);
+    if (registrations) return { valid: false, error: registrations };
     return checkBlockOperationSignaturesInner(db, payload);
   } catch (err) {
     return {

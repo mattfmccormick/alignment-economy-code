@@ -69,3 +69,11 @@ export class ConflictError extends AppError {
     super(message, code);
   }
 }
+
+/** 503 - the node cannot take this right now (a queue is full); retry later. */
+export class UnavailableError extends AppError {
+  readonly httpStatus = 503;
+  constructor(message: string, code = 'UNAVAILABLE') {
+    super(message, code);
+  }
+}

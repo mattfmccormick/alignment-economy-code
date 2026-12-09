@@ -40,6 +40,11 @@ export const PARAM_GOVERNANCE: Record<string, ParamSpec> = {
 
   'verification.total_max':                       { class: 'constitutional', description: 'Maximum percent-human score (100%)' },
 
+  // ── Accounts (Bounded: what spam costs, how big a block gets) ────
+
+  'accounts.registration_pow_bits':        { class: 'bounded', low: 8, high: 28, description: 'Proof-of-work zero bits a new account registration needs' },
+  'accounts.max_registrations_per_block':  { class: 'bounded', low: 1, high: 200, description: 'Most account registrations one block may carry' },
+
   // ── Score Decay (Bounded per WP v2 Appendix A) ───────────────────
 
   'decay.monthly_decay_percent':   { class: 'bounded', low: 2, high: 25, description: 'Monthly score decay (%)' },

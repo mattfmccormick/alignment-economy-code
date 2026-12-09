@@ -1,55 +1,80 @@
-// Account registrations carried by a block.
+// Account registrations: the only way an account comes to exist.
 //
-// Why this exists
-// ---------------
-// Gossip (`new_account`) closed the live half of account replication: a node
-// that is online when an account is created learns about it within a round
-// trip. It did not close the offline half. A node that is down at that moment
-// and later catches up by syncing blocks still has no row, because ChainSync
-// ships blocks and certs only — so it fail-stops on the first block that
-// references the account, and the chain halts.
+// An account used to appear the moment POST /accounts inserted a local row,
+// and gossip made the same row on peers. A node that missed the gossip then
+// refused blocks using the account, a new node could not sync past them, and
+// creating accounts was free, so a loop could shift everyone's rebase.
 //
-// Putting registrations in the block closes it: a node syncing months later
-// replays them from the chain like any other state change.
-//
-// The backward-compatibility test at the bottom is the one that protects an
-// existing network. computeBlockHash appends the registrations hash and treats
-// absent as empty, so every block ever committed keeps exactly the digest it
-// had. Break that and every historical block fails verification on upgrade,
-// which would strand a running chain.
+// Now a registration carries proof of work and the account key's own
+// signature, rides a block (at most accounts.max_registrations_per_block of
+// them), and the block apply lane is the only writer of the row. These tests
+// pin the primitives: hashing, the proofs, the per-block cap, block
+// validation, the apply lane and the proposer queue. The API and gossip paths
+// are in account-registration-api.test.ts; a fresh node syncing a chain that
+// uses a registered account is account-registration-sync.e2e.ts.
 
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { initializeSchema } from '../src/db/schema.js';
-import { seedParams } from '../src/config/params.js';
+import { seedParams, setParam } from '../src/config/params.js';
 import { computeBlockHash, blockStore } from '../src/core/block.js';
-import { getAccount, createAccount } from '../src/core/account.js';
+import { getAccount, countActiveParticipants } from '../src/core/account.js';
 import {
+  accountRegistrationProblem,
+  accountRegistrationShapeProblem,
   applyAccountRegistration,
   computeAccountRegistrationsHash,
-  queueAccountRegistration,
   drainAccountRegistrations,
+  findRegistrationNonce,
+  isAccountRegistrationPending,
+  leadingZeroBits,
+  MAX_PENDING_ACCOUNT_REGISTRATIONS,
+  MAX_REGISTRATIONS_PER_BLOCK_PARAM,
+  queueAccountRegistration,
+  registrationPowBits,
+  registrationPowZeroBits,
   removeAppliedAccountRegistrations,
-  type AccountRegistration,
+  submitAccountRegistration,
 } from '../src/core/account-registration.js';
-import { generateKeyPair, deriveAccountId } from '../src/core/crypto.js';
+import { applyBlockAccountRegistrations } from '../src/core/consensus/apply-operations.js';
+import { checkBlockOperationSignatures, type IncomingBlockPayload } from '../src/network/block-validator.js';
+import { generateKeyPair, sign } from '../src/core/crypto.js';
+import { DEFAULT_NETWORK_ID } from '../src/core/network-id.js';
+import { runTransaction } from '../src/db/connection.js';
+import { UnavailableError, ValidationError } from '../src/core/errors.js';
 import type { Block } from '../src/core/types.js';
+import { lowerRegistrationPow, testRegistration, TEST_POW_BITS } from './helpers/registration.js';
+
+const T0 = 1_786_890_000;
 
 function freshDb(): DatabaseSync {
   const db = new DatabaseSync(':memory:');
   initializeSchema(db);
   seedParams(db);
+  lowerRegistrationPow(db);
   return db;
 }
 
-function regFor(kp: { publicKey: string }): AccountRegistration {
+/** A block payload shell for the validation checks (hash fields unused there). */
+function blockWith(regs: unknown): IncomingBlockPayload {
   return {
-    accountId: deriveAccountId(kp.publicKey),
-    publicKey: kp.publicKey,
-    type: 'individual',
-    joinedDay: 1,
-  };
+    number: 1, day: 1, timestamp: T0, previousHash: 'x', hash: 'y', merkleRoot: 'z',
+    transactionCount: 0, rebaseEvent: null, txIds: [], transactions: [],
+    accountRegistrations: regs,
+  } as unknown as IncomingBlockPayload;
+}
+
+/** Change one hex digit of a signature, keeping its shape. */
+function tamper(sig: string): string {
+  return (sig[0] === 'a' ? 'b' : 'a') + sig.slice(1);
+}
+
+/** A nonce whose proof-of-work hash has fewer than 4 leading zero bits. */
+function weakNonce(publicKey: string): number {
+  let n = 0;
+  while (registrationPowZeroBits(DEFAULT_NETWORK_ID, publicKey, n) >= 4) n++;
+  return n;
 }
 
 describe('on-chain account registrations', () => {
@@ -61,183 +86,260 @@ describe('on-chain account registrations', () => {
 
   // ── hashing ──────────────────────────────────────────────────────────
 
-  it('hash commits to the order registrations apply in', () => {
-    // Order decides which of two registrations for one id wins, so a block
-    // shipped in a different order must not keep the same hash.
-    const a = regFor(generateKeyPair());
-    const b = regFor(generateKeyPair());
-    assert.notEqual(
-      computeAccountRegistrationsHash([a, b]),
-      computeAccountRegistrationsHash([b, a]),
-    );
-  });
-
-  it('hash changes when an entry is dropped or altered', () => {
-    const a = regFor(generateKeyPair());
-    const b = regFor(generateKeyPair());
+  it('the block hash commits to order, every field and the signature', () => {
+    const a = testRegistration(db);
+    const b = testRegistration(db);
     const both = computeAccountRegistrationsHash([a, b]);
-
-    assert.notEqual(both, computeAccountRegistrationsHash([a]));
-    assert.notEqual(
-      both,
-      computeAccountRegistrationsHash([a, { ...b, type: 'company' }]),
-    );
-    assert.notEqual(
-      both,
-      computeAccountRegistrationsHash([a, { ...b, joinedDay: 99 }]),
-    );
+    assert.notEqual(both, computeAccountRegistrationsHash([b, a]), 'order');
+    assert.notEqual(both, computeAccountRegistrationsHash([a]), 'dropped entry');
+    assert.notEqual(both, computeAccountRegistrationsHash([a, { ...b, type: 'company' }]), 'type');
+    assert.notEqual(both, computeAccountRegistrationsHash([a, { ...b, nonce: b.nonce + 1 }]), 'nonce');
+    assert.notEqual(both, computeAccountRegistrationsHash([a, { ...b, signature: tamper(b.signature) }]), 'signature');
   });
 
-  // ── the backward-compatibility guarantee ─────────────────────────────
-
-  it('a block carrying no registrations hashes exactly as it did before', () => {
-    // This is what lets an existing chain upgrade in place. If appending the
-    // new part changed the digest for blocks that carry nothing, every
-    // historical block would fail verification the moment a node upgraded.
-    const args = [7, 'a'.repeat(64), 1786890000, 'b'.repeat(64), 3] as const;
-
+  it('a block carrying no registrations hashes exactly as before', () => {
+    const args = [7, 'a'.repeat(64), T0, 'b'.repeat(64), 3] as const;
     const legacy = computeBlockHash(...args);
-    assert.equal(computeBlockHash(...args, null, null), legacy);
     assert.equal(computeBlockHash(...args, null, null, null), legacy);
-
-    // And a block that DOES carry registrations must differ.
-    const withRegs = computeBlockHash(
-      ...args,
-      null,
-      null,
-      computeAccountRegistrationsHash([regFor(generateKeyPair())]),
+    assert.notEqual(
+      computeBlockHash(...args, null, null, computeAccountRegistrationsHash([testRegistration(db)])),
+      legacy,
     );
-    assert.notEqual(withRegs, legacy);
   });
 
-  // ── applying ─────────────────────────────────────────────────────────
+  // ── what a registration proves ───────────────────────────────────────
 
-  it('applies a registration and stamps createdAt from the block timestamp', () => {
-    // Not the local clock: every node must write the same value, or nodes
-    // would differ on a field for no reason.
-    const reg = regFor(generateKeyPair());
-    const blockTs = 1786890000;
+  it('a well-formed registration passes every check', () => {
+    const reg = testRegistration(db);
+    assert.equal(accountRegistrationProblem(reg, DEFAULT_NETWORK_ID, TEST_POW_BITS), null);
+    assert.ok(registrationPowZeroBits(DEFAULT_NETWORK_ID, reg.publicKey, reg.nonce) >= TEST_POW_BITS);
+  });
 
-    assert.equal(applyAccountRegistration(db, reg, blockTs), true);
+  it('counts leading zero bits from the most significant bit of the first byte', () => {
+    assert.equal(leadingZeroBits(Uint8Array.from([0x80])), 0);
+    assert.equal(leadingZeroBits(Uint8Array.from([0x00, 0x01])), 15);
+    assert.equal(leadingZeroBits(Uint8Array.from([0x0f, 0xff])), 4);
+    assert.equal(leadingZeroBits(new Uint8Array(4)), 32);
+  });
+
+  it('refuses missing or too little proof of work', () => {
+    const reg = testRegistration(db);
+    // A nonce that clears 8 bits almost never clears 24 as well.
+    assert.equal(accountRegistrationProblem(reg, DEFAULT_NETWORK_ID, 24)?.code, 'INVALID_POW');
+    assert.equal(
+      accountRegistrationProblem({ ...reg, nonce: weakNonce(reg.publicKey) }, DEFAULT_NETWORK_ID, TEST_POW_BITS)?.code,
+      'INVALID_POW',
+    );
+    const noNonce: Record<string, unknown> = { ...reg };
+    delete noNonce.nonce;
+    assert.equal(accountRegistrationProblem(noNonce, DEFAULT_NETWORK_ID, TEST_POW_BITS)?.code, 'INVALID_REGISTRATION');
+  });
+
+  it('proof of work made for another network does not count here', () => {
+    const reg = testRegistration(db, generateKeyPair(), { networkId: 'ae-testnet', powBits: 16 });
+    // 16 bits on ae-testnet says nothing about the same nonce on ae-local.
+    assert.ok(registrationPowZeroBits(DEFAULT_NETWORK_ID, reg.publicKey, reg.nonce) < 16);
+  });
+
+  it('refuses a signature by another key, over another type, or for another network', () => {
+    const kp = generateKeyPair();
+    const reg = testRegistration(db, kp);
+    const stranger = generateKeyPair();
+    const signedBy = (privateKey: string, text: string) => sign(new TextEncoder().encode(text), privateKey);
+    const line = (net: string, type: string) => `ae-account-register-v1\n${net}\n${reg.accountId}\n${type}`;
+    const problem = (r: unknown) => accountRegistrationProblem(r, DEFAULT_NETWORK_ID, TEST_POW_BITS)?.code;
+
+    assert.equal(
+      problem({ ...reg, signature: signedBy(stranger.privateKey, line(DEFAULT_NETWORK_ID, 'individual')) }),
+      'INVALID_SIGNATURE',
+      'someone registering a key they do not hold',
+    );
+    assert.equal(problem({ ...reg, type: 'company' }), 'INVALID_SIGNATURE', 'a relay switching the account type');
+    assert.equal(
+      problem({ ...reg, signature: signedBy(kp.privateKey, line('ae-testnet', 'individual')) }),
+      'INVALID_SIGNATURE',
+      'a registration replayed from a test network',
+    );
+    assert.equal(problem({ ...reg, signature: tamper(reg.signature) }), 'INVALID_SIGNATURE');
+  });
+
+  it('refuses malformed shapes, including a submitter-chosen joinedDay', () => {
+    const reg = testRegistration(db);
+    assert.match(accountRegistrationShapeProblem({ ...reg, joinedDay: 1 }) ?? '', /unexpected field "joinedDay"/);
+    assert.match(accountRegistrationShapeProblem({ ...reg, publicKey: reg.publicKey.toUpperCase() }) ?? '', /lowercase/);
+    assert.match(accountRegistrationShapeProblem({ ...reg, nonce: -1 }) ?? '', /nonce/);
+    assert.match(accountRegistrationShapeProblem({ ...reg, nonce: 2 ** 60 }) ?? '', /nonce/);
+    assert.match(accountRegistrationShapeProblem({ ...reg, signature: 'ab' }) ?? '', /signature/);
+    assert.match(accountRegistrationShapeProblem({ ...reg, type: 'robot' }) ?? '', /type/);
+    assert.equal(accountRegistrationShapeProblem([reg]), 'registration is not an object');
+    assert.equal(
+      accountRegistrationProblem({ ...reg, accountId: 'ab'.repeat(20) }, DEFAULT_NETWORK_ID, TEST_POW_BITS)?.code,
+      'ACCOUNT_ID_MISMATCH',
+    );
+  });
+
+  // ── the apply lane ───────────────────────────────────────────────────
+
+  it('applies a registration with createdAt from the block and joinedDay from the chain', () => {
+    db.prepare('UPDATE day_cycle_state SET current_day = 42 WHERE id = 1').run();
+    const reg = testRegistration(db);
+    assert.equal(applyAccountRegistration(db, reg, T0), true);
     const acct = getAccount(db, reg.accountId)!;
-    assert.equal(acct.createdAt, blockTs);
+    assert.equal(acct.createdAt, T0);
+    assert.equal(acct.joinedDay, 42, 'the chain day, not anything the submitter sent');
     assert.equal(acct.percentHuman, 0);
     assert.equal(acct.earnedBalance, 0n);
   });
 
   it('is idempotent, so replaying a block twice is safe', () => {
-    // Sync and the live commit path can both deliver the same block, and
-    // resumeCycle can re-enter after a crash.
-    const reg = regFor(generateKeyPair());
-    assert.equal(applyAccountRegistration(db, reg, 1786890000), true);
-    assert.equal(applyAccountRegistration(db, reg, 1786890000), false);
-    assert.equal(applyAccountRegistration(db, reg, 1786899999), false);
-    assert.equal(getAccount(db, reg.accountId)!.createdAt, 1786890000);
+    const reg = testRegistration(db);
+    assert.equal(applyAccountRegistration(db, reg, T0), true);
+    assert.equal(applyAccountRegistration(db, reg, T0 + 99), false);
+    assert.equal(getAccount(db, reg.accountId)!.createdAt, T0);
   });
 
-  it('rejects a registration whose id does not match its public key', () => {
-    const kp = generateKeyPair();
-    assert.throws(
-      () =>
-        applyAccountRegistration(
-          db,
-          { accountId: 'ff'.repeat(20), publicKey: kp.publicKey, type: 'individual', joinedDay: 1 },
-          1786890000,
-        ),
-      /does not match its public key/,
+  it('the apply lane skips a bad signature or weak work instead of halting', () => {
+    const good = testRegistration(db);
+    const f = testRegistration(db);
+    const forged = { ...f, signature: tamper(f.signature) };
+    const weak = testRegistration(db);
+    setParam(db, 'accounts.registration_pow_bits', 28);
+    assert.throws(() => applyAccountRegistration(db, weak, T0), ValidationError);
+    lowerRegistrationPow(db);
+    runTransaction(db, () => applyBlockAccountRegistrations(db, [forged, good], T0, 1));
+    assert.equal(getAccount(db, forged.accountId), null, 'forged registration skipped');
+    assert.ok(getAccount(db, good.accountId), 'the rest of the block applies');
+  });
+
+  it('the apply lane skips anything past the per-block cap', () => {
+    setParam(db, MAX_REGISTRATIONS_PER_BLOCK_PARAM, 2);
+    const regs = [testRegistration(db), testRegistration(db), testRegistration(db)];
+    runTransaction(db, () => applyBlockAccountRegistrations(db, regs, T0, 1));
+    assert.ok(getAccount(db, regs[0].accountId));
+    assert.ok(getAccount(db, regs[1].accountId));
+    assert.equal(getAccount(db, regs[2].accountId), null);
+  });
+
+  // ── block validation ─────────────────────────────────────────────────
+
+  it('a block with valid registrations under the cap validates', () => {
+    const r = checkBlockOperationSignatures(db, blockWith([testRegistration(db), testRegistration(db)]));
+    assert.equal(r.valid, true, r.error);
+  });
+
+  it('a block carrying a bad signature, weak work, a bad shape or a duplicate is invalid', () => {
+    const reg = testRegistration(db);
+    const cases: Array<[unknown, RegExp]> = [
+      [[{ ...reg, signature: tamper(reg.signature) }], /signature does not verify/],
+      [[{ ...reg, nonce: weakNonce(reg.publicKey) }], /proof of work too weak/],
+      [[{ ...reg, joinedDay: 1 }], /unexpected field/],
+      [[reg, reg], /registered twice/],
+      [{}, /must be an array/],
+    ];
+    for (const [regs, why] of cases) {
+      const r = checkBlockOperationSignatures(db, blockWith(regs));
+      assert.equal(r.valid, false, String(why));
+      assert.match(r.error ?? '', why);
+    }
+  });
+
+  it('a block over the per-block cap is invalid', () => {
+    setParam(db, MAX_REGISTRATIONS_PER_BLOCK_PARAM, 2);
+    const r = checkBlockOperationSignatures(
+      db,
+      blockWith([testRegistration(db), testRegistration(db), testRegistration(db)]),
     );
+    assert.equal(r.valid, false);
+    assert.match(r.error ?? '', /at most 2/);
   });
 
   // ── the proposer queue ───────────────────────────────────────────────
 
-  it('queues, drains in FIFO order, and removes once applied', () => {
-    const first = regFor(generateKeyPair());
-    const second = regFor(generateKeyPair());
-    queueAccountRegistration(db, first);
-    queueAccountRegistration(db, second);
-
-    const drained = drainAccountRegistrations(db);
-    assert.equal(drained.length, 2);
-    assert.deepEqual(drained.map((r) => r.accountId), [first.accountId, second.accountId]);
-
-    assert.equal(removeAppliedAccountRegistrations(db, drained), 2);
-    assert.equal(drainAccountRegistrations(db).length, 0);
+  it('submitting queues without writing a row, and is idempotent', () => {
+    const reg = testRegistration(db);
+    assert.equal(submitAccountRegistration(db, reg), 'queued');
+    assert.equal(getAccount(db, reg.accountId), null, 'no row until a block carries it');
+    assert.equal(isAccountRegistrationPending(db, reg.accountId), true);
+    assert.equal(submitAccountRegistration(db, reg), 'already_queued');
+    applyAccountRegistration(db, reg, T0);
+    assert.equal(submitAccountRegistration(db, reg), 'exists');
   });
 
-  it('removing entries this node never queued is a harmless no-op', () => {
-    // Every node runs the drain callback after a commit, but only the proposer
-    // had rows to remove.
-    assert.equal(removeAppliedAccountRegistrations(db, [regFor(generateKeyPair())]), 0);
-  });
-
-  it('refuses to queue a registration with a mismatched id', () => {
-    // A bad entry here would become a block no honest node can apply.
-    const kp = generateKeyPair();
-    assert.throws(
-      () =>
-        queueAccountRegistration(db, {
-          accountId: 'ab'.repeat(20),
-          publicKey: kp.publicKey,
-          type: 'individual',
-          joinedDay: 1,
-        }),
-      /does not match its public key/,
+  it('submitting refuses a bad registration and a full queue', () => {
+    assert.throws(() => submitAccountRegistration(db, { ...testRegistration(db), signature: 'ab' }), ValidationError);
+    const insert = db.prepare(
+      'INSERT INTO pending_account_registrations (account_id, registration_json, created_at) VALUES (?, ?, ?)',
     );
-    assert.equal(drainAccountRegistrations(db).length, 0);
+    runTransaction(db, () => {
+      for (let i = 0; i < MAX_PENDING_ACCOUNT_REGISTRATIONS; i++) insert.run(`filler-${i}`, '{}', T0);
+    });
+    assert.throws(() => submitAccountRegistration(db, testRegistration(db)), UnavailableError);
   });
 
-  // ── persistence, which is what makes catch-up work ───────────────────
+  it('drains oldest first, at most the per-block cap, and removes what landed', () => {
+    setParam(db, MAX_REGISTRATIONS_PER_BLOCK_PARAM, 2);
+    const regs = [testRegistration(db), testRegistration(db), testRegistration(db)];
+    for (const r of regs) queueAccountRegistration(db, r);
+    const first = drainAccountRegistrations(db);
+    assert.deepEqual(first.map((r) => r.accountId), [regs[0].accountId, regs[1].accountId]);
+    assert.equal(removeAppliedAccountRegistrations(db, first), 2);
+    assert.deepEqual(drainAccountRegistrations(db).map((r) => r.accountId), [regs[2].accountId]);
+    assert.equal(removeAppliedAccountRegistrations(db, [testRegistration(db)]), 0, 'unknown entries are a no-op');
+  });
+
+  it('drain drops entries that can no longer go in a block', () => {
+    const landed = testRegistration(db);
+    const broken = testRegistration(db);
+    const good = testRegistration(db);
+    queueAccountRegistration(db, landed);
+    queueAccountRegistration(db, { ...broken, signature: tamper(broken.signature) });
+    db.prepare(
+      `INSERT INTO pending_account_registrations (account_id, registration_json, created_at)
+       VALUES ('old', '{"accountId":"old","joinedDay":1}', 1)`,
+    ).run();
+    queueAccountRegistration(db, good);
+    applyAccountRegistration(db, landed, T0); // learned from another node's block
+
+    assert.deepEqual(drainAccountRegistrations(db).map((r) => r.accountId), [good.accountId]);
+    const left = db.prepare('SELECT account_id FROM pending_account_registrations').all() as Array<{ account_id: string }>;
+    assert.deepEqual(left.map((r) => r.account_id), [good.accountId], 'stale, broken and old-format rows are gone');
+  });
+
+  // ── persistence and the property that matters ────────────────────────
 
   it('round-trips registrations through block storage', () => {
-    // A node serving sync replies has to ship what it stored. If the column
-    // did not survive the round trip, a late joiner would receive blocks with
-    // the registrations silently stripped and be right back where it started.
     const store = blockStore(db);
-    const genesis: Block = {
-      number: 0, day: 0, timestamp: 1786890000, previousHash: '0'.repeat(64),
+    const genesis = {
+      number: 0, day: 0, timestamp: T0, previousHash: '0'.repeat(64),
       hash: 'g'.repeat(64), merkleRoot: 'm'.repeat(64), transactionCount: 0,
       rebaseEvent: null, prevCommitCertHash: null, validatorChanges: null,
       accountRegistrations: null,
-    };
+    } as Block;
     store.insert(genesis, true);
-
-    const regs = [regFor(generateKeyPair()), regFor(generateKeyPair())];
-    const block: Block = {
-      number: 1, day: 1, timestamp: 1786890060, previousHash: genesis.hash,
-      hash: 'h'.repeat(64), merkleRoot: 'n'.repeat(64), transactionCount: 0,
-      rebaseEvent: null, prevCommitCertHash: null, validatorChanges: null,
-      accountRegistrations: regs,
-    };
-    store.insert(block, false);
-
-    const read = store.findByNumber(1)!;
-    assert.deepEqual(read.accountRegistrations, regs);
+    const regs = [testRegistration(db), testRegistration(db)];
+    store.insert({ ...genesis, number: 1, previousHash: genesis.hash, hash: 'h'.repeat(64), accountRegistrations: regs }, false);
+    assert.deepEqual(store.findByNumber(1)!.accountRegistrations, regs);
     assert.equal(store.findByNumber(0)!.accountRegistrations, null);
   });
 
-  // ── the property that matters ────────────────────────────────────────
-
-  it('lets a node that was offline learn an account purely from the block', () => {
-    // The scenario: node A creates an account while node B is down. B comes
-    // back and syncs. Before on-chain registrations there was no path for B to
-    // ever learn about it, and the first block referencing it halted B.
+  it('a node that never saw the submission learns the account purely from the block', () => {
     const nodeA = freshDb();
     const nodeB = freshDb();
+    const reg = testRegistration(nodeA);
+    submitAccountRegistration(nodeA, reg);
+    assert.equal(getAccount(nodeB, reg.accountId), null);
+    runTransaction(nodeB, () => applyBlockAccountRegistrations(nodeB, [reg], T0, 1));
+    assert.equal(getAccount(nodeB, reg.accountId)!.publicKey, reg.publicKey);
+    assert.equal(countActiveParticipants(nodeB), 1);
+  });
 
+  it('the default difficulty is the protocol param, and the nonce search meets it', () => {
+    const plain = new DatabaseSync(':memory:');
+    initializeSchema(plain);
+    seedParams(plain);
+    assert.equal(registrationPowBits(plain), 20);
     const kp = generateKeyPair();
-    const created = createAccount(nodeA, 'individual', 1, 0, kp.publicKey);
-    assert.equal(getAccount(nodeB, created.account.id), null, 'B was offline and missed it');
-
-    // B replays the block that carried the registration.
-    const reg: AccountRegistration = {
-      accountId: created.account.id,
-      publicKey: created.account.publicKey,
-      type: created.account.type,
-      joinedDay: created.account.joinedDay,
-    };
-    applyAccountRegistration(nodeB, reg, 1786890000);
-
-    assert.ok(getAccount(nodeB, created.account.id), 'B now knows the account');
-    assert.equal(getAccount(nodeB, created.account.id)!.publicKey, created.account.publicKey);
+    const nonce = findRegistrationNonce(DEFAULT_NETWORK_ID, kp.publicKey, 12);
+    assert.ok(registrationPowZeroBits(DEFAULT_NETWORK_ID, kp.publicKey, nonce) >= 12);
   });
 });

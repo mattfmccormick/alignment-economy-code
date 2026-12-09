@@ -274,9 +274,9 @@ export class AENodeRunner {
       this.p2pNode?.peerManager.broadcast('new_transaction', tx as unknown as Record<string, unknown>);
     };
 
-    // Same deferred-lookup shape as txBroadcaster above. Every validator
-    // replays every block against its own state, so it needs the account row
-    // before the block arrives.
+    // Same deferred-lookup shape as txBroadcaster above. Gossips a pending
+    // account registration so every node queues it and whichever validator
+    // proposes next puts it in a block. Peers never create the row from this.
     const accountBroadcaster = (
       reg: Parameters<NonNullable<Parameters<typeof startServer>[2]>['accountBroadcaster'] & {}>[0],
     ) => {
@@ -563,11 +563,6 @@ export class AENodeRunner {
           );
         }
       },
-      // Accounts created locally via POST /accounts, waiting to go on-chain.
-      // Gossip already told every peer that is online; putting them in a block
-      // is what lets a node that was offline at the time learn about them by
-      // syncing, instead of fail-stopping on the first block that references
-      // an account it has never heard of.
       // Under commit-time execution the balance moves when the block commits,
       // not when the API accepted the transaction. The API-time
       // balance:updated event therefore fires before anything has moved and
@@ -583,6 +578,9 @@ export class AENodeRunner {
           }
         }
       },
+      // New accounts waiting for a block (POST /accounts here, or gossiped
+      // from a peer). An account exists only once a block carries it, so this
+      // queue is the only way one is ever made on a running network.
       pendingAccountRegistrations: () => drainAccountRegistrations(this.db),
       onAccountRegistrationsApplied: (regs) => {
         const removed = removeAppliedAccountRegistrations(this.db, regs);

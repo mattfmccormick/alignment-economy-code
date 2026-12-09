@@ -11,7 +11,9 @@
 //
 //   const client = new AlignmentEconomyClient({ baseUrl: 'http://localhost:3000/api/v1' });
 //   const { publicKey, privateKey } = mnemonicToKeypair('twelve word recovery phrase ...');
-//   const me = await client.getAccount('<accountId>');
+//   // A new account: proof of work + signature here, then a block adds it.
+//   const { accountId } = await client.createAccount('individual', publicKey, privateKey);
+//   const me = await client.waitForAccount(accountId);
 //
 //   const { timestamp, signature } = signTransaction({
 //     from: me.id,
@@ -30,7 +32,19 @@
 //   });
 
 export { AlignmentEconomyClient, SDKError, signTransaction } from './client.js';
-export type { ClientOptions } from './client.js';
+export type { ClientOptions, CreateAccountResult } from './client.js';
+
+export {
+  ACCOUNT_REGISTRATION_SIGNATURE_PREFIX,
+  ACCOUNT_REGISTRATION_POW_PREFIX,
+  DEFAULT_REGISTRATION_POW_BITS,
+  accountRegistrationSigningString,
+  findRegistrationNonce,
+  leadingZeroBits,
+  registrationPowZeroBits,
+  signAccountRegistration,
+} from './registration.js';
+export type { AccountRegistration, RegistrationProgress } from './registration.js';
 
 export { PlatformClient, PlatformError } from './platform.js';
 export type { PlatformClientOptions, PlatformSession, SignupArgs } from './platform.js';

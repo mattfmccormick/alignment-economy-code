@@ -49,6 +49,7 @@ import { logger } from '../../node/logger.js';
 import { computeStateRoot, recordStateRoot } from '../state-root.js';
 import {
   computeAccountRegistrationsHash,
+  maxRegistrationsPerBlock,
   type AccountRegistration,
 } from '../account-registration.js';
 import {
@@ -161,11 +162,19 @@ export function dryRunBlockTransactions(
   db: DatabaseSync,
   txs: WireTransaction[],
   height: number,
+  // The block's account registrations and timestamp. They apply first, as at
+  // commit, so a payment to an account this same block creates rehearses the
+  // way it will really apply (accounts no longer arrive by gossip beforehand).
+  registrations: AccountRegistration[] = [],
+  blockTimestampSec = 0,
 ): { valid: boolean; error?: string } {
   if (txs.length === 0) return { valid: true };
 
   try {
     runTransaction(db, () => {
+      if (registrations.length > 0) {
+        applyBlockAccountRegistrations(db, registrations, blockTimestampSec, height);
+      }
       for (const wireTx of txs) {
         replayTransaction(
           db,
@@ -870,22 +879,15 @@ export class BftBlockProducer {
     // State-root agreement. DIAGNOSTIC ONLY — this deliberately does not
     // affect the vote.
     //
-    // It is tempting to vote NIL on a mismatch, and the first version of this
-    // did. That is a liveness bug, and a nasty one. Account rows legitimately
-    // appear on different nodes at different moments: gossip delivers a new
-    // account to peers that are online, and the on-chain registration reaches
-    // everyone else only when a block carrying it commits. So a node that
-    // missed the gossip has a genuinely different parent state root through no
-    // fault of anyone's — and if it voted NIL on that basis it would reject
-    // every block, including the very block carrying the registration that
-    // would fix it. The chain deadlocks precisely in the situation the
-    // replication work exists to handle.
+    // The first version voted NIL on a mismatch. That was a liveness bug while
+    // accounts also arrived by gossip, because a node that missed the gossip
+    // had a different root through no fault of its own. Accounts now come
+    // only from committed blocks (core/account-registration.ts), so honest
+    // nodes should always agree here; turning a mismatch into a NIL vote is a
+    // separate consensus change that has not been made yet.
     //
-    // Enforcement belongs to the dry run below, which asks the only question
-    // that actually matters: can this node apply this block? A block whose
-    // transactions reference an account we have never heard of fails there and
-    // gets a NIL, while a harmless "we have not caught up on registrations
-    // yet" difference does not.
+    // Enforcement belongs to the dry run below, which asks the question that
+    // matters: can this node apply this block?
     //
     // So the root's job is to make silent drift audible. Balance drift used to
     // surface only as an incidental replay throw; percentHuman drift produced
@@ -899,10 +901,9 @@ export class BftBlockProducer {
           'bft',
           `State root differs from the proposer at height ${payload.number}: theirs ` +
             `${payload.parentStateRoot.slice(0, 16)}…, ours ${localRoot.slice(0, 16)}…. ` +
-            `Expected transiently while a new account propagates. If it persists across ` +
-            `many blocks this node has drifted — the usual causes are a direct SQL write ` +
-            `such as scripts/dev-bump-ph.mjs run on some nodes but not all, or an account ` +
-            `whose registration never reached a block. Not blocking the vote; the dry run ` +
+            `This node has drifted. The usual causes are a direct SQL write such as ` +
+            `scripts/dev-bump-ph.mjs or a dev seed script run on some nodes but not all, ` +
+            `or a protocol param set on one node only. Not blocking the vote; the dry run ` +
             `below decides whether this block is actually applicable here.`,
         );
       }
@@ -946,7 +947,13 @@ export class BftBlockProducer {
     if (cached) return cached;
 
     const height = typeof payload.number === 'number' ? payload.number : 0;
-    const outcome = dryRunBlockTransactions(this.db, payload.transactions ?? [], height);
+    const outcome = dryRunBlockTransactions(
+      this.db,
+      payload.transactions ?? [],
+      height,
+      payload.accountRegistrations ?? [],
+      payload.timestamp,
+    );
     const result = outcome.valid
       ? outcome
       : { valid: false, error: `block ${blockHash.slice(0, 12)}… ${outcome.error}` };
@@ -1083,13 +1090,13 @@ export class BftBlockProducer {
     const validatorChangesHash =
       validatorChanges.length > 0 ? computeValidatorChangesHash(validatorChanges) : null;
 
-    // Accounts created locally since the last block we proposed. Same shape as
-    // the validator-change queue: only our own queue feeds a block, but every
-    // node applies the result from the payload, so all nodes converge without
-    // reading anyone else's queue.
-    const accountRegistrations: AccountRegistration[] = this.pendingAccountRegistrations
-      ? this.pendingAccountRegistrations()
-      : [];
+    // New accounts waiting in our queue (submitted here or gossiped to us).
+    // Same shape as the validator-change queue: only our own queue feeds a
+    // block, and every node writes the rows from the payload. Never more than
+    // the per-block cap: validators refuse a block that carries more.
+    const accountRegistrations: AccountRegistration[] = (
+      this.pendingAccountRegistrations ? this.pendingAccountRegistrations() : []
+    ).slice(0, maxRegistrationsPerBlock(this.db));
     const accountRegistrationsHash =
       accountRegistrations.length > 0
         ? computeAccountRegistrationsHash(accountRegistrations)
@@ -1398,10 +1405,9 @@ export class BftBlockProducer {
         `FATAL: could not apply committed block ${height} (${hash.slice(0, 12)}…, ` +
           `${txs.length} tx): ${err instanceof Error ? err.message : String(err)}. ` +
           `Consensus is halting at height ${height - 1} rather than diverging. ` +
-          `This node's local state disagrees with the proposer's — the usual causes ` +
-          `are an account that exists only on the node that created it (accounts are ` +
-          `not replicated) or a direct SQL write such as scripts/dev-bump-ph.mjs run ` +
-          `on some nodes but not all.`,
+          `This node's local state disagrees with the proposer's — the usual cause ` +
+          `is a direct SQL write such as scripts/dev-bump-ph.mjs or a dev seed script ` +
+          `run on some nodes but not all.`,
         err,
       );
       throw err;

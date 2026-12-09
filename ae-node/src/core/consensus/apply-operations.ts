@@ -36,7 +36,11 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { runSavepoint, isLocalDatabaseFailure, LocalDatabaseFailure } from '../../db/connection.js';
 import { logger } from '../../node/logger.js';
-import { applyAccountRegistration, type AccountRegistration } from '../account-registration.js';
+import {
+  applyAccountRegistration,
+  maxRegistrationsPerBlock,
+  type AccountRegistration,
+} from '../account-registration.js';
 import { applyValidatorChange, type ValidatorChange } from './validator-change.js';
 import { applyValidatorLiveness } from './validator-liveness.js';
 import type { CommitCertificate } from './commit-certificate.js';
@@ -117,18 +121,26 @@ function asList<T>(v: T[] | null | undefined): T[] {
   return Array.isArray(v) ? v : [];
 }
 
-/** Account registrations go first in a block (a new account can be paid in it). */
+/**
+ * Account registrations go first in a block (a new account can be paid in it).
+ *
+ * Block validation refuses a block over the per-block cap; past the cap this
+ * still skips, identically on every node, in case one ever commits anyway.
+ */
 export function applyBlockAccountRegistrations(
   db: DatabaseSync,
   regs: AccountRegistration[],
   blockTimestampSec: number,
   height: number,
 ): void {
-  for (const reg of asList(regs)) {
-    applyOrSkip(db, 'account_registration', () => `account ${String(reg?.accountId).slice(0, 12)}`, height, () =>
-      applyAccountRegistration(db, reg, blockTimestampSec),
-    );
-  }
+  const list = asList(regs);
+  const cap = maxRegistrationsPerBlock(db);
+  list.forEach((reg, i) => {
+    applyOrSkip(db, 'account_registration', () => `account ${String(reg?.accountId).slice(0, 12)}`, height, () => {
+      if (i >= cap) throw new Error(`past the cap of ${cap} account registrations per block`);
+      return applyAccountRegistration(db, reg, blockTimestampSec);
+    });
+  });
 }
 
 export interface BlockOperations {

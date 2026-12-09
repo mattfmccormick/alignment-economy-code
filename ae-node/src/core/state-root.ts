@@ -23,19 +23,13 @@
 // and it is DIAGNOSTIC ONLY. It does not affect a vote and it is not folded
 // into the block hash.
 //
-// That is not laziness, it is a correctness requirement. Account rows
-// legitimately appear on different nodes at different moments: gossip delivers
-// a new account to peers that are online, and the on-chain registration
-// reaches everyone else only when a block carrying it commits. Two honest
-// nodes therefore hold different state roots for a while, through nobody's
-// fault.
-//
-// An earlier version of this voted NIL on a mismatch. That deadlocks the
-// chain: a node that missed the gossip would reject every block, including the
-// very block carrying the registration that would fix it — failing precisely
-// in the situation the replication work exists to handle. Enforcing a state
-// root requires the state to be a deterministic function of the chain alone,
-// and account creation is not yet fully that.
+// An earlier version voted NIL on a mismatch. That deadlocked the chain while
+// accounts also arrived by gossip: a node that missed the gossip held a
+// different root through nobody's fault and rejected every block, including
+// the one carrying the registration that would fix it. Since December 2026
+// accounts come only from committed blocks (core/account-registration.ts), so
+// that cause is gone, but the root stays diagnostic until enforcing it is
+// taken on as its own consensus change.
 //
 // Enforcement belongs to the pre-vote dry run (see
 // BftBlockProducer.dryRunTransactions), which asks the question that actually
@@ -48,11 +42,10 @@
 // percentHuman drift produced no signal at any point, ever. Now both produce a
 // log line naming the likely cause.
 //
-// Making it enforceable is a real follow-up, and the order matters: first make
-// account state a pure function of the chain (registrations are on-chain as of
-// schema v13, but gossip still front-runs them), then fold a stateRootHash
-// into computeBlockHash the way validatorChangesHash already is. Folding it in
-// first would just move the deadlock into hash verification.
+// Making it enforceable is a real follow-up: account creation is now a pure
+// function of the chain, so the next step is to fold a stateRootHash into
+// computeBlockHash the way validatorChangesHash already is (checking first that
+// no other node-local writer of account fields remains).
 
 import { DatabaseSync } from 'node:sqlite';
 import { sha256 } from './crypto.js';
@@ -69,9 +62,9 @@ import { sha256 } from './crypto.js';
  * Included: id, type, percentHuman, and all five balances. These are the
  * fields consensus actually depends on.
  *
- * Excluded: createdAt and joinedDay (set locally, never re-derived from the
- * chain, and a replicated account legitimately carries the origin node's
- * values), plus anything cosmetic. Including a locally-set timestamp would
+ * Excluded: createdAt and joinedDay (chain-derived for registered accounts
+ * now, but genesis and test helpers set them directly), plus anything
+ * cosmetic. Including a locally-set timestamp would
  * make the root differ between honest nodes and render it useless.
  */
 export function computeStateRoot(db: DatabaseSync): string {

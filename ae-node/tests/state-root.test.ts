@@ -29,7 +29,7 @@ import {
   updateBalance,
   updatePercentHuman,
   accountStore,
-  applyPeerAccountRegistration,
+  insertRegisteredAccount,
 } from '../src/core/account.js';
 import { computeStateRoot } from '../src/core/state-root.js';
 import { generateKeyPair } from '../src/core/crypto.js';
@@ -64,7 +64,7 @@ describe('state root', () => {
     const kps = [generateKeyPair(), generateKeyPair(), generateKeyPair()];
     for (const kp of kps) {
       const created = createAccount(a, 'individual', 1, 0, kp.publicKey);
-      applyPeerAccountRegistration(accountStore(b), {
+      insertRegisteredAccount(accountStore(b), {
         id: created.account.id,
         publicKey: created.account.publicKey,
         type: created.account.type,
@@ -76,14 +76,14 @@ describe('state root', () => {
   });
 
   it('does not depend on the order accounts were inserted', () => {
-    // Nodes learn about accounts in whatever order gossip delivers them. If
+    // Nodes may learn about accounts in different orders (genesis, blocks). If
     // the digest depended on insertion order, honest nodes would disagree
     // constantly and the check would be worse than useless.
     const kps = [generateKeyPair(), generateKeyPair(), generateKeyPair()];
     const made = kps.map((kp) => createAccount(a, 'individual', 1, 0, kp.publicKey).account);
 
     for (const acct of [...made].reverse()) {
-      applyPeerAccountRegistration(accountStore(b), {
+      insertRegisteredAccount(accountStore(b), {
         id: acct.id,
         publicKey: acct.publicKey,
         type: acct.type,
@@ -95,12 +95,12 @@ describe('state root', () => {
   });
 
   it('ignores locally-set fields that honest nodes legitimately differ on', () => {
-    // A replicated account carries the origin node's createdAt. If the digest
-    // covered it, every honest pair would diverge the moment they replicated
-    // anything.
+    // Genesis and test helpers set createdAt directly. If the digest
+    // covered it, nodes would disagree over a timestamp consensus never
+    // reads.
     const kp = generateKeyPair();
     const created = createAccount(a, 'individual', 1, 0, kp.publicKey);
-    applyPeerAccountRegistration(accountStore(b), {
+    insertRegisteredAccount(accountStore(b), {
       id: created.account.id,
       publicKey: created.account.publicKey,
       type: created.account.type,
@@ -115,7 +115,7 @@ describe('state root', () => {
   it('catches a balance disagreement', () => {
     const kp = generateKeyPair();
     const id = createAccount(a, 'individual', 1, 0, kp.publicKey).account.id;
-    applyPeerAccountRegistration(accountStore(b), {
+    insertRegisteredAccount(accountStore(b), {
       id,
       publicKey: kp.publicKey,
       type: 'individual',
@@ -135,7 +135,7 @@ describe('state root', () => {
     // node of a network and not the others.
     const kp = generateKeyPair();
     const id = createAccount(a, 'individual', 1, 0, kp.publicKey).account.id;
-    applyPeerAccountRegistration(accountStore(b), {
+    insertRegisteredAccount(accountStore(b), {
       id,
       publicKey: kp.publicKey,
       type: 'individual',
@@ -164,7 +164,7 @@ describe('state root', () => {
     const created = createAccount(a, 'individual', 1, 0, kp.publicKey);
     assert.notEqual(computeStateRoot(a), computeStateRoot(b));
 
-    applyPeerAccountRegistration(accountStore(b), {
+    insertRegisteredAccount(accountStore(b), {
       id: created.account.id,
       publicKey: created.account.publicKey,
       type: created.account.type,

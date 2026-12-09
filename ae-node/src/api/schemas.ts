@@ -40,6 +40,12 @@ export const createAccount = z.object({
   publicKey: z
     .string({ error: 'publicKey is required. Generate the keypair on your own device and send only the public key.' })
     .min(1, 'publicKey is required. Generate the keypair on your own device and send only the public key.'),
+  // Proof of work and the account key's own signature (see
+  // core/account-registration.ts). Optional here so re-sending the public key
+  // of an account that already exists still answers; the route requires both
+  // for a new account and checks them in full.
+  nonce: z.number().int().nonnegative().optional(),
+  signature: z.string().optional(),
 });
 
 export const fileChallenge = z.object({

@@ -42,12 +42,10 @@ export type MessageType =
   | 'peers'
   | 'new_block'
   | 'new_transaction'
-  // Account replication. Accounts are written by the API as a local row and
-  // are not carried in blocks, so without gossip an account exists only on
-  // the node that created it, and every other node throws
-  // `Replay: sender account not found` on the first block containing one of
-  // its transactions. Same gossip discipline as new_transaction: authenticated
-  // sender, dedupe by id, relay onward.
+  // A signed account registration on its way to a block. Receivers check it
+  // and queue it; the account exists only once a block carries it
+  // (core/account-registration.ts). Authenticated sender, dedupe by
+  // signature, relay onward.
   | 'new_account'
   | 'new_vouch_op'
   | 'new_miner_op'

@@ -100,4 +100,8 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
  */
 // 2026-12-09.2: miner tiers dropped the uptime rule (a day boundary now promotes
 // miners an older node would have left at Tier 1, which changes the fee split).
-export const CHAIN_RULES_VERSION = '2026-12-09.2';
+// 2026-12-09.3: accounts exist only from committed blocks. A registration now
+// carries proof of work and the account key's signature (new block-hash bytes),
+// a block holds at most accounts.max_registrations_per_block, and joinedDay
+// comes from the chain instead of the submitter.
+export const CHAIN_RULES_VERSION = '2026-12-09.3';

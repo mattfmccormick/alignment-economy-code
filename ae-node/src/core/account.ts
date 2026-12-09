@@ -22,16 +22,18 @@ export function accountStore(db: DatabaseSync): IAccountStore {
 }
 
 /**
- * Create a new account. Two key-custody modes:
- *   - Provide a publicKey (preferred for client-controlled custody, where the
- *     user holds a BIP39 mnemonic and never lets the private key touch the
- *     server).
- *   - Omit the publicKey and let the server generate the keypair (legacy /
- *     test mode). The privateKey is returned ONCE and the caller is
- *     responsible for storing it.
+ * Write an account row straight into this database. TEST AND DEV-SCRIPT
+ * HELPER ONLY.
  *
- * Pure protocol logic: validate keys, derive id, check uniqueness, persist.
- * No SQL — talks to IAccountStore only.
+ * On a running network an account exists only once a committed block carries
+ * its registration (core/account-registration.ts), and the block apply lane is
+ * the only writer of new rows. A row made here is invisible to every other
+ * node, so never call this from an API route, a gossip handler or anything a
+ * node runs on its own. It stays because unit tests and the single-database
+ * dev scripts (seed-test, dev-court-case) need accounts without a chain.
+ *
+ * Two key-custody modes: pass a publicKey, or omit it and a keypair is made
+ * here and its privateKey returned once.
  */
 export function createAccountWithStore(
   store: IAccountStore,
@@ -74,8 +76,8 @@ export function createAccountWithStore(
   return { account, publicKey, privateKey };
 }
 
-/** Wire shape for an account replicated from a peer. */
-export interface PeerAccountRegistration {
+/** The row the block apply lane writes for a registration that rode a block. */
+export interface RegisteredAccountRow {
   id: string;
   publicKey: string;
   type: AccountType;
@@ -83,54 +85,39 @@ export interface PeerAccountRegistration {
   createdAt: number;
 }
 
-/**
- * Apply an account registration received from a peer.
- *
- * Accounts used to be a purely local INSERT: `createAccount` was reachable only
- * from POST /accounts and the seed script, with no gossip and no transaction
- * type. On a multi-validator network that meant an account existed solely on
- * the node that created it, so the first block carrying one of its transactions
- * threw `Replay: sender account not found` on every other node — which, before
- * the fail-stop landed, killed them.
- *
- * Returns true if a row was written, false if we already had it. Both are
- * success: gossip is at-least-once and arrives out of order, so this must be
- * idempotent.
- *
- * What a peer is NOT trusted to set:
- *   - the id. It is recomputed from the public key and the claimed id must
- *     match, so a peer cannot inject a row under an id it does not hold the
- *     key for.
- *   - percentHuman. Always 0 here. Verification score is raised by panel
- *     completion, never by a peer's say-so.
- *   - balances. Always 0 (the store's insert defaults). Value only ever moves
- *     through replayed transactions.
- *
- * A forged-but-well-formed registration therefore costs a row and nothing else:
- * a zero-balance, zero-score account whose key the sender may not even hold.
- * Spam bounding is the gossip layer's dedupe plus peer authentication.
- */
 /** Every account type the protocol knows. */
 export const VALID_ACCOUNT_TYPES: readonly string[] = ['individual', 'company', 'government', 'ai_bot'];
 /** Far beyond any real day number (about 27,000 years), far below 2^53. */
 export const MAX_JOINED_DAY = 10_000_000;
 
-export function applyPeerAccountRegistration(
-  store: IAccountStore,
-  reg: PeerAccountRegistration,
-): boolean {
+/**
+ * Write the row for an account whose registration a committed block carried.
+ *
+ * Only core/account-registration.ts applyAccountRegistration calls this (the
+ * block apply lane), after it has checked the registration's signature and
+ * proof of work and chosen joinedDay and createdAt from the chain. It used to
+ * be the gossip handler too, which is how accounts spread computer to computer
+ * outside the chain; that path is gone.
+ *
+ * Returns true if a row was written, false if the account already existed (a
+ * block replayed twice, or the same account registered twice in history).
+ *
+ * Never trusted from the caller: the id (recomputed from the public key and
+ * required to match), percentHuman (always 0, raised only by verification
+ * panels) and balances (always 0, moved only by replayed transactions).
+ */
+export function insertRegisteredAccount(store: IAccountStore, reg: RegisteredAccountRow): boolean {
   if (typeof reg.publicKey !== 'string' || !/^[0-9a-f]{3904}$/i.test(reg.publicKey)) {
     throw new ValidationError(
       'Account registration publicKey must be a 1952-byte hex string (ML-DSA-65)',
       'INVALID_PUBLIC_KEY',
     );
   }
-  // Checked here, not only at the edge: a joinedDay too big for SQLite's
-  // safe-integer range is stored fine but throws on every later read of the
-  // row (mint, rebase), on every node, which would stop the day cycle.
   if (!VALID_ACCOUNT_TYPES.includes(reg.type)) {
     throw new ValidationError(`Account registration type ${String(reg.type)} is not valid`, 'INVALID_ACCOUNT_TYPE');
   }
+  // A joinedDay too big for SQLite's safe-integer range is stored fine but
+  // throws on every later read of the row (mint, rebase), on every node.
   if (!Number.isSafeInteger(reg.joinedDay) || reg.joinedDay < 0 || reg.joinedDay > MAX_JOINED_DAY) {
     throw new ValidationError('Account registration joinedDay must be a whole day number', 'INVALID_JOINED_DAY');
   }

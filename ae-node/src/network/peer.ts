@@ -466,15 +466,15 @@ export class PeerManager extends EventEmitter {
         break;
       }
       case 'new_account': {
-        // Account registrations must reach every node, because replaying a
-        // block throws if the sender or recipient row is missing. Same
-        // gossip shape as new_transaction: authenticate, dedupe by id, emit
-        // for local application, relay onward. The receiving handler
-        // re-derives the id from the public key, so a peer cannot inject a
-        // row under an id whose key it does not hold.
+        // Signed account registrations gossip to every node's QUEUE, same as
+        // the operation lanes: the account comes to exist when a block
+        // carrying it commits, never on receipt. Deduped by signature, like
+        // the ops, so a junk message naming an account id cannot block the
+        // real registration for that account from being relayed. The
+        // receiving handler checks the proof of work and the signature.
         if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
-        const accountId = (msg.data as { id: string }).id;
-        if (!this.markSeenAndAccept(this.seenAccounts, accountId, 5000)) return;
+        const key = String((msg.data as { signature?: unknown } | null)?.signature ?? '');
+        if (!key || !this.markSeenAndAccept(this.seenAccounts, key, 5000)) return;
         this.emit('account:received', msg.data, msg.senderId);
         this.relayGossip('new_account', msg.data, msg.senderId);
         break;

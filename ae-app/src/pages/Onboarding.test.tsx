@@ -19,6 +19,7 @@ vi.mock('../lib/api', () => ({
     createValidatorKeys: vi.fn(),
     generateGenesis: vi.fn(),
     createAccount: vi.fn(),
+    registerAccount: vi.fn(),
   },
 }));
 
@@ -198,5 +199,52 @@ describe('Onboarding: founder ceremony keeps every private key at home', () => {
       accountId: bobCard.accountId,
       nodePublicKey: bobCard.nodePublicKey,
     });
+  });
+});
+
+describe('Onboarding: a new account waits for the network', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.mocked(api.registerAccount).mockReset();
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('shows progress while the account is set up, then moves on to the recovery phrase', async () => {
+    let finish!: (r: Awaited<ReturnType<typeof api.registerAccount>>) => void;
+    vi.mocked(api.registerAccount).mockImplementation((args) => {
+      args.onStage?.({ stage: 'working', percent: 50 });
+      return new Promise((resolve) => { finish = resolve; });
+    });
+    renderSetup();
+    fireEvent.click(screen.getByText('Solo'));
+
+    await screen.findByText(/Setting up your account \(50% done\)/);
+    const args = vi.mocked(api.registerAccount).mock.calls[0][0];
+    expect(args.publicKey).toMatch(/^[0-9a-f]{3904}$/);
+    finish({ success: true, accountId: deriveAccountId(args.publicKey), account: {} as never });
+
+    await screen.findByText('Before you see your phrase');
+    expect(loadWallet()).toBeNull(); // saved only after the phrase is backed up
+  });
+
+  it('explains a slow network, and trying again keeps the same keys', async () => {
+    vi.mocked(api.registerAccount).mockResolvedValue({
+      success: false,
+      accountId: 'x',
+      code: 'REGISTRATION_TIMEOUT',
+      message: 'The Alignment Economy network has not added your account yet.',
+    });
+    renderSetup();
+    fireEvent.click(screen.getByText('Solo'));
+    await screen.findByText('The Alignment Economy network has not added your account yet.');
+
+    fireEvent.click(screen.getByText('Solo'));
+    await vi.waitFor(() => expect(api.registerAccount).toHaveBeenCalledTimes(2));
+    const [first, second] = vi.mocked(api.registerAccount).mock.calls.map((c) => c[0]);
+    expect(second.publicKey).toBe(first.publicKey);
+    expect(second.privateKey).toBe(first.privateKey);
   });
 });

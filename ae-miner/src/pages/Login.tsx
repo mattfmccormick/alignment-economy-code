@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../lib/api';
 import { saveMinerWalletFromMnemonic, saveMinerWallet } from '../lib/keys';
 import { newMnemonic, mnemonicToKeypair, isValidMnemonic } from '../lib/crypto';
 import { submitMinerRegistration } from '../lib/register';
+import { registrationStageText } from '../lib/registration';
 
 type Mode = 'signin' | 'create';
 type Step =
@@ -28,6 +29,12 @@ export default function Login() {
   const [step, setStep] = useState<Step>('enter_id');
   const [error, setError] = useState('');
   const [keyAcknowledged, setKeyAcknowledged] = useState(false);
+  // Plain progress text while a new account is set up and the network adds it.
+  const [progress, setProgress] = useState('');
+  // Keys for a new account whose registration started but is not confirmed
+  // yet. Trying again reuses them, so the 12 words shown afterwards are the
+  // ones the network holds.
+  const pendingKeys = useRef<{ phrase: string; publicKey: string; privateKey: string } | null>(null);
 
   function switchMode(next: Mode) {
     setMode(next);
@@ -88,23 +95,34 @@ export default function Login() {
   // Create new account → generate mnemonic locally → register as miner
   async function handleCreate() {
     setError('');
+    setProgress('');
     setStep('creating');
 
     try {
       // Client custody: never let the private key cross the network.
-      const phrase = newMnemonic();
-      const kp = mnemonicToKeypair(phrase);
+      if (!pendingKeys.current) {
+        const phrase = newMnemonic();
+        pendingKeys.current = { phrase, ...mnemonicToKeypair(phrase) };
+      }
+      const kp = pendingKeys.current;
 
-      const res = await api.createAccount('individual', kp.publicKey);
+      // Sign a registration and do the short proof of work here, send only
+      // the public key with them, then wait for a block to add the account.
+      const res = await api.registerAccount({
+        publicKey: kp.publicKey,
+        privateKey: kp.privateKey,
+        onStage: (stage) => setProgress(registrationStageText(stage)),
+      });
       if (!res.success) {
-        setError(res.error?.message || 'Account creation failed');
+        setError(res.message);
         setStep('enter_id');
         return;
       }
-      setAccountId(res.data.account.id);
+      pendingKeys.current = null;
+      setAccountId(res.accountId);
       setPublicKey(kp.publicKey);
       setPrivateKey(kp.privateKey);
-      setMnemonic(phrase);
+      setMnemonic(kp.phrase);
       // Route through the recovery-phrase explainer first instead of
       // dropping the user straight onto 12 words. Same pattern the
       // wallet uses on first-launch onboarding (Onboarding.tsx
@@ -390,7 +408,7 @@ export default function Login() {
                 <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
                 <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
               </svg>
-              <p className="text-sm text-muted">Generating your account...</p>
+              <p className="text-sm text-muted" role="status">{progress || 'Generating your account...'}</p>
             </div>
           )}
 
