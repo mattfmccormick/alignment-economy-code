@@ -72,6 +72,22 @@ export interface IVerificationStore {
   /** Mark a panel complete with the median miner score. */
   completePanel(panelId: string, completedAt: number, medianScore: number): void;
 
+  /** Close an open panel the applicant withdrew. No-op when it is not open. */
+  withdrawPanel(panelId: string, closedAt: number): void;
+
+  /**
+   * Mark every open panel whose deadline is before `nowSec` as expired.
+   * `nowSec` is a block timestamp, so every node closes the same panels.
+   * Returns how many were closed.
+   */
+  expireOverduePanels(nowSec: number): number;
+
+  /**
+   * Accounts other than `excludeAccountId` whose panel committed to this
+   * evidence hash. Backs the duplicate-file check at panel creation.
+   */
+  findPanelAccountsByEvidenceHash(evidenceHash: string, excludeAccountId: string): string[];
+
   // ── panel_reviews ──────────────────────────────────────────────
 
   insertReview(input: ReviewInsert): void;

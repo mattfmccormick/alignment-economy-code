@@ -11,6 +11,7 @@ import {
 } from '../core/request-signing.js';
 import { consumeNonce, nonceSeen } from './middleware/nonce-cache.js';
 import { DESKTOP_TOKEN_HEADER, buildOriginPolicy, isOriginAllowed } from './origin-policy.js';
+import { publicBlockEvent } from './public-block.js';
 
 export const eventBus = new EventEmitter();
 
@@ -138,8 +139,13 @@ export function setupWebSocket(
     });
   });
 
-  // General events: broadcast to all
-  for (const evt of ['block:new', 'rebase:complete', 'network:day-change']) {
+  // General events: broadcast to all, signed in or not. block:new carries only
+  // the header and per-lane counts: the emitters hand over the whole block,
+  // tag entries (who was where, for how long) included. See public-block.ts.
+  eventBus.on('block:new', (data) => {
+    broadcast({ type: 'block:new', data: publicBlockEvent(data) });
+  });
+  for (const evt of ['rebase:complete', 'network:day-change']) {
     eventBus.on(evt, (data) => {
       broadcast({ type: evt, data });
     });

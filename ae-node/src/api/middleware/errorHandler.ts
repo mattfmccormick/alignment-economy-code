@@ -25,6 +25,16 @@ export function errorHandler(err: Error, req: Request, res: Response, _next: Nex
     return;
   }
 
+  // The JSON body parser refusing a body over its size limit (an evidence
+  // upload over 5 MB, say). The client's fault, and it should hear why.
+  if ((err as { type?: unknown }).type === 'entity.too.large') {
+    res.status(413).json({
+      success: false,
+      error: { code: 'PAYLOAD_TOO_LARGE', message: 'That request is too large.', requestId },
+    });
+    return;
+  }
+
   log.error('api', 'unhandled API error', err);
   res.status(500).json({
     success: false,

@@ -1,6 +1,28 @@
 import { DatabaseSync } from 'node:sqlite';
 
-const SCHEMA_VERSION = 24;
+const SCHEMA_VERSION = 25;
+
+// Evidence files an applicant uploaded to THIS node for a verification panel
+// (verification/evidence-files.ts). Node-local and private: never in a block,
+// the state root, peer sync or a snapshot export. The chain carries only each
+// file's sha256 (verification_panels.evidence_hashes). Rows are deleted when the
+// panel completes, expires or is withdrawn. Shared by TABLES and the v25
+// migration.
+export const EVIDENCE_FILES_TABLE = `
+  CREATE TABLE IF NOT EXISTS evidence_files (
+    account_id TEXT NOT NULL,
+    hash TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    data BLOB NOT NULL,
+    panel_id TEXT,
+    created_at INTEGER NOT NULL,
+    attached_at INTEGER,
+    PRIMARY KEY (account_id, hash)
+  );
+  CREATE INDEX IF NOT EXISTS idx_evidence_files_panel ON evidence_files(panel_id);
+  CREATE INDEX IF NOT EXISTS idx_evidence_files_hash ON evidence_files(hash);
+`;
 
 // Notes a miner sends an applicant about a live verification call, usually a
 // meeting link made on the miner's own call tool. Node-local like
@@ -265,8 +287,15 @@ const TABLES = `
     -- completes it at the same score. NULL on pre-v19 rows (node-local flow).
     target_reviews INTEGER,
     -- Block-timestamp deadline (schema v19), created_at + verification_deadline
-    -- _hours. Written now for the deadline-sweep completion path; not yet read.
+    -- _hours. A score in a later block is skipped and the panel is marked
+    -- 'expired' (schema v25). Status is pending, in_progress, complete,
+    -- withdrawn (by the applicant) or expired.
     deadline INTEGER,
+    -- What the applicant committed to (schema v25): a JSON array of the sha256
+    -- of each evidence file, and the public API base URL of the node holding
+    -- the files. The files themselves never ride the chain.
+    evidence_hashes TEXT,
+    evidence_host TEXT,
     FOREIGN KEY (account_id) REFERENCES accounts(id)
   );
 
@@ -500,6 +529,7 @@ const TABLES = `
   );
 ${PANEL_CALL_MESSAGES}
 ${REQUEST_NONCES_TABLE}
+${EVIDENCE_FILES_TABLE}
   -- WP v2: human-tag credits. When a sender marks recipientIsHuman=true
   -- on a transaction, we snapshot the tagger's percentHuman and compute
   -- the credit (2.5 * tagger_ph / 100). The decay engine sums credits
@@ -1101,5 +1131,18 @@ function runMigrations(db: DatabaseSync, from: number, _to: number): void {
     // The heartbeat and smart-contract tables are no longer created; an old
     // database keeps them, empty and unread.
     db.exec(REQUEST_NONCES_TABLE);
+  }
+  if (from < 25) {
+    // Evidence files kept on this node (node-local), and the commitment a
+    // panel carries on chain: the files' sha256 list and their host URL.
+    // Existing panel rows get NULL, which reads as "no files shared".
+    db.exec(EVIDENCE_FILES_TABLE);
+    const panelCols = db.prepare('PRAGMA table_info(verification_panels)').all() as Array<{ name: string }>;
+    if (!panelCols.some((c) => c.name === 'evidence_hashes')) {
+      db.exec('ALTER TABLE verification_panels ADD COLUMN evidence_hashes TEXT');
+    }
+    if (!panelCols.some((c) => c.name === 'evidence_host')) {
+      db.exec('ALTER TABLE verification_panels ADD COLUMN evidence_host TEXT');
+    }
   }
 }

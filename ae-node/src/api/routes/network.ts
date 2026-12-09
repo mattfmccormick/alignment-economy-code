@@ -7,6 +7,7 @@ import { TARGET_EARNED_PER_PERSON } from '../../core/constants.js';
 import { computeStateRoot } from '../../core/state-root.js';
 import { transactionStore } from '../../core/transaction.js';
 import { publicTx } from '../public-tx.js';
+import { publicBlockRow, tagActivityCounts } from '../public-block.js';
 
 export function networkRoutes(db: DatabaseSync): Router {
   const router = Router();
@@ -52,11 +53,16 @@ export function networkRoutes(db: DatabaseSync): Router {
       const offset = (page - 1) * limit;
 
       const countRow = db.prepare('SELECT COUNT(*) as cnt FROM blocks').get() as { cnt: number };
-      const rows = db.prepare('SELECT * FROM blocks ORDER BY number DESC LIMIT ? OFFSET ?').all(limit, offset);
+      const rows = db.prepare('SELECT * FROM blocks ORDER BY number DESC LIMIT ? OFFSET ?').all(limit, offset) as Array<
+        Record<string, unknown>
+      >;
 
+      // Header fields and per-lane counts only: the lane columns hold every
+      // operation's contents, tag entries (who was where, for how long) among
+      // them. See public-block.ts.
       res.json({
         success: true,
-        data: { blocks: rows, total: countRow.cnt, page, limit },
+        data: { blocks: rows.map(publicBlockRow), total: countRow.cnt, page, limit },
         meta: { timestamp: Math.floor(Date.now() / 1000) },
       });
     } catch (e) { next(e); }
@@ -73,7 +79,9 @@ export function networkRoutes(db: DatabaseSync): Router {
           error: { code: 'BAD_REQUEST', message: 'block number must be a non-negative integer' },
         });
       }
-      const row = db.prepare('SELECT * FROM blocks WHERE number = ?').get(number);
+      const row = db.prepare('SELECT * FROM blocks WHERE number = ?').get(number) as
+        | Record<string, unknown>
+        | undefined;
       if (!row) {
         return res.status(404).json({
           success: false,
@@ -82,7 +90,7 @@ export function networkRoutes(db: DatabaseSync): Router {
       }
       res.json({
         success: true,
-        data: row,
+        data: publicBlockRow(row),
         meta: { timestamp: Math.floor(Date.now() / 1000) },
       });
     } catch (e) { next(e); }
@@ -94,7 +102,10 @@ export function networkRoutes(db: DatabaseSync): Router {
   // actions, verification reviews, tags, validator changes) reduced to what
   // it was and which account signed it. Backs the wallet's block view, where a
   // participant taps from the network stats into a block and down to a single
-  // transaction. Public like the rest of /network: the chain is public.
+  // transaction. Public like the rest of /network, with one exception: tags
+  // are only counted (tagActivity), never listed, because a tag entry says
+  // which space a person was in and for how long. The entries are still in
+  // the block, which every node operator receives by sync; see public-block.ts.
   router.get('/blocks/:number/contents', (req, res, next) => {
     try {
       const number = parseInt(req.params.number as string, 10);
@@ -119,7 +130,6 @@ export function networkRoutes(db: DatabaseSync): Router {
         ...blockOps(row.vouch_operations, 'vouch'),
         ...blockOps(row.miner_operations, 'miner'),
         ...blockOps(row.panel_operations, 'verification'),
-        ...blockOps(row.tagging_operations, 'tag'),
         ...blockOps(row.validator_changes, 'validator'),
       ];
       res.json({
@@ -134,6 +144,7 @@ export function networkRoutes(db: DatabaseSync): Router {
           transactionCount: row.transaction_count,
           transactions,
           operations,
+          tagActivity: tagActivityCounts(row.tagging_operations),
         },
         meta: { timestamp: Math.floor(Date.now() / 1000) },
       });
@@ -238,7 +249,8 @@ export function networkRoutes(db: DatabaseSync): Router {
 
 /** One non-transfer operation a block carried, as the block view shows it. */
 interface BlockOperationSummary {
-  kind: 'account' | 'vouch' | 'miner' | 'verification' | 'tag' | 'validator';
+  // No 'tag' kind: tagging ops are reported only as counts (tagActivity).
+  kind: 'account' | 'vouch' | 'miner' | 'verification' | 'validator';
   /** The op's own type (vouch_create, register, product_register...). */
   type: string;
   /** The account that signed it, when the op names one. */

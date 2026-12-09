@@ -20,11 +20,12 @@
 //
 // The two per-person tag reads are owner only: ambient tags say where someone
 // was and for how long, supportive tags which belongings they used and when.
-// Honest limit: the signed tag operations themselves ride the chain, so the
-// same facts can be dug out of public block contents
-// (/network/blocks/:n/contents). Gating here stops the one-call lookup by
-// account and day; real privacy needs the encrypted-state work listed under
-// "No privacy layer" in CLAUDE.md.
+// The public block endpoints and the WebSocket block event show only counts
+// for the tagging lane (api/public-block.ts), so these two routes are the only
+// way the API returns tag entries. Honest limit: the signed tag operations
+// themselves ride the chain and peer sync ships full blocks, so anyone who runs
+// a node can read every entry. Real privacy needs the encrypted-state work
+// listed under "No privacy layer" in CLAUDE.md.
 //
 // /supportive and /ambient are signature-gated: the caller signs the tag
 // payload with their own private key, ae-node verifies via authMiddleware,
@@ -43,6 +44,7 @@ import { getSupportiveTags } from '../../tagging/supportive.js';
 import { getAmbientTags } from '../../tagging/ambient.js';
 import {
   enqueueTaggingOperation,
+  taggingOperationShapeProblem,
   verifyTaggingOperation,
   validateTaggingOperationApplicable,
   checkTaggingAdmissionPolicy,
@@ -98,6 +100,12 @@ export function tagRoutes(
         success: false,
         error: { code: 'ACCOUNT_MISMATCH', message: 'op.accountId does not match the authenticated account' },
       });
+    }
+    // Say what is wrong with a malformed op (an extra field, say) instead of
+    // the signature error verifyTaggingOperation would otherwise produce.
+    const shape = taggingOperationShapeProblem(op);
+    if (shape) {
+      return res.status(400).json({ success: false, error: { code: 'INVALID_OP', message: shape } });
     }
     if (!verifyTaggingOperation(op, account.publicKey)) {
       return res.status(401).json({

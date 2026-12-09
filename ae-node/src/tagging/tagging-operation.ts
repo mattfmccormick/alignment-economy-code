@@ -21,6 +21,25 @@
 // deterministically at commit on every node — BEFORE the day cycle runs, so a
 // submit committed in the same block as the day boundary is visible to finalize.
 //
+// Privacy: what this lane reveals, and to whom (December 2026)
+// -----------------------------------------------------------
+// A tag submission says which products and spaces a person used on a day and
+// for how many minutes, which for spaces means where they were. Every node
+// needs those entries in plain text to compute the supportive and ambient flows
+// deterministically, so they cannot leave the block until there is a privacy
+// layer (encrypted state or zero-knowledge proofs, Phase 3+). What is done now:
+//   - The lane carries only what the flow math and replay protection need:
+//     account, day, entries of (product or space id, minutes), the signed
+//     timestamp (a newer submission replaces an older one) and the signature.
+//     Any other field is refused in block validation (taggingOperationShapeProblem).
+//   - The public API never hands out the entries: block endpoints and the
+//     WebSocket block event show only counts for this lane
+//     (api/public-block.ts), and per-account tag reads are owner-only signed
+//     requests (routes/tags.ts).
+// What is NOT closed: peer sync ships full blocks, and every node stores them,
+// so anyone who runs a node can read every tag entry. Full privacy needs the
+// planned privacy layer.
+//
 // Canonical encoding (the load-bearing detail)
 // --------------------------------------------
 // Unlike vouch/miner ops, tagging ops carry FREE TEXT (product/space names,
@@ -237,7 +256,9 @@ export function signSupportiveSubmit(input: {
     type: 'supportive_tag_submit',
     accountId: input.accountId,
     day: input.day,
-    tags: input.tags,
+    // Only the fields the lane allows, so a caller's extra entry fields never
+    // reach a block.
+    tags: input.tags.map((t) => ({ productId: t.productId, minutesUsed: t.minutesUsed })),
     timestamp: input.timestamp,
   };
   const bytes = new TextEncoder().encode(canonicalBytesFor(unsigned as TaggingOperation));
@@ -255,26 +276,66 @@ export function signAmbientSubmit(input: {
     type: 'ambient_tag_submit',
     accountId: input.accountId,
     day: input.day,
-    tags: input.tags,
+    tags: input.tags.map((t) => ({ spaceId: t.spaceId, minutesOccupied: t.minutesOccupied })),
     timestamp: input.timestamp,
   };
   const bytes = new TextEncoder().encode(canonicalBytesFor(unsigned as TaggingOperation));
   return { ...unsigned, signature: sign(bytes, input.accountPrivateKey) };
 }
 
+// Exactly the fields each op (and each tag entry) defines: what the day-boundary
+// flow math reads (account, day, product/space id, minutes), what keeps
+// replays out (timestamp: a newer submission replaces an older one) and the
+// signature (authentication, and the seed for row ids). The signature covers
+// only these, so any other field (a note, a device name, a client timestamp)
+// could be added by a relay or the proposer and would ride the block unsigned,
+// in public. Refusing them keeps the lane to the minimum the flows need.
+const TAG_OP_KEYS: Record<TaggingOperation['type'], readonly string[]> = {
+  product_register: ['type', 'accountId', 'name', 'category', 'manufacturerId', 'timestamp', 'signature'],
+  space_register: ['type', 'accountId', 'name', 'spaceType', 'parentId', 'entityId', 'collectionRate', 'timestamp', 'signature'],
+  supportive_tag_submit: ['type', 'accountId', 'day', 'tags', 'timestamp', 'signature'],
+  ambient_tag_submit: ['type', 'accountId', 'day', 'tags', 'timestamp', 'signature'],
+};
+const SUPPORTIVE_ENTRY_KEYS = ['productId', 'minutesUsed'];
+const AMBIENT_ENTRY_KEYS = ['spaceId', 'minutesOccupied'];
+
+/**
+ * Why this op is malformed, or null. Pure and deterministic: runs in block
+ * validation (so a block carrying extra fields is refused), and inside
+ * verifyTaggingOperation (so the API and gossip refuse the same ops). Value
+ * rules (minute caps, known products) stay where they were: validate refuses,
+ * apply skips.
+ */
+export function taggingOperationShapeProblem(raw: unknown): string | null {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return 'not an object';
+  const op = raw as Record<string, unknown>;
+  if (typeof op.type !== 'string' || !Object.prototype.hasOwnProperty.call(TAG_OP_KEYS, op.type)) {
+    return 'unknown tagging operation type';
+  }
+  const type = op.type as TaggingOperation['type'];
+  const allowed = TAG_OP_KEYS[type];
+  for (const key of Object.keys(op)) {
+    if (!allowed.includes(key)) return `unexpected field "${key}"`;
+  }
+  if (typeof op.accountId !== 'string' || op.accountId.length === 0) return 'accountId must be a string';
+  if (typeof op.timestamp !== 'number' || !Number.isFinite(op.timestamp)) return 'timestamp must be a number';
+  if (typeof op.signature !== 'string') return 'signature must be a string';
+  if (type === 'supportive_tag_submit' || type === 'ambient_tag_submit') {
+    if (!Array.isArray(op.tags)) return 'tags must be a list';
+    const entryKeys = type === 'supportive_tag_submit' ? SUPPORTIVE_ENTRY_KEYS : AMBIENT_ENTRY_KEYS;
+    for (const entry of op.tags as unknown[]) {
+      if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return 'each tag must be an object';
+      for (const key of Object.keys(entry)) {
+        if (!entryKeys.includes(key)) return `unexpected tag field "${key}"`;
+      }
+    }
+  }
+  return null;
+}
+
 export function verifyTaggingOperation(op: TaggingOperation, accountPublicKey: string): boolean {
   try {
-    if (
-      op.type !== 'product_register' &&
-      op.type !== 'space_register' &&
-      op.type !== 'supportive_tag_submit' &&
-      op.type !== 'ambient_tag_submit'
-    ) {
-      return false;
-    }
-    if (typeof op.accountId !== 'string' || op.accountId.length === 0) return false;
-    if (typeof op.timestamp !== 'number' || !Number.isFinite(op.timestamp)) return false;
-    if (typeof op.signature !== 'string') return false;
+    if (taggingOperationShapeProblem(op) !== null) return false;
     const bytes = new TextEncoder().encode(canonicalBytesFor(op));
     return verify(bytes, op.signature, accountPublicKey);
   } catch {

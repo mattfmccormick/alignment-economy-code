@@ -287,6 +287,13 @@ export class AENodeRunner {
       // The path prefix a reverse proxy adds in front of /api/v1, so a signed
       // request still verifies after the proxy rewrites the address.
       apiPublicPathPrefix: this.config.apiPublicPathPrefix,
+      // Where miners on other nodes fetch evidence files this node holds. The
+      // local address covers a one-validator chain, where the wallet, the
+      // miner and the node share a computer.
+      evidenceHost: {
+        publicUrl: this.config.apiPublicUrl,
+        localUrl: `http://127.0.0.1:${this.config.apiPort}`,
+      },
       txBroadcaster,
       accountBroadcaster,
       // Validator changes must ride a block. The legacy direct-write routes

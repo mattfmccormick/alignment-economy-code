@@ -53,6 +53,8 @@ const ENDPOINTS: Endpoint[] = [
   { method: 'get', path: '/accounts/{id}', summary: 'Get an account', auth: false },
   { method: 'get', path: '/accounts/{id}/ledger', summary: 'Get an account audit trail', auth: false },
   { method: 'get', path: '/court/cases/{id}', summary: 'Get a court case', auth: false },
+  { method: 'get', path: '/evidence/uploads/mine', summary: 'List my verification photos and video on this node (owner only)', auth: true },
+  { method: 'get', path: '/evidence/panels/{panelId}/files/{hash}', summary: 'Fetch one evidence file of an open review (applicant or active miner)', auth: true },
 ];
 
 function payloadJsonSchema(payload: z.ZodType): Record<string, unknown> {

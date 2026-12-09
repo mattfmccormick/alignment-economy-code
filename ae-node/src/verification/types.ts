@@ -36,10 +36,20 @@ export interface Evidence {
 export interface VerificationPanel {
   id: string;
   accountId: string;
-  status: 'pending' | 'in_progress' | 'complete';
+  /**
+   * pending and in_progress are open. complete has a median. withdrawn: the
+   * applicant took the request back. expired: the deadline passed first.
+   */
+  status: 'pending' | 'in_progress' | 'complete' | 'withdrawn' | 'expired';
   createdAt: number;
   completedAt: number | null;
   medianScore: number | null;
+  /** Block-timestamp deadline; no score counts after it. Null on old rows. */
+  deadline: number | null;
+  /** sha256 of each evidence file the applicant committed to (may be empty). */
+  evidenceHashes: string[];
+  /** Public API base URL of the node holding those files, or null when none. */
+  evidenceHost: string | null;
 }
 
 export interface PanelReview {
