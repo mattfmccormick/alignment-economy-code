@@ -23,6 +23,13 @@ import {
   signTransactionPayload,
   signVouchCreate,
 } from './signing.js';
+import {
+  DEFAULT_REGISTRATION_POW_BITS,
+  signAccountRegistration,
+  type AccountRegistration,
+  type RegistrationProgress,
+} from './registration.js';
+import { deriveAccountId } from './crypto.js';
 import type {
   Account,
   ApiResponse,
@@ -172,13 +179,82 @@ export class AlignmentEconomyClient {
   // ─── Accounts ───────────────────────────────────────────────────────
 
   /**
-   * Register an account for a public key you generated yourself (for
-   * example with generateKeyPair or mnemonicToKeypair). Only the public key
-   * is sent; the node no longer generates keys for anyone. Calling it again
-   * with the same key returns the existing account.
+   * Ask the network to create an account for a keypair you generated yourself
+   * (generateKeyPair or mnemonicToKeypair). Signs the registration with the
+   * private key and does the proof of work locally (about a second at the
+   * default difficulty; onProgress reports it), then sends only the public
+   * key, the signature and the nonce. The private key never leaves this
+   * process.
+   *
+   * The account does not exist yet when this returns: the answer is
+   * { accountId, pending: true } and a block adds the account shortly after.
+   * Follow with waitForAccount(accountId). If the account already exists the
+   * answer is { pending: false, alreadyRegistered: true, account } and no work
+   * is done. Calling again with the same key is harmless.
    */
-  async createAccount(type: Account['type'], publicKey: string): Promise<{ account: Account; publicKey: string; alreadyRegistered?: boolean }> {
-    return this.request('POST', '/accounts', { type, publicKey });
+  async createAccount(
+    type: Account['type'],
+    publicKey: string,
+    privateKey: string,
+    opts: { onProgress?: (p: RegistrationProgress) => void; signal?: AbortSignal } = {},
+  ): Promise<CreateAccountResult> {
+    const accountId = deriveAccountId(publicKey.toLowerCase());
+    try {
+      const account = await this.getAccount(accountId);
+      return { accountId, publicKey: account.publicKey, pending: false, alreadyRegistered: true, account };
+    } catch (err) {
+      if (!(err instanceof SDKError && err.code === 'NOT_FOUND')) throw err;
+    }
+    const status = await this.getStatus();
+    const rules = (status as { accountRegistration?: { powBits?: number } }).accountRegistration;
+    const reg = await signAccountRegistration({
+      networkId: await this.getNetworkId(),
+      publicKey,
+      privateKey,
+      type,
+      powBits: rules?.powBits ?? DEFAULT_REGISTRATION_POW_BITS,
+      onProgress: opts.onProgress,
+      signal: opts.signal,
+    });
+    return this.submitAccountRegistration(reg);
+  }
+
+  /** Send an already-built registration (see signAccountRegistration). Same answer as createAccount. */
+  async submitAccountRegistration(reg: AccountRegistration): Promise<CreateAccountResult> {
+    return this.request('POST', '/accounts', {
+      type: reg.type,
+      publicKey: reg.publicKey,
+      nonce: reg.nonce,
+      signature: reg.signature,
+    });
+  }
+
+  /**
+   * Wait until a block has added the account, polling GET /accounts/:id.
+   * Throws SDKError REGISTRATION_TIMEOUT after timeoutMs (default 90 seconds).
+   */
+  async waitForAccount(
+    accountId: string,
+    opts: { timeoutMs?: number; pollMs?: number; signal?: AbortSignal } = {},
+  ): Promise<Account> {
+    const deadline = Date.now() + (opts.timeoutMs ?? 90_000);
+    const pollMs = opts.pollMs ?? 1_000;
+    for (;;) {
+      if (opts.signal?.aborted) throw new SDKError('Stopped waiting for the account', 'CANCELLED', 0);
+      try {
+        return await this.getAccount(accountId);
+      } catch (err) {
+        if (!(err instanceof SDKError && err.code === 'NOT_FOUND')) throw err;
+      }
+      if (Date.now() >= deadline) {
+        throw new SDKError(
+          `Account ${accountId} was not added to the chain in time. The node may be catching up; call waitForAccount again.`,
+          'REGISTRATION_TIMEOUT',
+          0,
+        );
+      }
+      await new Promise((r) => setTimeout(r, pollMs));
+    }
   }
 
   async getAccount(id: string): Promise<Account> {
@@ -374,6 +450,17 @@ export class AlignmentEconomyClient {
   async getCurrentDay(): Promise<{ day: number; cyclePhase: string }> {
     return this.request('GET', '/tags/today');
   }
+}
+
+/** What POST /accounts answers. */
+export interface CreateAccountResult {
+  accountId: string;
+  publicKey: string;
+  type?: Account['type'];
+  /** true until a block carries the registration; then use waitForAccount / getAccount. */
+  pending: boolean;
+  alreadyRegistered?: boolean;
+  account?: Account;
 }
 
 export class SDKError extends Error {

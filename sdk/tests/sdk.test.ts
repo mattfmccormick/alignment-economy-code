@@ -27,6 +27,11 @@ import {
   requestSigningString,
   signRequest,
   hexToBytes,
+  findRegistrationNonce,
+  registrationPowZeroBits,
+  signAccountRegistration,
+  accountRegistrationSigningString,
+  type KeyPair,
 } from '../src/index.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -52,8 +57,9 @@ async function waitForHealth(url: string, deadlineMs = 30_000): Promise<void> {
 
 before(async () => {
   // Boot ae-node on a non-default port so we don't fight any locally-running
-  // instance. Child uses the legacy authority single-validator mode (no
-  // genesis spec) since these tests don't need BFT.
+  // instance. With no network settings it starts a one-validator solo
+  // network; blocks come quickly here so new accounts land within a second
+  // or two.
   const port = 4521;
   baseUrl = `http://127.0.0.1:${port}/api/v1`;
   nodeProc = spawn('node', ['dist/node/cli.js'], {
@@ -65,6 +71,8 @@ before(async () => {
       AE_DB_PATH: ':memory:',
       AE_LOG_LEVEL: 'error',
       AE_VALIDATOR_KEY_DIR: validatorKeyDir,
+      AE_BLOCK_INTERVAL_MS: '300',
+      AE_BFT_STARTUP_DELAY_MS: '0',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -84,6 +92,12 @@ after(async () => {
   }
   rmSync(validatorKeyDir, { recursive: true, force: true });
 });
+
+/** Create an account and wait for the block that adds it. */
+async function register(client: AlignmentEconomyClient, kp: KeyPair) {
+  const { accountId } = await client.createAccount('individual', kp.publicKey, kp.privateKey);
+  return client.waitForAccount(accountId, { timeoutMs: 30_000 });
+}
 
 describe('SDK v0.1 smoke', () => {
 
@@ -118,16 +132,68 @@ describe('SDK v0.1 smoke', () => {
     assert.equal(k1.privateKey, k2.privateKey);
   });
 
-  it('client.createAccount + getAccount end-to-end', async () => {
+  it('client.createAccount + waitForAccount end-to-end', async () => {
     const client = new AlignmentEconomyClient({ baseUrl });
-    const { publicKey } = generateKeyPair();
-    const created = await client.createAccount('individual', publicKey);
-    assert.equal(created.account.publicKey, publicKey);
-    assert.equal(created.account.type, 'individual');
+    const { publicKey, privateKey } = generateKeyPair();
+    const progress: number[] = [];
+    const created = await client.createAccount('individual', publicKey, privateKey, {
+      onProgress: (p) => progress.push(p.percent),
+    });
+    assert.equal(created.pending, true, 'a block adds the account; the API only queues it');
+    assert.equal(created.accountId, deriveAccountId(publicKey));
 
-    const fetched = await client.getAccount(created.account.id);
-    assert.equal(fetched.id, created.account.id);
+    const fetched = await client.waitForAccount(created.accountId, { timeoutMs: 30_000 });
+    assert.equal(fetched.id, created.accountId);
     assert.equal(fetched.publicKey, publicKey);
+    assert.equal(fetched.type, 'individual');
+
+    // Asking again returns the account without any work.
+    const again = await client.createAccount('individual', publicKey, privateKey);
+    assert.equal(again.pending, false);
+    assert.equal(again.alreadyRegistered, true);
+    assert.equal(again.account?.id, created.accountId);
+  });
+
+  it('the node refuses a registration with too little work or a borrowed signature', async () => {
+    const { SDKError } = await import('../src/index.js');
+    const client = new AlignmentEconomyClient({ baseUrl });
+    const networkId = await client.getNetworkId();
+    const mine = generateKeyPair();
+    const theirs = generateKeyPair();
+    const reg = await signAccountRegistration({ networkId, publicKey: mine.publicKey, privateKey: mine.privateKey, powBits: 20 });
+    let weak = 0;
+    while (registrationPowZeroBits(networkId, mine.publicKey, weak) >= 4) weak++;
+    await assert.rejects(
+      () => client.submitAccountRegistration({ ...reg, nonce: weak }),
+      (err: unknown) => err instanceof SDKError && err.httpStatus === 400 && err.code === 'INVALID_POW',
+    );
+    const borrowed = await signAccountRegistration({ networkId, publicKey: theirs.publicKey, privateKey: theirs.privateKey, powBits: 8 });
+    await assert.rejects(
+      () => client.submitAccountRegistration({ ...reg, signature: borrowed.signature }),
+      (err: unknown) => err instanceof SDKError && err.httpStatus === 400 && err.code === 'INVALID_SIGNATURE',
+    );
+  });
+
+  it('waitForAccount gives up with REGISTRATION_TIMEOUT for an account nobody registered', async () => {
+    const { SDKError } = await import('../src/index.js');
+    const client = new AlignmentEconomyClient({ baseUrl });
+    await assert.rejects(
+      () => client.waitForAccount(deriveAccountId(generateKeyPair().publicKey), { timeoutMs: 200, pollMs: 50 }),
+      (err: unknown) => err instanceof SDKError && err.code === 'REGISTRATION_TIMEOUT',
+    );
+  });
+
+  it('registration bytes match the vectors shared with ae-node and the apps', async () => {
+    // Same vector as ae-app/src/lib/registration.test.ts (computed by ae-node).
+    assert.equal(await findRegistrationNonce('ae-local', 'ab'.repeat(1952), 12), 1250);
+    assert.equal(
+      accountRegistrationSigningString({ networkId: 'ae-local', accountId: 'x', type: 'individual' }),
+      'ae-account-register-v1\nae-local\nx\nindividual',
+    );
+    const kp = generateKeyPair();
+    const reg = await signAccountRegistration({ networkId: 'ae-test', publicKey: kp.publicKey, privateKey: kp.privateKey, powBits: 8 });
+    const msg = new TextEncoder().encode(accountRegistrationSigningString({ networkId: 'ae-test', accountId: reg.accountId, type: 'individual' }));
+    assert.equal(ml_dsa65.verify(hexToBytes(reg.signature), msg, hexToBytes(kp.publicKey)), true);
   });
 
   it('client.getNetworkStatus returns the expected fields', async () => {
@@ -188,13 +254,12 @@ describe('SDK v0.1 smoke', () => {
     const client = new AlignmentEconomyClient({ baseUrl });
     const voucher = generateKeyPair();
     const vouchee = generateKeyPair();
-    const v = await client.createAccount('individual', voucher.publicKey);
-    const u = await client.createAccount('individual', vouchee.publicKey);
+    const [v, u] = await Promise.all([register(client, voucher), register(client, vouchee)]);
     await assert.rejects(
       () => client.submitVouch({
-        voucherId: v.account.id,
+        voucherId: v.id,
         voucherPrivateKey: voucher.privateKey,
-        vouchedId: u.account.id,
+        vouchedId: u.id,
         stakePercent: 10,
       }),
       // 400, not 401: the v2 request signature and the signed vouch op both
@@ -209,13 +274,12 @@ describe('SDK v0.1 smoke', () => {
     const voucher = generateKeyPair();
     const wrongKey = generateKeyPair();
     const vouchee = generateKeyPair();
-    const v = await client.createAccount('individual', voucher.publicKey);
-    const u = await client.createAccount('individual', vouchee.publicKey);
+    const [v, u] = await Promise.all([register(client, voucher), register(client, vouchee)]);
     await assert.rejects(
       () => client.submitVouch({
-        voucherId: v.account.id,
+        voucherId: v.id,
         voucherPrivateKey: wrongKey.privateKey,
-        vouchedId: u.account.id,
+        vouchedId: u.id,
         stakePercent: 10,
       }),
       (err: unknown) => err instanceof SDKError && err.httpStatus === 401,

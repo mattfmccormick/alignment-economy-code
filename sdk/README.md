@@ -28,12 +28,14 @@ const client = new AlignmentEconomyClient({
 const h = await client.getHealth();
 console.log(h.status); // "ok"
 
-// New wallet (client custody: the private key never reaches the server, and
-// the node no longer generates keys, so publicKey is required).
+// New wallet (client custody: the private key never reaches the server).
+// createAccount signs the registration and does a short proof of work here
+// (about a second), sends only public data, and the node answers "pending".
+// A block adds the account a moment later; waitForAccount waits for it.
 const phrase = newMnemonic();
 const { publicKey, privateKey } = mnemonicToKeypair(phrase);
-const created = await client.createAccount('individual', publicKey);
-const me = created.account;
+const { accountId } = await client.createAccount('individual', publicKey, privateKey);
+const me = await client.waitForAccount(accountId);
 
 // Send a transaction. The signature names the node's network (ae-tx-v2), so
 // read the network id first; the client caches it.
@@ -64,7 +66,7 @@ console.log('committed', submitted.transaction.id);
 ## What's included (v0.1)
 
 - `AlignmentEconomyClient` — typed wrapper around the public `/api/v1/*` endpoints
-  - `getHealth`, `createAccount`, `getAccount`, `getTransactions`
+  - `getHealth`, `createAccount` / `waitForAccount` / `submitAccountRegistration`, `getAccount`, `getTransactions`
   - `submitTransaction`
   - `getNetworkStatus`, `getBlocks`
   - `createValidatorKeys`, `generateGenesis` (founder ceremony, public keys only)
@@ -73,6 +75,7 @@ console.log('committed', submitted.transaction.id);
   - `signRequest` / `requestSigningString` (ae-request-v2, for authenticated API calls; `client.signedRequest` does this for you)
   - `signSubscribe` (ae-ws-subscribe-v2, for the WebSocket subscribe handshake)
   - `signTransactionPayload` / `verifyTransactionPayload` (ae-tx-v2 payments)
+  - `signAccountRegistration` / `findRegistrationNonce` (new-account signature and proof of work)
   - `signPayload`, `verifyPayload` (old untagged format; not accepted for payments or API requests)
   - `newMnemonic`, `isValidMnemonic`, `mnemonicToKeypair`
   - `hexToBytes`, `bytesToHex`
@@ -119,6 +122,25 @@ builds either one.
 - Timestamps are unix seconds, integer.
 
 ## Changes
+
+### 0.5.0
+
+Breaking for `createAccount`.
+
+- An account now exists only once a block carries its registration. A
+  registration needs a signature by the account's own key over
+  `ae-account-register-v1\n<networkId>\n<accountId>\n<type>` and a proof of
+  work: sha256 of `ae-account-pow-v1\n<networkId>\n<publicKey>\n<nonce>` must
+  start with `accountRegistration.powBits` zero bits (from `GET /status`,
+  default 20).
+- `createAccount(type, publicKey, privateKey, { onProgress })` builds both
+  locally (the private key never leaves your process) and returns
+  `{ accountId, pending: true }`, or `{ pending: false, alreadyRegistered: true, account }`
+  for a key that is already on chain. It no longer returns the account for a
+  new key.
+- New `waitForAccount(accountId, { timeoutMs })`, polling until the block
+  lands (throws `REGISTRATION_TIMEOUT`), and `submitAccountRegistration(reg)`
+  for a registration built with `signAccountRegistration`.
 
 ### 0.4.0
 
