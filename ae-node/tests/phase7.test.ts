@@ -12,6 +12,7 @@ import { signPayload, generateKeyPair, signTransactionPayload } from '../src/cor
 import { signedBody, signedSubscribe } from './helpers/auth.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
 import WebSocket from 'ws';
+import { commitPendingAccountRegistrations, lowerRegistrationPow, testRegistration } from './helpers/registration.js';
 
 function freshDb(): DatabaseSync {
   const db = new DatabaseSync(':memory:');
@@ -66,9 +67,11 @@ describe('Phase 7: API Layer', () => {
 
   // Test 1: Create an account via API from a key made on the client. The node
   // never generates keys and never returns a private key: a key that crossed
-  // the wire (or sat in a log) is not a private key any more.
+  // the wire (or sat in a log) is not a private key any more. The account
+  // exists once a block carries the registration.
   it('creates account via API from a client public key, never returns a privateKey', async () => {
     const db = freshDb();
+    lowerRegistrationPow(db);
     const app = createApp(db);
 
     const refused = await request(app, 'POST', '/api/v1/accounts', { type: 'individual' });
@@ -77,14 +80,19 @@ describe('Phase 7: API Layer', () => {
     assert.match(refused.data.error.message, /publicKey is required/);
 
     const kp = generateKeyPair();
-    const { status, data } = await request(app, 'POST', '/api/v1/accounts', { type: 'individual', publicKey: kp.publicKey });
-    assert.equal(status, 200);
+    const reg = testRegistration(db, kp);
+    const { status, data } = await request(app, 'POST', '/api/v1/accounts', {
+      type: 'individual', publicKey: kp.publicKey, nonce: reg.nonce, signature: reg.signature,
+    });
+    assert.equal(status, 202);
     assert.equal(data.success, true);
+    assert.equal(data.data.pending, true);
     assert.equal(data.data.publicKey, kp.publicKey);
     assert.equal(data.data.privateKey, undefined, 'POST must never return a privateKey');
-    assert.ok(data.data.account.id, 'Should include account ID');
+    const accountId = data.data.accountId;
+    assert.equal(accountId, reg.accountId);
 
-    const accountId = data.data.account.id;
+    commitPendingAccountRegistrations(db);
 
     // GET should NOT include privateKey
     const { data: getData } = await request(app, 'GET', `/api/v1/accounts/${accountId}`);

@@ -31,6 +31,7 @@ import { requestSigningString, canonicalJson } from '../src/core/request-signing
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
 import { DEFAULT_CORS_ORIGINS, loadConfig, parseCorsOrigins } from '../src/node/config.js';
 import { signedBody, signedHeaders, signedSubscribe, freshNonce } from './helpers/auth.js';
+import { lowerRegistrationPow, testRegistration } from './helpers/registration.js';
 
 function freshDb(): DatabaseSync {
   const db = new DatabaseSync(':memory:');
@@ -342,9 +343,14 @@ describe('POST /accounts never handles private keys', () => {
 
   it('registers a client-made public key and returns no privateKey', async () => {
     const db = freshDb();
+    lowerRegistrationPow(db);
     const kp = generateKeyPair();
-    const r = await call(createApp(db), 'POST', '/api/v1/accounts', { body: { type: 'individual', publicKey: kp.publicKey } });
-    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const { nonce, signature } = testRegistration(db, kp);
+    const r = await call(createApp(db), 'POST', '/api/v1/accounts', {
+      body: { type: 'individual', publicKey: kp.publicKey, nonce, signature },
+    });
+    assert.equal(r.status, 202, JSON.stringify(r.data));
+    assert.equal(r.data.data.pending, true);
     assert.equal(r.data.data.publicKey, kp.publicKey);
     assert.equal('privateKey' in r.data.data, false);
     db.close();

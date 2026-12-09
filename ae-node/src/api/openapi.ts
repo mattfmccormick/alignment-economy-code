@@ -22,7 +22,7 @@ interface Endpoint {
 // Write endpoints validated by validateBody(). The payload here is exactly the
 // schema enforced at runtime.
 const ENDPOINTS: Endpoint[] = [
-  { method: 'post', path: '/accounts', summary: 'Create an account', auth: false, payload: schemas.createAccount },
+  { method: 'post', path: '/accounts', summary: 'Register an account (needs proof of work and a signature by the new key; answers 202 pending until a block carries it)', auth: false, payload: schemas.createAccount },
   { method: 'post', path: '/transactions', summary: 'Submit a signed transaction', auth: false, payload: schemas.createTransaction },
   { method: 'post', path: '/court/challenges', summary: 'File a challenge (miner only)', auth: true, payload: schemas.fileChallenge },
   { method: 'post', path: '/court/cases/{id}/arguments', summary: 'Submit a case argument', auth: true, payload: schemas.submitArgument },

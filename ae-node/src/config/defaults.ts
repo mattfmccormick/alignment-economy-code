@@ -23,6 +23,13 @@ export const DEFAULT_PARAMS: Record<string, unknown> = {
 
   'verification.total_max': 100,
 
+  // Accounts. A new account costs a little work and rides a block (see
+  // core/account-registration.ts): sha256 of the registration's proof string
+  // must start with this many zero bits (20 is about a million hashes, a
+  // second or two on a phone), and one block carries at most this many.
+  'accounts.registration_pow_bits': 20,
+  'accounts.max_registrations_per_block': 25,
+
   // Score Decay
   'decay.monthly_decay_percent': 10,
   'decay.in_person_offset_per_tx': 2.5,

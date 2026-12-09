@@ -1,25 +1,26 @@
 import { Router } from 'express';
 import { DatabaseSync } from 'node:sqlite';
-import {
-  createAccount,
-  getAccount,
-  getTotalEarnedPool,
-  type PeerAccountRegistration,
-} from '../../core/account.js';
+import { getAccount, getTotalEarnedPool } from '../../core/account.js';
 import { deriveAccountId } from '../../core/crypto.js';
-import { queueAccountRegistration } from '../../core/account-registration.js';
+import {
+  isAccountRegistrationPending,
+  registrationPowBits,
+  submitAccountRegistration,
+  type AccountRegistration,
+} from '../../core/account-registration.js';
+import { getNetworkId } from '../../core/network-id.js';
 import { transactionStore } from '../../core/transaction.js';
 import { publicTx } from '../public-tx.js';
-import { getCycleState } from '../../core/day-cycle.js';
 import { validateBody } from '../middleware/validate.js';
 import * as schemas from '../schemas.js';
 import type { AccountType } from '../../core/types.js';
 
 /**
- * Broadcasts a newly created account to peers. Supplied by the runner;
- * hand-built test apps omit it.
+ * Gossips a pending account registration to peers so whichever validator
+ * proposes next can include it. Supplied by the runner; hand-built test apps
+ * omit it (their registrations still queue, and the test commits them).
  */
-export type AccountBroadcaster = (reg: PeerAccountRegistration) => void;
+export type AccountBroadcaster = (reg: AccountRegistration) => void;
 
 // Short-TTL cache for the expensive share-history computation (audit #12).
 //
@@ -57,28 +58,31 @@ function shareHistoryCacheSet(key: string, body: unknown): void {
 export function accountRoutes(db: DatabaseSync, accountBroadcaster?: AccountBroadcaster): Router {
   const router = Router();
 
-  // POST /accounts - create new account (no auth).
+  // POST /accounts - ask the network to create an account (no auth).
   //
-  // Client custody only. The client generates its ML-DSA keypair on the
-  // device (from a BIP39 mnemonic in the apps) and sends ONLY the publicKey:
-  // { type, publicKey }. The private key never crosses the network.
+  // Body: { type, publicKey, nonce, signature }. The client makes its ML-DSA
+  // keypair on the device (from a BIP39 mnemonic in the apps) and sends ONLY
+  // the public key, plus two proofs (core/account-registration.ts):
+  //   - signature: by the account's own key over
+  //     "ae-account-register-v1\n<networkId>\n<accountId>\n<type>";
+  //   - nonce: proof of work, sha256 of
+  //     "ae-account-pow-v1\n<networkId>\n<publicKey>\n<nonce>" must start
+  //     with `accounts.registration_pow_bits` zero bits (GET /status says how
+  //     many).
   //
-  // There used to be a second mode: omit publicKey and the server generated
-  // the keypair and returned the PRIVATE key in the HTTP response. That put a
-  // spending key in server memory, in any proxy or log on the way, and in
-  // plain text on the wire wherever TLS was missing. It is gone; a request
-  // without a publicKey is refused with a 400. The body schema requires it
-  // (code VALIDATION, message 'publicKey: publicKey is required...'); the
-  // PUBLIC_KEY_REQUIRED check below is a second line in case the schema is
-  // ever loosened.
+  // This does NOT create the account. It checks the registration, queues it
+  // for the next block, gossips it, and answers 202 { accountId, pending: true }.
+  // The account exists once a committed block carries it; poll
+  // GET /accounts/:id until it answers 200. Sending the same registration
+  // again is harmless (still pending, or the existing account once it landed).
   //
-  // New accounts always start at percentHuman: 0. Score is earned through
-  // miner verification panels, vouches, and evidence, never granted by a
-  // server flag. This is the protocol's single source of identity truth.
+  // A request without a publicKey is refused: the server never generates
+  // keys (it used to, and returned the private key over HTTP). New accounts
+  // always start at percentHuman 0; score is earned through verification.
   router.post('/', validateBody(schemas.createAccount), (req, res, next) => {
     try {
       const body = req.body?.payload || req.body || {};
-      const { type, publicKey } = body;
+      const { type, nonce, signature } = body;
       const validTypes: AccountType[] = ['individual', 'company', 'government', 'ai_bot'];
       if (!validTypes.includes(type)) {
         res.status(400).json({
@@ -88,7 +92,7 @@ export function accountRoutes(db: DatabaseSync, accountBroadcaster?: AccountBroa
         return;
       }
 
-      if (publicKey === undefined || publicKey === null || publicKey === '') {
+      if (body.publicKey === undefined || body.publicKey === null || body.publicKey === '') {
         res.status(400).json({
           success: false,
           error: {
@@ -100,82 +104,72 @@ export function accountRoutes(db: DatabaseSync, accountBroadcaster?: AccountBroa
       }
 
       // Validate the public key shape (hex, ML-DSA-65 = 1952 bytes = 3904 hex chars)
-      if (typeof publicKey !== 'string' || publicKey.length !== 3904 || !/^[0-9a-fA-F]+$/.test(publicKey)) {
+      const rawKey = body.publicKey;
+      if (typeof rawKey !== 'string' || rawKey.length !== 3904 || !/^[0-9a-fA-F]+$/.test(rawKey)) {
         res.status(400).json({
           success: false,
           error: { code: 'INVALID_PUBLIC_KEY', message: 'publicKey must be a 1952-byte hex string (ML-DSA-65)' },
         });
         return;
       }
+      // The proofs are defined over the lowercase key, so a client that sends
+      // upper case but follows the spec still verifies.
+      const publicKey = rawKey.toLowerCase();
+      const accountId = deriveAccountId(publicKey);
 
-      // Idempotent re-registration. Registering the same public key twice is a
-      // normal event, not an error: gossip is at-least-once, a client may retry
-      // after a network blip, and mirroring an account onto a second node is
-      // done by POSTing the same public key there. Since the id is
-      // sha256(publicKey) truncated, the second call is provably a no-op on an
-      // identical row, so return the existing account rather than 409.
-      const existing = getAccount(db, deriveAccountId(publicKey));
+      // Already on the chain: nothing to do, and no proof needed to say so.
+      // Lets a wallet that is restoring, or retrying after its registration
+      // landed, get the account back instead of an error.
+      const existing = getAccount(db, accountId);
       if (existing) {
         res.json({
           success: true,
           data: {
+            accountId,
+            pending: false,
+            alreadyRegistered: true,
             account: serializeAccount(existing),
             publicKey: existing.publicKey,
-            alreadyRegistered: true,
           },
           meta: { timestamp: Math.floor(Date.now() / 1000) },
         });
         return;
       }
 
-      const currentDay = getCycleState(db).currentDay;
-      const result = createAccount(db, type, currentDay, 0, publicKey);
+      if (nonce === undefined || signature === undefined) {
+        res.status(400).json({
+          success: false,
+          error: {
+            code: 'REGISTRATION_PROOF_REQUIRED',
+            message:
+              `A new account needs a proof of work (nonce, ${registrationPowBits(db)} leading zero bits) and a ` +
+              `signature by the account's own key, both for network ${getNetworkId(db)}. ` +
+              'Update the wallet, or see core/account-registration.ts for the format.',
+          },
+        });
+        return;
+      }
 
-      // Tell the network. Without this the account exists only here, and the
-      // first block carrying one of its transactions throws
-      // `Replay: sender account not found` on every other node. Fire and
-      // forget, and never fail the user's request on a gossip error — the
-      // account is already committed locally.
+      const reg = { accountId, publicKey, type, nonce, signature };
+      // Throws a ValidationError (bad proof) or UnavailableError (queue full);
+      // the error handler turns those into 400 / 503 with their codes.
+      submitAccountRegistration(db, reg);
+
+      // Tell the network on every submission, a repeat included: gossip is
+      // best effort, and a retry is the client's way of saying it may have
+      // been lost. Peers dedupe. Never fail the request on a gossip error; the
+      // registration is already queued here.
       if (accountBroadcaster) {
         try {
-          accountBroadcaster({
-            id: result.account.id,
-            publicKey: result.account.publicKey,
-            type: result.account.type,
-            joinedDay: result.account.joinedDay,
-            createdAt: result.account.createdAt,
-          });
+          accountBroadcaster(reg as AccountRegistration);
         } catch {
           // Intentionally swallowed. See above.
         }
-
-        // Gossip reaches peers that are online right now. Queueing the
-        // registration for the next block we propose is what reaches a peer
-        // that is offline at this moment and catches up later by syncing:
-        // ChainSync ships blocks and certs only, so an account that never
-        // rode a block is invisible to it forever. Only a real node (which
-        // always supplies a broadcaster) has a producer draining this queue.
-        try {
-          queueAccountRegistration(db, {
-            accountId: result.account.id,
-            publicKey: result.account.publicKey,
-            type: result.account.type,
-            joinedDay: result.account.joinedDay,
-          });
-        } catch {
-          // Already queued, or queued by a concurrent request. The account is
-          // committed locally and already gossiped either way, so this must
-          // not fail the user's request.
-        }
       }
 
-      // Never a private key in the response: the server never had one.
-      res.json({
+      res.status(202).json({
         success: true,
-        data: {
-          account: serializeAccount(result.account),
-          publicKey: result.publicKey,
-        },
+        data: { accountId, publicKey, type, pending: true },
         meta: { timestamp: Math.floor(Date.now() / 1000) },
       });
     } catch (e) { next(e); }
@@ -186,9 +180,18 @@ export function accountRoutes(db: DatabaseSync, accountBroadcaster?: AccountBroa
     try {
       const account = getAccount(db, req.params.id);
       if (!account) {
+        // pending: this node holds a registration for the account that has
+        // not reached a block yet, so a waiting wallet knows to keep waiting.
+        const pending = isAccountRegistrationPending(db, req.params.id);
         res.status(404).json({
           success: false,
-          error: { code: 'NOT_FOUND', message: `Account not found: ${req.params.id}` },
+          error: {
+            code: 'NOT_FOUND',
+            message: pending
+              ? `Account ${req.params.id} is waiting for the next block`
+              : `Account not found: ${req.params.id}`,
+            pending,
+          },
         });
         return;
       }

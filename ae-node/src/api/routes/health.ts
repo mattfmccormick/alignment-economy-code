@@ -5,6 +5,7 @@ import { countActiveParticipants } from '../../core/account.js';
 import { getCycleState } from '../../core/day-cycle.js';
 import { getConnectedClients } from '../websocket.js';
 import { getNetworkId } from '../../core/network-id.js';
+import { maxRegistrationsPerBlock, registrationPowBits } from '../../core/account-registration.js';
 
 export interface NodeIdentitySummary {
   /** The account this node validates as, or null on an observer. */
@@ -50,6 +51,13 @@ export function healthRoutes(
         // read it here before signing. Public by design: it is a label that
         // keeps signatures from crossing networks, not a secret.
         networkId: getNetworkId(db),
+        // What a new account registration needs right now: the proof-of-work
+        // difficulty (leading zero bits) and how many registrations fit in one
+        // block. Wallets read this before computing the proof.
+        accountRegistration: {
+          powBits: registrationPowBits(db),
+          maxPerBlock: maxRegistrationsPerBlock(db),
+        },
         node: {
           version: '0.1.0',
           uptime: Math.floor(uptime),

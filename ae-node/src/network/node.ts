@@ -34,11 +34,7 @@ import { serializeBlock } from './messages.js';
 import type { NodeIdentity } from './node-identity.js';
 import type { WireTransaction } from './block-validator.js';
 import { acceptPendingTransaction } from '../core/transaction.js';
-import {
-  accountStore,
-  applyPeerAccountRegistration,
-  type PeerAccountRegistration,
-} from '../core/account.js';
+import { submitAccountRegistration, type AccountRegistration } from '../core/account-registration.js';
 import { logger } from '../node/logger.js';
 
 export interface NodeConfig {
@@ -153,33 +149,28 @@ export class AENode {
       }
     });
 
-    // Account replication. Accounts are not carried in blocks, so without this
-    // an account exists only on the node whose API created it, and the first
-    // block containing one of its transactions throws
-    // `Replay: sender account not found` everywhere else.
+    // Gossiped account registrations: check the proof of work and the
+    // account's own signature, then QUEUE it so whichever validator proposes
+    // next can put it in a block. Never write an account row here. An account
+    // exists only once a committed block carries its registration; rows made
+    // from gossip are how accounts used to spread outside the chain (see
+    // core/account-registration.ts).
     //
     // Wired here (constructor, not start()) for the same reason tx gossip is:
     // tests that supply their own WebSocket server need the listener live
     // without calling start().
     this.peerManager.on('account:received', (data: unknown) => {
-      const reg = data as Partial<PeerAccountRegistration>;
       try {
-        const written = applyPeerAccountRegistration(accountStore(this.db), {
-          id: String(reg.id ?? ''),
-          publicKey: String(reg.publicKey ?? ''),
-          type: (reg.type ?? 'individual') as PeerAccountRegistration['type'],
-          joinedDay: Number(reg.joinedDay ?? 1),
-          createdAt: Number(reg.createdAt ?? Math.floor(Date.now() / 1000)),
-        });
-        if (written) {
-          logger.info('p2p', `Replicated account ${String(reg.id).slice(0, 12)}… from peer`);
+        if (submitAccountRegistration(this.db, data) === 'queued') {
+          const id = String((data as { accountId?: unknown })?.accountId ?? '?');
+          logger.info('p2p', `Queued gossiped account registration ${id.slice(0, 12)}…`);
         }
       } catch (err) {
         // A malformed or forged registration is the sender's problem, not
         // ours. Log and drop; never let it reach an uncaught handler.
         logger.warn(
           'p2p',
-          `Rejected account registration from peer: ${err instanceof Error ? err.message : String(err)}`,
+          `Rejected gossiped account registration: ${err instanceof Error ? err.message : String(err)}`,
         );
       }
     });
@@ -260,8 +251,8 @@ export class AENode {
     });
   }
 
-  /** Broadcast a newly created account so every peer can replay its txs. */
-  broadcastAccount(reg: PeerAccountRegistration): void {
+  /** Gossip a signed account registration so every node queues it for the next block. */
+  broadcastAccount(reg: AccountRegistration): void {
     this.peerManager.broadcast('new_account', reg as unknown as Record<string, unknown>);
   }
 

@@ -161,13 +161,9 @@ const TABLES = `
     -- Accounts that joined the ledger in THIS block (schema v13). JSON-
     -- encoded AccountRegistration[]. NULL when none rode the block.
     --
-    -- Before this existed, accounts were a purely local INSERT with no
-    -- gossip and no transaction type, so an account lived only on the node
-    -- whose API created it, and every other validator threw
-    -- "Replay: sender account not found" on the first block referencing it.
-    -- Gossip fixed the live case; persisting registrations in the block
-    -- fixes the offline one, because a node syncing months later replays
-    -- them from the chain like any other state change.
+    -- The only way an account comes to exist on a running network: a node
+    -- syncing months later replays these like any other state change
+    -- (core/account-registration.ts).
     account_registrations TEXT,
     -- Hash of account state as it stood AFTER this block was applied
     -- (schema v16). Same digest computeStateRoot produces.
@@ -606,8 +602,8 @@ ${REQUEST_NONCES_TABLE}
     created_at INTEGER NOT NULL
   );
 
-  -- Accounts created locally via POST /accounts and awaiting inclusion in a
-  -- block this node proposes (schema v13). Same shape and lifecycle as
+  -- Account registrations (from POST /accounts or gossip) awaiting inclusion
+  -- in a block this node proposes (schema v13). Same shape and lifecycle as
   -- pending_validator_changes: only the proposer's own queue feeds a block,
   -- but every node applies the result from the block payload, so all nodes
   -- converge without anyone reading anyone else's queue.
