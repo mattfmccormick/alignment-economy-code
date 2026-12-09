@@ -31,11 +31,25 @@ vi.mock('../hooks/useAccount', () => ({
 }));
 
 vi.mock('../lib/crypto', () => ({
-  signPanelCreate: (accountId: string, timestamp: number) => ({
+  signPanelCreate: (
+    accountId: string,
+    timestamp: number,
+    _privateKey: string,
+    evidence?: { hashes: string[]; host: string },
+  ) => ({
     type: 'panel_create',
     accountId,
+    evidenceHashes: evidence ? [...evidence.hashes].sort() : [],
+    evidenceHost: evidence?.host ?? '',
     timestamp,
     signature: 'test-op-signature',
+  }),
+  signPanelWithdraw: (accountId: string, panelId: string) => ({
+    type: 'panel_withdraw',
+    accountId,
+    panelId,
+    timestamp: 0,
+    signature: 'withdraw-op-signature',
   }),
   signVouchCreate: (voucherId: string, vouchedId: string, stakePercent: number, timestamp: number) => ({
     type: 'vouch_create',
@@ -67,6 +81,13 @@ vi.mock('../lib/api', () => ({
     updateVouchRequest: vi.fn(),
     getMyCallMessages: vi.fn(),
     withdrawVouch: vi.fn(),
+    getMyEvidence: vi.fn(),
+    getMyEvidenceFile: vi.fn(),
+    uploadEvidence: vi.fn(),
+    deleteEvidence: vi.fn(),
+    submitEvidence: vi.fn(),
+    requestPanel: vi.fn(),
+    withdrawPanel: vi.fn(),
   },
 }));
 
@@ -359,5 +380,140 @@ describe('Verify live-call messages', () => {
 
     await screen.findByText('javascript:alert(1)');
     expect(screen.queryByRole('link')).toBeNull();
+  });
+});
+
+// Verification photos and video are real files now, kept on the person's own
+// node. The screen must upload what they choose, refuse what the node would
+// refuse, say who can see the files, and send a review request that commits to
+// exactly the uploaded files and names the node holding them.
+describe('Verify evidence photos and video', () => {
+  const HOST = 'https://node.example.org';
+  const LIMITS = {
+    maxFileBytes: 5 * 1024 * 1024,
+    maxApplicationBytes: 20 * 1024 * 1024,
+    maxFiles: 10,
+    mediaTypes: ['image/jpeg', 'image/png', 'image/webp', 'video/mp4', 'video/webm'],
+  };
+  const draft = { hash: 'a'.repeat(64), mimeType: 'image/jpeg', sizeBytes: 2048, panelId: null, createdAt: 1 };
+
+  function evidenceResponse(files: unknown[], host: Record<string, unknown> = { ready: true, url: HOST, localOnly: false }) {
+    return { success: true, data: { files, host, limits: LIMITS } } as never;
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    URL.createObjectURL = vi.fn(() => 'blob:preview');
+    URL.revokeObjectURL = vi.fn();
+    mockApi.getAccountPanels.mockResolvedValue({ success: true, data: { panels: [] } });
+    mockApi.getVouches.mockResolvedValue({ success: true, data: { received: [], given: [] } });
+    mockApi.getVouchRequests.mockResolvedValue({ success: true, data: { incoming: [], outgoing: [] } });
+    mockApi.getEvidenceScore.mockResolvedValue({ success: true, data: { score: emptyScore, vouchCount: 0 } });
+    mockApi.getMyCallMessages.mockResolvedValue({ success: true, data: { messages: [] } });
+    mockApi.getMyEvidenceFile.mockResolvedValue(null);
+    mockApi.submitEvidence.mockResolvedValue({ success: true, data: { evidence: {}, score: emptyScore } } as never);
+  });
+
+  afterEach(() => cleanup());
+
+  it('uploads a chosen photo, then sends a review that commits to its fingerprint and host', async () => {
+    mockApi.getMyEvidence
+      .mockResolvedValueOnce(evidenceResponse([]))
+      .mockResolvedValueOnce(evidenceResponse([]))
+      .mockResolvedValue(evidenceResponse([draft]));
+    mockApi.uploadEvidence.mockResolvedValue({ success: true, data: { file: draft, host: HOST } } as never);
+    mockApi.requestPanel.mockResolvedValue({ success: true, data: { status: 'pending', panelId: 'p-new' } });
+
+    render(<Verify />);
+    fireEvent.click(screen.getByRole('button', { name: 'Add photos or video' }));
+    // The screen says who can see the files before anything is chosen.
+    expect(await screen.findByText(/Who can see them:/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Back' })).toBeTruthy();
+
+    const photo = new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3])], 'id.jpg', { type: 'image/jpeg' });
+    fireEvent.change(screen.getByTestId('evidence-file-input'), { target: { files: [photo] } });
+
+    await waitFor(() => expect(mockApi.uploadEvidence).toHaveBeenCalledTimes(1));
+    const [signer, payload] = mockApi.uploadEvidence.mock.calls[0];
+    expect(signer.accountId).toBe('me');
+    expect(payload.mimeType).toBe('image/jpeg');
+    expect(payload.data).toBe(btoa(String.fromCharCode(0xff, 0xd8, 0xff, 0xe0, 1, 2, 3)));
+    expect(await screen.findByText('Ready to send')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send to miners for review' }));
+    await waitFor(() => expect(mockApi.requestPanel).toHaveBeenCalledTimes(1));
+    const op = (mockApi.requestPanel.mock.calls[0][1] as { op: { evidenceHashes: string[]; evidenceHost: string } }).op;
+    expect(op.evidenceHashes).toEqual([draft.hash]);
+    expect(op.evidenceHost).toBe(HOST);
+  });
+
+  it('refuses a file type the node would refuse, without uploading it', async () => {
+    mockApi.getMyEvidence.mockResolvedValue(evidenceResponse([]));
+    render(<Verify />);
+    fireEvent.click(screen.getByRole('button', { name: 'Add photos or video' }));
+    await screen.findByText(/Who can see them:/);
+
+    const gif = new File([new Uint8Array([0x47, 0x49, 0x46])], 'cat.gif', { type: 'image/gif' });
+    fireEvent.change(screen.getByTestId('evidence-file-input'), { target: { files: [gif] } });
+
+    expect(await screen.findByText(/not a type we accept/)).toBeTruthy();
+    expect(mockApi.uploadEvidence).not.toHaveBeenCalled();
+  });
+
+  it('shows the node refusal when it cannot share files yet', async () => {
+    mockApi.getMyEvidence.mockResolvedValue(
+      evidenceResponse([], {
+        ready: false,
+        url: null,
+        code: 'EVIDENCE_HOST_NOT_CONFIGURED',
+        message: 'This node has no public web address set.',
+      }),
+    );
+    render(<Verify />);
+    fireEvent.click(screen.getByRole('button', { name: 'Add photos or video' }));
+    expect(await screen.findByText('This node has no public web address set.')).toBeTruthy();
+  });
+
+  it('withdraws an open review after a confirm step', async () => {
+    mockApi.getMyEvidence.mockResolvedValue(evidenceResponse([{ ...draft, panelId: 'p-open' }]));
+    mockApi.getAccountPanels.mockResolvedValue({
+      success: true,
+      data: {
+        panels: [{
+          id: 'p-open', accountId: 'me', status: 'pending', createdAt: 1, completedAt: null, medianScore: null,
+          deadline: 2_000_000_000, evidenceHashes: [draft.hash], evidenceHost: HOST,
+        }],
+      },
+    });
+    mockApi.withdrawPanel.mockResolvedValue({ success: true, data: { status: 'pending', panelId: 'p-open', deletedFiles: 1 } });
+
+    render(<Verify />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Withdraw my review' }));
+    expect(screen.getByText(/Your photos and video are deleted/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Yes, withdraw' }));
+
+    await waitFor(() => expect(mockApi.withdrawPanel).toHaveBeenCalledTimes(1));
+    const [panelId, , body] = mockApi.withdrawPanel.mock.calls[0];
+    expect(panelId).toBe('p-open');
+    expect((body as { op: { type: string } }).op.type).toBe('panel_withdraw');
+  });
+
+  it('shows the error and keeps the review when the withdrawal is refused', async () => {
+    mockApi.getMyEvidence.mockResolvedValue(evidenceResponse([]));
+    mockApi.getAccountPanels.mockResolvedValue({
+      success: true,
+      data: { panels: [{ id: 'p-open', accountId: 'me', status: 'in_progress', createdAt: 1, completedAt: null, medianScore: null }] },
+    });
+    mockApi.withdrawPanel.mockResolvedValue({
+      success: false,
+      data: {} as never,
+      error: { code: 'OP_NOT_APPLICABLE', message: 'this review is already closed' },
+    });
+
+    render(<Verify />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Withdraw my review' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Yes, withdraw' }));
+    expect(await screen.findByText('this review is already closed')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Yes, withdraw' })).toBeTruthy();
   });
 });

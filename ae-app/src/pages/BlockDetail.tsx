@@ -14,11 +14,23 @@ const OPERATION_LABELS: Record<string, string> = {
   miner_deregister: 'Miner left',
   panel_create: 'Asked miners to verify',
   panel_score: 'Miner set a score',
-  product_register: 'Product registered',
-  space_register: 'Space registered',
-  supportive_tag_submit: 'Products tagged',
-  ambient_tag_submit: 'Spaces tagged',
+  panel_withdraw: 'Verification request withdrawn',
 };
+
+/**
+ * Tags are shown as counts only. A tag says which space someone was in and for
+ * how long, so the node never lists who tagged what (see BlockContents).
+ */
+function tagActivityLines(block: BlockContents): Array<{ label: string; count: number }> {
+  const t = block.tagActivity;
+  if (!t) return [];
+  return [
+    { label: 'Products registered', count: t.productRegistrations },
+    { label: 'Spaces registered', count: t.spaceRegistrations },
+    { label: 'Product tag updates', count: t.supportiveSubmissions },
+    { label: 'Space tag updates', count: t.ambientSubmissions },
+  ].filter((l) => l.count > 0);
+}
 
 function operationLabel(op: BlockOperation): string {
   if (op.kind === 'validator') return op.type === 'deregister' ? 'Validator left' : 'Validator joined';
@@ -63,7 +75,8 @@ export function BlockDetail() {
     dateStyle: 'medium',
     timeStyle: 'medium',
   });
-  const empty = block.transactions.length === 0 && block.operations.length === 0;
+  const tagLines = tagActivityLines(block);
+  const empty = block.transactions.length === 0 && block.operations.length === 0 && tagLines.length === 0;
 
   return (
     <div className="p-4 space-y-4">
@@ -129,6 +142,23 @@ export function BlockDetail() {
               </div>
             ))}
           </div>
+        </div>
+      )}
+
+      {tagLines.length > 0 && (
+        <div>
+          <h3 className="text-sm font-medium text-gray-300 mb-2">Tagging</h3>
+          <div className="bg-navy rounded-xl border border-navy-light divide-y divide-navy-light">
+            {tagLines.map((l) => (
+              <div key={l.label} className="flex items-center justify-between gap-3 p-3">
+                <span className="text-sm text-white">{l.label}</span>
+                <span className="text-sm text-gray-300 tabular-nums">{l.count}</span>
+              </div>
+            ))}
+          </div>
+          <p className="text-[11px] text-gray-500 mt-1">
+            Only counts are shown. Who tagged which product or place stays private.
+          </p>
         </div>
       )}
 

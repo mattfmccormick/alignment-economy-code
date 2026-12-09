@@ -223,10 +223,49 @@ export interface AmbientTagData {
 export interface PanelSummary {
   id: string;
   accountId: string;
-  status: 'pending' | 'in_progress' | 'complete';
+  /** withdrawn: the applicant took it back. expired: its deadline passed first. */
+  status: 'pending' | 'in_progress' | 'complete' | 'withdrawn' | 'expired';
   createdAt: number;
   completedAt: number | null;
   medianScore: number | null;
+  /** When miners can no longer score it (unix seconds). Older nodes omit it. */
+  deadline?: number | null;
+  /** sha256 of each evidence file the request committed to, on chain. */
+  evidenceHashes?: string[];
+  /** The node holding those files. */
+  evidenceHost?: string | null;
+}
+
+/** One verification photo or video the signed-in account has on its node. */
+export interface EvidenceFile {
+  hash: string;
+  mimeType: string;
+  sizeBytes: number;
+  /** null while it is waiting to be sent with a review request. */
+  panelId: string | null;
+  createdAt: number;
+}
+
+export interface EvidenceHostStatus {
+  /** false when the node cannot take uploads yet (no public address set). */
+  ready: boolean;
+  url: string | null;
+  localOnly?: boolean;
+  code?: string;
+  message?: string;
+}
+
+export interface EvidenceLimits {
+  maxFileBytes: number;
+  maxApplicationBytes: number;
+  maxFiles: number;
+  mediaTypes: string[];
+}
+
+export interface MyEvidence {
+  files: EvidenceFile[];
+  host: EvidenceHostStatus;
+  limits: EvidenceLimits;
 }
 
 /** A miner's note about a live verification call, usually a meeting link. */
@@ -322,7 +361,8 @@ export interface BlockSummary {
 
 /** A non-transfer operation a block carried (GET /network/blocks/:n/contents). */
 export interface BlockOperation {
-  kind: 'account' | 'vouch' | 'miner' | 'verification' | 'tag' | 'validator';
+  // Tags are never listed (they say where someone was); see BlockContents.tagActivity.
+  kind: 'account' | 'vouch' | 'miner' | 'verification' | 'validator';
   type: string;
   accountId: string | null;
 }
@@ -337,6 +377,13 @@ export interface BlockContents {
   transactionCount: number;
   transactions: TransactionData[];
   operations: BlockOperation[];
+  /** How many tagging operations the block carried, by kind. Older nodes omit it. */
+  tagActivity?: {
+    productRegistrations: number;
+    spaceRegistrations: number;
+    supportiveSubmissions: number;
+    ambientSubmissions: number;
+  };
 }
 
 // One point on the "share of the economy" line chart: the account's percent of

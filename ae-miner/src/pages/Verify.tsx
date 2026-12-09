@@ -3,6 +3,17 @@ import { api, type CallMessage, type PanelAssignment, type PanelDetail } from '.
 import { loadMinerWallet } from '../lib/keys';
 import { signPanelScore } from '../lib/crypto';
 import { wsClient } from '../lib/websocket';
+import { EvidenceViewer } from '../components/EvidenceViewer';
+
+/** A panel still taking scores. withdrawn and expired are closed like complete. */
+function isOpenStatus(status: string): boolean {
+  return status === 'pending' || status === 'in_progress';
+}
+
+const CLOSED_LABELS: Record<string, string> = {
+  withdrawn: 'Withdrawn by the applicant',
+  expired: 'Closed: ran out of time',
+};
 
 /**
  * Human-readable names for evidence type ids, mirroring ae-node's verification
@@ -192,8 +203,8 @@ export default function Verify() {
     );
   }
 
-  const pending = assignments.filter((a) => !a.myReviewSubmitted && a.panelStatus !== 'complete');
-  const past = assignments.filter((a) => a.myReviewSubmitted || a.panelStatus === 'complete');
+  const pending = assignments.filter((a) => !a.myReviewSubmitted && isOpenStatus(a.panelStatus));
+  const past = assignments.filter((a) => a.myReviewSubmitted || !isOpenStatus(a.panelStatus));
   const selected = assignments.find((a) => a.panelId === selectedPanelId);
 
   return (
@@ -201,7 +212,7 @@ export default function Verify() {
       <div className="flex items-baseline justify-between">
         <div>
           <h1 className="text-2xl font-bold text-white">Verification Queue</h1>
-          <p className="text-sm text-muted mt-1">FIFO-assigned panels awaiting your %Human score.</p>
+          <p className="text-sm text-muted mt-1">Open verification requests awaiting your %Human score.</p>
         </div>
         <button
           onClick={loadAssignments}
@@ -258,7 +269,9 @@ export default function Verify() {
                   </div>
                   <div className="text-xs text-muted mt-1 flex items-center gap-2">
                     <span className={a.panelStatus === 'complete' ? 'text-green' : 'text-muted'}>
-                      {a.panelStatus === 'complete' ? `Median ${a.medianScore}%` : 'Awaiting other miners'}
+                      {a.panelStatus === 'complete'
+                        ? `Median ${a.medianScore}%`
+                        : CLOSED_LABELS[a.panelStatus] ?? 'Awaiting other miners'}
                     </span>
                   </div>
                 </button>
@@ -276,11 +289,34 @@ export default function Verify() {
           ) : (
             <div className="bg-panel border border-border rounded-xl p-6 space-y-5">
               <div>
+                <button
+                  onClick={() => { setSelectedPanelId(null); setPanelDetail(null); }}
+                  className="text-xs text-teal hover:underline mb-2"
+                >
+                  &larr; Back to queue
+                </button>
                 <h2 className="text-lg font-semibold text-white">Review applicant</h2>
                 <p className="text-xs font-mono text-muted mt-1">{panelDetail.panel.accountId}</p>
               </div>
 
-              {panelDetail.panel.status !== 'complete' && (
+              {/* The applicant's photos and video: fetched from the node that
+                  holds them and checked against the on-chain fingerprints.
+                  Only while the panel is open; the host stops serving them,
+                  and deletes them, once it closes. */}
+              {isOpenStatus(panelDetail.panel.status) && (
+                <div className="bg-bg rounded-lg p-4 space-y-3">
+                  <h3 className="text-xs uppercase tracking-wider text-muted">Photos and video</h3>
+                  <EvidenceViewer
+                    key={panelDetail.panel.id}
+                    panelId={panelDetail.panel.id}
+                    hashes={panelDetail.panel.evidenceHashes ?? []}
+                    host={panelDetail.panel.evidenceHost ?? null}
+                    signer={loadMinerWallet()}
+                  />
+                </div>
+              )}
+
+              {isOpenStatus(panelDetail.panel.status) && (
                 <div className="bg-bg rounded-lg p-4 space-y-3">
                   <h3 className="text-xs uppercase tracking-wider text-muted">Live call</h3>
                   <p className="text-sm text-white">
@@ -317,7 +353,7 @@ export default function Verify() {
               )}
 
               <div className="bg-bg rounded-lg p-4">
-                <h3 className="text-xs uppercase tracking-wider text-muted mb-2">Submitted Evidence</h3>
+                <h3 className="text-xs uppercase tracking-wider text-muted mb-2">Evidence claims</h3>
                 {panelDetail.evidence.length === 0 ? (
                   <p className="text-sm text-muted italic">
                     Nothing submitted. An applicant who has supplied no evidence
@@ -338,17 +374,13 @@ export default function Verify() {
                     ))}
                   </ul>
                 )}
-                {/* Say plainly what a miner is and is not looking at.
-                    The protocol stores a SHA-256 commitment, never the artefact
-                    — there is no selfie, ID or video to retrieve, here or
-                    anywhere. A raw type id beside a hash prefix implied the
-                    miner was reviewing something. They are attesting on the
-                    strength of what was claimed and who vouched, and they
-                    should know that before their accuracy score rides on it. */}
+                {/* Say plainly what this list is: the kind of evidence the
+                    applicant claimed and its fingerprint, which feed the
+                    auto-score. The files themselves, when the applicant added
+                    any, are in Photos and video above. */}
                 <p className="text-[11px] text-muted/70 mt-3 leading-relaxed">
-                  These are cryptographic commitments, not the evidence itself.
-                  The protocol never stores the underlying file. You are judging
-                  what was submitted and by whom, not inspecting a document.
+                  What the applicant says each item is, with its fingerprint. Any photos or video they
+                  shared are shown above; the chain itself only keeps fingerprints.
                 </p>
               </div>
 
@@ -363,7 +395,14 @@ export default function Verify() {
                 </p>
               </div>
 
-              {panelDetail.panel.status === 'complete' ? (
+              {CLOSED_LABELS[panelDetail.panel.status] ? (
+                <div className="bg-bg border border-border rounded-lg p-4">
+                  <div className="text-xs uppercase tracking-wider text-muted mb-1">{CLOSED_LABELS[panelDetail.panel.status]}</div>
+                  <p className="text-sm text-muted">
+                    This review is closed. No more scores count, and its photos and video have been deleted.
+                  </p>
+                </div>
+              ) : panelDetail.panel.status === 'complete' ? (
                 <div className="bg-green/10 border border-green/20 rounded-lg p-4">
                   <div className="text-xs uppercase tracking-wider text-green mb-1">Panel Complete</div>
                   <div className="text-2xl font-bold text-white">Median {panelDetail.panel.medianScore}%</div>

@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import { sha256 } from '@noble/hashes/sha2.js';
-import { api, resetNetworkId } from './api';
+import { api, fetchEvidenceFile, resetNetworkId } from './api';
 import { mnemonicToKeypair, hexToBytes, bytesToHex } from './crypto';
 import { requestSigningString } from './request-signing';
 
@@ -61,5 +61,67 @@ describe('miner signed requests', () => {
     const res = await p;
     expect(res.success).toBe(true);
     expect(attempts).toBe(2);
+  });
+});
+
+// Evidence files live on the applicant's node, usually not this miner's. The
+// fetch goes to the host named on chain, signed as this miner over the path
+// from /api/v1, so the host can check the signer against the chain.
+describe('fetchEvidenceFile', () => {
+  beforeEach(() => resetNetworkId());
+  afterEach(() => vi.unstubAllGlobals());
+
+  const HASH = 'a'.repeat(64);
+
+  it('signs a GET to the host named on chain and returns the bytes', async () => {
+    const calls: Array<{ url: string; headers: Record<string, string> }> = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/status')) return jsonResponse({ status: 'ok', networkId: 'ae-local' });
+      calls.push({ url, headers: (init?.headers ?? {}) as Record<string, string> });
+      return new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { 'Content-Type': 'image/png' } });
+    }));
+    const res = await fetchEvidenceFile('https://node.example.org/ae', 'panel-1', HASH, signer);
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(new Uint8Array(res.bytes)).toEqual(new Uint8Array([1, 2, 3]));
+      expect(res.mimeType).toBe('image/png');
+    }
+    expect(calls[0].url).toBe(`https://node.example.org/ae/api/v1/evidence/panels/panel-1/files/${HASH}`);
+    const h = calls[0].headers;
+    const msg = requestSigningString({
+      networkId: 'ae-local',
+      method: 'GET',
+      path: `/api/v1/evidence/panels/panel-1/files/${HASH}`,
+      accountId,
+      timestamp: Number(h['X-AE-Timestamp']),
+      nonce: h['X-AE-Nonce'],
+      payload: {},
+    });
+    expect(h['X-AE-Account']).toBe(accountId);
+    expect(ml_dsa65.verify(hexToBytes(h['X-AE-Signature']), new TextEncoder().encode(msg), hexToBytes(kp.publicKey))).toBe(true);
+  });
+
+  it('reports an unreachable host and a closed review distinctly', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.endsWith('/status')) return jsonResponse({ status: 'ok', networkId: 'ae-local' });
+      throw new TypeError('Failed to fetch');
+    }));
+    const down = await fetchEvidenceFile('https://node.example.org', 'panel-1', HASH, signer);
+    expect(down).toMatchObject({ ok: false, reason: 'unreachable' });
+
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.endsWith('/status')) return jsonResponse({ status: 'ok', networkId: 'ae-local' });
+      return jsonResponse({ success: false, error: { code: 'PANEL_CLOSED', message: 'This review is closed.' } }, 410);
+    }));
+    const closed = await fetchEvidenceFile('https://node.example.org', 'panel-1', HASH, signer);
+    expect(closed).toEqual({ ok: false, reason: 'closed', message: 'This review is closed.' });
+  });
+
+  it('refuses a host that is not a plain web address without fetching', async () => {
+    const f = vi.fn();
+    vi.stubGlobal('fetch', f);
+    const res = await fetchEvidenceFile('javascript:alert(1)', 'panel-1', HASH, signer);
+    expect(res.ok).toBe(false);
+    expect(f).not.toHaveBeenCalled();
   });
 });

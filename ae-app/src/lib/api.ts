@@ -21,6 +21,8 @@ import type {
   AccountSearchResult,
   RecurringTransferData,
   PanelSummary,
+  EvidenceFile,
+  MyEvidence,
   CallMessage,
   SuccessResponse,
   ScoreBreakdownData,
@@ -231,6 +233,34 @@ export async function signedRequest<T>(
   return sendSigned<T>(method, path, signer, payload, fresh);
 }
 
+/**
+ * A signed GET that returns bytes (an evidence photo or video) instead of
+ * JSON. null when the node refuses or cannot be reached; the caller shows a
+ * placeholder rather than an error for a preview.
+ */
+export async function signedBlob(path: string, signer: Signer): Promise<Blob | null> {
+  try {
+    const networkId = await getNetworkId();
+    const timestamp = Math.floor(Date.now() / 1000);
+    const nonce = randomNonce();
+    const signature = signRequest(
+      { networkId, method: 'GET', path: signedPathFor(path), accountId: signer.accountId, timestamp, nonce, payload: {} },
+      signer.privateKey,
+    );
+    const res = await fetch(`${API_URL}${path}`, {
+      headers: {
+        'X-AE-Account': signer.accountId,
+        'X-AE-Timestamp': String(timestamp),
+        'X-AE-Nonce': nonce,
+        'X-AE-Signature': signature,
+      },
+    });
+    return res.ok ? await res.blob() : null;
+  } catch {
+    return null;
+  }
+}
+
 export const api = {
   // Accounts
   // Client custody only: the keypair is made on this device (from the 12
@@ -355,6 +385,34 @@ export const api = {
   // once the block commits.
   requestPanel: (signer: Signer, payload: { op: unknown }) =>
     signedRequest<{ status: string; panelId: string }>('POST', '/verification/panels', signer, payload),
+
+  // The applicant takes back their own open review (signed panel_withdraw op).
+  // The node deletes the review's photos and video right away.
+  withdrawPanel: (panelId: string, signer: Signer, payload: { op: unknown }) =>
+    signedRequest<{ status: string; panelId: string; deletedFiles: number }>(
+      'POST',
+      `/verification/panels/${panelId}/withdraw`,
+      signer,
+      payload,
+    ),
+
+  // Verification photos and video. They are kept on this node, never on the
+  // public record; only each file's sha256 goes on chain with a review request.
+  // data is the file as base64.
+  uploadEvidence: (signer: Signer, payload: { mimeType: string; data: string }) =>
+    signedRequest<{ file: EvidenceFile; host: string }>('POST', '/evidence/uploads', signer, payload),
+
+  // Signed read: this account's files on the node, where they would be served
+  // from, and the size and type limits.
+  getMyEvidence: (signer: Signer) =>
+    signedRequest<MyEvidence>('GET', '/evidence/uploads/mine', signer),
+
+  // Remove a file that is not yet part of a review.
+  deleteEvidence: (hash: string, signer: Signer) =>
+    signedRequest<{ deleted: string }>('DELETE', `/evidence/uploads/${hash}`, signer, {}),
+
+  // The bytes of one of this account's own files, for a preview.
+  getMyEvidenceFile: (hash: string, signer: Signer) => signedBlob(`/evidence/uploads/mine/${hash}`, signer),
 
   // Signed read: notes miners sent this account about a live call (usually a
   // meeting link). Only the two people on the call see the link.
