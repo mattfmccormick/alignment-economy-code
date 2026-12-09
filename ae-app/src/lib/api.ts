@@ -323,9 +323,13 @@ export const api = {
   // Withdraw a vouch you gave (WP §7.2: vouchers may withdraw at any time).
   // Returns your locked stake AND immediately drops the vouched account's
   // percentHuman by this vouch's weight, so the UI must state that cost before
-  // calling it. Auth-gated server-side to the voucher.
-  withdrawVouch: (vouchId: string, signer: Signer, payload: { vouchId: string; op?: unknown }) =>
+  // calling it. Auth-gated server-side to the voucher. The payload carries a
+  // signed vouch_withdraw chain operation (crypto.ts signVouchWithdraw); the
+  // route refuses anything else with 400 INVALID_OP. Like a vouch, the
+  // withdrawal is queued and applies when the next block commits.
+  withdrawVouch: (vouchId: string, signer: Signer, payload: { op: unknown }) =>
     signedRequest<{
+      status: string;
       withdrawn: string;
       vouchedId: string;
       returnedStake: string;

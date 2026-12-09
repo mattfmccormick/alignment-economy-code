@@ -45,6 +45,13 @@ vi.mock('../lib/crypto', () => ({
     timestamp,
     signature: 'test-op-signature',
   }),
+  signVouchWithdraw: (voucherId: string, vouchId: string, timestamp: number, privateKey: string) => ({
+    type: 'vouch_withdraw',
+    voucherId,
+    vouchId,
+    timestamp,
+    signature: `withdraw-signed-with-${privateKey}`,
+  }),
 }));
 vi.mock('../lib/hash', () => ({ hashFileSHA256: vi.fn() }));
 vi.mock('../lib/websocket', () => ({ wsClient: { on: vi.fn(() => () => {}) } }));
@@ -59,6 +66,7 @@ vi.mock('../lib/api', () => ({
     createVouch: vi.fn(),
     updateVouchRequest: vi.fn(),
     getMyCallMessages: vi.fn(),
+    withdrawVouch: vi.fn(),
   },
 }));
 
@@ -235,6 +243,79 @@ describe('Verify incoming vouch requests', () => {
     await waitFor(() => expect(mockApi.updateVouchRequest).toHaveBeenCalledTimes(1));
     expect(mockApi.updateVouchRequest.mock.calls[0][2]).toEqual({ status: 'declined' });
     expect(mockApi.createVouch).not.toHaveBeenCalled();
+  });
+});
+
+// Taking a stake back. POST /miners/vouches/:id/withdraw verifies a signed
+// vouch_withdraw operation in payload.op. The wallet used to send only
+// {vouchId}, so every withdrawal came back 400 INVALID_OP.
+describe('Verify take back a vouch', () => {
+  const given: VouchData = {
+    id: 'v-given-1',
+    voucherId: 'me',
+    vouchedId: 'friend-abc',
+    stakeAmount: '5000000000',
+    stakedPercentage: 5,
+    isActive: true,
+    createdAt: 0,
+    withdrawnAt: null,
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockApi.getAccountPanels.mockResolvedValue({ success: true, data: { panels: [] } });
+    mockApi.getVouches.mockResolvedValue({ success: true, data: { received: [], given: [given] } });
+    mockApi.getVouchRequests.mockResolvedValue({ success: true, data: { incoming: [], outgoing: [] } });
+    mockApi.getEvidenceScore.mockResolvedValue({ success: true, data: { score: emptyScore, vouchCount: 0 } });
+  });
+
+  afterEach(() => cleanup());
+
+  async function confirmTakeBack() {
+    render(<Verify />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Take back this stake' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Take back stake' }));
+  }
+
+  it('sends a vouch_withdraw operation signed with the wallet key', async () => {
+    mockApi.withdrawVouch.mockResolvedValue({
+      success: true,
+      data: {
+        status: 'pending',
+        withdrawn: 'v-given-1',
+        vouchedId: 'friend-abc',
+        returnedStake: '5000000000',
+        percentHumanReduction: 5,
+      },
+    });
+
+    await confirmTakeBack();
+    await waitFor(() => expect(mockApi.withdrawVouch).toHaveBeenCalledTimes(1));
+
+    const [vouchId, signer, payload] = mockApi.withdrawVouch.mock.calls[0];
+    expect(vouchId).toBe('v-given-1');
+    expect(signer.accountId).toBe('me');
+    const op = payload.op as { type: string; voucherId: string; vouchId: string; timestamp: number; signature: string };
+    expect(op.type).toBe('vouch_withdraw');
+    expect(op.voucherId).toBe('me');
+    expect(op.vouchId).toBe('v-given-1');
+    expect(Number.isInteger(op.timestamp)).toBe(true);
+    expect(op.signature).toBe('withdraw-signed-with-priv');
+    // The vouch list reloads once the withdrawal is queued.
+    await waitFor(() => expect(mockApi.getVouches).toHaveBeenCalledTimes(2));
+  });
+
+  it('shows the node error and keeps the confirm step open when the withdrawal is refused', async () => {
+    mockApi.withdrawVouch.mockResolvedValue({
+      success: false,
+      data: { status: '', withdrawn: '', vouchedId: '', returnedStake: '0', percentHumanReduction: 0 },
+      error: { code: 'INVALID_OP', message: 'payload.op must be a signed vouch_withdraw for this vouch' },
+    });
+
+    await confirmTakeBack();
+
+    expect(await screen.findByText('payload.op must be a signed vouch_withdraw for this vouch')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Take back stake' })).toBeTruthy();
   });
 });
 

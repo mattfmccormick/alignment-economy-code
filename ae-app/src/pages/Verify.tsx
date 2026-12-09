@@ -3,7 +3,7 @@ import { loadWallet } from '../lib/keys';
 import { useAccount } from '../hooks/useAccount';
 import { api } from '../lib/api';
 import type { CallMessage, PanelSummary, VouchData } from '../lib/types';
-import { signVouchCreate, signPanelCreate } from '../lib/crypto';
+import { signVouchCreate, signVouchWithdraw, signPanelCreate } from '../lib/crypto';
 import { wsClient } from '../lib/websocket';
 import { truncateId, displayPoints } from '../lib/formatting';
 import { hashFileSHA256 } from '../lib/hash';
@@ -115,7 +115,11 @@ export function Verify() {
     setWithdrawError(null);
     setWithdrawBusy(v.id);
     try {
-      const res = await api.withdrawVouch(v.id, wallet, { vouchId: v.id });
+      // The withdrawal rides the chain like the vouch did: sign a
+      // vouch_withdraw operation and send it inside the signed request. The
+      // route answers 400 INVALID_OP to a request without one.
+      const op = signVouchWithdraw(wallet.accountId, v.id, Math.floor(Date.now() / 1000), wallet.privateKey);
+      const res = await api.withdrawVouch(v.id, wallet, { op });
       if (!res.success) {
         setWithdrawError(res.error?.message ?? 'Could not take that stake back.');
         return;
