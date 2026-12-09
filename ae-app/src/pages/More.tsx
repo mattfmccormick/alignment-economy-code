@@ -15,7 +15,7 @@ import {
 import { getTheme, setTheme } from '../lib/theme';
 import { api } from '../lib/api';
 import type { MinerStatus } from '../lib/types';
-import { signPayload, signMinerRegister } from '../lib/crypto';
+import { signMinerRegister } from '../lib/crypto';
 import { SessionReauthModal } from '../components/SessionReauthModal';
 
 const links = [
@@ -268,20 +268,11 @@ export function More() {
     if (!wallet?.accountId) return;
     setRegistering(true);
     try {
-      // Sign an empty payload to prove key possession; the route now
-      // requires an authenticated caller.
-      // Miner registration rides the chain now: sign a MinerOperation and send
-      // it. The auth envelope signs the same { op } payload.
+      // Miner registration rides the chain: sign a MinerOperation and send it
+      // inside a signed request (api.registerMiner signs the request itself).
       const ts = Math.floor(Date.now() / 1000);
       const op = signMinerRegister(wallet.accountId, ts, wallet.privateKey);
-      const payload = { op };
-      const signature = signPayload(payload, ts, wallet.privateKey);
-      const res = await api.registerMiner({
-        accountId: wallet.accountId,
-        timestamp: ts,
-        signature,
-        payload,
-      });
+      const res = await api.registerMiner(wallet, { op });
       if (res.success) {
         // res.data is { miner }, so unwrap it — don't nest the wrapper.
         setMinerStatus({ isMiner: true, miner: res.data.miner });

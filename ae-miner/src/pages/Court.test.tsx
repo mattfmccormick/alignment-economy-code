@@ -14,7 +14,6 @@ vi.mock('../lib/keys', () => ({
   loadMinerWallet: () => ({ accountId: 'me', privateKey: 'priv', publicKey: 'pub' }),
 }));
 
-vi.mock('../lib/crypto', () => ({ signPayload: () => 'sig' }));
 vi.mock('../lib/websocket', () => ({ wsClient: { on: vi.fn(() => () => {}) } }));
 
 vi.mock('../lib/api', () => ({
@@ -62,15 +61,15 @@ describe('Court file-challenge flow', () => {
 
     await waitFor(() => expect(mockApi.fileChallenge).toHaveBeenCalledTimes(1));
 
-    expect(mockApi.fileChallenge.mock.calls[0][0]).toMatchObject({
-      accountId: 'me',
-      signature: 'sig',
-      payload: {
-        defendantAccountId: 'acc_bad',
-        caseType: 'not_human',
-        stakePercent: 5,
-        openingArgument: 'clearly a bot: posts every 3 seconds, 24/7',
-      },
+    // api.fileChallenge signs the request itself (ae-request-v2): the page
+    // passes the wallet as signer and the exact payload to sign.
+    const [signer, payload] = mockApi.fileChallenge.mock.calls[0];
+    expect(signer).toMatchObject({ accountId: 'me', privateKey: 'priv' });
+    expect(payload).toMatchObject({
+      defendantAccountId: 'acc_bad',
+      caseType: 'not_human',
+      stakePercent: 5,
+      openingArgument: 'clearly a bot: posts every 3 seconds, 24/7',
     });
   });
 

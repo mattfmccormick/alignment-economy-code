@@ -12,8 +12,17 @@
 //     {success, data, error} envelope. On failure we throw so callers
 //     get exception-style flow instead of having to check success on
 //     every call.
+//   - Auth-gated calls are signed with ae-request-v2 (see signing.ts): the
+//     signature covers the node's network id, the method, the path, the
+//     account, the time, a single-use nonce and the payload. The client
+//     reads the network id from GET /status once and caches it.
 
-import { signPayload } from './crypto.js';
+import {
+  randomNonce,
+  signRequest,
+  signTransactionPayload,
+  signVouchCreate,
+} from './signing.js';
 import type {
   Account,
   ApiResponse,
@@ -25,7 +34,6 @@ import type {
   Space,
   Transaction,
   TransactionPayload,
-  Vouch,
   VouchesForAccount,
 } from './types.js';
 
@@ -45,10 +53,12 @@ export class AlignmentEconomyClient {
     this.fetchImpl = opts.fetch ?? globalThis.fetch.bind(globalThis);
   }
 
-  private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  private networkIdPromise: Promise<string> | null = null;
+
+  private async request<T>(method: string, path: string, body?: unknown, extraHeaders?: Record<string, string>): Promise<T> {
     const init: RequestInit = {
       method,
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...(extraHeaders ?? {}) },
     };
     if (body !== undefined) init.body = JSON.stringify(body);
     const url = `${this.baseUrl}${path}`;
@@ -59,7 +69,13 @@ export class AlignmentEconomyClient {
     } catch {
       throw new SDKError(`Server returned non-JSON (${res.status})`, 'PARSE_ERROR', res.status);
     }
-    if (typeof parsed === 'object' && parsed !== null && 'success' in parsed && 'data' in parsed) {
+    // Error bodies are { success: false, error } with no data field, so look
+    // at success first; otherwise the node's error code (AUTH_INVALID,
+    // OP_NOT_APPLICABLE, ...) would be lost behind a generic HTTP_ERROR.
+    if (
+      typeof parsed === 'object' && parsed !== null && 'success' in parsed &&
+      ('data' in parsed || (parsed as { success: unknown }).success === false)
+    ) {
       const wrapped = parsed as ApiResponse<T>;
       if (!wrapped.success) {
         const err = wrapped.error;
@@ -73,21 +89,96 @@ export class AlignmentEconomyClient {
     return parsed as T;
   }
 
+  // ─── Signing plumbing ───────────────────────────────────────────────
+
+  /**
+   * The node's network id (GET /status), cached after the first read. Every
+   * request signature and payment signature includes it, so a signature made
+   * for one network is useless on another. A failed read is not cached.
+   */
+  async getNetworkId(): Promise<string> {
+    if (!this.networkIdPromise) {
+      this.networkIdPromise = this.request<{ networkId?: string }>('GET', '/status').then(
+        (status) => {
+          if (typeof status.networkId !== 'string' || status.networkId.length === 0) {
+            throw new SDKError('Node did not report a network id on /status', 'NETWORK_ID_UNAVAILABLE', 0);
+          }
+          return status.networkId;
+        },
+      );
+      this.networkIdPromise.catch(() => {
+        this.networkIdPromise = null;
+      });
+    }
+    return this.networkIdPromise;
+  }
+
+  /** Forget the cached network id, for example after pointing at another node. */
+  resetNetworkId(): void {
+    this.networkIdPromise = null;
+  }
+
+  /**
+   * The path the node will see for `path`, which is what gets signed. This
+   * assumes baseUrl reaches the node without a proxy rewriting the path.
+   */
+  private signedPath(path: string): string {
+    const u = new URL(this.baseUrl + path);
+    return u.pathname + u.search;
+  }
+
+  /**
+   * Send an ae-request-v2 signed call. GETs carry the signature in X-AE-*
+   * headers over an empty payload; other methods carry
+   * { accountId, timestamp, nonce, signature, payload } in the body.
+   */
+  async signedRequest<T>(
+    method: string,
+    path: string,
+    signer: { accountId: string; privateKey: string },
+    payload: object = {},
+  ): Promise<T> {
+    const networkId = await this.getNetworkId();
+    const upper = method.toUpperCase();
+    const timestamp = Math.floor(Date.now() / 1000);
+    const nonce = randomNonce();
+    const signedPayload = upper === 'GET' ? {} : payload;
+    const signature = signRequest(
+      { networkId, method: upper, path: this.signedPath(path), accountId: signer.accountId, timestamp, nonce, payload: signedPayload },
+      signer.privateKey,
+    );
+    if (upper === 'GET') {
+      return this.request<T>(upper, path, undefined, {
+        'X-AE-Account': signer.accountId,
+        'X-AE-Timestamp': String(timestamp),
+        'X-AE-Nonce': nonce,
+        'X-AE-Signature': signature,
+      });
+    }
+    return this.request<T>(upper, path, { accountId: signer.accountId, timestamp, nonce, signature, payload });
+  }
+
   // ─── Health ─────────────────────────────────────────────────────────
 
   async getHealth(): Promise<{ status: string; timestamp: number }> {
     return this.request('GET', '/health');
   }
 
+  /** Node status, including the networkId every signature must name. */
+  async getStatus(): Promise<{ status: string; networkId: string; [key: string]: unknown }> {
+    return this.request('GET', '/status');
+  }
+
   // ─── Accounts ───────────────────────────────────────────────────────
 
   /**
-   * Create a new account. Pass `publicKey` for client-custody mode
-   * (recommended; private key never reaches the server). Omit it for
-   * legacy server-generated keys (test setups only).
+   * Register an account for a public key you generated yourself (for
+   * example with generateKeyPair or mnemonicToKeypair). Only the public key
+   * is sent; the node no longer generates keys for anyone. Calling it again
+   * with the same key returns the existing account.
    */
-  async createAccount(type: Account['type'], publicKey?: string): Promise<{ account: Account; publicKey: string; privateKey?: string }> {
-    return this.request('POST', '/accounts', publicKey ? { type, publicKey } : { type });
+  async createAccount(type: Account['type'], publicKey: string): Promise<{ account: Account; publicKey: string; alreadyRegistered?: boolean }> {
+    return this.request('POST', '/accounts', { type, publicKey });
   }
 
   async getAccount(id: string): Promise<Account> {
@@ -108,7 +199,8 @@ export class AlignmentEconomyClient {
   /**
    * Submit a signed transaction. Caller is responsible for building +
    * signing the payload with their account's private key. See
-   * `signTransaction` below for the canonical helper.
+   * `signTransaction` below for the canonical helper (it needs the
+   * network id from `getNetworkId()`).
    */
   async submitTransaction(opts: {
     accountId: string;
@@ -236,25 +328,21 @@ export class AlignmentEconomyClient {
   /**
    * Vouch for another account (WP v2: percentage-based).
    * Locks `stakePercent`% of the voucher's total holdings.
+   *
+   * Two signatures: the vouch_create operation itself (it rides the chain and
+   * every node re-checks it), and the ae-request-v2 signature on the HTTP
+   * call. The node accepts the op and applies it when the next block commits,
+   * so the answer means "queued", not "done".
    */
   async submitVouch(opts: {
     voucherId: string;
     voucherPrivateKey: string;
     vouchedId: string;
     stakePercent: number;
-  }): Promise<{ vouch: Vouch }> {
+  }): Promise<{ status: string; vouchId: string }> {
     const timestamp = Math.floor(Date.now() / 1000);
-    const payload = {
-      vouchedId: opts.vouchedId,
-      stakePercent: opts.stakePercent,
-    };
-    const signature = signPayload(payload, timestamp, opts.voucherPrivateKey);
-    return this.request('POST', '/miners/vouches', {
-      accountId: opts.voucherId,
-      timestamp,
-      signature,
-      payload,
-    });
+    const op = signVouchCreate(opts.voucherId, opts.vouchedId, opts.stakePercent, timestamp, opts.voucherPrivateKey);
+    return this.signedRequest('POST', '/miners/vouches', { accountId: opts.voucherId, privateKey: opts.voucherPrivateKey }, { op });
   }
 
   // ─── Tags (read-only) ───────────────────────────────────────────────
@@ -289,9 +377,13 @@ export class SDKError extends Error {
 
 /**
  * Helper: build the canonical signing payload + sign it with the user's
- * private key. Returns `{ timestamp, signature }` ready to be passed to
- * `submitTransaction`. The receiver-side countersignature for in-person
- * transactions has to be obtained out-of-band (see whitepaper §6.3).
+ * private key (ae-tx-v2). Returns `{ timestamp, signature }` ready to be
+ * passed to `submitTransaction`. `networkId` is the node's id from
+ * `client.getNetworkId()`: the signature names it so a payment cannot be
+ * replayed on another network. The receiver-side countersignature for
+ * in-person transactions is the same signature made with the receiver's key
+ * (pass `timestamp` so both parties sign the same moment); it has to be
+ * obtained out-of-band (see whitepaper §6.3).
  */
 export function signTransaction(opts: {
   from: string;
@@ -302,13 +394,14 @@ export function signTransaction(opts: {
   recipientIsHuman?: boolean;
   memo?: string;
   privateKey: string;
+  networkId: string;
+  timestamp?: number;
 }): { timestamp: number; signature: string } {
-  const timestamp = Math.floor(Date.now() / 1000);
-  // Key order and key set both matter: signPayload/verifyPayload hash a raw
-  // JSON.stringify with no canonicalization. ae-node verifies
-  // { from, to, amount, pointType, isInPerson, recipientIsHuman, memo }, so
-  // recipientIsHuman must be present here in that position or every signature
-  // is rejected with INVALID_SIGNATURE.
+  const timestamp = opts.timestamp ?? Math.floor(Date.now() / 1000);
+  // Key set matters: the node rebuilds
+  // { from, to, amount, pointType, isInPerson, recipientIsHuman, memo } and
+  // verifies over that, so every field must carry the value sent on the wire
+  // or the signature is rejected with INVALID_SIGNATURE.
   const payload = {
     from: opts.from,
     to: opts.to,
@@ -318,6 +411,6 @@ export function signTransaction(opts: {
     recipientIsHuman: opts.recipientIsHuman ?? false,
     memo: opts.memo ?? '',
   };
-  const signature = signPayload(payload, timestamp, opts.privateKey);
+  const signature = signTransactionPayload(payload, timestamp, opts.privateKey, opts.networkId);
   return { timestamp, signature };
 }

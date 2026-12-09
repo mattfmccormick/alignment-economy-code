@@ -34,7 +34,8 @@ import { initializeSchema } from '../src/db/schema.js';
 import { seedParams } from '../src/config/params.js';
 import { createApp } from '../src/api/server.js';
 import { createAccount, getAccount } from '../src/core/account.js';
-import { signPayload, generateKeyPair } from '../src/core/crypto.js';
+import { generateKeyPair } from '../src/core/crypto.js';
+import { signedBody } from './helpers/auth.js';
 import { generateNodeIdentity } from '../src/network/node-identity.js';
 import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
@@ -140,14 +141,8 @@ describe('Phase 52: Validator API surface', () => {
       vrfPublicKey: env.vrfPublicKey,
     };
     const ts = Math.floor(Date.now() / 1000);
-    const sig = signPayload(payload, ts, env.privateKey);
 
-    const { status, data } = await request(env.app, 'POST', '/api/v1/validators/register', {
-      accountId: env.accountId,
-      timestamp: ts,
-      signature: sig,
-      payload,
-    });
+    const { status, data } = await request(env.app, 'POST', '/api/v1/validators/register', signedBody('POST', '/api/v1/validators/register', env.accountId, env.privateKey, payload, { timestamp: ts }));
     assert.equal(status, 200, JSON.stringify(data));
     assert.equal(data.success, true);
     assert.equal(data.data.accountId, env.accountId);
@@ -193,13 +188,7 @@ describe('Phase 52: Validator API surface', () => {
       vrfPublicKey: env.vrfPublicKey,
     };
     const ts = Math.floor(Date.now() / 1000);
-    const sig = signPayload(payload, ts, wrong.privateKey);
-    const { status, data } = await request(env.app, 'POST', '/api/v1/validators/register', {
-      accountId: env.accountId,
-      timestamp: ts,
-      signature: sig,
-      payload,
-    });
+    const { status, data } = await request(env.app, 'POST', '/api/v1/validators/register', signedBody('POST', '/api/v1/validators/register', env.accountId, wrong.privateKey, payload, { timestamp: ts }));
     assert.equal(status, 401);
     assert.equal(data.error.code, 'AUTH_INVALID');
   });
@@ -214,13 +203,7 @@ describe('Phase 52: Validator API surface', () => {
       vrfPublicKey: env.vrfPublicKey,
     };
     const ts = Math.floor(Date.now() / 1000);
-    const sig = signPayload(payload, ts, env.privateKey);
-    const { status, data } = await request(env.app, 'POST', '/api/v1/validators/register', {
-      accountId: env.accountId,
-      timestamp: ts,
-      signature: sig,
-      payload,
-    });
+    const { status, data } = await request(env.app, 'POST', '/api/v1/validators/register', signedBody('POST', '/api/v1/validators/register', env.accountId, env.privateKey, payload, { timestamp: ts }));
     assert.equal(status, 400);
     assert.equal(data.error.code, 'REGISTER_FAILED');
     assert.match(data.error.message, /Insufficient earned balance/);
@@ -236,13 +219,7 @@ describe('Phase 52: Validator API surface', () => {
       vrfPublicKey: env.vrfPublicKey,
     };
     const ts = Math.floor(Date.now() / 1000);
-    const sig = signPayload(payload, ts, env.privateKey);
-    const { status, data } = await request(env.app, 'POST', '/api/v1/validators/register', {
-      accountId: env.accountId,
-      timestamp: ts,
-      signature: sig,
-      payload,
-    });
+    const { status, data } = await request(env.app, 'POST', '/api/v1/validators/register', signedBody('POST', '/api/v1/validators/register', env.accountId, env.privateKey, payload, { timestamp: ts }));
     assert.equal(status, 400);
     assert.equal(data.error.code, 'STAKE_TOO_SMALL');
     assert.match(data.error.message, /below minimum/);
@@ -256,13 +233,7 @@ describe('Phase 52: Validator API surface', () => {
       vrfPublicKey: env.vrfPublicKey,
     };
     const ts = Math.floor(Date.now() / 1000);
-    const sig = signPayload(payload, ts, env.privateKey);
-    const { status, data } = await request(env.app, 'POST', '/api/v1/validators/register', {
-      accountId: env.accountId,
-      timestamp: ts,
-      signature: sig,
-      payload,
-    });
+    const { status, data } = await request(env.app, 'POST', '/api/v1/validators/register', signedBody('POST', '/api/v1/validators/register', env.accountId, env.privateKey, payload, { timestamp: ts }));
     assert.equal(status, 400);
     assert.equal(data.error.code, 'REGISTER_FAILED');
     assert.match(data.error.message, /nodePublicKey must be 32 bytes/);
@@ -276,14 +247,8 @@ describe('Phase 52: Validator API surface', () => {
       vrfPublicKey: env.vrfPublicKey,
     };
     const ts = Math.floor(Date.now() / 1000);
-    const sig = signPayload(payload, ts, env.privateKey);
 
-    const first = await request(env.app, 'POST', '/api/v1/validators/register', {
-      accountId: env.accountId,
-      timestamp: ts,
-      signature: sig,
-      payload,
-    });
+    const first = await request(env.app, 'POST', '/api/v1/validators/register', signedBody('POST', '/api/v1/validators/register', env.accountId, env.privateKey, payload, { timestamp: ts }));
     assert.equal(first.status, 200);
 
     // Sign a fresh request with new keys (the existing nodePublicKey is
@@ -297,14 +262,8 @@ describe('Phase 52: Validator API surface', () => {
       vrfPublicKey: newVrf,
     };
     const ts2 = ts + 1;
-    const sig2 = signPayload(payload2, ts2, env.privateKey);
 
-    const second = await request(env.app, 'POST', '/api/v1/validators/register', {
-      accountId: env.accountId,
-      timestamp: ts2,
-      signature: sig2,
-      payload: payload2,
-    });
+    const second = await request(env.app, 'POST', '/api/v1/validators/register', signedBody('POST', '/api/v1/validators/register', env.accountId, env.privateKey, payload2, { timestamp: ts2 }));
     assert.equal(second.status, 400);
     assert.match(second.data.error.message, /already a registered validator/);
   });
@@ -336,25 +295,13 @@ describe('Phase 52: Validator API surface', () => {
       vrfPublicKey: env.vrfPublicKey,
     };
     const regTs = Math.floor(Date.now() / 1000);
-    const regSig = signPayload(regPayload, regTs, env.privateKey);
-    const reg = await request(env.app, 'POST', '/api/v1/validators/register', {
-      accountId: env.accountId,
-      timestamp: regTs,
-      signature: regSig,
-      payload: regPayload,
-    });
+    const reg = await request(env.app, 'POST', '/api/v1/validators/register', signedBody('POST', '/api/v1/validators/register', env.accountId, env.privateKey, regPayload, { timestamp: regTs }));
     assert.equal(reg.status, 200);
 
     // Deregister
     const deregPayload = {};
     const deregTs = regTs + 1;
-    const deregSig = signPayload(deregPayload, deregTs, env.privateKey);
-    const { status, data } = await request(env.app, 'POST', '/api/v1/validators/deregister', {
-      accountId: env.accountId,
-      timestamp: deregTs,
-      signature: deregSig,
-      payload: deregPayload,
-    });
+    const { status, data } = await request(env.app, 'POST', '/api/v1/validators/deregister', signedBody('POST', '/api/v1/validators/deregister', env.accountId, env.privateKey, deregPayload, { timestamp: deregTs }));
     assert.equal(status, 200, JSON.stringify(data));
     assert.equal(data.success, true);
     assert.equal(data.data.accountId, env.accountId);
@@ -371,13 +318,7 @@ describe('Phase 52: Validator API surface', () => {
     const env = setupAccount();
     const ts = Math.floor(Date.now() / 1000);
     const payload = {};
-    const sig = signPayload(payload, ts, env.privateKey);
-    const { status, data } = await request(env.app, 'POST', '/api/v1/validators/deregister', {
-      accountId: env.accountId,
-      timestamp: ts,
-      signature: sig,
-      payload,
-    });
+    const { status, data } = await request(env.app, 'POST', '/api/v1/validators/deregister', signedBody('POST', '/api/v1/validators/deregister', env.accountId, env.privateKey, payload, { timestamp: ts }));
     assert.equal(status, 400);
     assert.equal(data.error.code, 'DEREGISTER_FAILED');
     assert.match(data.error.message, /not a validator/);
@@ -402,13 +343,7 @@ describe('Phase 52: Validator API surface', () => {
       vrfPublicKey: env.vrfPublicKey,
     };
     const ts = Math.floor(Date.now() / 1000);
-    const sig = signPayload(payload, ts, env.privateKey);
-    await request(env.app, 'POST', '/api/v1/validators/register', {
-      accountId: env.accountId,
-      timestamp: ts,
-      signature: sig,
-      payload,
-    });
+    await request(env.app, 'POST', '/api/v1/validators/register', signedBody('POST', '/api/v1/validators/register', env.accountId, env.privateKey, payload, { timestamp: ts }));
 
     const listed = await request(env.app, 'GET', '/api/v1/validators');
     assert.equal(listed.data.data.length, 1);
@@ -420,13 +355,7 @@ describe('Phase 52: Validator API surface', () => {
     // After deregister, list is empty (listActive filters)
     const deregPayload = {};
     const deregTs = ts + 1;
-    const deregSig = signPayload(deregPayload, deregTs, env.privateKey);
-    await request(env.app, 'POST', '/api/v1/validators/deregister', {
-      accountId: env.accountId,
-      timestamp: deregTs,
-      signature: deregSig,
-      payload: deregPayload,
-    });
+    await request(env.app, 'POST', '/api/v1/validators/deregister', signedBody('POST', '/api/v1/validators/deregister', env.accountId, env.privateKey, deregPayload, { timestamp: deregTs }));
     const afterDereg = await request(env.app, 'GET', '/api/v1/validators');
     assert.ok(
       !afterDereg.data.data.some((v: { accountId: string }) => v.accountId === env.accountId),
@@ -450,13 +379,7 @@ describe('Phase 52: Validator API surface', () => {
       vrfPublicKey: env.vrfPublicKey,
     };
     const ts = Math.floor(Date.now() / 1000);
-    const sig = signPayload(payload, ts, env.privateKey);
-    await request(env.app, 'POST', '/api/v1/validators/register', {
-      accountId: env.accountId,
-      timestamp: ts,
-      signature: sig,
-      payload,
-    });
+    await request(env.app, 'POST', '/api/v1/validators/register', signedBody('POST', '/api/v1/validators/register', env.accountId, env.privateKey, payload, { timestamp: ts }));
     const found = await request(env.app, 'GET', `/api/v1/validators/${env.accountId}`);
     assert.equal(found.status, 200);
     assert.equal(found.data.data.accountId, env.accountId);

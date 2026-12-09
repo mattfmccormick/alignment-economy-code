@@ -118,6 +118,13 @@ function startAeNode() {
     AE_P2P_PORT: '9001',
     AE_DB_PATH: path.join(dataDir, 'ae-node.db'),
     AE_LOG_LEVEL: 'info',
+    // The packaged app loads its pages from file://, which Chromium sends as
+    // Origin "null" (older Electron sent "file://"). The node refuses browser
+    // origins that are not on its allow-list, so name both here. This is the
+    // node this app spawned for itself, listening on 127.0.0.1 only. Note
+    // that sandboxed iframes on any web page also send "null"; they still
+    // cannot sign requests, so they can read only what is public anyway.
+    AE_CORS_ORIGINS: process.env.AE_CORS_ORIGINS ?? 'null,file://',
   };
   if (cfg && cfg.mode === 'bft' && cfg.accountId) {
     Object.assign(env, {

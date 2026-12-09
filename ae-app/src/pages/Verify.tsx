@@ -3,7 +3,7 @@ import { loadWallet } from '../lib/keys';
 import { useAccount } from '../hooks/useAccount';
 import { api } from '../lib/api';
 import type { CallMessage, PanelSummary, VouchData } from '../lib/types';
-import { signPayload, signVouchCreate, signPanelCreate } from '../lib/crypto';
+import { signVouchCreate, signPanelCreate } from '../lib/crypto';
 import { wsClient } from '../lib/websocket';
 import { truncateId, displayPoints } from '../lib/formatting';
 import { hashFileSHA256 } from '../lib/hash';
@@ -90,10 +90,7 @@ export function Verify() {
   const loadCallMessages = useCallback(async () => {
     if (!wallet?.accountId || !wallet.privateKey) return;
     try {
-      const timestamp = Math.floor(Date.now() / 1000);
-      const payload = {};
-      const signature = signPayload(payload, timestamp, wallet.privateKey);
-      const res = await api.getMyCallMessages({ accountId: wallet.accountId, timestamp, signature, payload });
+      const res = await api.getMyCallMessages(wallet);
       if (res.success) setCallMessages(res.data.messages.filter((m) => m.toId === wallet.accountId));
     } catch { /* ignore */ }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -118,15 +115,7 @@ export function Verify() {
     setWithdrawError(null);
     setWithdrawBusy(v.id);
     try {
-      const ts = Math.floor(Date.now() / 1000);
-      const payload = { vouchId: v.id };
-      const signature = signPayload(payload, ts, wallet.privateKey);
-      const res = await api.withdrawVouch(v.id, {
-        accountId: wallet.accountId,
-        timestamp: ts,
-        signature,
-        payload,
-      });
+      const res = await api.withdrawVouch(v.id, wallet, { vouchId: v.id });
       if (!res.success) {
         setWithdrawError(res.error?.message ?? 'Could not take that stake back.');
         return;
@@ -145,7 +134,8 @@ export function Verify() {
   async function loadVouchData() {
     if (!wallet?.accountId) return;
     // Load each independently so one failure doesn't block others
-    api.getVouchRequests(wallet.accountId).then(res => {
+    // Vouch requests carry private messages, so reading them is a signed request.
+    api.getVouchRequests(wallet).then(res => {
       if (res.success && res.data) {
         setIncomingRequests(res.data.incoming || []);
         setOutgoingRequests(res.data.outgoing || []);
@@ -176,15 +166,7 @@ export function Verify() {
     setVouchError(null);
     setVouchSuccess(false);
     try {
-      const ts = Math.floor(Date.now() / 1000);
-      const payload = { toId: vouchToId.trim(), message: vouchMessage.trim() };
-      const signature = signPayload(payload, ts, wallet.privateKey);
-      const res = await api.createVouchRequest({
-        accountId: wallet.accountId,
-        timestamp: ts,
-        signature,
-        payload,
-      });
+      const res = await api.createVouchRequest(wallet, { toId: vouchToId.trim(), message: vouchMessage.trim() });
       if (res.success) {
         setVouchSuccess(true);
         setVouchToId('');
@@ -225,15 +207,7 @@ export function Verify() {
     setEvidenceError(null);
     setEvidenceSuccess(false);
     try {
-      const ts = Math.floor(Date.now() / 1000);
-      const payload = { evidenceTypeId: evidenceType, evidenceHash: evidenceHash.trim() };
-      const signature = signPayload(payload, ts, wallet.privateKey);
-      const res = await api.submitEvidence({
-        accountId: wallet.accountId,
-        timestamp: ts,
-        signature,
-        payload,
-      });
+      const res = await api.submitEvidence(wallet, { evidenceTypeId: evidenceType, evidenceHash: evidenceHash.trim() });
       if (res.success) {
         setEvidenceSuccess(true);
         setEvidenceHash('');
@@ -273,16 +247,10 @@ export function Verify() {
     setVouchActionBusy(req.id);
     try {
       const ts = Math.floor(Date.now() / 1000);
-      // The vouch rides the chain now: sign a VouchOperation and send it; the
-      // auth envelope is signed over the same { op } payload.
+      // The vouch rides the chain now: sign a VouchOperation and send it inside
+      // a signed request.
       const op = signVouchCreate(wallet.accountId, req.fromId, stakePercent, ts, wallet.privateKey);
-      const vouchPayload = { op };
-      const vouchRes = await api.createVouch({
-        accountId: wallet.accountId,
-        timestamp: ts,
-        signature: signPayload(vouchPayload, ts, wallet.privateKey),
-        payload: vouchPayload,
-      });
+      const vouchRes = await api.createVouch(wallet, { op });
       if (!vouchRes.success) {
         // Server rejects a stake below the minimum, above the balance, or one
         // that rounds to zero. Surface it — the old code swallowed everything.
@@ -290,14 +258,7 @@ export function Verify() {
         return;
       }
 
-      const ts2 = Math.floor(Date.now() / 1000);
-      const statusPayload = { status: 'accepted' as const };
-      await api.updateVouchRequest(req.id, {
-        accountId: wallet.accountId,
-        timestamp: ts2,
-        signature: signPayload(statusPayload, ts2, wallet.privateKey),
-        payload: statusPayload,
-      });
+      await api.updateVouchRequest(req.id, wallet, { status: 'accepted' });
       loadVouchData();
     } catch (e) {
       setVouchActionError(e instanceof Error ? e.message : 'Network error.');
@@ -326,14 +287,7 @@ export function Verify() {
     setVouchActionError(null);
     setVouchActionBusy(req.id);
     try {
-      const ts = Math.floor(Date.now() / 1000);
-      const payload = { status: 'declined' as const };
-      const res = await api.updateVouchRequest(req.id, {
-        accountId: wallet.accountId,
-        timestamp: ts,
-        signature: signPayload(payload, ts, wallet.privateKey),
-        payload,
-      });
+      const res = await api.updateVouchRequest(req.id, wallet, { status: 'declined' });
       if (!res.success) {
         setVouchActionError(res.error?.message ?? 'Could not decline that request.');
         return;
@@ -357,18 +311,11 @@ export function Verify() {
     try {
       // The panel rides the chain now: sign a panel_create operation and send
       // it. It is created deterministically at block commit on every node (panel
-      // completion writes percentHuman, which must be consensus state). The auth
-      // envelope signs the same { op } payload.
+      // completion writes percentHuman, which must be consensus state). The op
+      // travels inside a signed request.
       const timestamp = Math.floor(Date.now() / 1000);
       const op = signPanelCreate(wallet.accountId, timestamp, wallet.privateKey);
-      const payload = { op };
-      const signature = signPayload(payload, timestamp, wallet.privateKey);
-      const res = await api.requestPanel({
-        accountId: wallet.accountId,
-        timestamp,
-        signature,
-        payload,
-      });
+      const res = await api.requestPanel(wallet, { op });
       if (res.success) {
         // Chain-ordered: the panel appears once the block commits, up to one
         // block interval later. Show "Requested" now so the tap visibly did

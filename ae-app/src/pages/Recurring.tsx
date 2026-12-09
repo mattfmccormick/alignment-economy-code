@@ -1,17 +1,11 @@
 import { useState, useEffect } from 'react';
 import { loadWallet } from '../lib/keys';
 import { api } from '../lib/api';
-import { signPayload } from '../lib/crypto';
 import { truncateId, toBaseUnits, displayPoints, baseUnitsToExactDisplay, pointTypeLabel } from '../lib/formatting';
 
-// Centralize the ts/sig/payload envelope shape so all four recurring
-// mutations look the same. Auth-required routes (auth-fix round 4)
-// derive the caller from the signature, not the body.
-function signEnvelope<P extends object>(payload: P, accountId: string, privateKey: string) {
-  const timestamp = Math.floor(Date.now() / 1000);
-  const signature = signPayload(payload, timestamp, privateKey);
-  return { accountId, timestamp, signature, payload };
-}
+// Every recurring-transfer route is signed, reads included (standing payments
+// are private). api.* signs each request with the wallet passed in, and the
+// node derives the caller from the signature, not the body.
 
 interface RecurringTransfer {
   id: string;
@@ -59,8 +53,8 @@ export function Recurring() {
     setLoading(true);
     try {
       const [recurRes, contactRes] = await Promise.all([
-        api.getRecurring(wallet.accountId),
-        api.getContacts(wallet.accountId),
+        api.getRecurring(wallet),
+        api.getContacts(wallet),
       ]);
       if (recurRes.success && recurRes.data) {
         // Map the route's snake_case rows to the camelCase shape the UI uses.
@@ -98,8 +92,7 @@ export function Recurring() {
     setCreateLoading(true);
     setCreateError(null);
     try {
-      const env = signEnvelope(
-        {
+      const res = await api.createRecurring(wallet, {
           toId: newToId.trim(),
           // BASE UNITS on the wire, matching every other money value.
           // This form used to send display units into a column nothing read,
@@ -110,11 +103,7 @@ export function Recurring() {
           amount: Number(toBaseUnits(Number(newAmount))),
           pointType: newPointType,
           schedule: newSchedule,
-        },
-        wallet.accountId,
-        wallet.privateKey,
-      );
-      const res = await api.createRecurring(env);
+      });
       if (res.success) {
         setShowCreate(false);
         setNewToId('');
@@ -132,8 +121,7 @@ export function Recurring() {
   async function handleToggleActive(transfer: RecurringTransfer) {
     if (!wallet?.accountId) return;
     try {
-      const env = signEnvelope({ isActive: !transfer.isActive }, wallet.accountId, wallet.privateKey);
-      await api.updateRecurring(transfer.id, env);
+      await api.updateRecurring(transfer.id, wallet, { isActive: !transfer.isActive });
       setTransfers(prev => prev.map(t => t.id === transfer.id ? { ...t, isActive: !t.isActive } : t));
     } catch { /* ignore */ }
   }
@@ -147,12 +135,7 @@ export function Recurring() {
       // base-unit number and sent back unconverted, so any edit divided the
       // transfer by 100,000,000 (audit #21).
       const baseAmount = Number(toBaseUnits(Number(editAmount)));
-      const env = signEnvelope(
-        { amount: baseAmount, schedule: editSchedule },
-        wallet.accountId,
-        wallet.privateKey,
-      );
-      await api.updateRecurring(id, env);
+      await api.updateRecurring(id, wallet, { amount: baseAmount, schedule: editSchedule });
       setTransfers(prev => prev.map(t => t.id === id ? { ...t, amount: baseAmount, schedule: editSchedule } : t));
       setEditingId(null);
     } catch { /* ignore */ }
@@ -161,8 +144,7 @@ export function Recurring() {
   async function handleDelete(id: string) {
     if (!wallet?.accountId) return;
     try {
-      const env = signEnvelope({}, wallet.accountId, wallet.privateKey);
-      await api.deleteRecurring(id, env);
+      await api.deleteRecurring(id, wallet);
       setTransfers(prev => prev.filter(t => t.id !== id));
     } catch { /* ignore */ }
   }

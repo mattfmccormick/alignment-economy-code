@@ -48,11 +48,13 @@ vi.mock('../hooks/useAccount', () => ({
 // Deterministic signature so we can assert the envelope without real crypto.
 // A spy rather than a bare arrow so tests can inspect the payload that was
 // actually signed — see the canonical-shape test below.
-const mockSignPayload = vi.hoisted(() =>
-  vi.fn<(payload: object, timestamp: number, privateKey: string) => string>(() => 'test-signature'),
+const mockSignTransaction = vi.hoisted(() =>
+  vi.fn<(payload: object, timestamp: number, privateKey: string, networkId: string) => string>(
+    () => 'test-signature',
+  ),
 );
 vi.mock('../lib/crypto', () => ({
-  signPayload: mockSignPayload,
+  signTransaction: mockSignTransaction,
 }));
 
 // Mock the whole API client. NOTE: formatting.ts is intentionally NOT mocked —
@@ -64,6 +66,10 @@ vi.mock('../lib/api', () => ({
     searchAccounts: vi.fn(),
     sendTransaction: vi.fn(),
   },
+  // The payment signature names the network (ae-tx-v2); the page reads the id
+  // the node reports and passes it to signTransaction.
+  getNetworkId: vi.fn(async () => 'ae-local'),
+  resetNetworkId: vi.fn(),
 }));
 
 const mockApi = vi.mocked(api);
@@ -125,11 +131,15 @@ describe('Send flow', () => {
     expect(arg.payload.isInPerson).toBe(false);
     expect(arg.accountId).toBe('me');
     expect(arg.signature).toBe('test-signature');
+    // Signed for the network the node reported, by this wallet's key.
+    const [, , privateKey, networkId] = mockSignTransaction.mock.calls[0];
+    expect(privateKey).toBe('priv');
+    expect(networkId).toBe('ae-local');
   });
 
   // Regression guard for the August 16 2026 signature bug.
   //
-  // signPayload/verifyPayload on both sides hash a raw JSON.stringify with no
+  // The payment signature (ae-tx-v2) covers a raw JSON.stringify with no
   // key canonicalization, so the signed bytes depend on the exact key SET and
   // INSERTION ORDER. This page previously omitted `recipientIsHuman`, which
   // ae-node's processTransaction includes when it rebuilds the payload to
@@ -151,9 +161,9 @@ describe('Send flow', () => {
     selectRecipientAndEnterAmount('recipient-xyz', '12.50');
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
 
-    await waitFor(() => expect(mockSignPayload).toHaveBeenCalled());
+    await waitFor(() => expect(mockSignTransaction).toHaveBeenCalled());
 
-    const signed = mockSignPayload.mock.calls[0][0] as Record<string, unknown>;
+    const signed = mockSignTransaction.mock.calls[0][0] as Record<string, unknown>;
     expect(Object.keys(signed)).toEqual([
       'from',
       'to',
@@ -241,7 +251,7 @@ describe('Send flow', () => {
 
 // The human attestation must appear in BOTH payloads with the same value.
 //
-// signPayload/verifyPayload hash a raw JSON.stringify with no canonicalization.
+// The payment signature covers a raw JSON.stringify with no canonicalization.
 // The node reads recipientIsHuman off the wire payload and verifies the
 // signature over its own reconstruction, so signing one value and sending
 // another — including omitting it, which defaults to false — yields

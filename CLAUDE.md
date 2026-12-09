@@ -103,6 +103,24 @@ The plan and his answers live in the Claude Docs "Court Rebuild Plan". Applied t
   challenger can also hold the one-case slot at no net cost (the withdrawal
   floor goes to the friend). Both are in the Court Rebuild Plan doc.
 
+**API auth and exposure, December 2026 (branch `fix/api-auth`).** Closes the
+"transaction signature is a login token" finding below and state-of-the-code
+items 6 (signatures) and 8:
+- Every signed request is ae-request-v2: tag, network id, method, path, account,
+  timestamp, single-use nonce, payload hash (`src/core/request-signing.ts`).
+  v1 is removed. GETs sign in `X-AE-*` headers. `GET /status` returns
+  `networkId`. The WebSocket subscribe is ae-ws-subscribe-v2 with a nonce.
+  Clients: `ae-app/src/lib/api.ts` and `ae-miner/src/lib/api.ts`
+  (`signedRequest`), `sdk/src/signing.ts`. Tests: `tests/request-auth-v2.test.ts`,
+  shared builders in `tests/helpers/auth.ts`.
+- Nonces live in memory per node (`src/api/middleware/nonce-cache.ts`): a
+  restart forgets them and they are not shared across nodes.
+- The API binds to 127.0.0.1 by default (`apiHost` / `AE_API_HOST`). CORS is an
+  allow-list (`corsOrigins` / `AE_CORS_ORIGINS`); the desktop apps pass
+  `null,file://` to the node they spawn.
+- Owner-only reads: contacts, recurring, vouch requests, supportive and ambient
+  tags. `POST /accounts` requires a public key and never returns a private key.
+
 **The court must not carry real value until it is rebuilt on-chain.** Still
 true after October 16: it is node-local, votes are a plaintext column, and juror
 identities are public.
@@ -924,6 +942,10 @@ court actions, contacts, recurring transfers.
 The fix is domain separation. Bind accountId, method and path into the signed
 bytes behind a per-purpose prefix, and stop returning `signature` from public
 read routes. Both halves are needed; either alone leaves a path open.
+
+**Fixed.** Signatures stopped being published in October (#2). Request auth is
+ae-request-v2 since December 2026 (tag, network id, method, path, account,
+nonce), so a payment signature can no longer verify as a request.
 
 **2. `npm run validator:register` never put anything on the chain.**
 

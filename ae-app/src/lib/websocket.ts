@@ -1,4 +1,5 @@
-import { signPayload } from './crypto';
+import { randomNonce, signSubscribe } from './request-signing';
+import { getNetworkId } from './api';
 import { loadWallet } from './keys';
 
 // WS payloads vary per event type; handlers narrow the fields they read.
@@ -30,20 +31,35 @@ class WSClient {
     try {
       this.ws = new WebSocket(url);
 
-      this.ws.onopen = () => {
+      this.ws.onopen = async () => {
         this.reconnectDelay = 1000;
         // Sign the subscribe so the server knows the connecting client really
         // holds this account's key. Without this, anyone who guesses an ID
-        // could read someone else's live balance and case events.
+        // could read someone else's live balance and case events. The signed
+        // bytes carry their own tag (ae-ws-subscribe-v2), the network id and a
+        // single-use nonce, so a captured handshake cannot be replayed and
+        // cannot double as an API request signature.
+        const socket = this.ws;
         const wallet = loadWallet();
         if (!wallet?.privateKey || wallet.accountId !== accountId) {
-          this.ws?.close();
+          socket?.close();
+          return;
+        }
+        let networkId: string;
+        try {
+          networkId = await getNetworkId();
+        } catch {
+          // Node not answering yet: close, and onclose schedules a retry.
+          socket?.close();
           return;
         }
         const role = 'participant';
-        const ts = Math.floor(Date.now() / 1000);
-        const signature = signPayload({ action: 'subscribe', accountId, role }, ts, wallet.privateKey);
-        this.ws?.send(JSON.stringify({ type: 'subscribe', accountId, role, timestamp: ts, signature }));
+        const timestamp = Math.floor(Date.now() / 1000);
+        const nonce = randomNonce();
+        const signature = signSubscribe({ networkId, accountId, role, timestamp, nonce }, wallet.privateKey);
+        if (socket && socket === this.ws && socket.readyState === WebSocket.OPEN) {
+          socket.send(JSON.stringify({ type: 'subscribe', accountId, role, timestamp, nonce, signature }));
+        }
       };
 
       this.ws.onmessage = (event) => {

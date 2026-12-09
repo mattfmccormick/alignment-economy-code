@@ -33,7 +33,8 @@ import {
 } from '../src/verification/vouch-operation.js';
 import { rebase } from '../src/core/day-cycle.js';
 import { createApp } from '../src/api/server.js';
-import { signPayload, generateKeyPair } from '../src/core/crypto.js';
+import { generateKeyPair } from '../src/core/crypto.js';
+import { signedBody } from './helpers/auth.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
 import { PRECISION } from '../src/core/constants.js';
 
@@ -467,7 +468,8 @@ function request(app: ReturnType<typeof createApp>, path: string, body: unknown)
     const server = http.createServer(app);
     server.listen(0, () => {
       const addr = server.address() as { port: number };
-      const bodyStr = JSON.stringify(body);
+      // A function body is a v2 signer waiting for the path it signs over.
+      const bodyStr = JSON.stringify(typeof body === 'function' ? body('POST', path) : body);
       const req = http.request(
         `http://127.0.0.1:${addr.port}${path}`,
         { method: 'POST', headers: { 'Content-Type': 'application/json' } },
@@ -495,9 +497,10 @@ function keyed(db: DatabaseSync, earned: number, percentHuman = 100) {
   return { accountId: r.account.id, privateKey: kp.privateKey };
 }
 
+// ae-request-v2 signs the method and path too, so request() builds the
+// envelope once it knows them.
 function envelope(accountId: string, privateKey: string, payload: Record<string, unknown> = {}) {
-  const timestamp = Math.floor(Date.now() / 1000);
-  return { accountId, timestamp, signature: signPayload(payload, timestamp, privateKey), payload };
+  return (method: string, path: string) => signedBody(method, path, accountId, privateKey, payload);
 }
 
 describe('court routes under the October 16 rules', () => {

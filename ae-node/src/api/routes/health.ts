@@ -4,6 +4,7 @@ import { getLatestBlock } from '../../core/block.js';
 import { countActiveParticipants } from '../../core/account.js';
 import { getCycleState } from '../../core/day-cycle.js';
 import { getConnectedClients } from '../websocket.js';
+import { getNetworkId } from '../../core/network-id.js';
 
 export interface NodeIdentitySummary {
   /** The account this node validates as, or null in Authority/observer mode. */
@@ -44,6 +45,11 @@ export function healthRoutes(
 
       res.json({
         status: 'ok',
+        // Which network this node belongs to. Every signed request and
+        // WebSocket subscribe folds this id into the signed bytes, so clients
+        // read it here before signing. Public by design: it is a label that
+        // keeps signatures from crossing networks, not a secret.
+        networkId: getNetworkId(db),
         node: {
           version: '0.1.0',
           uptime: Math.floor(uptime),

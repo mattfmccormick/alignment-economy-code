@@ -12,7 +12,6 @@ import { useEffect, useState, useCallback, useRef, type ChangeEvent, type RefObj
 import { Link, useParams } from 'react-router-dom';
 import { loadMinerWallet } from '../lib/keys';
 import { api, type CaseHeader, type CaseArgument, type JurorRow } from '../lib/api';
-import { signPayload } from '../lib/crypto';
 import { wsClient } from '../lib/websocket';
 import { displayPoints, timeAgo } from '../lib/formatting';
 import { hashFileSHA256 } from '../lib/hash';
@@ -50,11 +49,6 @@ const EXAMPLE_JURORS = [
   '2b8e4d71a3c95f0e86d2b47a1c3e9f5d08a6b2c4',
   'c41d07e9a2b58f63d1e04a9c7b2f85e3a6d10c97',
 ];
-
-function signed(wallet: Wallet, payload: object) {
-  const timestamp = Math.floor(Date.now() / 1000);
-  return { accountId: wallet.accountId, timestamp, signature: signPayload(payload, timestamp, wallet.privateKey), payload };
-}
 
 /** Whole days from now until a unix-seconds deadline, never negative. */
 function daysUntil(deadline: number): number {
@@ -138,10 +132,10 @@ export default function CaseDetail() {
     try {
       const r =
         kind === 'vote'
-          ? await api.submitVote(caseHeader.id, signed(wallet, { vote }))
+          ? await api.submitVote(caseHeader.id, wallet, { vote })
           : kind === 'withdraw'
-            ? await api.withdrawCase(caseHeader.id, signed(wallet, {}))
-            : await api.appealCase(caseHeader.id, signed(wallet, {}));
+            ? await api.withdrawCase(caseHeader.id, wallet)
+            : await api.appealCase(caseHeader.id, wallet);
       if (r.success) {
         setSelected(null);
         await load();
@@ -757,7 +751,7 @@ function ComposeResponse({
       const payload: { text: string; attachments?: Array<{ name: string; hash: string }>; offers?: Offer[] } = { text: text.trim() };
       if (ready.length > 0) payload.attachments = ready.map((f) => ({ name: f.name, hash: f.hash }));
       if (offers.length > 0) payload.offers = offers;
-      const r = await api.submitCaseArgument(caseId, signed(wallet, payload));
+      const r = await api.submitCaseArgument(caseId, wallet, payload);
       if (r.success) {
         setText('');
         setFiles([]);

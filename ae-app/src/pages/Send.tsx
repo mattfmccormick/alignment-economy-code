@@ -2,8 +2,8 @@ import { Link } from 'react-router-dom';
 import { useState, useEffect } from 'react';
 import { loadWallet } from '../lib/keys';
 import { useAccount } from '../hooks/useAccount';
-import { api } from '../lib/api';
-import { signPayload } from '../lib/crypto';
+import { api, getNetworkId, resetNetworkId } from '../lib/api';
+import { signTransaction } from '../lib/crypto';
 import { displayPoints, truncateId, toBaseUnits, pointTypeLabel } from '../lib/formatting';
 import type { AccountSearchResult } from '../lib/types';
 
@@ -64,7 +64,7 @@ export function Send() {
     if (!wallet?.accountId) return;
     setLoadingContacts(true);
     try {
-      const res = await api.getContacts(wallet.accountId);
+      const res = await api.getContacts(wallet);
       if (res.success && res.data) {
         // Map the route's snake_case rows to the camelCase shape the UI uses.
         setContacts(
@@ -154,8 +154,8 @@ export function Send() {
       const timestamp = Math.floor(Date.now() / 1000);
 
       // Build payload for signing (must match backend verification format).
-      // Key order and key set both matter: signPayload/verifyPayload hash a raw
-      // JSON.stringify with no canonicalization, so a missing or reordered key
+      // Key set matters: the payment signature (ae-tx-v2, see signTransaction)
+      // covers a raw JSON.stringify of these seven fields, so a missing key
       // changes the bytes and the signature fails. The node verifies
       // { from, to, amount, pointType, isInPerson, recipientIsHuman, memo }
       // (core/transaction.ts).
@@ -176,7 +176,10 @@ export function Send() {
         memo: memo || '',
       };
 
-      const signature = signPayload(internalPayload, timestamp, wallet.privateKey);
+      // The signature names the network, so a payment signed for a test network
+      // can never be replayed on the real one.
+      const networkId = await getNetworkId();
+      const signature = signTransaction(internalPayload, timestamp, wallet.privateKey, networkId);
 
       // Send the base-unit integer string on the wire — the same canonical
       // value we just signed. Money never crosses the boundary as a float.
@@ -218,6 +221,9 @@ export function Send() {
         setMemo('');
         setRecipient(null);
       } else {
+        // A bad signature can mean the node switched networks since the id was
+        // cached. Forget it so the next attempt signs with a fresh one.
+        if (res.error?.code === 'INVALID_SIGNATURE') resetNetworkId();
         setResult({ success: false, message: res.error?.message || 'Transaction failed' });
       }
     } catch (e) {
@@ -232,7 +238,6 @@ export function Send() {
     if (!wallet?.accountId || !wallet.privateKey || !offerSaveContact) return;
     setSavingContact(true);
     try {
-      const ts = Math.floor(Date.now() / 1000);
       const payload = {
         contactAccountId: offerSaveContact,
         // A nickname is the entire point — an unnamed contact is just the hex
@@ -240,16 +245,11 @@ export function Send() {
         // the contacts list never shows a blank row.
         nickname: contactNickname.trim() || `Saved ${truncateId(offerSaveContact)}`,
       };
-      const res = await api.addContact({
-        accountId: wallet.accountId,
-        timestamp: ts,
-        signature: signPayload(payload, ts, wallet.privateKey),
-        payload,
-      });
+      const res = await api.addContact(wallet, payload);
       if (res.success) {
         setOfferSaveContact(null);
         // Reload so a second send to the same person does not re-offer.
-        const list = await api.getContacts(wallet.accountId);
+        const list = await api.getContacts(wallet);
         if (list.success) setContacts(list.data.contacts as unknown as Contact[]);
       }
     } catch {

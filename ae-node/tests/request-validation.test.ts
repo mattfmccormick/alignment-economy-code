@@ -16,6 +16,7 @@ import { seedParams } from '../src/config/params.js';
 import { createApp } from '../src/api/server.js';
 import { createAccount, updateBalance } from '../src/core/account.js';
 import { signPayload, generateKeyPair, signTransactionPayload } from '../src/core/crypto.js';
+import { signedBody } from './helpers/auth.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
 
 function freshDb(): DatabaseSync {
@@ -94,14 +95,8 @@ describe('B2: request-body validation on write routes', () => {
       const app = createApp(db);
       const caller = makeAccount(db);
       const timestamp = Math.floor(Date.now() / 1000);
-      const signature = signPayload(c.payload, timestamp, caller.privateKey);
 
-      const r = await request(app, 'POST', c.path, {
-        accountId: caller.accountId,
-        timestamp,
-        signature,
-        payload: c.payload,
-      });
+      const r = await request(app, 'POST', c.path, signedBody('POST', c.path, caller.accountId, caller.privateKey, c.payload, { timestamp: timestamp }));
 
       assert.equal(r.status, 400, `expected 400, got ${r.status}: ${JSON.stringify(r.data)}`);
       assert.equal(r.data?.error?.code, 'VALIDATION', `expected VALIDATION, got ${JSON.stringify(r.data)}`);

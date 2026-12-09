@@ -12,7 +12,6 @@ import { useEffect, useState, useCallback, useRef, type ChangeEvent, type RefObj
 import { useParams } from 'react-router-dom';
 import { loadWallet } from '../lib/keys';
 import { api } from '../lib/api';
-import { signPayload } from '../lib/crypto';
 import { wsClient } from '../lib/websocket';
 import { displayPoints, timeAgo } from '../lib/formatting';
 import { hashFileSHA256 } from '../lib/hash';
@@ -58,11 +57,6 @@ const EXAMPLE_JURORS = [
 /** Whole days from now until a unix-seconds deadline, never negative. */
 function daysUntil(deadline: number): number {
   return Math.max(0, Math.ceil((deadline - Date.now() / 1000) / 86400));
-}
-
-function signed(wallet: Wallet, payload: object) {
-  const timestamp = Math.floor(Date.now() / 1000);
-  return { accountId: wallet.accountId, timestamp, signature: signPayload(payload, timestamp, wallet.privateKey), payload };
 }
 
 export function CaseDetail() {
@@ -137,8 +131,7 @@ export function CaseDetail() {
     setBusy(kind);
     setError(null);
     try {
-      const body = signed(wallet, {});
-      const r = kind === 'jury' ? await api.demandTrial(caseHeader.id, body) : await api.appealCase(caseHeader.id, body);
+      const r = kind === 'jury' ? await api.demandTrial(caseHeader.id, wallet) : await api.appealCase(caseHeader.id, wallet);
       if (r.success) {
         setSelected(null);
         await load();
@@ -716,7 +709,7 @@ function ComposeResponse({
       const payload: { text: string; attachments?: CaseAttachment[]; offers?: CaseOffer[] } = { text: text.trim() };
       if (ready.length > 0) payload.attachments = ready.map((f) => ({ name: f.name, hash: f.hash }));
       if (offers.length > 0) payload.offers = offers;
-      const r = await api.submitCaseArgument(caseId, signed(wallet, payload));
+      const r = await api.submitCaseArgument(caseId, wallet, payload);
       if (r.success) {
         setText('');
         setFiles([]);

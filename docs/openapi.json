@@ -3,7 +3,7 @@
   "info": {
     "title": "Alignment Economy Node API",
     "version": "0.1.0",
-    "description": "The Alignment Economy protocol node API. Write requests are signed: the body is a { accountId, timestamp, signature, payload } envelope, where signature is an ML-DSA-65 signature over the canonical payload. Amounts are base-unit integer strings (10^8 per point)."
+    "description": "The Alignment Economy protocol node API. Authenticated requests are signed (ae-request-v2): a write sends a { accountId, timestamp, nonce, signature, payload } body, a read sends the same fields as X-AE-Account, X-AE-Timestamp, X-AE-Nonce and X-AE-Signature headers. The signature covers the network id, method, path, account, timestamp, nonce and payload, and each nonce works once. Amounts are base-unit integer strings (10^8 per point)."
   },
   "servers": [
     {
@@ -104,11 +104,11 @@
                   },
                   "timestamp": {
                     "type": "number",
-                    "description": "Unix seconds; must be within 5 minutes of server time"
+                    "description": "Unix seconds"
                   },
                   "signature": {
                     "type": "string",
-                    "description": "ML-DSA-65 signature over the canonical payload + timestamp"
+                    "description": "Transaction signature (see the transaction signing docs)"
                   },
                   "payload": {
                     "type": "object",
@@ -118,11 +118,13 @@
                         "minLength": 1
                       },
                       "publicKey": {
-                        "type": "string"
+                        "type": "string",
+                        "minLength": 1
                       }
                     },
                     "required": [
-                      "type"
+                      "type",
+                      "publicKey"
                     ],
                     "additionalProperties": false
                   }
@@ -223,11 +225,11 @@
                   },
                   "timestamp": {
                     "type": "number",
-                    "description": "Unix seconds; must be within 5 minutes of server time"
+                    "description": "Unix seconds"
                   },
                   "signature": {
                     "type": "string",
-                    "description": "ML-DSA-65 signature over the canonical payload + timestamp"
+                    "description": "Transaction signature (see the transaction signing docs)"
                   },
                   "payload": {
                     "type": "object",
@@ -389,6 +391,7 @@
                 "required": [
                   "accountId",
                   "timestamp",
+                  "nonce",
                   "signature",
                   "payload"
                 ],
@@ -397,12 +400,16 @@
                     "type": "string"
                   },
                   "timestamp": {
-                    "type": "number",
+                    "type": "integer",
                     "description": "Unix seconds; must be within 5 minutes of server time"
+                  },
+                  "nonce": {
+                    "type": "string",
+                    "description": "32 to 128 lower-case hex characters, fresh for every request (single use)"
                   },
                   "signature": {
                     "type": "string",
-                    "description": "ML-DSA-65 signature over the canonical payload + timestamp"
+                    "description": "ML-DSA-65 signature, hex, over the ae-request-v2 signing string: eight lines joined by a newline, namely ae-request-v2, the networkId from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
                   },
                   "payload": {
                     "type": "object",
@@ -593,6 +600,7 @@
                 "required": [
                   "accountId",
                   "timestamp",
+                  "nonce",
                   "signature",
                   "payload"
                 ],
@@ -601,12 +609,16 @@
                     "type": "string"
                   },
                   "timestamp": {
-                    "type": "number",
+                    "type": "integer",
                     "description": "Unix seconds; must be within 5 minutes of server time"
+                  },
+                  "nonce": {
+                    "type": "string",
+                    "description": "32 to 128 lower-case hex characters, fresh for every request (single use)"
                   },
                   "signature": {
                     "type": "string",
-                    "description": "ML-DSA-65 signature over the canonical payload + timestamp"
+                    "description": "ML-DSA-65 signature, hex, over the ae-request-v2 signing string: eight lines joined by a newline, namely ae-request-v2, the networkId from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
                   },
                   "payload": {
                     "type": "object",
@@ -790,6 +802,7 @@
                 "required": [
                   "accountId",
                   "timestamp",
+                  "nonce",
                   "signature",
                   "payload"
                 ],
@@ -798,12 +811,16 @@
                     "type": "string"
                   },
                   "timestamp": {
-                    "type": "number",
+                    "type": "integer",
                     "description": "Unix seconds; must be within 5 minutes of server time"
+                  },
+                  "nonce": {
+                    "type": "string",
+                    "description": "32 to 128 lower-case hex characters, fresh for every request (single use)"
                   },
                   "signature": {
                     "type": "string",
-                    "description": "ML-DSA-65 signature over the canonical payload + timestamp"
+                    "description": "ML-DSA-65 signature, hex, over the ae-request-v2 signing string: eight lines joined by a newline, namely ae-request-v2, the networkId from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
                   },
                   "payload": {
                     "type": "object",
@@ -946,6 +963,7 @@
                 "required": [
                   "accountId",
                   "timestamp",
+                  "nonce",
                   "signature",
                   "payload"
                 ],
@@ -954,12 +972,16 @@
                     "type": "string"
                   },
                   "timestamp": {
-                    "type": "number",
+                    "type": "integer",
                     "description": "Unix seconds; must be within 5 minutes of server time"
+                  },
+                  "nonce": {
+                    "type": "string",
+                    "description": "32 to 128 lower-case hex characters, fresh for every request (single use)"
                   },
                   "signature": {
                     "type": "string",
-                    "description": "ML-DSA-65 signature over the canonical payload + timestamp"
+                    "description": "ML-DSA-65 signature, hex, over the ae-request-v2 signing string: eight lines joined by a newline, namely ae-request-v2, the networkId from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
                   },
                   "payload": {
                     "type": "object",
@@ -1109,6 +1131,7 @@
                 "required": [
                   "accountId",
                   "timestamp",
+                  "nonce",
                   "signature",
                   "payload"
                 ],
@@ -1117,12 +1140,16 @@
                     "type": "string"
                   },
                   "timestamp": {
-                    "type": "number",
+                    "type": "integer",
                     "description": "Unix seconds; must be within 5 minutes of server time"
+                  },
+                  "nonce": {
+                    "type": "string",
+                    "description": "32 to 128 lower-case hex characters, fresh for every request (single use)"
                   },
                   "signature": {
                     "type": "string",
-                    "description": "ML-DSA-65 signature over the canonical payload + timestamp"
+                    "description": "ML-DSA-65 signature, hex, over the ae-request-v2 signing string: eight lines joined by a newline, namely ae-request-v2, the networkId from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
                   },
                   "payload": {
                     "type": "object",
@@ -1278,6 +1305,7 @@
                 "required": [
                   "accountId",
                   "timestamp",
+                  "nonce",
                   "signature",
                   "payload"
                 ],
@@ -1286,12 +1314,16 @@
                     "type": "string"
                   },
                   "timestamp": {
-                    "type": "number",
+                    "type": "integer",
                     "description": "Unix seconds; must be within 5 minutes of server time"
+                  },
+                  "nonce": {
+                    "type": "string",
+                    "description": "32 to 128 lower-case hex characters, fresh for every request (single use)"
                   },
                   "signature": {
                     "type": "string",
-                    "description": "ML-DSA-65 signature over the canonical payload + timestamp"
+                    "description": "ML-DSA-65 signature, hex, over the ae-request-v2 signing string: eight lines joined by a newline, namely ae-request-v2, the networkId from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
                   },
                   "payload": {
                     "type": "object",
@@ -1435,6 +1467,7 @@
                 "required": [
                   "accountId",
                   "timestamp",
+                  "nonce",
                   "signature",
                   "payload"
                 ],
@@ -1443,12 +1476,16 @@
                     "type": "string"
                   },
                   "timestamp": {
-                    "type": "number",
+                    "type": "integer",
                     "description": "Unix seconds; must be within 5 minutes of server time"
+                  },
+                  "nonce": {
+                    "type": "string",
+                    "description": "32 to 128 lower-case hex characters, fresh for every request (single use)"
                   },
                   "signature": {
                     "type": "string",
-                    "description": "ML-DSA-65 signature over the canonical payload + timestamp"
+                    "description": "ML-DSA-65 signature, hex, over the ae-request-v2 signing string: eight lines joined by a newline, namely ae-request-v2, the networkId from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
                   },
                   "payload": {
                     "type": "object",
@@ -1592,6 +1629,7 @@
                 "required": [
                   "accountId",
                   "timestamp",
+                  "nonce",
                   "signature",
                   "payload"
                 ],
@@ -1600,12 +1638,16 @@
                     "type": "string"
                   },
                   "timestamp": {
-                    "type": "number",
+                    "type": "integer",
                     "description": "Unix seconds; must be within 5 minutes of server time"
+                  },
+                  "nonce": {
+                    "type": "string",
+                    "description": "32 to 128 lower-case hex characters, fresh for every request (single use)"
                   },
                   "signature": {
                     "type": "string",
-                    "description": "ML-DSA-65 signature over the canonical payload + timestamp"
+                    "description": "ML-DSA-65 signature, hex, over the ae-request-v2 signing string: eight lines joined by a newline, namely ae-request-v2, the networkId from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
                   },
                   "payload": {
                     "type": "object",
@@ -1760,6 +1802,7 @@
                 "required": [
                   "accountId",
                   "timestamp",
+                  "nonce",
                   "signature",
                   "payload"
                 ],
@@ -1768,12 +1811,16 @@
                     "type": "string"
                   },
                   "timestamp": {
-                    "type": "number",
+                    "type": "integer",
                     "description": "Unix seconds; must be within 5 minutes of server time"
+                  },
+                  "nonce": {
+                    "type": "string",
+                    "description": "32 to 128 lower-case hex characters, fresh for every request (single use)"
                   },
                   "signature": {
                     "type": "string",
-                    "description": "ML-DSA-65 signature over the canonical payload + timestamp"
+                    "description": "ML-DSA-65 signature, hex, over the ae-request-v2 signing string: eight lines joined by a newline, namely ae-request-v2, the networkId from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
                   },
                   "payload": {
                     "type": "object",
@@ -1922,6 +1969,7 @@
                 "required": [
                   "accountId",
                   "timestamp",
+                  "nonce",
                   "signature",
                   "payload"
                 ],
@@ -1930,12 +1978,16 @@
                     "type": "string"
                   },
                   "timestamp": {
-                    "type": "number",
+                    "type": "integer",
                     "description": "Unix seconds; must be within 5 minutes of server time"
+                  },
+                  "nonce": {
+                    "type": "string",
+                    "description": "32 to 128 lower-case hex characters, fresh for every request (single use)"
                   },
                   "signature": {
                     "type": "string",
-                    "description": "ML-DSA-65 signature over the canonical payload + timestamp"
+                    "description": "ML-DSA-65 signature, hex, over the ae-request-v2 signing string: eight lines joined by a newline, namely ae-request-v2, the networkId from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
                   },
                   "payload": {
                     "type": "object",
@@ -2076,6 +2128,7 @@
                 "required": [
                   "accountId",
                   "timestamp",
+                  "nonce",
                   "signature",
                   "payload"
                 ],
@@ -2084,12 +2137,16 @@
                     "type": "string"
                   },
                   "timestamp": {
-                    "type": "number",
+                    "type": "integer",
                     "description": "Unix seconds; must be within 5 minutes of server time"
+                  },
+                  "nonce": {
+                    "type": "string",
+                    "description": "32 to 128 lower-case hex characters, fresh for every request (single use)"
                   },
                   "signature": {
                     "type": "string",
-                    "description": "ML-DSA-65 signature over the canonical payload + timestamp"
+                    "description": "ML-DSA-65 signature, hex, over the ae-request-v2 signing string: eight lines joined by a newline, namely ae-request-v2, the networkId from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
                   },
                   "payload": {
                     "type": "object",
@@ -2234,6 +2291,7 @@
                 "required": [
                   "accountId",
                   "timestamp",
+                  "nonce",
                   "signature",
                   "payload"
                 ],
@@ -2242,12 +2300,16 @@
                     "type": "string"
                   },
                   "timestamp": {
-                    "type": "number",
+                    "type": "integer",
                     "description": "Unix seconds; must be within 5 minutes of server time"
+                  },
+                  "nonce": {
+                    "type": "string",
+                    "description": "32 to 128 lower-case hex characters, fresh for every request (single use)"
                   },
                   "signature": {
                     "type": "string",
-                    "description": "ML-DSA-65 signature over the canonical payload + timestamp"
+                    "description": "ML-DSA-65 signature, hex, over the ae-request-v2 signing string: eight lines joined by a newline, namely ae-request-v2, the networkId from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
                   },
                   "payload": {
                     "type": "object",
@@ -2391,6 +2453,7 @@
                 "required": [
                   "accountId",
                   "timestamp",
+                  "nonce",
                   "signature",
                   "payload"
                 ],
@@ -2399,12 +2462,16 @@
                     "type": "string"
                   },
                   "timestamp": {
-                    "type": "number",
+                    "type": "integer",
                     "description": "Unix seconds; must be within 5 minutes of server time"
+                  },
+                  "nonce": {
+                    "type": "string",
+                    "description": "32 to 128 lower-case hex characters, fresh for every request (single use)"
                   },
                   "signature": {
                     "type": "string",
-                    "description": "ML-DSA-65 signature over the canonical payload + timestamp"
+                    "description": "ML-DSA-65 signature, hex, over the ae-request-v2 signing string: eight lines joined by a newline, namely ae-request-v2, the networkId from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
                   },
                   "payload": {
                     "type": "object",
@@ -2557,6 +2624,7 @@
                 "required": [
                   "accountId",
                   "timestamp",
+                  "nonce",
                   "signature",
                   "payload"
                 ],
@@ -2565,12 +2633,16 @@
                     "type": "string"
                   },
                   "timestamp": {
-                    "type": "number",
+                    "type": "integer",
                     "description": "Unix seconds; must be within 5 minutes of server time"
+                  },
+                  "nonce": {
+                    "type": "string",
+                    "description": "32 to 128 lower-case hex characters, fresh for every request (single use)"
                   },
                   "signature": {
                     "type": "string",
-                    "description": "ML-DSA-65 signature over the canonical payload + timestamp"
+                    "description": "ML-DSA-65 signature, hex, over the ae-request-v2 signing string: eight lines joined by a newline, namely ae-request-v2, the networkId from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
                   },
                   "payload": {
                     "type": "object",
@@ -2713,6 +2785,7 @@
                 "required": [
                   "accountId",
                   "timestamp",
+                  "nonce",
                   "signature",
                   "payload"
                 ],
@@ -2721,12 +2794,16 @@
                     "type": "string"
                   },
                   "timestamp": {
-                    "type": "number",
+                    "type": "integer",
                     "description": "Unix seconds; must be within 5 minutes of server time"
+                  },
+                  "nonce": {
+                    "type": "string",
+                    "description": "32 to 128 lower-case hex characters, fresh for every request (single use)"
                   },
                   "signature": {
                     "type": "string",
-                    "description": "ML-DSA-65 signature over the canonical payload + timestamp"
+                    "description": "ML-DSA-65 signature, hex, over the ae-request-v2 signing string: eight lines joined by a newline, namely ae-request-v2, the networkId from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
                   },
                   "payload": {
                     "type": "object",
@@ -2888,6 +2965,7 @@
                 "required": [
                   "accountId",
                   "timestamp",
+                  "nonce",
                   "signature",
                   "payload"
                 ],
@@ -2896,12 +2974,16 @@
                     "type": "string"
                   },
                   "timestamp": {
-                    "type": "number",
+                    "type": "integer",
                     "description": "Unix seconds; must be within 5 minutes of server time"
+                  },
+                  "nonce": {
+                    "type": "string",
+                    "description": "32 to 128 lower-case hex characters, fresh for every request (single use)"
                   },
                   "signature": {
                     "type": "string",
-                    "description": "ML-DSA-65 signature over the canonical payload + timestamp"
+                    "description": "ML-DSA-65 signature, hex, over the ae-request-v2 signing string: eight lines joined by a newline, namely ae-request-v2, the networkId from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
                   },
                   "payload": {
                     "type": "object",
@@ -3003,6 +3085,876 @@
             }
           }
         }
+      }
+    },
+    "/api/v1/status": {
+      "get": {
+        "summary": "Node status, including the networkId clients sign with",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/contacts/{ownerId}": {
+      "get": {
+        "summary": "List my contacts (owner only)",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "ownerId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-AE-Account",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-AE-Timestamp",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Unix seconds"
+          },
+          {
+            "name": "X-AE-Nonce",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Single-use hex nonce"
+          },
+          {
+            "name": "X-AE-Signature",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "ML-DSA-65 signature, hex, over the ae-request-v2 signing string: eight lines joined by a newline, namely ae-request-v2, the networkId from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
+          }
+        ],
+        "security": [
+          {
+            "signedEnvelope": []
+          }
+        ]
+      }
+    },
+    "/api/v1/recurring/{accountId}": {
+      "get": {
+        "summary": "List my recurring transfers (owner only)",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "accountId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-AE-Account",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-AE-Timestamp",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Unix seconds"
+          },
+          {
+            "name": "X-AE-Nonce",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Single-use hex nonce"
+          },
+          {
+            "name": "X-AE-Signature",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "ML-DSA-65 signature, hex, over the ae-request-v2 signing string: eight lines joined by a newline, namely ae-request-v2, the networkId from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
+          }
+        ],
+        "security": [
+          {
+            "signedEnvelope": []
+          }
+        ]
+      }
+    },
+    "/api/v1/miners/vouch-requests/{accountId}": {
+      "get": {
+        "summary": "List my vouch requests (owner only)",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "accountId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-AE-Account",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-AE-Timestamp",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Unix seconds"
+          },
+          {
+            "name": "X-AE-Nonce",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Single-use hex nonce"
+          },
+          {
+            "name": "X-AE-Signature",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "ML-DSA-65 signature, hex, over the ae-request-v2 signing string: eight lines joined by a newline, namely ae-request-v2, the networkId from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
+          }
+        ],
+        "security": [
+          {
+            "signedEnvelope": []
+          }
+        ]
+      }
+    },
+    "/api/v1/tags/supportive/{owner}/{day}": {
+      "get": {
+        "summary": "List my supportive tags for a day (owner only)",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "day",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-AE-Account",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-AE-Timestamp",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Unix seconds"
+          },
+          {
+            "name": "X-AE-Nonce",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Single-use hex nonce"
+          },
+          {
+            "name": "X-AE-Signature",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "ML-DSA-65 signature, hex, over the ae-request-v2 signing string: eight lines joined by a newline, namely ae-request-v2, the networkId from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
+          }
+        ],
+        "security": [
+          {
+            "signedEnvelope": []
+          }
+        ]
+      }
+    },
+    "/api/v1/tags/ambient/{owner}/{day}": {
+      "get": {
+        "summary": "List my ambient tags for a day (owner only)",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "day",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-AE-Account",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-AE-Timestamp",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Unix seconds"
+          },
+          {
+            "name": "X-AE-Nonce",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Single-use hex nonce"
+          },
+          {
+            "name": "X-AE-Signature",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "ML-DSA-65 signature, hex, over the ae-request-v2 signing string: eight lines joined by a newline, namely ae-request-v2, the networkId from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
+          }
+        ],
+        "security": [
+          {
+            "signedEnvelope": []
+          }
+        ]
       }
     },
     "/api/v1/accounts/{id}": {
@@ -3264,7 +4216,7 @@
         "type": "apiKey",
         "in": "header",
         "name": "signature",
-        "description": "Authentication is a signed request envelope, not a header token: send { accountId, timestamp, signature, payload } where signature is the ML-DSA-65 signature over the payload. Documented as apiKey for tooling compatibility."
+        "description": "Authentication is a per-request ML-DSA-65 signature, not a reusable token: send { accountId, timestamp, nonce, signature, payload } in the body (or the X-AE-* headers on a GET). ML-DSA-65 signature, hex, over the ae-request-v2 signing string: eight lines joined by a newline, namely ae-request-v2, the networkId from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts. Documented as apiKey for tooling compatibility."
       }
     }
   }

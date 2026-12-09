@@ -15,7 +15,6 @@ vi.mock('../lib/keys', () => ({
 }));
 
 vi.mock('../lib/crypto', () => ({
-  signPayload: () => 'sig',
   // The score now rides the chain as a signed panel_score op. The mock echoes
   // the score so the test can assert the op carried the value the miner set.
   signPanelScore: (accountId: string, panelId: string, score: number) => ({
@@ -99,15 +98,12 @@ describe('Verify panel-score flow', () => {
 
     await waitFor(() => expect(mockApi.submitPanelScore).toHaveBeenCalledTimes(1));
 
-    const [panelId, envelope] = mockApi.submitPanelScore.mock.calls[0];
+    const [panelId, signer, payload] = mockApi.submitPanelScore.mock.calls[0];
     expect(panelId).toBe('panel-1');
-    expect(envelope).toMatchObject({
-      accountId: 'miner-me',
-      signature: 'sig',
-      // The signed panel_score op carries exactly the score the miner set —
-      // there is no default. The op, not a bare { score }, is what rides now.
-      payload: { op: { type: 'panel_score', panelId: 'panel-1', score: 65 } },
-    });
+    expect(signer).toMatchObject({ accountId: 'miner-me' });
+    // The signed panel_score op carries exactly the score the miner set:
+    // there is no default. The op, not a bare { score }, is what rides now.
+    expect(payload).toMatchObject({ op: { type: 'panel_score', panelId: 'panel-1', score: 65 } });
   });
 
   it('surfaces the error when the score submission is rejected', async () => {

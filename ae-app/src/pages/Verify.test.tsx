@@ -31,7 +31,6 @@ vi.mock('../hooks/useAccount', () => ({
 }));
 
 vi.mock('../lib/crypto', () => ({
-  signPayload: () => 'test-signature',
   signPanelCreate: (accountId: string, timestamp: number) => ({
     type: 'panel_create',
     accountId,
@@ -112,10 +111,12 @@ describe('Verify vouch-request flow', () => {
 
     await waitFor(() => expect(mockApi.createVouchRequest).toHaveBeenCalledTimes(1));
 
-    const arg = mockApi.createVouchRequest.mock.calls[0][0];
-    expect(arg.payload).toEqual({ toId: 'friend-123', message: 'please vouch for me' });
-    expect(arg.accountId).toBe('me');
-    expect(arg.signature).toBe('test-signature');
+    // api.createVouchRequest signs the request itself (ae-request-v2), so the
+    // page hands over the wallet as signer plus the exact payload.
+    const [signer, payload] = mockApi.createVouchRequest.mock.calls[0];
+    expect(payload).toEqual({ toId: 'friend-123', message: 'please vouch for me' });
+    expect(signer.accountId).toBe('me');
+    expect(signer.privateKey).toBe('priv');
 
     expect(await screen.findByText('Vouch request sent!')).toBeTruthy();
   });
@@ -195,16 +196,16 @@ describe('Verify incoming vouch requests', () => {
     await waitFor(() => expect(mockApi.createVouch).toHaveBeenCalledTimes(1));
 
     // The vouch is for the person who ASKED, staking at least the minimum.
-    const arg = mockApi.createVouch.mock.calls[0][0];
-    const op = arg.payload.op as { type: string; vouchedId: string; stakePercent: number };
+    const [signer, vouchPayload] = mockApi.createVouch.mock.calls[0];
+    const op = vouchPayload.op as { type: string; vouchedId: string; stakePercent: number };
     expect(op.type).toBe('vouch_create');
     expect(op.vouchedId).toBe('friend-abc');
     expect(op.stakePercent).toBeGreaterThanOrEqual(5);
-    expect(arg.accountId).toBe('me');
+    expect(signer.accountId).toBe('me');
 
     // And only then is the request marked handled.
     await waitFor(() => expect(mockApi.updateVouchRequest).toHaveBeenCalledTimes(1));
-    expect(mockApi.updateVouchRequest.mock.calls[0][1].payload).toEqual({ status: 'accepted' });
+    expect(mockApi.updateVouchRequest.mock.calls[0][2]).toEqual({ status: 'accepted' });
   });
 
   it('leaves the request pending when the stake is rejected', async () => {
@@ -232,7 +233,7 @@ describe('Verify incoming vouch requests', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Decline' }));
 
     await waitFor(() => expect(mockApi.updateVouchRequest).toHaveBeenCalledTimes(1));
-    expect(mockApi.updateVouchRequest.mock.calls[0][1].payload).toEqual({ status: 'declined' });
+    expect(mockApi.updateVouchRequest.mock.calls[0][2]).toEqual({ status: 'declined' });
     expect(mockApi.createVouch).not.toHaveBeenCalled();
   });
 });

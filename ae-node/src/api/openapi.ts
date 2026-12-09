@@ -41,8 +41,15 @@ const ENDPOINTS: Endpoint[] = [
   { method: 'post', path: '/recurring', summary: 'Create a recurring transfer', auth: true, payload: schemas.createRecurring },
   { method: 'post', path: '/contacts', summary: 'Add a contact', auth: true, payload: schemas.createContact },
 
-  // Representative read endpoints (no request body).
+  // Representative read endpoints (no request body). Reads marked auth are
+  // owner-only signed GETs: the envelope travels in X-AE-* headers.
   { method: 'get', path: '/health', summary: 'Liveness check', auth: false },
+  { method: 'get', path: '/status', summary: 'Node status, including the networkId clients sign with', auth: false },
+  { method: 'get', path: '/contacts/{ownerId}', summary: 'List my contacts (owner only)', auth: true },
+  { method: 'get', path: '/recurring/{accountId}', summary: 'List my recurring transfers (owner only)', auth: true },
+  { method: 'get', path: '/miners/vouch-requests/{accountId}', summary: 'List my vouch requests (owner only)', auth: true },
+  { method: 'get', path: '/tags/supportive/{owner}/{day}', summary: 'List my supportive tags for a day (owner only)', auth: true },
+  { method: 'get', path: '/tags/ambient/{owner}/{day}', summary: 'List my ambient tags for a day (owner only)', auth: true },
   { method: 'get', path: '/accounts/{id}', summary: 'Get an account', auth: false },
   { method: 'get', path: '/accounts/{id}/ledger', summary: 'Get an account audit trail', auth: false },
   { method: 'get', path: '/court/cases/{id}', summary: 'Get a court case', auth: false },
@@ -54,18 +61,47 @@ function payloadJsonSchema(payload: z.ZodType): Record<string, unknown> {
   return js;
 }
 
-function envelope(payload: z.ZodType): Record<string, unknown> {
+const REQUEST_SIGNATURE_DOC =
+  'ML-DSA-65 signature, hex, over the ae-request-v2 signing string: eight lines joined by a newline, ' +
+  'namely ae-request-v2, the networkId from GET /api/v1/status, the HTTP method, the request path from ' +
+  '/api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex ' +
+  'of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts.';
+
+// Signed request envelope (auth routes) or transaction envelope (/transactions,
+// which carries its own transaction signature format and no nonce).
+function envelope(payload: z.ZodType, signedRequest: boolean): Record<string, unknown> {
+  if (!signedRequest) {
+    return {
+      type: 'object',
+      required: ['accountId', 'timestamp', 'signature', 'payload'],
+      properties: {
+        accountId: { type: 'string' },
+        timestamp: { type: 'number', description: 'Unix seconds' },
+        signature: { type: 'string', description: 'Transaction signature (see the transaction signing docs)' },
+        payload: payloadJsonSchema(payload),
+      },
+    };
+  }
   return {
     type: 'object',
-    required: ['accountId', 'timestamp', 'signature', 'payload'],
+    required: ['accountId', 'timestamp', 'nonce', 'signature', 'payload'],
     properties: {
       accountId: { type: 'string' },
-      timestamp: { type: 'number', description: 'Unix seconds; must be within 5 minutes of server time' },
-      signature: { type: 'string', description: 'ML-DSA-65 signature over the canonical payload + timestamp' },
+      timestamp: { type: 'integer', description: 'Unix seconds; must be within 5 minutes of server time' },
+      nonce: { type: 'string', description: '32 to 128 lower-case hex characters, fresh for every request (single use)' },
+      signature: { type: 'string', description: REQUEST_SIGNATURE_DOC },
       payload: payloadJsonSchema(payload),
     },
   };
 }
+
+// Header parameters for a signed GET (the signed payload is {}).
+const SIGNED_GET_HEADERS = [
+  { name: 'X-AE-Account', in: 'header', required: true, schema: { type: 'string' } },
+  { name: 'X-AE-Timestamp', in: 'header', required: true, schema: { type: 'string' }, description: 'Unix seconds' },
+  { name: 'X-AE-Nonce', in: 'header', required: true, schema: { type: 'string' }, description: 'Single-use hex nonce' },
+  { name: 'X-AE-Signature', in: 'header', required: true, schema: { type: 'string' }, description: REQUEST_SIGNATURE_DOC },
+];
 
 const errorResponse = {
   description: 'Error',
@@ -106,18 +142,19 @@ export function buildOpenApiSpec(): Record<string, unknown> {
       },
     };
 
-    const params = [...ep.path.matchAll(/\{(\w+)\}/g)].map((m) => ({
+    const params: Array<Record<string, unknown>> = [...ep.path.matchAll(/\{(\w+)\}/g)].map((m) => ({
       name: m[1],
       in: 'path',
       required: true,
       schema: { type: 'string' },
     }));
+    if (ep.auth && ep.method === 'get') params.push(...SIGNED_GET_HEADERS);
     if (params.length) op.parameters = params;
 
     if (ep.payload) {
       op.requestBody = {
         required: true,
-        content: { 'application/json': { schema: envelope(ep.payload) } },
+        content: { 'application/json': { schema: envelope(ep.payload, ep.auth) } },
       };
     }
 
@@ -132,9 +169,11 @@ export function buildOpenApiSpec(): Record<string, unknown> {
       title: 'Alignment Economy Node API',
       version: '0.1.0',
       description:
-        'The Alignment Economy protocol node API. Write requests are signed: the body is a ' +
-        '{ accountId, timestamp, signature, payload } envelope, where signature is an ML-DSA-65 ' +
-        'signature over the canonical payload. Amounts are base-unit integer strings (10^8 per point).',
+        'The Alignment Economy protocol node API. Authenticated requests are signed (ae-request-v2): ' +
+        'a write sends a { accountId, timestamp, nonce, signature, payload } body, a read sends the same ' +
+        'fields as X-AE-Account, X-AE-Timestamp, X-AE-Nonce and X-AE-Signature headers. The signature ' +
+        'covers the network id, method, path, account, timestamp, nonce and payload, and each nonce works ' +
+        'once. Amounts are base-unit integer strings (10^8 per point).',
     },
     servers: [{ url: 'https://alignmenteconomy.org' }, { url: 'http://localhost:3000' }],
     paths,
@@ -145,9 +184,9 @@ export function buildOpenApiSpec(): Record<string, unknown> {
           in: 'header',
           name: 'signature',
           description:
-            'Authentication is a signed request envelope, not a header token: send ' +
-            '{ accountId, timestamp, signature, payload } where signature is the ML-DSA-65 ' +
-            'signature over the payload. Documented as apiKey for tooling compatibility.',
+            'Authentication is a per-request ML-DSA-65 signature, not a reusable token: send ' +
+            '{ accountId, timestamp, nonce, signature, payload } in the body (or the X-AE-* headers ' +
+            'on a GET). ' + REQUEST_SIGNATURE_DOC + ' Documented as apiKey for tooling compatibility.',
         },
       },
     },

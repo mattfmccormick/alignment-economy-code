@@ -15,6 +15,7 @@ import { createGenesisBlock } from '../src/core/block.js';
 import { createAccount } from '../src/core/account.js';
 import { createApp } from '../src/api/server.js';
 import { signPayload, signTransactionPayload } from '../src/core/crypto.js';
+import { signedBody, freshNonce } from './helpers/auth.js';
 import { PRECISION } from '../src/core/constants.js';
 
 interface Ctx {
@@ -177,46 +178,35 @@ describe('security cluster', () => {
     };
     const txSig = signTransactionPayload(txPayload, ts, ctx.alice.priv);
 
+    // Request signatures are domain separated (ae-request-v2: their own tag,
+    // the network id, the method and path, a nonce), so the transaction's
+    // signed bytes can never equal a request's. The old explicit
+    // AUTH_TX_SIGNATURE_REUSE check is gone because the bytes cannot collide.
     const res = await post(ctx.base, '/miners/register', {
       accountId: ctx.alice.id,
       timestamp: ts,
+      nonce: freshNonce(),
       signature: txSig,
       payload: txPayload, // the transaction payload, reused as the auth payload
     });
     assert.equal(res.status, 401, JSON.stringify(res.body));
-    // Payment signatures now carry their own prefix and network id
-    // (signTransactionPayload), so one no longer even verifies as a request
-    // signature: it fails the signature check itself. The older shape check
-    // (AUTH_TX_SIGNATURE_REUSE) stays as a second line of defence.
-    assert.ok(
-      ['AUTH_INVALID', 'AUTH_TX_SIGNATURE_REUSE'].includes(res.body.error.code),
-      JSON.stringify(res.body),
-    );
+    assert.equal(res.body.error.code, 'AUTH_INVALID');
   });
 
   it('an auth request with a missing payload is rejected, not treated as {} (audit #15)', async () => {
     const ts = Math.floor(Date.now() / 1000);
-    // Sign over {} and omit payload entirely — the downgrade the fix closes.
-    const sigOverEmpty = signPayload({}, ts, ctx.alice.priv);
-    const res = await post(ctx.base, '/miners/register', {
-      accountId: ctx.alice.id,
-      timestamp: ts,
-      signature: sigOverEmpty,
-      // no payload key
-    });
+    // Sign over {} and omit payload entirely: the downgrade the fix closes.
+    const { payload: _omitted, ...withoutPayload } = signedBody('POST', '/api/v1/miners/register', ctx.alice.id, ctx.alice.priv, {}, { timestamp: ts });
+    void _omitted;
+    const res = await post(ctx.base, '/miners/register', withoutPayload);
     assert.equal(res.status, 401, JSON.stringify(res.body));
     assert.equal(res.body.error.code, 'AUTH_MISSING_PAYLOAD');
   });
 
   it('an explicit empty payload still authenticates (no legitimate regression)', async () => {
     const ts = Math.floor(Date.now() / 1000);
-    const sig = signPayload({}, ts, ctx.alice.priv);
-    const res = await post(ctx.base, '/miners/register', {
-      accountId: ctx.alice.id,
-      timestamp: ts,
-      signature: sig,
-      payload: {}, // present, empty
-    });
+    // Present, empty payload.
+    const res = await post(ctx.base, '/miners/register', signedBody('POST', '/api/v1/miners/register', ctx.alice.id, ctx.alice.priv, {}, { timestamp: ts }));
     // Miner registration with a valid empty-payload envelope proceeds past auth
     // (it may still succeed or fail on miner-specific rules, but NOT on auth).
     assert.notEqual(res.status, 401, JSON.stringify(res.body));

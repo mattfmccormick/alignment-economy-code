@@ -10,7 +10,8 @@ import { initializeSchema } from '../src/db/schema.js';
 import { seedParams } from '../src/config/params.js';
 import { createApp } from '../src/api/server.js';
 import { createAccount } from '../src/core/account.js';
-import { signPayload, generateKeyPair } from '../src/core/crypto.js';
+import { generateKeyPair } from '../src/core/crypto.js';
+import { signedBody } from './helpers/auth.js';
 import { registerMiner } from '../src/mining/registration.js';
 import { verificationStore } from '../src/verification/panel.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
@@ -31,9 +32,10 @@ function makeAccount(db: DatabaseSync, percentHuman = 100): Keys {
   return { accountId: r.account.id, privateKey: kp.privateKey };
 }
 
+// ae-request-v2 signs the method and path too, so post() builds the envelope
+// once it knows them.
 function signed(who: Keys, payload: object) {
-  const timestamp = Math.floor(Date.now() / 1000);
-  return { accountId: who.accountId, timestamp, signature: signPayload(payload, timestamp, who.privateKey), payload };
+  return (method: string, path: string) => signedBody(method, path, who.accountId, who.privateKey, payload);
 }
 
 function post(app: ReturnType<typeof createApp>, path: string, body: unknown): Promise<{ status: number; data: any }> {
@@ -41,7 +43,7 @@ function post(app: ReturnType<typeof createApp>, path: string, body: unknown): P
     const server = http.createServer(app);
     server.listen(0, () => {
       const { port } = server.address() as { port: number };
-      const bodyStr = JSON.stringify(body);
+      const bodyStr = JSON.stringify(typeof body === 'function' ? body('POST', `/api/v1${path}`) : body);
       const req = http.request(
         `http://127.0.0.1:${port}/api/v1${path}`,
         { method: 'POST', headers: { 'Content-Type': 'application/json' } },

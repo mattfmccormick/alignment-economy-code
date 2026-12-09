@@ -2,7 +2,7 @@
 //
 // Two layers consumers usually want:
 //   - `AlignmentEconomyClient` for HTTP calls against ae-node
-//   - `signPayload` / `mnemonicToKeypair` / `signTransaction` for client-side
+//   - `mnemonicToKeypair` / `signTransaction` / `signRequest` for client-side
 //     custody so the private key never touches a server
 //
 // Example:
@@ -19,12 +19,14 @@
 //     amountBaseUnits: 100_00000000n, // 100.00 points (PRECISION = 10^8)
 //     pointType: 'earned',
 //     privateKey,
+//     networkId: await client.getNetworkId(),
 //   });
 //   await client.submitTransaction({
 //     accountId: me.id,
 //     timestamp,
 //     signature,
-//     payload: { to: '<recipient-id>', amount: 100, pointType: 'earned' },
+//     payload: { to: '<recipient-id>', amount: '10000000000', pointType: 'earned',
+//                isInPerson: false, recipientIsHuman: false, memo: '' },
 //   });
 
 export { AlignmentEconomyClient, SDKError, signTransaction } from './client.js';
@@ -45,6 +47,28 @@ export {
   bytesToHex,
 } from './crypto.js';
 export type { KeyPair } from './crypto.js';
+
+export {
+  REQUEST_SIGNATURE_PREFIX,
+  SUBSCRIBE_SIGNATURE_PREFIX,
+  TRANSACTION_SIGNATURE_PREFIX,
+  canonicalJson,
+  randomNonce,
+  requestSigningString,
+  signRequest,
+  subscribeSigningString,
+  signSubscribe,
+  transactionSigningString,
+  signTransactionPayload,
+  verifyTransactionPayload,
+  signVouchCreate,
+} from './signing.js';
+export type {
+  RequestSigningInput,
+  SubscribeSigningInput,
+  TransactionSigningPayload,
+  VouchCreateOperation,
+} from './signing.js';
 
 export type {
   Account,

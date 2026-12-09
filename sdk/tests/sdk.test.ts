@@ -12,6 +12,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { dirname, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import {
   AlignmentEconomyClient,
   generateKeyPair,
@@ -21,6 +22,9 @@ import {
   signTransaction,
   signPayload,
   verifyPayload,
+  requestSigningString,
+  signRequest,
+  hexToBytes,
 } from '../src/index.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -188,7 +192,9 @@ describe('SDK v0.1 smoke', () => {
         vouchedId: u.account.id,
         stakePercent: 10,
       }),
-      (err: unknown) => err instanceof SDKError && err.httpStatus >= 400 && err.httpStatus < 500,
+      // 400, not 401: the v2 request signature and the signed vouch op both
+      // verified, and the node refused only because the voucher holds nothing.
+      (err: unknown) => err instanceof SDKError && err.httpStatus === 400 && err.code === 'OP_NOT_APPLICABLE',
     );
   });
 
@@ -211,7 +217,42 @@ describe('SDK v0.1 smoke', () => {
     );
   });
 
-  it('signTransaction produces a valid signature against verifyPayload', () => {
+  it('the node reports the network id signatures must name', async () => {
+    const client = new AlignmentEconomyClient({ baseUrl });
+    const id = await client.getNetworkId();
+    assert.equal(typeof id, 'string');
+    assert.ok(id.length > 0);
+    const status = await client.getStatus();
+    assert.equal(status.networkId, id);
+  });
+
+  it('ae-request-v2 signing string matches the pinned vector shared with ae-node and the apps', () => {
+    // Same vector as ae-app/src/lib/request-signing.test.ts and
+    // ae-node/tests/request-auth-v2.test.ts. If one side changes, all must.
+    const input = {
+      networkId: 'ae-local',
+      method: 'post',
+      path: '/api/v1/contacts?x=1',
+      accountId: 'a'.repeat(40),
+      timestamp: 1700000000,
+      nonce: '0'.repeat(32),
+      payload: { b: 1, a: { d: [1, 'x', null], c: 'é' }, skip: undefined },
+    };
+    assert.equal(
+      requestSigningString(input),
+      'ae-request-v2\nae-local\nPOST\n/api/v1/contacts?x=1\n' + 'a'.repeat(40) +
+        '\n1700000000\n' + '0'.repeat(32) +
+        '\nd3617964674fe7c3c47bdb6e8f5d840201a5a2e0876b052752afd064d5f533ae',
+    );
+    const kp = generateKeyPair();
+    const sig = signRequest(input, kp.privateKey);
+    assert.equal(
+      ml_dsa65.verify(hexToBytes(sig), new TextEncoder().encode(requestSigningString(input)), hexToBytes(kp.publicKey)),
+      true,
+    );
+  });
+
+  it('signTransaction signs the ae-tx-v2 bytes the node verifies', () => {
     const sender = generateKeyPair();
     const recipient = generateKeyPair();
     const senderId = deriveAccountId(sender.publicKey);
@@ -224,6 +265,7 @@ describe('SDK v0.1 smoke', () => {
       amountBaseUnits,
       pointType: 'earned',
       privateKey: sender.privateKey,
+      networkId: 'ae-local',
     });
 
     // Re-derive what the server actually verifies against and confirm the sig
@@ -236,6 +278,10 @@ describe('SDK v0.1 smoke', () => {
     // wrong in the same way, so it passed while every real send failed with
     // 400 INVALID_SIGNATURE. Keep this in sync with the NODE, never with
     // signTransaction — asserting the SDK against itself proves nothing.
+    //
+    // The bytes are written out by hand from the protocol format
+    // (ae-tx-v2 \n networkId \n JSON payload \n timestamp) rather than
+    // through the SDK's own transactionSigningString, for the same reason.
     const payload = {
       from: senderId,
       to: recipientId,
@@ -245,7 +291,14 @@ describe('SDK v0.1 smoke', () => {
       recipientIsHuman: false,
       memo: '',
     };
-    assert.equal(verifyPayload(payload, timestamp, signature, sender.publicKey), true);
+    const message = `ae-tx-v2\nae-local\n${JSON.stringify(payload)}\n${timestamp}`;
+    const enc = (m: string) => new TextEncoder().encode(m);
+    assert.equal(ml_dsa65.verify(hexToBytes(signature), enc(message), hexToBytes(sender.publicKey)), true);
+    // Bound to the network: the same payment for another network fails.
+    const otherNet = `ae-tx-v2\nae-mainnet\n${JSON.stringify(payload)}\n${timestamp}`;
+    assert.equal(ml_dsa65.verify(hexToBytes(signature), enc(otherNet), hexToBytes(sender.publicKey)), false);
+    // And no longer the old untagged format.
+    assert.equal(verifyPayload(payload, timestamp, signature, sender.publicKey), false);
   });
 
   it('client.generateGenesis returns spec + keystores + matching hash', async () => {

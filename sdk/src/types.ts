@@ -74,9 +74,14 @@ export interface Block {
 /** The transaction body the API expects on POST /transactions. */
 export interface TransactionPayload {
   to: string;
-  amount: number;            // display units (NOT base units)
+  // Base-unit integer string (10^8 per point), the same value passed to
+  // signTransaction as amountBaseUnits. The node rejects a JSON number.
+  amount: string;
   pointType: PointType;
   isInPerson?: boolean;
+  // Must match what was signed: the node verifies the signature over the
+  // value sent here (missing means false).
+  recipientIsHuman?: boolean;
   memo?: string;
   /** Required when isInPerson === true; rejected otherwise. */
   receiverSignature?: string;

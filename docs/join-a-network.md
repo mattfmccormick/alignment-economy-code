@@ -49,6 +49,8 @@ If your node never sees other validators (no blocks advance, peer count stays at
 - You're on different home networks and NAT is blocking peering. For now you'll need to be on the same LAN, both on Tailscale (or similar), or have one of you port-forward.
 - The founder's node has a different `genesis.json` than yours. Re-check the spec hash with them.
 
+Peering uses the P2P port (9000 for the wallet, 9001 for the miner). The app's API port (3000 / 3001) only listens on your own computer, so other people cannot read or call your node's API, and you never need to open it in a firewall to join. If you run a node from source and other operators need to reach its API (for example to register a validator through you), see "Who can reach the API" in [running-a-node.md](running-a-node.md).
+
 ## Recovery
 
 The keystore the founder sent you IS your recovery file. Lose it, lose the account. There's no mnemonic backup for joiner identities yet. Keep it somewhere safe (password manager, backup drive).

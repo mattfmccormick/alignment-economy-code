@@ -15,7 +15,8 @@ import { initializeSchema } from '../src/db/schema.js';
 import { seedParams } from '../src/config/params.js';
 import { createApp } from '../src/api/server.js';
 import { createAccount } from '../src/core/account.js';
-import { generateKeyPair, signPayload } from '../src/core/crypto.js';
+import { generateKeyPair } from '../src/core/crypto.js';
+import { signedBody } from './helpers/auth.js';
 import { registerProduct } from '../src/tagging/products.js';
 import { registerSpace } from '../src/tagging/spaces.js';
 import {
@@ -62,17 +63,11 @@ async function postOp(
   who: { accountId: string; privateKey: string },
   op: TaggingOperation,
 ): Promise<{ status: number; body: any }> {
-  const timestamp = Math.floor(Date.now() / 1000);
   const payload = { op };
   const res = await fetch(`http://127.0.0.1:${port}/api/v1/tags/${path}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      accountId: who.accountId,
-      timestamp,
-      signature: signPayload(payload, timestamp, who.privateKey),
-      payload,
-    }),
+    body: JSON.stringify(signedBody('POST', `/api/v1/tags/${path}`, who.accountId, who.privateKey, payload)),
   });
   return { status: res.status, body: await res.json() };
 }

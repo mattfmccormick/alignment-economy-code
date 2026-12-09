@@ -9,6 +9,12 @@ services:
       AE_NODE_ID: authority-node-001
       AE_AUTHORITY_NODE_ID: authority-node-001
       AE_API_PORT: "3000"
+      # Inside a container the API must listen on every interface or the
+      # published port below cannot reach it. The node defaults to 127.0.0.1.
+      AE_API_HOST: "0.0.0.0"
+      # Browser pages allowed to call this node. Defaults cover the wallet and
+      # miner on localhost:5173 / 5174; add your real hostnames here.
+      # AE_CORS_ORIGINS: "https://wallet.example.org,https://miner.example.org"
       AE_P2P_PORT: "9000"
       AE_DB_PATH: /data/ae-node.db
       AE_LOG_LEVEL: info
@@ -29,6 +35,7 @@ services:
       AE_NODE_ID: follower-node-001
       AE_AUTHORITY_NODE_ID: authority-node-001
       AE_API_PORT: "3001"
+      AE_API_HOST: "0.0.0.0"  # see ae-authority
       AE_P2P_PORT: "9001"
       AE_DB_PATH: /data/ae-node.db
       AE_SEED_NODES: ae-authority:9000

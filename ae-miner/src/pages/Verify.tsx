@@ -1,7 +1,7 @@
 import { useEffect, useState, useCallback } from 'react';
 import { api, type CallMessage, type PanelAssignment, type PanelDetail } from '../lib/api';
 import { loadMinerWallet } from '../lib/keys';
-import { signPayload, signPanelScore } from '../lib/crypto';
+import { signPanelScore } from '../lib/crypto';
 import { wsClient } from '../lib/websocket';
 
 /**
@@ -50,10 +50,7 @@ export default function Verify() {
     const wallet = loadMinerWallet();
     if (!wallet?.privateKey) return;
     try {
-      const timestamp = Math.floor(Date.now() / 1000);
-      const payload = {};
-      const signature = signPayload(payload, timestamp, wallet.privateKey);
-      const res = await api.getMyCallMessages({ accountId: wallet.accountId, timestamp, signature, payload });
+      const res = await api.getMyCallMessages(wallet);
       if (res.success) setCallMessages(res.data.messages);
     } catch {
       // Non-critical; the queue still works without the sent-notes list.
@@ -129,14 +126,7 @@ export default function Verify() {
         timestamp,
         wallet.privateKey,
       );
-      const payload = { op };
-      const signature = signPayload(payload, timestamp, wallet.privateKey);
-      const res = await api.submitPanelScore(selectedPanelId, {
-        accountId: wallet.accountId,
-        timestamp,
-        signature,
-        payload,
-      });
+      const res = await api.submitPanelScore(selectedPanelId, wallet, { op });
       if (res.success) {
         // Chain-ordered: the review shows up once the block commits. Poll shortly
         // after, and refresh now for anything already applied.
@@ -163,10 +153,7 @@ export default function Verify() {
     setCallSending(true);
     setCallError('');
     try {
-      const timestamp = Math.floor(Date.now() / 1000);
-      const payload = { text: callDraft.trim() };
-      const signature = signPayload(payload, timestamp, wallet.privateKey);
-      const res = await api.sendCallMessage(selectedPanelId, { accountId: wallet.accountId, timestamp, signature, payload });
+      const res = await api.sendCallMessage(selectedPanelId, wallet, { text: callDraft.trim() });
       if (res.success) {
         setCallDraft('');
         await loadCallMessages();

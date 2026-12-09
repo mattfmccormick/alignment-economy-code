@@ -14,9 +14,17 @@
 //   POST /spaces                register a space
 //   GET  /spaces                list all active spaces
 //   POST /supportive            replace today's supportive tag set for an account (auth-required)
-//   GET  /supportive/:owner/:day  list supportive tags for an account+day
+//   GET  /supportive/:owner/:day  list supportive tags for an account+day (owner only, signed GET)
 //   POST /ambient               replace today's ambient tag set for an account (auth-required)
-//   GET  /ambient/:owner/:day   list ambient tags for an account+day
+//   GET  /ambient/:owner/:day   list ambient tags for an account+day (owner only, signed GET)
+//
+// The two per-person tag reads are owner only: ambient tags say where someone
+// was and for how long, supportive tags which belongings they used and when.
+// Honest limit: the signed tag operations themselves ride the chain, so the
+// same facts can be dug out of public block contents
+// (/network/blocks/:n/contents). Gating here stops the one-call lookup by
+// account and day; real privacy needs the encrypted-state work listed under
+// "No privacy layer" in CLAUDE.md.
 //
 // /supportive and /ambient are signature-gated: the caller signs the tag
 // payload with their own private key, ae-node verifies via authMiddleware,
@@ -42,7 +50,7 @@ import {
   deriveSpaceId,
   type TaggingOperation,
 } from '../../tagging/tagging-operation.js';
-import { authMiddleware } from '../middleware/auth.js';
+import { authMiddleware, requireSelf } from '../middleware/auth.js';
 
 export function tagRoutes(
   db: DatabaseSync,
@@ -203,9 +211,10 @@ export function tagRoutes(
     submitOp(req, res, 'supportive_tag_submit', () => ({})),
   );
 
-  router.get('/supportive/:owner/:day', (req, res) => {
+  router.get('/supportive/:owner/:day', authMiddleware(db), requireSelf('owner'), (req, res) => {
     const day = Number(req.params.day);
-    const tags = getSupportiveTags(db, req.params.owner, day);
+    // requireSelf guarantees :owner is the signed-in account.
+    const tags = getSupportiveTags(db, req.accountId!, day);
     res.json({
       tags: tags.map((t) => ({
         id: t.id,
@@ -227,9 +236,10 @@ export function tagRoutes(
     submitOp(req, res, 'ambient_tag_submit', () => ({})),
   );
 
-  router.get('/ambient/:owner/:day', (req, res) => {
+  router.get('/ambient/:owner/:day', authMiddleware(db), requireSelf('owner'), (req, res) => {
     const day = Number(req.params.day);
-    const tags = getAmbientTags(db, req.params.owner, day);
+    // requireSelf guarantees :owner is the signed-in account.
+    const tags = getAmbientTags(db, req.accountId!, day);
     res.json({
       tags: tags.map((t) => ({
         id: t.id,

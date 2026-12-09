@@ -2,7 +2,6 @@ import { useEffect, useState, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { loadWallet } from '../lib/keys';
 import { api } from '../lib/api';
-import { signPayload } from '../lib/crypto';
 import { wsClient } from '../lib/websocket';
 import { displayPoints } from '../lib/formatting';
 import { COURT_STEPS, caseProgress, claimText, stakeNote, stepIndex } from '../lib/courtSteps';
@@ -78,17 +77,9 @@ export function Court() {
     if (!wallet?.privateKey) return;
     setActing(caseId);
     try {
-      const ts = Math.floor(Date.now() / 1000);
-      const payload = {};
-      const body = {
-        accountId: wallet.accountId,
-        timestamp: ts,
-        signature: signPayload(payload, ts, wallet.privateKey),
-        payload,
-      };
       const res = action === 'withdraw'
-        ? await api.withdrawCase(caseId, body)
-        : await api.demandTrial(caseId, body);
+        ? await api.withdrawCase(caseId, wallet)
+        : await api.demandTrial(caseId, wallet);
       if (res.success) {
         await load();
       } else {

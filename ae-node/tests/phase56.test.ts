@@ -55,7 +55,8 @@ import {
   type ValidatorChangeRegister,
   type ValidatorChangeDeregister,
 } from '../src/core/consensus/validator-change.js';
-import { generateKeyPair, signPayload } from '../src/core/crypto.js';
+import { generateKeyPair } from '../src/core/crypto.js';
+import { signedBody } from './helpers/auth.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
 import { PRECISION } from '../src/core/constants.js';
 import { registerValidator } from '../src/core/consensus/registration.js';
@@ -365,14 +366,8 @@ describe('Phase 56: Chain-driven validator API endpoints', () => {
       vrfPublicKey: env.vrfPublicKey,
     };
     const ts = Math.floor(Date.now() / 1000);
-    const sig = signPayload(payload, ts, env.privateKey);
 
-    const { status, data } = await request(env.app, 'POST', '/api/v1/validators/register', {
-      accountId: env.accountId,
-      timestamp: ts,
-      signature: sig,
-      payload,
-    });
+    const { status, data } = await request(env.app, 'POST', '/api/v1/validators/register', signedBody('POST', '/api/v1/validators/register', env.accountId, env.privateKey, payload, { timestamp: ts }));
     assert.equal(status, 200, JSON.stringify(data));
     assert.equal(data.success, true);
     // Legacy direct-apply: validator IS in the set immediately, no
