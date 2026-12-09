@@ -1,5 +1,5 @@
-import { api } from './api';
-import { signPayload } from './crypto';
+import { api, getNetworkId, resetNetworkId } from './api';
+import { signTransaction } from './crypto';
 import type { RecurringTransferData } from './types';
 
 /**
@@ -39,7 +39,8 @@ export async function runDueRecurringTransfers(
 ): Promise<RecurringRunResult> {
   const result: RecurringRunResult = { executed: 0, failed: [] };
 
-  const listRes = await api.getRecurring(accountId);
+  const signer = { accountId, privateKey };
+  const listRes = await api.getRecurring(signer);
   if (!listRes.success) return result;
 
   const due = (listRes.data.transfers ?? []).filter(
@@ -56,14 +57,7 @@ export async function runDueRecurringTransfers(
       // can instead lose a day when the send fails, and that is the better
       // failure: a missed transfer is recoverable by sending manually, a
       // duplicate payment is not.
-      const claimTs = Math.floor(Date.now() / 1000);
-      const claimPayload = { lastExecutedDay: currentDay };
-      const claim = await api.updateRecurring(t.id, {
-        accountId,
-        timestamp: claimTs,
-        signature: signPayload(claimPayload, claimTs, privateKey),
-        payload: claimPayload,
-      });
+      const claim = await api.updateRecurring(t.id, signer, { lastExecutedDay: currentDay });
       if (!claim.success) {
         result.failed.push({ id: t.id, reason: claim.error?.message ?? 'could not claim the day' });
         continue;
@@ -74,7 +68,10 @@ export async function runDueRecurringTransfers(
       // had a defined unit hold display units, which read as a negligibly small
       // base-unit amount — harmless. The reverse reading would have been
       // catastrophic, which is why base units is the safe direction to settle on.
-      const amount = t.amount;
+      // The node turns the wire amount into a BigInt and signs over its string
+      // form, so sign and send the string. An older row typed as a number
+      // would otherwise sign as a JSON number and never verify.
+      const amount = String(t.amount);
       const ts = Math.floor(Date.now() / 1000);
       const internalPayload = {
         from: accountId,
@@ -96,12 +93,15 @@ export async function runDueRecurringTransfers(
         },
         accountId,
         timestamp: ts,
-        signature: signPayload(internalPayload, ts, privateKey),
+        signature: signTransaction(internalPayload, ts, privateKey, await getNetworkId()),
       });
 
       if (send.success) {
         result.executed += 1;
       } else {
+        // A bad signature can mean the node switched networks since the id was
+        // cached. Forget it so the next run signs with a fresh one.
+        if (send.error?.code === 'INVALID_SIGNATURE') resetNetworkId();
         result.failed.push({ id: t.id, reason: send.error?.message ?? 'send rejected' });
       }
     } catch (e) {

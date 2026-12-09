@@ -16,7 +16,6 @@ let me = ME;
 vi.mock('../lib/keys', () => ({
   loadMinerWallet: () => ({ accountId: me, privateKey: 'priv', publicKey: 'pub' }),
 }));
-vi.mock('../lib/crypto', () => ({ signPayload: () => 'sig' }));
 vi.mock('../lib/hash', () => ({ hashFileSHA256: vi.fn(async () => 'b'.repeat(64)) }));
 vi.mock('../lib/websocket', () => ({ wsClient: { on: vi.fn(() => () => {}) } }));
 vi.mock('../lib/api', () => ({
@@ -85,7 +84,9 @@ describe('CaseDetail (miner)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Not human' }));
     await waitFor(() => expect(mockApi.submitVote).toHaveBeenCalledTimes(1));
     expect(mockApi.submitVote.mock.calls[0][0]).toBe('case-1');
-    expect((mockApi.submitVote.mock.calls[0][1] as { payload: unknown }).payload).toEqual({ vote: 'not_human' });
+    // api.submitVote signs the request itself; the page passes the wallet and
+    // the exact payload to sign.
+    expect(mockApi.submitVote.mock.calls[0][2]).toEqual({ vote: 'not_human' });
   });
 
   it('shows the error when a vote is rejected', async () => {

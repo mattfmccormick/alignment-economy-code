@@ -1,0 +1,120 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
+import { api, resetNetworkId } from './api';
+import { mnemonicToKeypair, deriveAccountId, hexToBytes } from './crypto';
+import { requestSigningString } from './request-signing';
+
+// The wallet signs every auth-gated request itself (ae-request-v2). These
+// tests watch what actually goes over fetch(): the network id is read from
+// /status, a GET carries the signature in X-AE-* headers, a write carries it
+// in the body with a nonce, and each signature verifies over the exact
+// method + path + payload it was sent with.
+
+const kp = mnemonicToKeypair('legal winner thank year wave sausage worth useful legal winner thank yellow');
+const signer = { accountId: deriveAccountId(kp.publicKey), privateKey: kp.privateKey };
+
+type Call = { url: string; init: RequestInit };
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+}
+
+function verifies(
+  sig: string,
+  input: { networkId: string; method: string; path: string; timestamp: number; nonce: string; payload: unknown },
+): boolean {
+  const msg = requestSigningString({ ...input, accountId: signer.accountId });
+  return ml_dsa65.verify(hexToBytes(sig), new TextEncoder().encode(msg), hexToBytes(kp.publicKey));
+}
+
+describe('signed requests', () => {
+  let calls: Call[];
+  let networkId: string;
+
+  beforeEach(() => {
+    resetNetworkId();
+    calls = [];
+    networkId = 'ae-local';
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      if (url.endsWith('/status')) return jsonResponse({ status: 'ok', networkId });
+      return jsonResponse({ contacts: [] });
+    }));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('a GET is signed in headers over the path and an empty payload', async () => {
+    const res = await api.getContacts(signer);
+    expect(res.success).toBe(true);
+    const get = calls.find((c) => c.url.includes('/contacts/'))!;
+    expect(get.init.method).toBe('GET');
+    expect(get.init.body).toBeUndefined();
+    const h = get.init.headers as Record<string, string>;
+    expect(h['X-AE-Account']).toBe(signer.accountId);
+    expect(h['X-AE-Nonce']).toMatch(/^[0-9a-f]{32}$/);
+    expect(
+      verifies(h['X-AE-Signature'], {
+        networkId: 'ae-local',
+        method: 'GET',
+        path: `/api/v1/contacts/${signer.accountId}`,
+        timestamp: Number(h['X-AE-Timestamp']),
+        nonce: h['X-AE-Nonce'],
+        payload: {},
+      }),
+    ).toBe(true);
+  });
+
+  it('a write carries accountId, timestamp, nonce, signature and payload in the body', async () => {
+    await api.addContact(signer, { contactAccountId: 'b'.repeat(40), nickname: 'Bob' });
+    const post = calls.find((c) => c.init.method === 'POST')!;
+    const body = JSON.parse(post.init.body as string);
+    expect(body.accountId).toBe(signer.accountId);
+    expect(body.payload).toEqual({ contactAccountId: 'b'.repeat(40), nickname: 'Bob' });
+    expect(
+      verifies(body.signature, {
+        networkId: 'ae-local',
+        method: 'POST',
+        path: '/api/v1/contacts',
+        timestamp: body.timestamp,
+        nonce: body.nonce,
+        payload: body.payload,
+      }),
+    ).toBe(true);
+  });
+
+  it('reads the network id once and reuses it', async () => {
+    await api.getContacts(signer);
+    await api.getRecurring(signer);
+    expect(calls.filter((c) => c.url.endsWith('/status'))).toHaveLength(1);
+  });
+
+  it('re-signs once when the node switched networks under the wallet', async () => {
+    await api.getContacts(signer); // caches 'ae-local'
+    networkId = 'ae-testnet';
+    let rejected = false;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      if (url.endsWith('/status')) return jsonResponse({ status: 'ok', networkId });
+      const h = (init.headers ?? {}) as Record<string, string>;
+      const ok = verifies(h['X-AE-Signature'], {
+        networkId: 'ae-testnet',
+        method: 'GET',
+        path: `/api/v1/recurring/${signer.accountId}`,
+        timestamp: Number(h['X-AE-Timestamp']),
+        nonce: h['X-AE-Nonce'],
+        payload: {},
+      });
+      if (!ok) {
+        rejected = true;
+        return jsonResponse({ success: false, error: { code: 'AUTH_INVALID', message: 'Invalid signature' } }, 401);
+      }
+      return jsonResponse({ transfers: [] });
+    }));
+    const res = await api.getRecurring(signer);
+    expect(rejected).toBe(true);
+    expect(res.success).toBe(true);
+  });
+});

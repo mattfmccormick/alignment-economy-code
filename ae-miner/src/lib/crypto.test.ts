@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { newMnemonic, isValidMnemonic, mnemonicToKeypair, signPayload } from './crypto';
+import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
+import { newMnemonic, isValidMnemonic, mnemonicToKeypair, signMinerRegister, hexToBytes } from './crypto';
 
 const PHRASE = 'legal winner thank year wave sausage worth useful legal winner thank yellow';
 
@@ -30,11 +31,12 @@ describe('mnemonic validation', () => {
   });
 });
 
-describe('signPayload', () => {
-  it('produces a hex signature over the payload', () => {
-    const { privateKey } = mnemonicToKeypair(PHRASE);
-    const sig = signPayload({ to: 'x', amount: '100000000' }, 1_700_000_000, privateKey);
-    expect(sig).toMatch(/^[0-9a-f]+$/);
-    expect(sig.length).toBeGreaterThan(0);
+describe('signMinerRegister', () => {
+  it('signs the canonical miner_register bytes the node verifies', () => {
+    const { publicKey, privateKey } = mnemonicToKeypair(PHRASE);
+    const op = signMinerRegister('acct-1', 1_700_000_000, privateKey);
+    expect(op.signature).toMatch(/^[0-9a-f]+$/);
+    const bytes = new TextEncoder().encode('miner_register|acct-1|1700000000');
+    expect(ml_dsa65.verify(hexToBytes(op.signature), bytes, hexToBytes(publicKey))).toBe(true);
   });
 });

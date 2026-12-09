@@ -18,7 +18,7 @@ function bytesToHex(bytes: Uint8Array): string {
 // Vouch operations (audit #4/#16). A vouch rides the chain, so the client signs
 // a VouchOperation over its CANONICAL pipe-delimited bytes, byte-identical to
 // ae-node's verification/vouch-operation.ts canonicalBytesFor(). Raw ML-DSA
-// over the canonical string, NOT the JSON+timestamp envelope signPayload uses.
+// over the canonical string, not a JSON envelope.
 export interface VouchOpCreate {
   type: 'vouch_create';
   voucherId: string;
@@ -152,13 +152,59 @@ export function signTagAmbientSubmit(
   return { type: 'ambient_tag_submit', accountId, day, tags, timestamp, signature: bytesToHex(sig) };
 }
 
-export function signPayload(payload: object, timestamp: number, privateKeyHex: string): string {
-  const message = JSON.stringify(payload) + timestamp.toString();
-  const data = new TextEncoder().encode(message);
-  const secretKey = hexToBytes(privateKeyHex);
-  const sig = ml_dsa65.sign(data, secretKey);
-  return bytesToHex(sig);
+// ─── Payment signatures (ae-tx-v2) ──────────────────────────────────────
+//
+// A payment is signed over:
+//
+//   "ae-tx-v2" \n networkId \n JSON payload \n timestamp
+//
+// The tag keeps a payment signature from ever being accepted as some other
+// kind of signature, and the network id keeps a payment signed for a test
+// network from being replayed on the real one. The JSON is a plain
+// JSON.stringify with no sorting, so the key order below is part of the
+// format: it must match what the node rebuilds in core/transaction.ts.
+
+/** The seven fields a payment signature covers, in the order they are signed. */
+export interface TransactionSigningPayload {
+  from: string;
+  to: string;
+  amount: string;
+  pointType: string;
+  isInPerson: boolean;
+  recipientIsHuman: boolean;
+  memo: string;
 }
+
+/** The exact text a payment signature covers. Exported for tests. */
+export function transactionSigningString(payload: TransactionSigningPayload, timestamp: number, networkId: string): string {
+  // Rebuilt field by field so a caller's object with extra keys, or keys in a
+  // different order, still signs the bytes the node expects.
+  const ordered = {
+    from: payload.from,
+    to: payload.to,
+    amount: payload.amount,
+    pointType: payload.pointType,
+    isInPerson: payload.isInPerson,
+    recipientIsHuman: payload.recipientIsHuman,
+    memo: payload.memo,
+  };
+  return `ae-tx-v2\n${networkId}\n${JSON.stringify(ordered)}\n${timestamp}`;
+}
+
+/** Sign a payment (the sender's signature, or the receiver's countersignature). */
+export function signTransaction(
+  payload: TransactionSigningPayload,
+  timestamp: number,
+  privateKeyHex: string,
+  networkId: string,
+): string {
+  const data = new TextEncoder().encode(transactionSigningString(payload, timestamp, networkId));
+  return bytesToHex(ml_dsa65.sign(data, hexToBytes(privateKeyHex)));
+}
+
+// The old untagged "JSON + timestamp" signer (signPayload) is gone from the
+// wallet: payments use signTransaction above and API requests use
+// request-signing.ts, each with its own tag and the network id.
 
 // ─── BIP39 mnemonic-derived keys ─────────────────────────────────────────
 //

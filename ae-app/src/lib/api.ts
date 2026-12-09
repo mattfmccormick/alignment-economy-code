@@ -26,6 +26,7 @@ import type {
   ScoreBreakdownData,
   SharePoint,
 } from './types';
+import { randomNonce, signRequest } from './request-signing';
 
 // Pick the right backend URL for the current runtime:
 //   - Vite dev server: same-origin '/api/v1' (proxied to localhost:3000 by vite.config)
@@ -68,10 +69,15 @@ export function subscribeNodeStatus(cb: (s: NodeStatus) => void): () => void {
   return () => nodeStatusListeners.delete(cb);
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<ApiResponse<T>> {
+async function request<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  extraHeaders?: Record<string, string>,
+): Promise<ApiResponse<T>> {
   const opts: RequestInit = {
     method,
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...(extraHeaders ?? {}) },
   };
   if (body) opts.body = JSON.stringify(body);
 
@@ -118,12 +124,119 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   return { success: res.ok, data: json as T };
 }
 
+// ─── Signed requests (ae-request-v2) ─────────────────────────────────────
+//
+// Every auth-gated route needs a signature over the network id, the method,
+// the path, the account, the time, a single-use nonce and the payload (see
+// request-signing.ts). Pages no longer build envelopes by hand: they hand the
+// wallet and the payload to an api.* method, and signedRequest does the rest.
+
+/** Anything that can sign: the loaded wallet satisfies this. */
+export interface Signer {
+  accountId: string;
+  privateKey: string;
+}
+
+// The node's network id, read once from GET /status and folded into every
+// signature. Cached as a promise so concurrent first requests share one fetch.
+// A failed fetch is not cached, so the next request tries again.
+let networkIdPromise: Promise<string> | null = null;
+
+export function getNetworkId(): Promise<string> {
+  if (!networkIdPromise) {
+    networkIdPromise = request<{ networkId?: string }>('GET', '/status').then((res) => {
+      const id = res.data?.networkId;
+      if (!res.success || typeof id !== 'string' || id.length === 0) {
+        networkIdPromise = null;
+        throw new Error(res.error?.message ?? 'Could not read the network id from the node');
+      }
+      return id;
+    }, (err) => {
+      networkIdPromise = null;
+      throw err;
+    });
+  }
+  return networkIdPromise;
+}
+
+/** Forget the cached network id (the node may have switched networks). */
+export function resetNetworkId(): void {
+  networkIdPromise = null;
+}
+
+// The path the node sees: always rooted at /api/v1 (the node's mount point),
+// whatever base URL this build talks to, normalised the way fetch() will send
+// it (percent-encoding, query string kept).
+function signedPathFor(path: string): string {
+  const u = new URL('/api/v1' + path, 'http://localhost');
+  return u.pathname + u.search;
+}
+
+async function sendSigned<T>(
+  method: string,
+  path: string,
+  signer: Signer,
+  payload: object,
+  networkId: string,
+): Promise<ApiResponse<T>> {
+  const timestamp = Math.floor(Date.now() / 1000);
+  const nonce = randomNonce();
+  const signature = signRequest(
+    { networkId, method, path: signedPathFor(path), accountId: signer.accountId, timestamp, nonce, payload },
+    signer.privateKey,
+  );
+  if (method === 'GET') {
+    // A GET has no body, so the envelope rides in headers and signs {}.
+    return request<T>(method, path, undefined, {
+      'X-AE-Account': signer.accountId,
+      'X-AE-Timestamp': String(timestamp),
+      'X-AE-Nonce': nonce,
+      'X-AE-Signature': signature,
+    });
+  }
+  return request<T>(method, path, { accountId: signer.accountId, timestamp, nonce, signature, payload });
+}
+
+/**
+ * Sign and send one request. If the node says the signature is invalid, check
+ * whether its network id changed under us (the desktop app can switch from a
+ * solo network to a real one) and, if so, sign again once with the new id.
+ */
+export async function signedRequest<T>(
+  method: string,
+  path: string,
+  signer: Signer,
+  payload: object = {},
+): Promise<ApiResponse<T>> {
+  let networkId: string;
+  try {
+    networkId = await getNetworkId();
+  } catch (err) {
+    return {
+      success: false,
+      data: {} as T,
+      error: { code: 'NETWORK_ID_UNAVAILABLE', message: err instanceof Error ? err.message : 'Could not reach the node' },
+    };
+  }
+  const res = await sendSigned<T>(method, path, signer, payload, networkId);
+  if (res.success || res.error?.code !== 'AUTH_INVALID') return res;
+  resetNetworkId();
+  let fresh: string;
+  try {
+    fresh = await getNetworkId();
+  } catch {
+    return res;
+  }
+  if (fresh === networkId) return res;
+  return sendSigned<T>(method, path, signer, payload, fresh);
+}
+
 export const api = {
   // Accounts
-  // Pass `publicKey` for client-custody mode (mnemonic-derived keys never
-  // touch the server). Omit it for the legacy server-generated path.
-  createAccount: (type: string, publicKey?: string) =>
-    request<{ account: AccountData; publicKey: string; privateKey?: string }>('POST', '/accounts', publicKey ? { type, publicKey } : { type }),
+  // Client custody only: the keypair is made on this device (from the 12
+  // words) and only the public key is sent. The node no longer generates keys.
+  createAccount: (type: string, publicKey: string) =>
+    request<{ account: AccountData; publicKey: string; alreadyRegistered?: boolean }>('POST', '/accounts', { type, publicKey }),
 
   getAccount: (id: string) =>
     request<AccountDetail>('GET', `/accounts/${id}`),
@@ -145,62 +258,64 @@ export const api = {
       body,
     ),
 
-  // Contacts
-  getContacts: (ownerId: string) =>
-    request<{ contacts: ContactData[] }>('GET', `/contacts/${ownerId}`),
+  // Contacts. Every contact route is signed: the address book is private, so
+  // even reading it needs the owner's signature (a signed GET).
+  getContacts: (signer: Signer) =>
+    signedRequest<{ contacts: ContactData[] }>('GET', `/contacts/${signer.accountId}`, signer),
 
-  // Auth-required: signed account is the contact owner.
-  addContact: (envelope: { accountId: string; timestamp: number; signature: string; payload: { contactAccountId: string; nickname: string } }) =>
-    request<{ id: string; ownerId: string; contactAccountId: string; nickname: string }>('POST', '/contacts', envelope),
+  // The signed account is the contact owner.
+  addContact: (signer: Signer, payload: { contactAccountId: string; nickname: string }) =>
+    signedRequest<{ id: string; ownerId: string; contactAccountId: string; nickname: string }>('POST', '/contacts', signer, payload),
 
-  // Auth + ownership-checked: only the contact's owner can modify.
-  updateContact: (id: string, envelope: { accountId: string; timestamp: number; signature: string; payload: { nickname: string } }) =>
-    request<SuccessResponse>('PUT', `/contacts/${id}`, envelope),
+  // Ownership-checked: only the contact's owner can modify.
+  updateContact: (id: string, signer: Signer, payload: { nickname: string }) =>
+    signedRequest<SuccessResponse>('PUT', `/contacts/${id}`, signer, payload),
 
-  toggleFavorite: (id: string, envelope: { accountId: string; timestamp: number; signature: string; payload: { isFavorite: boolean } }) =>
-    request<SuccessResponse>('PUT', `/contacts/${id}/favorite`, envelope),
+  toggleFavorite: (id: string, signer: Signer, payload: { isFavorite: boolean }) =>
+    signedRequest<SuccessResponse>('PUT', `/contacts/${id}/favorite`, signer, payload),
 
-  deleteContact: (id: string, envelope: { accountId: string; timestamp: number; signature: string; payload: Record<string, never> }) =>
-    request<SuccessResponse>('DELETE', `/contacts/${id}`, envelope),
+  deleteContact: (id: string, signer: Signer) =>
+    signedRequest<SuccessResponse>('DELETE', `/contacts/${id}`, signer, {}),
 
   searchAccounts: (query: string) =>
     request<{ accounts: AccountSearchResult[] }>('GET', `/contacts/search/accounts?q=${encodeURIComponent(query)}`),
 
-  // Recurring Transfers
-  getRecurring: (accountId: string) =>
-    request<{ transfers: RecurringTransferData[] }>('GET', `/recurring/${accountId}`),
+  // Recurring Transfers. Private like contacts: reads are signed GETs.
+  getRecurring: (signer: Signer) =>
+    signedRequest<{ transfers: RecurringTransferData[] }>('GET', `/recurring/${signer.accountId}`, signer),
 
-  // Auth-required: signed account is the sender. fromId is implicit.
-  createRecurring: (envelope: { accountId: string; timestamp: number; signature: string; payload: { toId: string; amount: number; pointType: string; schedule: string } }) =>
-    request<{ id: string; fromId: string; toId: string; amount: string; pointType: string; schedule: string; isActive: boolean }>('POST', '/recurring', envelope),
+  // The signed account is the sender. fromId is implicit.
+  createRecurring: (signer: Signer, payload: { toId: string; amount: number | string; pointType: string; schedule: string }) =>
+    signedRequest<{ id: string; fromId: string; toId: string; amount: string; pointType: string; schedule: string; isActive: boolean }>('POST', '/recurring', signer, payload),
 
-  // Auth + ownership-checked: only the recurring-transfer creator can modify.
-  updateRecurring: (id: string, envelope: { accountId: string; timestamp: number; signature: string; payload: { amount?: number; pointType?: string; schedule?: string; isActive?: boolean; lastExecutedDay?: number } }) =>
-    request<SuccessResponse>('PUT', `/recurring/${id}`, envelope),
+  // Ownership-checked: only the recurring-transfer creator can modify.
+  updateRecurring: (id: string, signer: Signer, payload: { amount?: number | string; pointType?: string; schedule?: string; isActive?: boolean; lastExecutedDay?: number }) =>
+    signedRequest<SuccessResponse>('PUT', `/recurring/${id}`, signer, payload),
 
-  deleteRecurring: (id: string, envelope: { accountId: string; timestamp: number; signature: string; payload: Record<string, never> }) =>
-    request<SuccessResponse>('DELETE', `/recurring/${id}`, envelope),
+  deleteRecurring: (id: string, signer: Signer) =>
+    signedRequest<SuccessResponse>('DELETE', `/recurring/${id}`, signer, {}),
 
   // Miners
-  // Auth-required: only the account being registered can register itself.
-  registerMiner: (envelope: { accountId: string; timestamp: number; signature: string; payload: { op: unknown } }) =>
-    request<{ miner: MinerData }>('POST', '/miners/register', envelope),
+  // Only the account being registered can register itself. The payload
+  // carries the separately signed miner_register chain operation.
+  registerMiner: (signer: Signer, payload: { op: unknown }) =>
+    signedRequest<{ miner: MinerData }>('POST', '/miners/register', signer, payload),
 
   getMinerStatus: (accountId: string) =>
     request<MinerStatus>('GET', `/miners/status/${accountId}`),
 
-  // Auth-required: only the account being verified can submit its own evidence.
-  submitEvidence: (envelope: { accountId: string; timestamp: number; signature: string; payload: { evidenceTypeId: string; evidenceHash: string } }) =>
-    request<{ evidence: unknown; score: ScoreBreakdownData }>('POST', '/miners/evidence', envelope),
+  // Only the account being verified can submit its own evidence.
+  submitEvidence: (signer: Signer, payload: { evidenceTypeId: string; evidenceHash: string }) =>
+    signedRequest<{ evidence: unknown; score: ScoreBreakdownData }>('POST', '/miners/evidence', signer, payload),
 
   getEvidenceScore: (accountId: string) =>
     request<{ score: ScoreBreakdownData; vouchCount: number }>('GET', `/miners/evidence/score/${accountId}`),
 
-  // Vouches (WP v2: percentage-based).
-  // The voucher signs `{ vouchedId, stakePercent }` — the backend computes
-  // the actual locked amount from the voucher's total holdings.
-  createVouch: (envelope: { accountId: string; timestamp: number; signature: string; payload: { op: unknown } }) =>
-    request<{ vouch: VouchData }>('POST', '/miners/vouches', envelope),
+  // Vouches (WP v2: percentage-based). The payload carries a signed
+  // vouch_create chain operation; the backend computes the locked amount from
+  // the voucher's total holdings when the block commits.
+  createVouch: (signer: Signer, payload: { op: unknown }) =>
+    signedRequest<{ vouch: VouchData }>('POST', '/miners/vouches', signer, payload),
 
   getVouches: (accountId: string) =>
     request<{ received: VouchData[]; given: VouchData[] }>('GET', `/miners/vouches/${accountId}`),
@@ -209,49 +324,42 @@ export const api = {
   // Returns your locked stake AND immediately drops the vouched account's
   // percentHuman by this vouch's weight, so the UI must state that cost before
   // calling it. Auth-gated server-side to the voucher.
-  withdrawVouch: (
-    vouchId: string,
-    envelope: {
-      accountId: string;
-      timestamp: number;
-      signature: string;
-      payload: { vouchId: string };
-    },
-  ) =>
-    request<{
+  withdrawVouch: (vouchId: string, signer: Signer, payload: { vouchId: string; op?: unknown }) =>
+    signedRequest<{
       withdrawn: string;
       vouchedId: string;
       returnedStake: string;
       percentHumanReduction: number;
-    }>('POST', `/miners/vouches/${vouchId}/withdraw`, envelope),
+    }>('POST', `/miners/vouches/${vouchId}/withdraw`, signer, payload),
 
   // Vouch Requests
-  // Auth-required: the requestor (signed account) is the fromId.
-  createVouchRequest: (envelope: { accountId: string; timestamp: number; signature: string; payload: { toId: string; message: string } }) =>
-    request<{ id: string; fromId: string; toId: string; status: string }>('POST', '/miners/vouch-requests', envelope),
+  // The requestor (signed account) is the fromId.
+  createVouchRequest: (signer: Signer, payload: { toId: string; message: string }) =>
+    signedRequest<{ id: string; fromId: string; toId: string; status: string }>('POST', '/miners/vouch-requests', signer, payload),
 
-  getVouchRequests: (accountId: string) =>
-    request<{ incoming: VouchRequestData[]; outgoing: VouchRequestData[] }>('GET', `/miners/vouch-requests/${accountId}`),
+  // Private: the messages are between two people, so this is a signed GET.
+  getVouchRequests: (signer: Signer) =>
+    signedRequest<{ incoming: VouchRequestData[]; outgoing: VouchRequestData[] }>('GET', `/miners/vouch-requests/${signer.accountId}`, signer),
 
-  // Auth-required: only the request's recipient (toId) can respond.
-  updateVouchRequest: (id: string, envelope: { accountId: string; timestamp: number; signature: string; payload: { status: 'accepted' | 'declined' } }) =>
-    request<SuccessResponse>('PUT', `/miners/vouch-requests/${id}`, envelope),
+  // Only the request's recipient (toId) can respond.
+  updateVouchRequest: (id: string, signer: Signer, payload: { status: 'accepted' | 'declined' }) =>
+    signedRequest<SuccessResponse>('PUT', `/miners/vouch-requests/${id}`, signer, payload),
 
   // Verification panels (the real proof-of-human flow)
   // Participant requests a panel for their own account (signed panel_create op).
   // Chain-ordered: returns { status: 'pending', panelId } and the panel appears
   // once the block commits.
-  requestPanel: (signedBody: unknown) =>
-    request<{ status: string; panelId: string }>('POST', '/verification/panels', signedBody),
+  requestPanel: (signer: Signer, payload: { op: unknown }) =>
+    signedRequest<{ status: string; panelId: string }>('POST', '/verification/panels', signer, payload),
 
   // Signed read: notes miners sent this account about a live call (usually a
-  // meeting link). A POST so only the two people on the call see the link.
-  getMyCallMessages: (signedBody: unknown) =>
-    request<{ messages: CallMessage[] }>('POST', '/verification/call-messages/mine', signedBody),
+  // meeting link). Only the two people on the call see the link.
+  getMyCallMessages: (signer: Signer) =>
+    signedRequest<{ messages: CallMessage[] }>('POST', '/verification/call-messages/mine', signer, {}),
 
   // Submit verification evidence on the participant's own account (signed).
-  submitVerificationEvidence: (signedBody: unknown) =>
-    request<{ evidence: unknown }>('POST', '/verification/evidence', signedBody),
+  submitVerificationEvidence: (signer: Signer, payload: { evidenceTypeId: string; evidenceHash: string }) =>
+    signedRequest<{ evidence: unknown }>('POST', '/verification/evidence', signer, payload),
 
   // Public: get full panel detail (evidence + reviews + assigned miners + live score).
   // Snake_case, deeply nested join; no consumer maps it yet, so it stays loose.
@@ -274,30 +382,30 @@ export const api = {
 
   // Submit an argument or rebuttal on a case (signed; backend gates submitter
   // to challenger or defendant).
-  submitCaseArgument: (caseId: string, signedBody: unknown) =>
-    request<{ argument: CaseArgumentData }>('POST', `/court/cases/${caseId}/arguments`, signedBody),
+  submitCaseArgument: (caseId: string, signer: Signer, payload: object) =>
+    signedRequest<{ argument: CaseArgumentData }>('POST', `/court/cases/${caseId}/arguments`, signer, payload),
 
   // Cases involving this account (defendant or challenger). Public.
   getMyCases: (accountId: string) =>
     request<{ cases: MyCaseData[] }>('GET', `/court/my-cases/${accountId}`),
 
   // File a challenge against another account (signed; miner only on backend).
-  fileChallenge: (signedBody: unknown) =>
-    request<{ case: CourtCaseData }>('POST', '/court/challenges', signedBody),
+  fileChallenge: (signer: Signer, payload: object) =>
+    signedRequest<{ case: CourtCaseData }>('POST', '/court/challenges', signer, payload),
 
   // Cases move from arbitration to a jury on their own at day 7. The challenger
   // may withdraw before then (the 1,440-point floor goes to the defendant); the
   // defendant may ask for a jury early. Both signed.
-  withdrawCase: (caseId: string, signedBody: unknown) =>
-    request<{ case: CourtCaseData }>('POST', `/court/cases/${caseId}/withdraw`, signedBody),
+  withdrawCase: (caseId: string, signer: Signer) =>
+    signedRequest<{ case: CourtCaseData }>('POST', `/court/cases/${caseId}/withdraw`, signer, {}),
 
-  demandTrial: (caseId: string, signedBody: unknown) =>
-    request<{ case: CourtCaseData }>('POST', `/court/cases/${caseId}/demand-trial`, signedBody),
+  demandTrial: (caseId: string, signer: Signer) =>
+    signedRequest<{ case: CourtCaseData }>('POST', `/court/cases/${caseId}/demand-trial`, signer, {}),
 
   // Only the side that lost may appeal, within 7 days of the verdict. A fresh
   // jury of the same size is drawn at the next daily reset. Signed.
-  appealCase: (caseId: string, signedBody: unknown) =>
-    request<{ case: CourtCaseData; appealOf: string }>('POST', `/court/cases/${caseId}/appeal`, signedBody),
+  appealCase: (caseId: string, signer: Signer) =>
+    signedRequest<{ case: CourtCaseData; appealOf: string }>('POST', `/court/cases/${caseId}/appeal`, signer, {}),
 
   // Network
   getNetworkStatus: () =>
@@ -335,31 +443,33 @@ export const api = {
   // Auth-required. Registration rides the chain now (audit #16): the payload
   // carries a signed product_register op; the row appears via getProducts once
   // the block commits, so the response is a pending acknowledgement.
-  registerProduct: (envelope: { accountId: string; timestamp: number; signature: string; payload: { op: unknown } }) =>
-    request<{ status: string; productId: string }>('POST', '/tags/products', envelope),
+  registerProduct: (signer: Signer, payload: { op: unknown }) =>
+    signedRequest<{ status: string; productId: string }>('POST', '/tags/products', signer, payload),
 
   getSpaces: () =>
     request<{ spaces: SpaceData[] }>('GET', '/tags/spaces'),
 
   // Auth-required. Chain-ordered like registerProduct; pending response.
-  registerSpace: (envelope: { accountId: string; timestamp: number; signature: string; payload: { op: unknown } }) =>
-    request<{ status: string; spaceId: string }>('POST', '/tags/spaces', envelope),
+  registerSpace: (signer: Signer, payload: { op: unknown }) =>
+    signedRequest<{ status: string; spaceId: string }>('POST', '/tags/spaces', signer, payload),
 
-  getSupportiveTags: (accountId: string, day: number) =>
-    request<{ tags: SupportiveTagData[] }>('GET', `/tags/supportive/${accountId}/${day}`),
+  // Owner only (signed GET): which belongings someone used, and for how long.
+  getSupportiveTags: (signer: Signer, day: number) =>
+    signedRequest<{ tags: SupportiveTagData[] }>('GET', `/tags/supportive/${signer.accountId}/${day}`, signer),
 
   // Auth-required. The payload carries a signed supportive_tag_submit op; the
   // tag rows and their pointsAllocated appear via getSupportiveTags once the
   // block commits (the UI shows a live local preview until then).
-  submitSupportiveTags: (envelope: { accountId: string; timestamp: number; signature: string; payload: { op: unknown } }) =>
-    request<{ status: string }>('POST', '/tags/supportive', envelope),
+  submitSupportiveTags: (signer: Signer, payload: { op: unknown }) =>
+    signedRequest<{ status: string }>('POST', '/tags/supportive', signer, payload),
 
-  getAmbientTags: (accountId: string, day: number) =>
-    request<{ tags: AmbientTagData[] }>('GET', `/tags/ambient/${accountId}/${day}`),
+  // Owner only (signed GET): where someone was, and for how long.
+  getAmbientTags: (signer: Signer, day: number) =>
+    signedRequest<{ tags: AmbientTagData[] }>('GET', `/tags/ambient/${signer.accountId}/${day}`, signer),
 
   // Auth-required. Mirrors submitSupportiveTags; pending response.
-  submitAmbientTags: (envelope: { accountId: string; timestamp: number; signature: string; payload: { op: unknown } }) =>
-    request<{ status: string }>('POST', '/tags/ambient', envelope),
+  submitAmbientTags: (signer: Signer, payload: { op: unknown }) =>
+    signedRequest<{ status: string }>('POST', '/tags/ambient', signer, payload),
 
   getTodayDay: () =>
     request<{ day: number; cyclePhase: string }>('GET', '/tags/today'),

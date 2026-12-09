@@ -1,5 +1,5 @@
 import { api } from './api';
-import { signMinerRegister, signPayload } from './crypto';
+import { signMinerRegister } from './crypto';
 
 // Miner registration rides the chain: the node accepts the signed operation,
 // queues it, and it takes effect when the next block commits (about ten
@@ -71,9 +71,8 @@ export async function submitMinerRegistration(accountId: string, privateKey: str
   try {
     const ts = Math.floor(Date.now() / 1000);
     const op = signMinerRegister(accountId, ts, privateKey);
-    const payload = { op };
-    const signature = signPayload(payload, ts, privateKey);
-    const res = await api.registerMiner({ accountId, timestamp: ts, signature, payload });
+    // api.registerMiner wraps the op in a signed request (ae-request-v2).
+    const res = await api.registerMiner({ accountId, privateKey }, { op });
     if (!res.success) {
       return { ok: false, message: explainRegisterFailure(res.error?.code, res.error?.message) };
     }

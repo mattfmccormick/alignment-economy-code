@@ -4,7 +4,8 @@ import {
   newMnemonic,
   isValidMnemonic,
   mnemonicToKeypair,
-  signPayload,
+  signTransaction,
+  transactionSigningString,
   deriveAccountId,
   signTagProductRegister,
   signTagSpaceRegister,
@@ -89,12 +90,43 @@ describe('deriveAccountId', () => {
   });
 });
 
-describe('signPayload', () => {
-  it('produces a hex signature over the payload', () => {
-    const { privateKey } = mnemonicToKeypair(PHRASE);
-    const sig = signPayload({ to: 'x', amount: '100000000' }, 1_700_000_000, privateKey);
-    expect(sig).toMatch(/^[0-9a-f]+$/);
-    expect(sig.length).toBeGreaterThan(0);
+// Payment signatures (ae-tx-v2). The node rebuilds exactly this text in
+// core/transaction.ts; if the two ever differ, every payment fails with
+// INVALID_SIGNATURE.
+describe('signTransaction (ae-tx-v2)', () => {
+  const { publicKey, privateKey } = mnemonicToKeypair(PHRASE);
+  const payload = {
+    from: 'a'.repeat(40),
+    to: 'b'.repeat(40),
+    amount: '100000000',
+    pointType: 'active',
+    isInPerson: false,
+    recipientIsHuman: true,
+    memo: 'lunch',
+  };
+  const TS = 1_700_000_000;
+
+  it('signs the tag, the network id, the payload JSON and the timestamp', () => {
+    expect(transactionSigningString(payload, TS, 'ae-local')).toBe(
+      'ae-tx-v2\nae-local\n' +
+        '{"from":"' + 'a'.repeat(40) + '","to":"' + 'b'.repeat(40) + '","amount":"100000000",' +
+        '"pointType":"active","isInPerson":false,"recipientIsHuman":true,"memo":"lunch"}' +
+        '\n1700000000',
+    );
+  });
+
+  it('keeps the node key order even if the caller built the object differently', () => {
+    const shuffled = { memo: 'lunch', to: 'b'.repeat(40), from: 'a'.repeat(40), amount: '100000000', pointType: 'active', recipientIsHuman: true, isInPerson: false };
+    expect(transactionSigningString(shuffled, TS, 'ae-local')).toBe(transactionSigningString(payload, TS, 'ae-local'));
+  });
+
+  it('verifies for its own network and not for another', () => {
+    const sig = signTransaction(payload, TS, privateKey, 'ae-local');
+    const enc = (s: string) => new TextEncoder().encode(s);
+    expect(ml_dsa65.verify(hexToBytes(sig), enc(transactionSigningString(payload, TS, 'ae-local')), hexToBytes(publicKey))).toBe(true);
+    expect(ml_dsa65.verify(hexToBytes(sig), enc(transactionSigningString(payload, TS, 'ae-mainnet')), hexToBytes(publicKey))).toBe(false);
+    // Nor as the old untagged JSON + timestamp format.
+    expect(ml_dsa65.verify(hexToBytes(sig), enc(JSON.stringify(payload) + String(TS)), hexToBytes(publicKey))).toBe(false);
   });
 });
 

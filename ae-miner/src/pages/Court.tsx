@@ -8,7 +8,6 @@ import { useState, useEffect, useCallback, type ChangeEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { api, type JuryAssignment, type MyCase } from '../lib/api';
 import { loadMinerWallet } from '../lib/keys';
-import { signPayload } from '../lib/crypto';
 import { displayPoints } from '../lib/formatting';
 import { hashFileSHA256 } from '../lib/hash';
 import { wsClient } from '../lib/websocket';
@@ -94,7 +93,6 @@ export default function Court() {
     setFiling(true);
     setError('');
     try {
-      const ts = Math.floor(Date.now() / 1000);
       const payload: Record<string, unknown> = {
         defendantAccountId: defendantId.trim(), caseType, stakePercent,
       };
@@ -103,13 +101,7 @@ export default function Court() {
       if (trimmedArg) payload.openingArgument = trimmedArg;
       const ready = files.filter((f) => f.hash !== null);
       if (ready.length > 0) payload.attachments = ready.map((f) => ({ name: f.name, hash: f.hash }));
-      const sig = signPayload(payload, ts, wallet.privateKey);
-      const res = await api.fileChallenge({
-        accountId: wallet.accountId,
-        timestamp: ts,
-        signature: sig,
-        payload,
-      });
+      const res = await api.fileChallenge(wallet, payload);
       if (res.success) {
         setDefendantId('');
         setCounterpartId('');

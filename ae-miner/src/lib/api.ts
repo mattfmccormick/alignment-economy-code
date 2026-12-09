@@ -1,3 +1,5 @@
+import { randomNonce, signRequest } from './request-signing';
+
 // Resolution order (mirrors src/lib/websocket.ts):
 //   1. VITE_API_URL — explicit override, wins everywhere.
 //   2. file:// origin (packaged Electron) — the miner's bundled ae-node on
@@ -17,17 +19,37 @@ export interface ApiResponse<T = unknown> {
   meta?: { timestamp: number };
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+/** Thrown on any non-2xx answer. `code` is the node's error code when it sent one. */
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string | undefined;
+  constructor(message: string, status: number, code: string | undefined) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+async function request<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  extraHeaders?: Record<string, string>,
+): Promise<T> {
   const opts: RequestInit = {
     method,
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...(extraHeaders ?? {}) },
   };
   if (body) opts.body = JSON.stringify(body);
 
   const res = await fetch(`${API_URL}${path}`, opts);
   if (!res.ok) {
     const text = await res.text().catch(() => '');
-    throw new Error(`API ${method} ${path} failed (${res.status}): ${text}`);
+    let code: string | undefined;
+    try {
+      code = (JSON.parse(text) as { error?: { code?: string } }).error?.code;
+    } catch { /* not JSON */ }
+    throw new ApiError(`API ${method} ${path} failed (${res.status}): ${text}`, res.status, code);
   }
   const json = await res.json();
   // Some routes return the standard { success, data } envelope; others return
@@ -37,6 +59,89 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     return json as T;
   }
   return { success: true, data: json } as T;
+}
+
+// --- Signed requests (ae-request-v2) ---
+//
+// Every auth-gated route needs a signature over the network id, the method,
+// the path, the account, the time, a single-use nonce and the payload (see
+// request-signing.ts). Pages hand the wallet and the payload to an api.*
+// method; signedRequest builds and signs the envelope.
+
+/** Anything that can sign: the loaded miner wallet satisfies this. */
+export interface Signer {
+  accountId: string;
+  privateKey: string;
+}
+
+// The node's network id, read once from GET /status and folded into every
+// signature. A failed read is not cached.
+let networkIdPromise: Promise<string> | null = null;
+
+export function getNetworkId(): Promise<string> {
+  if (!networkIdPromise) {
+    networkIdPromise = request<{ networkId?: string }>('GET', '/status').then((res) => {
+      // request() wraps the bare /status JSON as { success, data }.
+      const id = (res as unknown as { data?: { networkId?: string } }).data?.networkId;
+      if (typeof id !== 'string' || id.length === 0) {
+        networkIdPromise = null;
+        throw new Error('Could not read the network id from the node');
+      }
+      return id;
+    }, (err) => {
+      networkIdPromise = null;
+      throw err;
+    });
+  }
+  return networkIdPromise;
+}
+
+/** Forget the cached network id (the node may have switched networks). */
+export function resetNetworkId(): void {
+  networkIdPromise = null;
+}
+
+// The path the node sees: always rooted at /api/v1, normalised the way fetch()
+// will send it.
+function signedPathFor(path: string): string {
+  const u = new URL('/api/v1' + path, 'http://localhost');
+  return u.pathname + u.search;
+}
+
+function sendSigned<T>(method: string, path: string, signer: Signer, payload: object, networkId: string): Promise<T> {
+  const timestamp = Math.floor(Date.now() / 1000);
+  const nonce = randomNonce();
+  const signature = signRequest(
+    { networkId, method, path: signedPathFor(path), accountId: signer.accountId, timestamp, nonce, payload },
+    signer.privateKey,
+  );
+  if (method === 'GET') {
+    return request<T>(method, path, undefined, {
+      'X-AE-Account': signer.accountId,
+      'X-AE-Timestamp': String(timestamp),
+      'X-AE-Nonce': nonce,
+      'X-AE-Signature': signature,
+    });
+  }
+  return request<T>(method, path, { accountId: signer.accountId, timestamp, nonce, signature, payload });
+}
+
+/**
+ * Sign and send one request. If the node rejects the signature, check whether
+ * its network id changed (the desktop app can switch from solo to a real
+ * network) and, if so, sign once more with the new id.
+ */
+export async function signedRequest<T>(method: string, path: string, signer: Signer, payload: object = {}): Promise<T> {
+  const networkId = await getNetworkId();
+  try {
+    return await sendSigned<T>(method, path, signer, payload, networkId);
+  } catch (err) {
+    if (!(err instanceof ApiError) || err.code !== 'AUTH_INVALID') throw err;
+    resetNetworkId();
+    const fresh = await getNetworkId().catch(() => networkId);
+    if (fresh === networkId) throw err;
+    return sendSigned<T>(method, path, signer, payload, fresh);
+  }
 }
 
 // --- Type definitions ---
@@ -282,11 +387,11 @@ export const api = {
       'GET', `/accounts/${accountId}/ledger?page=${page}&limit=${limit}`,
     ),
 
-  // Pass `publicKey` for client-custody mode (mnemonic-derived keys never
-  // touch the server). Omit it for the legacy server-generated path.
-  createAccount: (type: 'individual' | 'company' | 'government' | 'ai_bot' = 'individual', publicKey?: string) =>
-    request<ApiResponse<{ account: Account; publicKey: string; privateKey?: string }>>(
-      'POST', '/accounts', publicKey ? { type, publicKey } : { type },
+  // Client custody only: the keypair is made on this device (from the 12
+  // words) and only the public key is sent. The node no longer generates keys.
+  createAccount: (type: 'individual' | 'company' | 'government' | 'ai_bot', publicKey: string) =>
+    request<ApiResponse<{ account: Account; publicKey: string; alreadyRegistered?: boolean }>>(
+      'POST', '/accounts', { type, publicKey },
     ),
 
   // Miner
@@ -294,8 +399,8 @@ export const api = {
     request<ApiResponse<MinerStatus>>('GET', `/miners/status/${accountId}`),
 
   // Auth-required: only the account being registered can register itself.
-  registerMiner: (envelope: { accountId: string; timestamp: number; signature: string; payload: { op: unknown } }) =>
-    request<ApiResponse<{ miner: MinerStatus['miner'] }>>('POST', '/miners/register', envelope),
+  registerMiner: (signer: Signer, payload: { op: unknown }) =>
+    signedRequest<ApiResponse<{ miner: MinerStatus['miner'] }>>('POST', '/miners/register', signer, payload),
 
   // Verification panels (miner-facing).
   // Get the FIFO-assigned panels for a miner account. Public: the assignment
@@ -310,21 +415,21 @@ export const api = {
   // Submit my %Human score for an open panel (signed panel_score op). Chain-
   // ordered: returns { status: 'pending', reviewId }; the review applies and the
   // median/percentHuman are written when the block commits.
-  submitPanelScore: (panelId: string, signedBody: unknown) =>
-    request<ApiResponse<{ status: string; reviewId: string }>>(
-      'POST', `/verification/panels/${panelId}/score`, signedBody,
+  submitPanelScore: (panelId: string, signer: Signer, payload: { op: unknown }) =>
+    signedRequest<ApiResponse<{ status: string; reviewId: string }>>(
+      'POST', `/verification/panels/${panelId}/score`, signer, payload,
     ),
 
   // Live call. The platform only introduces the two people: the miner sets up
   // the call on their own tool and sends the applicant the link here.
-  sendCallMessage: (panelId: string, signedBody: unknown) =>
-    request<ApiResponse<{ message: CallMessage }>>(
-      'POST', `/verification/panels/${panelId}/call-messages`, signedBody,
+  sendCallMessage: (panelId: string, signer: Signer, payload: { text: string }) =>
+    signedRequest<ApiResponse<{ message: CallMessage }>>(
+      'POST', `/verification/panels/${panelId}/call-messages`, signer, payload,
     ),
 
-  // Signed read (a POST so only the two people on the call see the link).
-  getMyCallMessages: (signedBody: unknown) =>
-    request<ApiResponse<{ messages: CallMessage[] }>>('POST', '/verification/call-messages/mine', signedBody),
+  // Signed read: only the two people on the call see the link.
+  getMyCallMessages: (signer: Signer) =>
+    signedRequest<ApiResponse<{ messages: CallMessage[] }>>('POST', '/verification/call-messages/mine', signer, {}),
 
   // Court — challenge + jury duty
   getActiveCases: () =>
@@ -336,21 +441,21 @@ export const api = {
 
   // Submit an argument or rebuttal on a case (signed; backend gates submitter
   // to challenger or defendant — jurors and onlookers cannot post).
-  submitCaseArgument: (caseId: string, signedBody: unknown) =>
-    request<ApiResponse<{ argument: CaseArgument }>>('POST', `/court/cases/${caseId}/arguments`, signedBody),
+  submitCaseArgument: (caseId: string, signer: Signer, payload: object) =>
+    signedRequest<ApiResponse<{ argument: CaseArgument }>>('POST', `/court/cases/${caseId}/arguments`, signer, payload),
 
-  fileChallenge: (signedBody: unknown) =>
-    request<ApiResponse<{ case: CaseHeader }>>('POST', '/court/challenges', signedBody),
+  fileChallenge: (signer: Signer, payload: object) =>
+    signedRequest<ApiResponse<{ case: CaseHeader }>>('POST', '/court/challenges', signer, payload),
 
   // Drop a case during arbitration (signed; challenger only). The 1,440-point
   // floor of the stake goes to the defendant.
-  withdrawCase: (caseId: string, signedBody: unknown) =>
-    request<ApiResponse<{ case: CaseHeader }>>('POST', `/court/cases/${caseId}/withdraw`, signedBody),
+  withdrawCase: (caseId: string, signer: Signer) =>
+    signedRequest<ApiResponse<{ case: CaseHeader }>>('POST', `/court/cases/${caseId}/withdraw`, signer, {}),
 
   // The side that lost may appeal within 7 days of the verdict (signed). A
   // fresh jury of the same size is drawn at the next daily reset.
-  appealCase: (caseId: string, signedBody: unknown) =>
-    request<ApiResponse<{ case: CaseHeader; appealOf: string }>>('POST', `/court/cases/${caseId}/appeal`, signedBody),
+  appealCase: (caseId: string, signer: Signer) =>
+    signedRequest<ApiResponse<{ case: CaseHeader; appealOf: string }>>('POST', `/court/cases/${caseId}/appeal`, signer, {}),
 
   // Cases this account filed or is defending, with role flags.
   getMyCases: (accountId: string) =>
@@ -361,14 +466,14 @@ export const api = {
     request<ApiResponse<{ assignments: JuryAssignment[] }>>('GET', `/court/jury-duty/${accountId}`),
 
   // Submit a sealed vote on an assigned case (signed).
-  submitVote: (caseId: string, signedBody: unknown) =>
-    request<ApiResponse<{ recorded: boolean; verdict: string | null }>>(
-      'POST', `/court/cases/${caseId}/vote`, signedBody,
+  submitVote: (caseId: string, signer: Signer, payload: { vote?: 'human' | 'not_human' }) =>
+    signedRequest<ApiResponse<{ recorded: boolean; verdict: string | null }>>(
+      'POST', `/court/cases/${caseId}/vote`, signer, payload,
     ),
 
-  // Auth-required: only the account being verified can submit its own evidence.
-  submitEvidence: (envelope: { accountId: string; timestamp: number; signature: string; payload: { evidenceTypeId: string; evidenceHash: string } }) =>
-    request<ApiResponse<unknown>>('POST', '/miners/evidence', envelope),
+  // Only the account being verified can submit its own evidence.
+  submitEvidence: (signer: Signer, payload: { evidenceTypeId: string; evidenceHash: string }) =>
+    signedRequest<ApiResponse<unknown>>('POST', '/miners/evidence', signer, payload),
 
   getEvidenceScore: (accountId: string) =>
     request<ApiResponse<EvidenceScore>>('GET', `/miners/evidence/score/${accountId}`),

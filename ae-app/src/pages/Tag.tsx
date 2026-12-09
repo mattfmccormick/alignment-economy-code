@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react';
 import { loadWallet } from '../lib/keys';
 import { api } from '../lib/api';
 import {
-  signPayload,
   signTagProductRegister,
   signTagSpaceRegister,
   signTagSupportiveSubmit,
@@ -127,8 +126,10 @@ function ProductsTab({ accountId, day }: { accountId: string; day: number | null
   const refresh = async () => {
     const ps = await api.getProducts();
     if (ps.success) setProducts(ps.data.products);
-    if (day !== null) {
-      const ts = await api.getSupportiveTags(accountId, day);
+    // Reading your own tags is a signed request (they are private).
+    const w = loadWallet();
+    if (day !== null && w) {
+      const ts = await api.getSupportiveTags({ accountId, privateKey: w.privateKey }, day);
       if (ts.success) {
         setTagRows(ts.data.tags.map((t) => ({
           productId: t.productId,
@@ -177,7 +178,7 @@ function ProductsTab({ accountId, day }: { accountId: string; day: number | null
     if (!w) { setSaving(false); setError('No wallet loaded'); return; }
     try {
       // Tagging rides the chain now (audit #16): sign a supportive_tag_submit op
-      // and send { op }. The auth envelope signs the same { op } payload.
+      // and send { op } inside a signed request.
       const ts = Math.floor(Date.now() / 1000);
       const op = signTagSupportiveSubmit(
         accountId,
@@ -186,14 +187,7 @@ function ProductsTab({ accountId, day }: { accountId: string; day: number | null
         ts,
         w.privateKey,
       );
-      const payload = { op };
-      const signature = signPayload(payload, ts, w.privateKey);
-      const r = await api.submitSupportiveTags({
-        accountId,
-        timestamp: ts,
-        signature,
-        payload,
-      });
+      const r = await api.submitSupportiveTags({ accountId, privateKey: w.privateKey }, { op });
       if (r.success) {
         setSavedAt(Date.now());
         setDirty(false);
@@ -363,9 +357,7 @@ function AddProductForm({ accountId, onCreated }: { accountId: string; onCreated
       ts,
       w.privateKey,
     );
-    const payload = { op };
-    const signature = signPayload(payload, ts, w.privateKey);
-    const r = await api.registerProduct({ accountId, timestamp: ts, signature, payload });
+    const r = await api.registerProduct({ accountId, privateKey: w.privateKey }, { op });
     setSubmitting(false);
     if (r.success) {
       setName(''); setManufacturerId('');
@@ -432,8 +424,10 @@ function SpacesTab({ accountId, day }: { accountId: string; day: number | null }
   const refresh = async () => {
     const ss = await api.getSpaces();
     if (ss.success) setSpaces(ss.data.spaces);
-    if (day !== null) {
-      const ts = await api.getAmbientTags(accountId, day);
+    // Reading your own tags is a signed request (they are private).
+    const w = loadWallet();
+    if (day !== null && w) {
+      const ts = await api.getAmbientTags({ accountId, privateKey: w.privateKey }, day);
       if (ts.success) {
         setTagRows(ts.data.tags.map((t) => ({
           spaceId: t.spaceId,
@@ -488,14 +482,7 @@ function SpacesTab({ accountId, day }: { accountId: string; day: number | null }
         ts,
         w.privateKey,
       );
-      const payload = { op };
-      const signature = signPayload(payload, ts, w.privateKey);
-      const r = await api.submitAmbientTags({
-        accountId,
-        timestamp: ts,
-        signature,
-        payload,
-      });
+      const r = await api.submitAmbientTags({ accountId, privateKey: w.privateKey }, { op });
       if (r.success) {
         setSavedAt(Date.now());
         setDirty(false);
@@ -656,9 +643,7 @@ function AddSpaceForm({ onCreated }: { onCreated: () => void }) {
       ts,
       w.privateKey,
     );
-    const payload = { op };
-    const signature = signPayload(payload, ts, w.privateKey);
-    const r = await api.registerSpace({ accountId: w.accountId, timestamp: ts, signature, payload });
+    const r = await api.registerSpace(w, { op });
     setSubmitting(false);
     if (r.success) {
       setName(''); setEntityId('');

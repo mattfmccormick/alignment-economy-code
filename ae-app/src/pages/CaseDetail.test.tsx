@@ -13,7 +13,6 @@ import type { CaseArgumentData, CourtCaseData } from '../lib/types';
 vi.mock('../lib/keys', () => ({
   loadWallet: () => ({ accountId: 'defendant-account-0000000000000000000000', privateKey: 'priv', publicKey: 'pub' }),
 }));
-vi.mock('../lib/crypto', () => ({ signPayload: () => 'test-signature' }));
 vi.mock('../lib/hash', () => ({ hashFileSHA256: vi.fn(async () => 'b'.repeat(64)) }));
 vi.mock('../lib/websocket', () => ({ wsClient: { on: vi.fn(() => () => {}) } }));
 vi.mock('../lib/api', () => ({
@@ -122,9 +121,12 @@ describe('CaseDetail (defendant)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Post response' }));
 
     await waitFor(() => expect(mockApi.submitCaseArgument).toHaveBeenCalledTimes(1));
-    const [caseId, body] = mockApi.submitCaseArgument.mock.calls[0] as [string, { payload: unknown }];
+    // api.submitCaseArgument signs the request itself; the page passes the
+    // wallet as signer and the exact payload to sign.
+    const [caseId, signer, payload] = mockApi.submitCaseArgument.mock.calls[0];
     expect(caseId).toBe('case-1');
-    expect(body.payload).toEqual({
+    expect(signer.accountId).toBe('defendant-account-0000000000000000000000');
+    expect(payload).toEqual({
       text: 'That selfie is me.',
       attachments: [{ name: 'my-selfie.jpg', hash: 'b'.repeat(64) }],
       offers: ['in_person'],

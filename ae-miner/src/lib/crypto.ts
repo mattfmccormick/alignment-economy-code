@@ -14,13 +14,10 @@ function bytesToHex(bytes: Uint8Array): string {
   return Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-export function signPayload(payload: object, timestamp: number, privateKeyHex: string): string {
-  const message = JSON.stringify(payload) + timestamp.toString();
-  const data = new TextEncoder().encode(message);
-  const secretKey = hexToBytes(privateKeyHex);
-  const sig = ml_dsa65.sign(data, secretKey);
-  return bytesToHex(sig);
-}
+// API requests are signed in request-signing.ts (ae-request-v2, with the
+// network id and a nonce). The old untagged "JSON + timestamp" signer is gone:
+// a signature in that shape could be lifted from one route and replayed on
+// another.
 
 export function signMinerRegister(
   accountId: string,
