@@ -8,7 +8,9 @@ import { PRECISION } from '../src/core/constants.js';
 import { submitEvidence, getEvidenceForAccount } from '../src/verification/evidence.js';
 import { calculateScore } from '../src/verification/scoring.js';
 import { createVouch, withdrawVouch, burnVouch, getActiveVouchesForAccount } from '../src/verification/vouching.js';
-import { createPanel, submitPanelScore, getPanelForAccount } from '../src/verification/panel.js';
+import { getPanelForAccount } from '../src/verification/panel.js';
+import { signPanelCreate, signPanelScore, applyPanelOperation, derivePanelId } from '../src/verification/panel-operation.js';
+import { registerMiner } from '../src/mining/registration.js';
 import { applyDecay } from '../src/verification/decay.js';
 import { getPolicy, setPolicy } from '../src/verification/policy.js';
 
@@ -24,6 +26,30 @@ function freshDb(): DatabaseSync {
 
 function pts(n: number): bigint {
   return BigInt(Math.round(n * Number(PRECISION)));
+}
+
+type Created = ReturnType<typeof createAccount>;
+const BLOCK_TS = 1_700_000_000;
+
+/** An active miner (registration itself is covered by the miner tests). */
+function chainMiner(db: DatabaseSync): Created {
+  const r = createAccount(db, 'individual', 1, 100);
+  registerMiner(db, r.account.id);
+  return r;
+}
+
+/** Apply a signed panel_create the way a committed block does; returns the panel id. */
+function openPanel(db: DatabaseSync, applicant: Created): string {
+  const op = signPanelCreate({ accountId: applicant.account.id, timestamp: BLOCK_TS, accountPrivateKey: applicant.privateKey });
+  applyPanelOperation(db, op, BLOCK_TS);
+  return derivePanelId(op);
+}
+
+function scorePanel(db: DatabaseSync, miner: Created, panelId: string, score: number): void {
+  const op = signPanelScore({
+    accountId: miner.account.id, panelId, score, timestamp: BLOCK_TS + 1, accountPrivateKey: miner.privateKey,
+  });
+  applyPanelOperation(db, op, BLOCK_TS + 1);
 }
 
 describe('Phase 3: Proof of Human', () => {
@@ -222,42 +248,41 @@ describe('Phase 3: Proof of Human', () => {
     db.close();
   });
 
-  // Test 8: Panel scoring with 3 miners
+  // Test 8: Panel scoring with 3 miners, through the on-chain panel lane
+  // (panel_create / panel_score operations applied at block commit).
   it('panel: 3 miners score, median becomes percentHuman', () => {
     const db = freshDb();
     const acct = createAccount(db, 'individual', 1, 0);
+    const miners = [chainMiner(db), chainMiner(db), chainMiner(db)];
 
-    const panel = createPanel(db, acct.account.id);
+    const panelId = openPanel(db, acct);
+    scorePanel(db, miners[0], panelId, 90);
+    scorePanel(db, miners[1], panelId, 85);
+    assert.equal(getPanelForAccount(db, acct.account.id)!.status, 'in_progress');
+    scorePanel(db, miners[2], panelId, 70);
 
-    submitPanelScore(db, panel.id, 'miner-1', 90);
-    submitPanelScore(db, panel.id, 'miner-2', 85);
-    const result = submitPanelScore(db, panel.id, 'miner-3', 70);
-
-    assert.equal(result.panelComplete, true);
-    assert.equal(result.medianScore, 85); // median of [70, 85, 90]
-
-    const updated = getAccount(db, acct.account.id)!;
-    assert.equal(updated.percentHuman, 85);
+    const panel = getPanelForAccount(db, acct.account.id)!;
+    assert.equal(panel.status, 'complete');
+    assert.equal(panel.medianScore, 85); // median of [70, 85, 90]
+    assert.equal(getAccount(db, acct.account.id)!.percentHuman, 85);
 
     db.close();
   });
 
-  // Test 9: Early network - 1 miner panel
+  // Test 9: Early network - 1 miner panel. The completion target is
+  // min(panel_size, active miners) at creation, so a network with one miner
+  // completes the panel on that miner's score instead of waiting forever.
   it('panel works with 1 miner in early network (degraded)', () => {
     const db = freshDb();
     const acct = createAccount(db, 'individual', 1, 0);
+    const only = chainMiner(db);
 
-    const panel = createPanel(db, acct.account.id);
+    const panelId = openPanel(db, acct);
+    scorePanel(db, only, panelId, 75);
 
-    // Only 1 miner submits - panel won't auto-complete at 1
-    // (it waits for 3 by default)
-    const r1 = submitPanelScore(db, panel.id, 'miner-1', 75);
-    assert.equal(r1.panelComplete, false);
-
-    // In production, Phase 4 will handle degraded assignment.
-    // For now, verify the score was recorded
-    const panelState = getPanelForAccount(db, acct.account.id)!;
-    assert.equal(panelState.status, 'in_progress');
+    const panel = getPanelForAccount(db, acct.account.id)!;
+    assert.equal(panel.status, 'complete');
+    assert.equal(getAccount(db, acct.account.id)!.percentHuman, 75);
 
     db.close();
   });

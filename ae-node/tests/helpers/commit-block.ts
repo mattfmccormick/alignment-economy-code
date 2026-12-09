@@ -21,7 +21,7 @@ import { selectApplicableTransactions } from '../../src/core/consensus/BftBlockP
 import { dropExpiredPendingTransactions, isTxTimestampValidForBlock } from '../../src/core/tx-expiry.js';
 import { getLatestBlock } from '../../src/core/block.js';
 import { runTransaction } from '../../src/db/connection.js';
-import type { WireTransaction } from '../../src/core/types.js';
+import type { WireTransaction } from '../../src/network/block-validator.js';
 
 export interface CommitResult {
   /** Height the payments were applied at. */

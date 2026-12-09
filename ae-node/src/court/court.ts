@@ -45,45 +45,6 @@ export function courtStore(db: DatabaseSync): ICourtStore {
   return new SqliteCourtStore(db);
 }
 
-// ========== Schema ==========
-
-export function initializeCourtSchema(db: DatabaseSync): void {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS court_cases (
-      id TEXT PRIMARY KEY,
-      type TEXT NOT NULL,
-      level TEXT NOT NULL,
-      challenger_id TEXT NOT NULL,
-      defendant_id TEXT NOT NULL,
-      challenger_stake TEXT NOT NULL,
-      challenger_stake_percent REAL NOT NULL,
-      status TEXT NOT NULL,
-      arbitration_deadline INTEGER,
-      voting_deadline INTEGER,
-      verdict TEXT,
-      appeal_of TEXT,
-      counterpart_id TEXT,
-      created_at INTEGER NOT NULL,
-      resolved_at INTEGER
-    );
-
-    CREATE TABLE IF NOT EXISTS court_jury (
-      id TEXT PRIMARY KEY,
-      case_id TEXT NOT NULL,
-      miner_id TEXT NOT NULL,
-      juror_account_id TEXT NOT NULL,
-      stake_amount TEXT NOT NULL,
-      vote TEXT,
-      voted_at INTEGER,
-      FOREIGN KEY (case_id) REFERENCES court_cases(id)
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_court_cases_defendant ON court_cases(defendant_id);
-    CREATE INDEX IF NOT EXISTS idx_court_cases_status ON court_cases(status);
-    CREATE INDEX IF NOT EXISTS idx_court_jury_case ON court_jury(case_id);
-  `);
-}
-
 // ========== Small helpers ==========
 
 const nowSeconds = (): number => Math.floor(Date.now() / 1000);

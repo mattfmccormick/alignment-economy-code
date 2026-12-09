@@ -4,17 +4,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { initializeSchema } from '../src/db/schema.js';
 import { seedParams } from '../src/config/params.js';
 import { createAccount, getAccount, updateBalance } from '../src/core/account.js';
-import { PRECISION, DAILY_SUPPORTIVE_POINTS, DAILY_AMBIENT_POINTS, DAILY_ACTIVE_POINTS } from '../src/core/constants.js';
+import { PRECISION, DAILY_SUPPORTIVE_POINTS, DAILY_AMBIENT_POINTS } from '../src/core/constants.js';
 import { registerProduct, getProduct } from '../src/tagging/products.js';
 import { registerSpace, getSpaceAncestors } from '../src/tagging/spaces.js';
 import { submitSupportiveTags, getSupportiveTags, finalizeSupportiveTags } from '../src/tagging/supportive.js';
 import { submitAmbientTags, finalizeAmbientTags, distributeAmbientThroughHierarchy } from '../src/tagging/ambient.js';
-import {
-  createSmartContract,
-  executeContracts,
-  overrideContract,
-  resetDailyOverrides,
-} from '../src/tagging/smart-contracts.js';
 
 function freshDb(): DatabaseSync {
   const db = new DatabaseSync(':memory:');
@@ -152,109 +146,6 @@ describe('Phase 6: Tagging System', () => {
     // User ambient balance should be 0
     const userAfter = getAccount(db, user.account.id)!;
     assert.equal(userAfter.ambientBalance, 0n);
-
-    db.close();
-  });
-
-  // Test 3: Smart contract - supportive auto
-  it('auto-creates supportive tags on weekdays, skips weekends', () => {
-    const db = freshDb();
-
-    const user = createAccount(db, 'individual', 1, 100);
-    updateBalance(db, user.account.id, 'supportive_balance', DAILY_SUPPORTIVE_POINTS);
-
-    const mfg = createAccount(db, 'company', 1, 0);
-    const desk = registerProduct(db, 'Desk', 'furniture', user.account.id, mfg.account.id);
-
-    // Create contract: desk, 50%, weekdays 9am-5pm
-    const contract = createSmartContract(
-      db, user.account.id, 'supportive_auto', desk.id, 50,
-      'weekday', 540, 1020,
-    );
-
-    // Execute on a weekday (Monday = 1)
-    const weekdayResult = executeContracts(db, user.account.id, 1, 1);
-    assert.equal(weekdayResult.length, 1);
-    assert.equal(weekdayResult[0].executed, true);
-
-    // Verify tag was created
-    const tags = getSupportiveTags(db, user.account.id, 1);
-    assert.equal(tags.length, 1);
-    assert.equal(tags[0].productId, desk.id);
-
-    // Execute on a weekend (Saturday = 6)
-    const weekendResult = executeContracts(db, user.account.id, 2, 6);
-    assert.equal(weekendResult.length, 1);
-    assert.equal(weekendResult[0].executed, false);
-    assert.equal(weekendResult[0].reason, 'not scheduled');
-
-    db.close();
-  });
-
-  // Test 4: Smart contract - active standing
-  it('auto-sends active points to spouse daily', () => {
-    const db = freshDb();
-
-    const user = createAccount(db, 'individual', 1, 100);
-    updateBalance(db, user.account.id, 'active_balance', DAILY_ACTIVE_POINTS);
-
-    const spouse = createAccount(db, 'individual', 1, 100);
-
-    // Send 100% of active to spouse daily
-    createSmartContract(db, user.account.id, 'active_standing', spouse.account.id, 100, 'daily');
-
-    const results = executeContracts(db, user.account.id, 1, 1);
-    assert.equal(results.length, 1);
-    assert.equal(results[0].executed, true);
-
-    // Spouse should have received points (minus fee)
-    const spouseAfter = getAccount(db, spouse.account.id)!;
-    assert.ok(spouseAfter.earnedBalance > 0n, 'Spouse should receive active points');
-
-    // User active balance should be 0
-    const userAfter = getAccount(db, user.account.id)!;
-    assert.equal(userAfter.activeBalance, 0n);
-
-    // Verify fee was deducted: spouse gets 99.5% of DAILY_ACTIVE_POINTS
-    const expectedNet = DAILY_ACTIVE_POINTS - (DAILY_ACTIVE_POINTS * 50n / 10000n);
-    assert.equal(spouseAfter.earnedBalance, expectedNet);
-
-    db.close();
-  });
-
-  // Test 5: Override stops auto-execution, resets next day
-  it('override blocks contract execution, resets next day', () => {
-    const db = freshDb();
-
-    const user = createAccount(db, 'individual', 1, 100);
-    updateBalance(db, user.account.id, 'active_balance', DAILY_ACTIVE_POINTS);
-
-    const recipient = createAccount(db, 'individual', 1, 100);
-    const contract = createSmartContract(db, user.account.id, 'active_standing', recipient.account.id, 100, 'daily');
-
-    // Override the contract
-    overrideContract(db, contract.id);
-
-    // Execute: should NOT run
-    const results = executeContracts(db, user.account.id, 1, 1);
-    assert.equal(results[0].executed, false);
-    assert.equal(results[0].reason, 'overridden');
-
-    const recipientAfter = getAccount(db, recipient.account.id)!;
-    assert.equal(recipientAfter.earnedBalance, 0n, 'Recipient should not receive points when overridden');
-
-    // Reset overrides (simulating new day)
-    resetDailyOverrides(db);
-
-    // Re-mint active balance for new day
-    updateBalance(db, user.account.id, 'active_balance', DAILY_ACTIVE_POINTS);
-
-    // Execute again: should run
-    const results2 = executeContracts(db, user.account.id, 2, 2);
-    assert.equal(results2[0].executed, true);
-
-    const recipientDay2 = getAccount(db, recipient.account.id)!;
-    assert.ok(recipientDay2.earnedBalance > 0n, 'Recipient should receive after override resets');
 
     db.close();
   });

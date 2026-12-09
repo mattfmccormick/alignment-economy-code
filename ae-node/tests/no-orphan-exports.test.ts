@@ -63,20 +63,13 @@ const KNOWN_ORPHANS: Record<string, string> = {
   checkpointWAL: 'operator helper, invoked manually',
   pruneChain: 'operator helper, invoked manually',
 
-  // -- Superseded in production, but still exercised by tests ------------
-  // I first listed these as "delete". That was wrong: production no longer
-  // reaches them, but the test suite does (validateChain has 8 references,
-  // validateBlock 2, each initialize*Schema 1). Removing them would delete
-  // real coverage of block-validation and schema-setup behaviour. Whether
-  // block-validator.ts and db/schema.ts already cover the same ground needs
-  // checking before anything is deleted, not assuming.
-  initializeCourtSchema: 'superseded by db/schema.ts in production; tests still use it',
-  initializeMiningSchema: 'superseded by db/schema.ts in production; tests still use it',
-  initializeVerificationSchema: 'superseded by db/schema.ts in production; tests still use it',
-  validateBlock: 'superseded by network/block-validator.ts in production; 2 test refs',
-  createPanel: 'legacy node-local panel path, superseded by verification/panel-operation.ts on-chain; tests still cover its semantics',
-  submitPanelScore: 'legacy node-local scoring, superseded by verification/panel-operation.ts on-chain; tests still cover deadline/idempotency/fractional-score semantics',
-  validateChain: 'superseded by network/block-validator.ts in production; 8 test refs',
+  // -- Superseded in production --------------------------------------------
+  // db/schema.ts creates the same tables. Kept only because mining/schema.ts
+  // is owned elsewhere; delete it with the file. (validateBlock/validateChain,
+  // the other two initialize*Schema copies, and the node-local panel
+  // createPanel/submitPanelScore were deleted in the December cleanup; their
+  // tests now use the production paths.)
+  initializeMiningSchema: 'superseded by db/schema.ts; no caller in src or tests. Delete mining/schema.ts',
 
   // â”€â”€ UNWIRED: real gaps, documented in CLAUDE.md â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   // Each of these implements a white-paper mechanism that therefore does not
@@ -88,9 +81,7 @@ const KNOWN_ORPHANS: Record<string, string> = {
   distributeFromFeePool: 'UNWIRED â€” companion to distributeFees',
   setPolicy: 'UNWIRED â€” verification policy cannot be changed at runtime',
   linkManufacturer: 'UNWIRED â€” products cannot be linked to a manufacturer',
-  createSmartContract: 'UNWIRED â€” smart-contract layer is a documented placeholder',
-  overrideContract: 'UNWIRED â€” same',
-  resetDailyOverrides: 'UNWIRED â€” same',
+  assignMinersToPanel: 'UNWIRED: FIFO panel assignment has no production caller (on-chain panels snapshot their reviewer target instead), so no assignment rows are created and the deadline sweep has nothing to expire. It was hidden from this check by a same-named function in verification/panel.ts until that was deleted',
   getPanelForAccount: 'UNWIRED â€” no route exposes it',
   getVouchesGivenBy: 'UNWIRED â€” route uses the store directly',
   getEvidenceType: 'UNWIRED â€” no caller',

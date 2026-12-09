@@ -203,47 +203,6 @@ export function createBlockWithStore(
   return block;
 }
 
-export function validateBlockWithStore(store: IBlockStore, block: Block): { valid: boolean; error?: string } {
-  // Verify hash
-  const expectedHash = computeBlockHash(
-    block.number,
-    block.previousHash,
-    block.timestamp,
-    block.merkleRoot,
-    block.day,
-    block.prevCommitCertHash,
-  );
-  if (block.hash !== expectedHash) {
-    return { valid: false, error: `Hash mismatch: expected ${expectedHash}, got ${block.hash}` };
-  }
-
-  // Verify previous hash chain
-  if (block.number > 0) {
-    const prevBlock = store.findByNumber(block.number - 1);
-    if (!prevBlock) {
-      return { valid: false, error: `Previous block ${block.number - 1} not found` };
-    }
-    if (block.previousHash !== prevBlock.hash) {
-      return { valid: false, error: `Previous hash mismatch` };
-    }
-  }
-
-  return { valid: true };
-}
-
-export function validateChainWithStore(store: IBlockStore): { valid: boolean; error?: string; blockNumber?: number } {
-  const blocks = store.findAll();
-
-  for (const block of blocks) {
-    const result = validateBlockWithStore(store, block);
-    if (!result.valid) {
-      return { valid: false, error: result.error, blockNumber: block.number };
-    }
-  }
-
-  return { valid: true };
-}
-
 // â”€â”€â”€ Back-compat (db, ...) shims â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 export function createGenesisBlock(db: DatabaseSync): Block {
@@ -285,14 +244,6 @@ export function createBlock(
   // would have nothing for the verify step to check against.
   recordStateRoot(db, block.number);
   return block;
-}
-
-export function validateBlock(db: DatabaseSync, block: Block): { valid: boolean; error?: string } {
-  return validateBlockWithStore(blockStore(db), block);
-}
-
-export function validateChain(db: DatabaseSync): { valid: boolean; error?: string; blockNumber?: number } {
-  return validateChainWithStore(blockStore(db));
 }
 
 // â”€â”€â”€ Chain pruning (WP v2 Â§7: 7-year rolling window) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
