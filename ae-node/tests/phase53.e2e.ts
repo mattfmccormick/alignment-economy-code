@@ -1,10 +1,11 @@
-// Phase 53: Validator-set churn end-to-end.
+// Phase 53: A chain that has lost quorum, and the off-chain shortcut.
 //
-// Sessions 41-46 built the genesis-time AND runtime paths for managing
-// validators. This test proves they compose: a 3-validator genesis where
-// only 2 validators run a node, the network is stalled (quorum=3, only
-// 2 voters), then a signed deregister via the API drops the absent
-// validator, quorum falls to 2, and the network commits again.
+// A 3-validator genesis where only 2 validators run a node: the network is
+// stalled (quorum=3, only 2 voters). This test used to recover it by
+// deregistering the absent validator on each node's own database through the
+// legacy route. That route is now refused on BFT chains (validator changes
+// must ride a block), so the test checks the refusal and that nothing changed
+// off-chain. The history notes below describe the original version.
 //
 // What this verifies:
 //   1. Genesis with 3 validators boots correctly across 2 runners.
@@ -32,7 +33,6 @@ import http from 'http';
 
 import { AENodeRunner } from '../src/node/runner.js';
 import { buildGenesisSet, writeGenesisSet } from '../src/node/genesis-init.js';
-import { signPayload } from '../src/core/crypto.js';
 import { getLatestBlock } from '../src/core/block.js';
 import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
@@ -199,100 +199,30 @@ describe('Phase 53: Validator-set churn end-to-end', () => {
     assert.equal(aLatestStalled?.number, 0, 'A stays at genesis (quorum unreachable)');
     assert.equal(bLatestStalled?.number, 0, 'B stays at genesis (quorum unreachable)');
 
-    // ── 7. Submit deregister for the absent validator to BOTH APIs ──
-    // The test holds the absent validator's privateKey because
-    // buildGenesisSet returned it in the keystore. In real life, the
-    // absent validator would sign + post the request themselves; we
-    // simulate it by signing on their behalf.
-    const deregPayload = {};
-    const deregTs = Math.floor(Date.now() / 1000);
-    const deregSig = signPayload(deregPayload, deregTs, ksAbsent.account.privateKey);
-    const deregBody = {
-      accountId: ksAbsent.accountId,
-      timestamp: deregTs,
-      signature: deregSig,
-      payload: deregPayload,
-    };
-
-    const deregA = await postJson(aApi, '/api/v1/validators/deregister', deregBody);
-    assert.equal(deregA.status, 200, `A's deregister: ${JSON.stringify(deregA.data)}`);
-    assert.equal(deregA.data.success, true);
-
-    const deregB = await postJson(bApi, '/api/v1/validators/deregister', deregBody);
-    assert.equal(deregB.status, 200, `B's deregister: ${JSON.stringify(deregB.data)}`);
-    assert.equal(deregB.data.success, true);
-
-    // ── 8. Both runners now show 2 active validators ────────────────
-    const aSetAfter = new SqliteValidatorSet(runnerA.getDb()).listActive();
-    const bSetAfter = new SqliteValidatorSet(runnerB.getDb()).listActive();
-    assert.equal(aSetAfter.length, 2, 'A sees 2 active after deregister');
-    assert.equal(bSetAfter.length, 2, 'B sees 2 active after deregister');
-    const aIds = aSetAfter.map((v) => v.accountId).sort();
-    const bIds = bSetAfter.map((v) => v.accountId).sort();
-    assert.deepEqual(aIds, bIds, 'both runners see the same active set');
-    assert.ok(
-      !aIds.includes(ksAbsent.accountId),
-      'absent validator is no longer in the active set',
-    );
-
-    // ── 9. With N=2, quorum=2. Network unstalls. Wait for commit ────
-    // Same multi-runner timing flake as phase 35/49: the success case
-    // commits in ~1s after deregister, but under load the test can
-    // spin through several NIL rounds. 90s gives plenty of margin
-    // even on a CI box under parallel test pressure.
-    const commitDeadline = Date.now() + 90_000;
-    while (Date.now() < commitDeadline) {
-      const aLatest = getLatestBlock(runnerA.getDb());
-      const bLatest = getLatestBlock(runnerB.getDb());
-      if ((aLatest?.number ?? 0) >= 1 && (bLatest?.number ?? 0) >= 1) break;
-      await wait(100);
+    // ── 7. The old off-chain shortcut is refused ─────────────────────
+    // This test used to "recover" by deregistering the absent validator
+    // through the legacy route on each node separately, so each node edited
+    // its own validator table outside the chain. That is the same off-chain
+    // drift a validator change must never have (one node's set differing from
+    // another's forks the chain), so on a BFT chain the route now answers 410
+    // and points at the on-chain route. The guard runs before auth.
+    for (const api of [aApi, bApi]) {
+      const r = await postJson(api, '/api/v1/validators/deregister', {
+        accountId: ksAbsent.accountId,
+        payload: {},
+      });
+      assert.equal(r.status, 410, JSON.stringify(r.data));
+      assert.equal(r.data.error.code, 'USE_PROPOSE_ROUTE');
     }
-    const aLatest = getLatestBlock(runnerA.getDb());
-    const bLatest = getLatestBlock(runnerB.getDb());
-    assert.ok(
-      (aLatest?.number ?? 0) >= 1,
-      'A commits a block after deregister (quorum reachable)',
-    );
-    assert.ok(
-      (bLatest?.number ?? 0) >= 1,
-      'B commits a block after deregister (quorum reachable)',
-    );
-    // After Session 54 (startup-delay fix), commits are fast enough that
-    // one runner can be a block or two ahead of the other when this
-    // check runs. Compare hashes at a height BOTH have reached.
-    const commonHeight = Math.min(aLatest!.number, bLatest!.number);
-    const aBlockAtCommon = runnerA.getDb()
-      .prepare('SELECT hash FROM blocks WHERE number = ?')
-      .get(commonHeight) as { hash: string };
-    const bBlockAtCommon = runnerB.getDb()
-      .prepare('SELECT hash FROM blocks WHERE number = ?')
-      .get(commonHeight) as { hash: string };
-    assert.equal(
-      aBlockAtCommon.hash,
-      bBlockAtCommon.hash,
-      `block ${commonHeight} hash must match across runners`,
-    );
 
-    // ── 10. Confirm absent is now stored as inactive on both DBs ────
-    const aAbsent = new SqliteValidatorSet(runnerA.getDb()).findByAccountId(
-      ksAbsent.accountId,
-    );
-    const bAbsent = new SqliteValidatorSet(runnerB.getDb()).findByAccountId(
-      ksAbsent.accountId,
-    );
-    assert.ok(aAbsent && !aAbsent.isActive, 'A has absent row marked inactive');
-    assert.ok(bAbsent && !bAbsent.isActive, 'B has absent row marked inactive');
-
-    // ── 11. Stake unlocked back to absent's earned balance ──────────
-    // Both DBs should show the same post-deregister account state.
-    const aAbsentAcct = runnerA.getDb()
-      .prepare('SELECT earned_balance, locked_balance FROM accounts WHERE id = ?')
-      .get(ksAbsent.accountId) as { earned_balance: string; locked_balance: string };
-    const bAbsentAcct = runnerB.getDb()
-      .prepare('SELECT earned_balance, locked_balance FROM accounts WHERE id = ?')
-      .get(ksAbsent.accountId) as { earned_balance: string; locked_balance: string };
-    assert.equal(aAbsentAcct.earned_balance, pts(5000).toString());
-    assert.equal(aAbsentAcct.locked_balance, '0');
-    assert.deepEqual(aAbsentAcct, bAbsentAcct, 'absent account state agrees');
+    // ── 8. Nothing changed off-chain, and the chain is still stalled ─
+    // A chain that has lost quorum cannot change its own validator set:
+    // the change has to ride a block. Recovering it takes the operators
+    // (today: a coordinated restart from a new genesis). Offline removal
+    // (validator-liveness.ts) only works while the chain still commits.
+    assert.equal(new SqliteValidatorSet(runnerA.getDb()).listActive().length, 3);
+    assert.equal(new SqliteValidatorSet(runnerB.getDb()).listActive().length, 3);
+    assert.equal(getLatestBlock(runnerA.getDb())?.number, 0);
+    assert.equal(getLatestBlock(runnerB.getDb())?.number, 0);
   });
 });

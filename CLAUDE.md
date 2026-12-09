@@ -103,7 +103,70 @@ The plan and his answers live in the Claude Docs "Court Rebuild Plan". Applied t
   challenger can also hold the one-case slot at no net cost (the withdrawal
   floor goes to the friend). Both are in the Court Rebuild Plan doc.
 
-**API auth and exposure, December 2026 (branch `fix/api-auth`).** Closes the
+**December 2026: cleanup items 2, 4 and 6 to 10 fixed. Every existing chain
+needs a fresh database and a new genesis.** A node refuses to start on a
+database whose blocks were built under older rules (`core/network-id.ts`
+bindNetworkId and `CHAIN_RULES_VERSION`; bump that constant in any change
+that makes an existing chain replay differently).
+- **Operation lanes never halt.** Every validator change, vouch, miner, panel,
+  tag and registration op applies in its own savepoint. One that cannot apply
+  is skipped the same way on every node and the rest of the block applies
+  (`core/consensus/apply-operations.ts` applyOrSkip). A failure of the local
+  machine (SQLite busy, locked, I/O, disk full, out of memory) still halts, on
+  purpose. Malformed lanes and registrations are refused before the block hash
+  is even recomputed. `tests/op-lanes-never-halt.test.ts`.
+- **Tag payouts conserve points.** Ancestor cuts come out of the level below,
+  hierarchy walks stop after 8 levels, every payout is capped at the tagger's
+  real balance (`tagging/payout-cap.ts`). An older tag submission can never
+  overwrite a newer one. `tests/tag-payout-conservation.test.ts`.
+- **Payments name their network and expire.** Payment signatures are
+  `ae-tx-v2` + network id (`core/crypto.ts` signTransactionPayload; the apps
+  and SDK build the same bytes). A database is bound to one network id
+  (`chain_meta`). A payment must reach a block within 1 hour of signing (5
+  minutes of clock skew allowed); validators vote NIL on a block carrying a
+  stale one and a sweep frees the sender's held funds (`core/tx-expiry.ts`).
+  `tests/tx-expiry-network-id.test.ts`.
+- **Validator admission.** Minimum stake is 100 points. A validator missing
+  from every commit certificate for 24 hours AND for enough blocks to have had
+  about 20 proposing turns (500 to 50,000 blocks, by proposer weight) is
+  removed on chain and its stake unlocked, never below 3 active
+  (`core/consensus/validator-liveness.ts`). Validator stakes are rebased with
+  locked balances. Signed validator and miner changes cannot be replayed:
+  signed within a day of the block, and later than the account's last applied
+  one (`core/consensus/signed-op-sequence.ts`). The legacy direct
+  `/validators/register` and `/deregister` routes answer 410 on BFT chains.
+- **Blocks are bound to what validators signed.** The block hash commits to
+  every operation's signature and to the order they apply in; the commit
+  certificate hash covers every vote field. Before voting, a validator checks
+  the block's contents against its hash, the parent certificate (required
+  after block 1, verified against its own validator snapshot), every
+  operation signature, and transaction expiry.
+- **Sync no longer trusts whoever answers.** Every synced block, the tip
+  included, must come with a commit certificate that verifies against this
+  node's own validator snapshot. A peer with no proof is dropped without a
+  ban; a peer with a bad one is banned. A block naming an account this node
+  has not heard of is refused without banning the sender.
+  `tests/validator-liveness-and-block-trust.test.ts`.
+
+**Still open after December** (detail in the state-of-the-code doc):
+- A chain that loses quorum cannot heal itself. Offline removal needs blocks
+  to commit, so with 3 validators (quorum 3) one dead machine stops the chain
+  and recovery is a coordinated restart from a new genesis. Run at least 4.
+- Account rows are still node-local and free to create (item 3). A block can
+  name an account some node only knows by gossip; that node votes NIL, and a
+  fresh node cannot sync past such a block.
+- A fresh node cannot sync once every genesis validator has left: the first
+  sync check wants the peer in the receiver's current (genesis) set.
+- Miner tiers and heartbeats still read the wall clock (item 5). Slashing has
+  no jail. Inheritance claims still use the untagged signing format.
+- The request nonce cache is per node and in memory. `/founder/generate-genesis`
+  still makes validator keys on the server. The wallet's withdraw-vouch button
+  sends no signed op (400).
+- `phase15.e2e.ts` "unauthorized producer" fails on main and on the pre-December
+  base alike; several e2e files leave handles open and never exit when run
+  together, so run them one file at a time with `--test-timeout`.
+
+**API auth and exposure, December 2026 (merged with the fixes above).** Closes the
 "transaction signature is a login token" finding below and state-of-the-code
 items 6 (signatures) and 8:
 - Every signed request is ae-request-v2: tag, network id, method, path, account,

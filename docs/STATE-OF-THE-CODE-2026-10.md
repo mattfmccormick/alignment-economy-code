@@ -117,6 +117,13 @@ week or more).
    case into a deterministic skip. Add one test per failing precondition, fed
    through a block.
 
+   **Fixed (December 2026).** Every operation applies in its own savepoint;
+   one that cannot apply is skipped identically on every node and the rest of
+   the block applies (`core/consensus/apply-operations.ts`). Local machine
+   failures still halt. Malformed lanes and registrations are refused at
+   validation. The legacy direct validator routes answer 410 on BFT chains.
+   `tests/op-lanes-never-halt.test.ts`.
+
 3. **Account creation is free, unauthenticated, and moves everyone's money.**
    [L] CONFIRMED in part. `POST /accounts` and the gossip path insert an
    account row immediately. Mint pays every active individual row and the
@@ -171,6 +178,15 @@ week or more).
    the tip block of a batch has no certificate check. One dishonest validator
    can feed a joiner an invented chain.
 
+   **Fixed (December 2026).** The parent certificate is checked against this
+   node's own validator snapshot, every synced block including the tip needs
+   a commit certificate, and the vote gate requires the parent certificate
+   after block 1. Block hashes now commit to every operation's signature and
+   apply order. Still open: a fresh node cannot sync once every genesis
+   validator has left (the first check wants the peer in the receiver's
+   current, genesis-era set), and a block naming an account that only
+   travelled by gossip cannot be synced (item 3).
+
 8. **API exposure.** [S] REPORTED. The API listens on every interface (the
    host setting is parsed and ignored), CORS is `*`, and several reads leak
    private data with no login: contact lists, recurring transfers,
@@ -194,10 +210,24 @@ week or more).
    sender's spendable balance forever. Transactions carry no expiry or network
    id, so a testnet signature is valid on mainnet for the same key.
 
+   **Fixed (December 2026).** Payment signatures are `ae-tx-v2` plus the
+   network id, and each database is bound to one network. A payment must
+   reach a block within an hour of signing; validators refuse blocks carrying
+   stale ones and a sweep frees the held funds (`core/tx-expiry.ts`).
+
 10. **Validator admission.** [S] CONFIRMED in docs. Minimum validator stake is
     0.0001 points, quorum is by count, there is no downtime detection and
     `slashValidator` has no caller. A dead validator cannot be removed without
     its own key.
+
+    **Fixed (December 2026), except slashing.** Minimum stake is 100 points.
+    A validator absent from every commit certificate for 24 hours and for
+    about 20 of its expected proposing turns (500 to 50,000 blocks) is removed
+    on chain, never below 3 active (`core/consensus/validator-liveness.ts`).
+    Signed validator and miner changes cannot be replayed. Still open:
+    slashing has no caller or jail, and a chain that has lost quorum cannot
+    remove anyone (removal needs blocks), so 3 validators means one dead
+    machine stops the chain. Run at least 4.
 
 ### Should
 
@@ -376,5 +406,6 @@ loser only, prior jurors excluded. One case at a time plus a protection window.
    answer.
 4. **The email and password account option** is now hidden unless a hosted
    service is configured. Ship it later as a real hosted service, or remove it.
-5. **Raise the minimum validator stake** (a coordinated restart; cheaper the
-   sooner it happens).
+5. ~~**Raise the minimum validator stake**~~ Done in December 2026 (100
+   points), together with the fresh-genesis restart the other consensus fixes
+   needed anyway.

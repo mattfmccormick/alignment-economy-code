@@ -52,6 +52,9 @@ import {
   type IncomingBlockPayload,
 } from '../src/network/block-validator.js';
 import { PRECISION } from '../src/core/constants.js';
+import { signVote } from '../src/core/consensus/votes.js';
+import { VoteSet } from '../src/core/consensus/vote-aggregator.js';
+import { buildCommitCertificate } from '../src/core/consensus/commit-certificate.js';
 
 function freshDb(): DatabaseSync {
   const db = new DatabaseSync(':memory:');
@@ -168,6 +171,24 @@ describe('Phase 38: BFT catch-up sync', () => {
     });
     const block1 = createBlock(source.db, 1, [txResult.transaction.id]);
     assert.equal(block1.number, 1);
+    // A syncing node only accepts a block that comes with proof it was
+    // finalized: a commit certificate it can check against its own validator
+    // set. On a real chain onCommit stores it; here the one validator signs.
+    const precommits = new VoteSet('precommit', 1, 0, source.set);
+    precommits.addVote(
+      signVote({
+        kind: 'precommit',
+        height: 1,
+        round: 0,
+        blockHash: block1.hash,
+        validatorAccountId: validatorAccountId,
+        validatorPublicKey: validatorIdentity.publicKey,
+        validatorSecretKey: validatorIdentity.secretKey,
+      }),
+    );
+    const cert1 = buildCommitCertificate(precommits);
+    assert.ok(cert1, 'one validator signing is a full quorum here');
+    blockStore(source.db).saveCommitCertificate(1, cert1);
 
     // ── FOLLOWER: starts at genesis only, has the same accounts ───────
     const follower = setupDb();
