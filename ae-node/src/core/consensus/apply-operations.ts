@@ -34,7 +34,7 @@
 // response to that.
 
 import type { DatabaseSync } from 'node:sqlite';
-import { runSavepoint } from '../../db/connection.js';
+import { runSavepoint, isLocalDatabaseFailure, LocalDatabaseFailure } from '../../db/connection.js';
 import { logger } from '../../node/logger.js';
 import { applyAccountRegistration, type AccountRegistration } from '../account-registration.js';
 import { applyValidatorChange, type ValidatorChange } from './validator-change.js';
@@ -71,7 +71,7 @@ export function applyOrSkip(
 ): boolean {
   try {
     runSavepoint(db, fn, () => {
-      throw new LocalFailureError('could not roll back a failed operation; the database cannot continue safely');
+      throw new LocalDatabaseFailure('could not roll back a failed operation; the database cannot continue safely');
     });
     return true;
   } catch (err) {
@@ -80,7 +80,7 @@ export function applyOrSkip(
     // will not hit it. Skipping would silently put this node out of step with
     // the rest; rethrow so the block fails here and the node halts loudly
     // instead, the same "halt rather than diverge" rule the commit path uses.
-    if (isLocalFailure(err)) throw err;
+    if (isLocalDatabaseFailure(err)) throw err;
     let label = '?';
     try {
       label = typeof ref === 'function' ? ref() : ref;
@@ -96,24 +96,6 @@ export function applyOrSkip(
     return false;
   }
 }
-
-// SQLite result codes that describe this machine, not the operation: busy,
-// locked, out of memory, read-only, I/O error, corrupt, disk full, cannot open,
-// not a database. (Extended codes carry the primary code in the low byte.)
-const LOCAL_SQLITE_CODES = new Set([5, 6, 7, 8, 10, 11, 13, 14, 26]);
-const LOCAL_SQLITE_MESSAGES =
-  /database is locked|database table is locked|out of memory|attempt to write a readonly database|disk I.O error|database disk image is malformed|database or disk is full|unable to open database file|file is not a database/i;
-
-function isLocalFailure(err: unknown): boolean {
-  if (err instanceof LocalFailureError) return true;
-  const code = (err as { errcode?: unknown } | null)?.errcode;
-  if (typeof code === 'number' && LOCAL_SQLITE_CODES.has(code & 0xff)) return true;
-  const msg = err instanceof Error ? err.message : String(err);
-  return LOCAL_SQLITE_MESSAGES.test(msg);
-}
-
-/** Thrown when a savepoint cannot even be rolled back: the database is not in a state to continue. */
-class LocalFailureError extends Error {}
 
 /**
  * A short label for log lines. Ops arrive from peers and may carry fields of

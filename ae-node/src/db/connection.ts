@@ -123,9 +123,9 @@ export class LocalDatabaseFailure extends Error {}
 
 // SQLite result codes that describe this machine, not the data: busy, locked,
 // out of memory, read-only, I/O error, corrupt, disk full, cannot open, not a
-// database. (Extended codes carry the primary code in the low byte.) Same list
-// as isLocalFailure in core/consensus/apply-operations.ts, which could import
-// this one instead of keeping its own copy.
+// database. (Extended codes carry the primary code in the low byte.) Used by
+// the block operation lanes (core/consensus/apply-operations.ts) and the miner
+// tier sweep.
 const LOCAL_SQLITE_CODES = new Set([5, 6, 7, 8, 10, 11, 13, 14, 26]);
 const LOCAL_SQLITE_MESSAGES =
   /database is locked|database table is locked|out of memory|attempt to write a readonly database|disk I.O error|database disk image is malformed|database or disk is full|unable to open database file|file is not a database/i;

@@ -70,7 +70,6 @@ function setupValidatorDb(identity: ReturnType<typeof generateNodeIdentity>): {
 function baseConfig(dbPath: string): AENodeConfig {
   return {
     nodeId: 'runner-test',
-    executionMode: 'commit',
     corsOrigins: [],
     apiPort: 0, // ephemeral
     p2pPort: 0, // ephemeral

@@ -33,7 +33,7 @@ import { getLatestBlock } from '../core/block.js';
 import { serializeBlock } from './messages.js';
 import type { NodeIdentity } from './node-identity.js';
 import type { WireTransaction } from './block-validator.js';
-import { replayTransaction, acceptPendingTransaction } from '../core/transaction.js';
+import { acceptPendingTransaction } from '../core/transaction.js';
 import {
   accountStore,
   applyPeerAccountRegistration,
@@ -52,17 +52,12 @@ export interface NodeConfig {
    */
   networkId: string;
   p2pPort: number;
+  /** Interface to listen on. Unset, '' or '0.0.0.0': every interface (IPv4 and IPv6). */
+  p2pHost?: string;
   seedNodes?: Array<{ host: string; port: number }>;
   maxPeers?: number;
   /** Long-lived Ed25519 keypair that authenticates this node on the P2P network. */
   identity: NodeIdentity;
-  /**
-   * When a gossiped transaction's balance effect happens. See ExecutionMode in
-   * node/config.ts. 'commit' files it as pending for a future block; 'receipt'
-   * applies it immediately, which is the legacy behaviour and the source of the
-   * arrival-order double-spend hole. Defaults to 'commit'.
-   */
-  executionMode?: 'receipt' | 'commit';
   /** Live view of the validator table. */
   validatorSet: IValidatorSet;
   /** This node's accountId in the validator set. Unset on an observer. */
@@ -143,20 +138,15 @@ export class AENode {
         timestamp: Number(tx.timestamp ?? 0),
       };
       try {
-        if ((this.config.executionMode ?? 'commit') === 'commit') {
-          // Record it, do not apply it. Under commit-time execution a
-          // gossiped transaction is a candidate for a future block, nothing
-          // more — its effect lands when that block commits, in the order
-          // consensus fixed, identically on every node.
-          //
-          // Applying here is what made state depend on gossip arrival order,
-          // and with it came the double-spend hole: two conflicting spends
-          // sent to two validators at once are each accepted by whichever
-          // node saw them first, and the nodes then disagree.
-          acceptPendingTransaction(this.db, wire);
-        } else {
-          replayTransaction(this.db, wire);
-        }
+        // Record it, do not apply it. A gossiped transaction is a candidate
+        // for a future block, nothing more: its effect lands when that block
+        // commits, in the order consensus fixed, identically on every node.
+        //
+        // Applying here is what made state depend on gossip arrival order,
+        // and with it came the double-spend hole: two conflicting spends
+        // sent to two validators at once are each accepted by whichever
+        // node saw them first, and the nodes then disagree.
+        acceptPendingTransaction(this.db, wire);
         this.peerManager.emit('transaction:applied', tx);
       } catch (err) {
         this.peerManager.emit('transaction:apply-failed', tx, err);
@@ -310,9 +300,15 @@ export class AENode {
       this.peerManager.handleIncomingConnection(ws, remoteAddress);
     });
 
-    this.server.listen(this.config.p2pPort, () => {
-      logger.info('p2p', 'P2P node listening', { port: this.config.p2pPort });
-    });
+    const host = this.config.p2pHost;
+    const onListening = () => {
+      logger.info('p2p', 'P2P node listening', { port: this.config.p2pPort, host: host || 'all interfaces' });
+    };
+    if (host && host !== '0.0.0.0') {
+      this.server.listen(this.config.p2pPort, host, onListening);
+    } else {
+      this.server.listen(this.config.p2pPort, onListening);
+    }
 
     // Start peer discovery
     this.discovery.start();

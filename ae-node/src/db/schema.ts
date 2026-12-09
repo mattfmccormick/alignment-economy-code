@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 
-const SCHEMA_VERSION = 23;
+const SCHEMA_VERSION = 24;
 
 // Notes a miner sends an applicant about a live verification call, usually a
 // meeting link made on the miner's own call tool. Node-local like
@@ -1095,5 +1095,11 @@ function runMigrations(db: DatabaseSync, from: number, _to: number): void {
     // validator removal); chain_meta: the bound network id. CREATE IF NOT
     // EXISTS, so re-running TABLES adds both.
     db.exec(TABLES);
+  }
+  if (from < 24) {
+    // request_nonces: signed-request nonces kept on disk across restarts.
+    // The heartbeat and smart-contract tables are no longer created; an old
+    // database keeps them, empty and unread.
+    db.exec(REQUEST_NONCES_TABLE);
   }
 }

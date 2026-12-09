@@ -495,7 +495,12 @@ export function runDayCycle(db: DatabaseSync): RebaseEvent | null {
 
 // Resume from crash: every step is idempotent on its refId, so we can re-run
 // from the last incomplete phase without double-allocating or double-rebasing.
-export function resumeCycle(db: DatabaseSync): RebaseEvent | null {
+//
+// `blockTimestampSec` is the timestamp of the newest committed block, the
+// chain's clock. The cycle step that was interrupted belongs to that block's
+// commit, so stamping its writes with it keeps them identical to what every
+// other node wrote; this machine's own clock would not.
+export function resumeCycle(db: DatabaseSync, blockTimestampSec?: number): RebaseEvent | null {
   const state = getCycleState(db);
 
   switch (state.cyclePhase) {
@@ -504,7 +509,7 @@ export function resumeCycle(db: DatabaseSync): RebaseEvent | null {
       return null; // cycle previously completed cleanly
 
     case 'expiring': {
-      const e = runExpireAndRebase(db);
+      const e = runExpireAndRebase(db, blockTimestampSec);
       runMintAndAdvance(db);
       return e;
     }

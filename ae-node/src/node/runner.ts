@@ -253,7 +253,7 @@ export class AENodeRunner {
     const state = getCycleState(this.db);
     if (state.cyclePhase !== 'idle') {
       logger.warn('cycle', `Resuming interrupted cycle from phase: ${state.cyclePhase}`);
-      resumeCycle(this.db);
+      resumeCycle(this.db, getLatestBlock(this.db)?.timestamp);
       logger.info('cycle', 'Cycle resumed successfully');
     }
   }
@@ -284,9 +284,11 @@ export class AENodeRunner {
       // only) and answer only the configured browser origins.
       host: this.config.apiHost,
       corsOrigins: this.config.corsOrigins,
+      // The path prefix a reverse proxy adds in front of /api/v1, so a signed
+      // request still verifies after the proxy rewrites the address.
+      apiPublicPathPrefix: this.config.apiPublicPathPrefix,
       txBroadcaster,
       accountBroadcaster,
-      executionMode: 'commit',
       // Validator changes must ride a block. The legacy direct-write routes
       // would change only this node's validator set.
       validatorDirectWrites: false,
@@ -328,10 +330,10 @@ export class AENodeRunner {
       genesisHash,
       networkId: this.networkId,
       p2pPort: this.config.p2pPort,
+      p2pHost: this.config.p2pHost,
       seedNodes: this.config.seedNodes,
       maxPeers: this.config.maxPeers,
       identity: this.nodeIdentity,
-      executionMode: 'commit',
       validatorSet,
       localAccountId: this.config.bftLocalAccountId,
     });
@@ -448,7 +450,7 @@ export class AENodeRunner {
 
             // Distribute fees per WP economics. Idempotent — matches the
             // distribution the original proposer ran on its side.
-            commitBlockSideEffects(this.db, block.number, block.hash);
+            commitBlockSideEffects(this.db, block.number, block.hash, block.timestamp);
           });
 
           // Run the day cycle for this block, exactly as the live commit path

@@ -7,125 +7,12 @@ import { getFeePool, distributeFromFeePool } from '../core/fee-pool.js';
 import { sha256 } from '../core/crypto.js';
 import { getActiveMiners } from './registration.js';
 import { blockStore } from '../core/block.js';
-import { selectLotteryWinner } from './vrf.js';
 import type { FeeDistribution } from './types.js';
 
 const SHARE_SCALE = 10000n;
 
 function scaledShare(total: bigint, share: number): bigint {
   return (total * BigInt(Math.round(share * Number(SHARE_SCALE)))) / SHARE_SCALE;
-}
-
-export function distributeFees(
-  db: DatabaseSync,
-  blockNumber: number,
-  totalFees: bigint,
-  blockPreviousHash: string,
-  minerKeys: Map<string, string>, // minerId -> privateKeyHex (for VRF)
-): FeeDistribution | null {
-  if (totalFees === 0n) return null;
-
-  // tier2 pool and baseline are derived by subtraction below (tier2Pool =
-  // totalFees - tier1Pool; tier2Baseline = tier2Pool - lottery), so only the
-  // tier1 and lottery shares need to be read from params.
-  const tier1FeeShare = getParam<number>(db, 'mining.tier1_fee_share');
-  const tier2LotteryShare = getParam<number>(db, 'mining.tier2_lottery_share');
-
-  const tier1Miners = getActiveMiners(db, 1);
-  const tier2Miners = getActiveMiners(db, 2);
-
-  const tier1Count = tier1Miners.length;
-  const tier2Count = tier2Miners.length;
-
-  // If no miners at all, fees stay in pool
-  if (tier1Count === 0 && tier2Count === 0) return null;
-
-  let tier1Pool: bigint;
-  let tier2Pool: bigint;
-
-  if (tier2Count === 0) {
-    // All fees to tier 1
-    tier1Pool = totalFees;
-    tier2Pool = 0n;
-  } else if (tier1Count === 0) {
-    // All fees to tier 2
-    tier1Pool = 0n;
-    tier2Pool = totalFees;
-  } else {
-    tier1Pool = scaledShare(totalFees, tier1FeeShare);
-    tier2Pool = totalFees - tier1Pool;
-  }
-
-  let tier2Lottery = 0n;
-  let tier2Baseline = 0n;
-  let perTier1 = 0n;
-  let perTier2Baseline = 0n;
-  let lotteryWinnerId: string | null = null;
-
-  const now = Math.floor(Date.now() / 1000);
-
-  runTransaction(db, () => {
-    // Tier 1 distribution (equal split, remainder to first miner)
-    if (tier1Count > 0 && tier1Pool > 0n) {
-      perTier1 = tier1Pool / BigInt(tier1Count);
-      const tier1Remainder = tier1Pool - perTier1 * BigInt(tier1Count);
-      for (let i = 0; i < tier1Miners.length; i++) {
-        const miner = tier1Miners[i];
-        const payout = perTier1 + (i === 0 ? tier1Remainder : 0n);
-        const acct = getAccount(db, miner.accountId)!;
-        const newEarned = acct.earnedBalance + payout;
-        updateBalance(db, miner.accountId, 'earned_balance', newEarned);
-        recordLog(db, miner.accountId, 'fee_distribution', 'earned', payout, acct.earnedBalance, newEarned, `block-${blockNumber}`, now);
-      }
-    }
-
-    // Tier 2 distribution (lottery + baseline)
-    if (tier2Count > 0 && tier2Pool > 0n) {
-      tier2Lottery = scaledShare(tier2Pool, tier2LotteryShare);
-      tier2Baseline = tier2Pool - tier2Lottery;
-      perTier2Baseline = tier2Baseline / BigInt(tier2Count);
-      const tier2Remainder = tier2Baseline - perTier2Baseline * BigInt(tier2Count);
-
-      // VRF lottery
-      const vrfEntries = tier2Miners
-        .filter((m) => minerKeys.has(m.id))
-        .map((m) => ({ minerId: m.id, privateKeyHex: minerKeys.get(m.id)! }));
-
-      const winner = selectLotteryWinner(vrfEntries, blockPreviousHash);
-      lotteryWinnerId = winner?.winnerId ?? null;
-
-      for (let i = 0; i < tier2Miners.length; i++) {
-        const miner = tier2Miners[i];
-        const acct = getAccount(db, miner.accountId)!;
-        let payout = perTier2Baseline + (i === 0 ? tier2Remainder : 0n);
-        if (miner.id === lotteryWinnerId) {
-          payout += tier2Lottery;
-        }
-        const newEarned = acct.earnedBalance + payout;
-        updateBalance(db, miner.accountId, 'earned_balance', newEarned);
-        recordLog(db, miner.accountId, 'fee_distribution', 'earned', payout, acct.earnedBalance, newEarned, `block-${blockNumber}`, now);
-      }
-    }
-  });
-
-  const dist: FeeDistribution = {
-    blockNumber, totalFees, tier1Pool, tier2Pool, tier2Lottery, tier2Baseline,
-    lotteryWinnerId, tier1MinerCount: tier1Count, tier2MinerCount: tier2Count,
-    perTier1Miner: perTier1, perTier2MinerBaseline: perTier2Baseline,
-  };
-
-  // Store distribution record
-  db.prepare(
-    `INSERT INTO fee_distributions (block_number, total_fees, tier1_pool, tier2_pool, tier2_lottery, tier2_baseline,
-     lottery_winner_id, tier1_miner_count, tier2_miner_count, per_tier1_miner, per_tier2_miner_baseline)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    blockNumber, totalFees.toString(), tier1Pool.toString(), tier2Pool.toString(),
-    tier2Lottery.toString(), tier2Baseline.toString(), lotteryWinnerId,
-    tier1Count, tier2Count, perTier1.toString(), perTier2Baseline.toString(),
-  );
-
-  return dist;
 }
 
 /**
@@ -136,12 +23,16 @@ export function distributeFees(
  *
  * Lottery winner chosen by sha256(blockHash || accountId), lowest hash wins.
  * Idempotent: skips if a fee_distributions row already exists for this block.
+ *
+ * `nowSec` stamps the log rows. Every node passes the block's timestamp, so
+ * the rows are identical everywhere; the default is only for tests.
  */
 export function distributeFeesPublicLottery(
   db: DatabaseSync,
   blockNumber: number,
   blockHash: string,
   totalFees: bigint,
+  nowSec: number = Math.floor(Date.now() / 1000),
 ): FeeDistribution | null {
   if (totalFees === 0n) return null;
 
@@ -179,7 +70,7 @@ export function distributeFeesPublicLottery(
   let perTier2Baseline = 0n;
   let lotteryWinnerId: string | null = null;
 
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSec;
 
   runTransaction(db, () => {
     if (tier1Count > 0 && tier1Pool > 0n) {
@@ -273,8 +164,7 @@ export function getBlockTotalFees(db: DatabaseSync, blockNumber: number): bigint
 
 /**
  * Run all post-commit side effects for a freshly committed block. Today this
- * is just fee distribution; future side effects (e.g., evidence-decay tick,
- * scheduled smart-contract executions) plug in here.
+ * is just fee distribution.
  *
  * MUST be called by every node — producer and follower — right after the
  * block is inserted into the local store, so all nodes derive byte-identical
@@ -288,6 +178,8 @@ export function commitBlockSideEffects(
   db: DatabaseSync,
   blockNumber: number,
   blockHash: string,
+  /** The block's own timestamp, so every node writes the same log rows. */
+  blockTimestampSec: number,
 ): void {
   if (blockNumber === 0) return;
 
@@ -310,7 +202,7 @@ export function commitBlockSideEffects(
   const pool = getFeePool(db);
   if (pool.currentBalance === 0n) return;
 
-  const paid = distributeFeesPublicLottery(db, blockNumber, blockHash, pool.currentBalance);
+  const paid = distributeFeesPublicLottery(db, blockNumber, blockHash, pool.currentBalance, blockTimestampSec);
 
   // Draw the pool down by exactly what was paid, and only if a payout happened.
   //

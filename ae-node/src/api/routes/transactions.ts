@@ -17,15 +17,15 @@ import type { WireTransaction } from '../../network/block-validator.js';
  */
 export type TxBroadcaster = (tx: WireTransaction) => void;
 
+/**
+ * A submitted payment is filed as pending and moves no balance until the block
+ * carrying it commits, in the order consensus fixed, identically on every node.
+ * (Applying it on receipt let two conflicting spends sent to two validators
+ * each be accepted, and the nodes then disagreed; that mode is gone.)
+ */
 export function transactionRoutes(
   db: DatabaseSync,
   txBroadcaster?: TxBroadcaster,
-  /**
-   * When to apply the balance effect. See ExecutionMode in node/config.ts.
-   * Defaults to deferring, matching the node default; tests that construct the
-   * app directly and assert on immediately-settled balances pass 'receipt'.
-   */
-  executionMode: 'receipt' | 'commit' = 'commit',
 ): Router {
   const router = Router();
 
@@ -76,9 +76,7 @@ export function transactionRoutes(
         receiverSignature: typeof receiverSignature === 'string' ? receiverSignature : undefined,
       };
 
-      const result = processTransaction(db, input, {
-        defer: executionMode === 'commit',
-      });
+      const result = processTransaction(db, input, { defer: true });
       const sender = getAccount(db, accountId)!;
 
       // Gossip the tx so every peer's findUnblockedTransactions sees it.
@@ -152,10 +150,9 @@ export function transactionRoutes(
            *
            * Without this the wallet says "Sent" over a balance that has not
            * moved, which is not true yet, and the user watches their number
-           * fail to change. Under receipt-time execution this is false and
-           * "Sent" is accurate.
+           * fail to change. Always true; kept so clients need not assume it.
            */
-          pending: executionMode === 'commit',
+          pending: true,
         },
         meta: { timestamp: Math.floor(Date.now() / 1000) },
       });

@@ -56,7 +56,6 @@ const KNOWN_ORPHANS: Record<string, string> = {
   signSupportiveSubmit: 'client-side (ae-app) + test signing of a tagging operation',
   signAmbientSubmit: 'client-side (ae-app) + test signing of a tagging operation',
   pendingTaggingOperationCount: 'test/observability helper for the tagging-op queue',
-  generateVRFProof: 'used through the IVrfProvider interface, not by name',
   proposalId: 'helper used by consensus tests and callers outside src',
   resetRateLimits: 'test-only reset hook for a module-level map',
   resetRoundRobin: 'test-only reset hook for a module-level cursor',
@@ -64,22 +63,12 @@ const KNOWN_ORPHANS: Record<string, string> = {
   checkpointWAL: 'operator helper, invoked manually',
   pruneChain: 'operator helper, invoked manually',
 
-  // -- Superseded in production --------------------------------------------
-  // db/schema.ts creates the same tables. Kept only because mining/schema.ts
-  // is owned elsewhere; delete it with the file. (validateBlock/validateChain,
-  // the other two initialize*Schema copies, and the node-local panel
-  // createPanel/submitPanelScore were deleted in the December cleanup; their
-  // tests now use the production paths.)
-  initializeMiningSchema: 'superseded by db/schema.ts; no caller in src or tests. Delete mining/schema.ts',
-
   // â”€â”€ UNWIRED: real gaps, documented in CLAUDE.md â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   // Each of these implements a white-paper mechanism that therefore does not
   // happen on a running network. Listed so the guard protects against NEW
   // orphans; removing an entry from this list is the definition of done.
   runDecayForAll: 'UNWIRED â€” percentHuman decay never runs',
   claimInheritance: 'UNWIRED â€” inheritance cannot be claimed',
-  distributeFees: 'UNWIRED â€” check against commitBlockSideEffects',
-  distributeFromFeePool: 'UNWIRED â€” companion to distributeFees',
   setPolicy: 'UNWIRED â€” verification policy cannot be changed at runtime',
   linkManufacturer: 'UNWIRED â€” products cannot be linked to a manufacturer',
   assignMinersToPanel: 'UNWIRED: FIFO panel assignment has no production caller (on-chain panels snapshot their reviewer target instead), so no assignment rows are created and the deadline sweep has nothing to expire. It was hidden from this check by a same-named function in verification/panel.ts until that was deleted',

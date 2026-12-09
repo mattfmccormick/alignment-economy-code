@@ -234,7 +234,7 @@ export function createBlock(
   );
   // Distribute the block's fees per the WP economics (20% Tier 1, 80% Tier 2
   // with a 60/40 lottery/baseline split). Idempotent â€” safe to re-call.
-  commitBlockSideEffects(db, block.number, block.hash);
+  commitBlockSideEffects(db, block.number, block.hash, block.timestamp);
   // Fingerprint the state this block produced, same as the two BFT paths.
   //
   // Easy to miss, because the runner's Authority handler already records a root

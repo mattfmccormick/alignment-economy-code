@@ -109,17 +109,6 @@ export interface CreateAppOptions {
    */
   accountBroadcaster?: AccountBroadcaster;
   /**
-   * When a submitted transaction's balance effect happens. See ExecutionMode
-   * in node/config.ts.
-   *
-   * Defaults to 'commit', the node default: a payment is accepted as pending
-   * and moves no balance until the block carrying it commits. The runner
-   * passes the configured mode. Tests built on createApp therefore exercise
-   * the production execution model; one that needs settled balances commits
-   * the pending payments (tests/helpers/commit-block.ts).
-   */
-  executionMode?: 'receipt' | 'commit';
-  /**
    * Who this node is, surfaced on GET /api/v1/status.
    *
    * Answers a question an operator otherwise cannot answer from outside the
@@ -227,7 +216,7 @@ export function createApp(db: DatabaseSync, opts: CreateAppOptions = {}) {
   app.use('/api/v1/accounts', accountRoutes(db, opts.accountBroadcaster));
   app.use(
     '/api/v1/transactions',
-    transactionRoutes(db, opts.txBroadcaster, opts.executionMode ?? 'commit'),
+    transactionRoutes(db, opts.txBroadcaster),
   );
   app.use('/api/v1/network', networkRoutes(db));
   app.use('/api/v1', healthRoutes(db, opts.nodeIdentity, opts.getPeerCount));

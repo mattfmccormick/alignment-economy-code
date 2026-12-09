@@ -153,19 +153,3 @@ describe('HTTP API: commit-time execution by default', () => {
     assert.equal(await earned(ctx, ctx.alice.id), STARTING);
   });
 });
-
-describe('HTTP API: receipt-time execution is an explicit opt-in', () => {
-  it('settles on the spot only when asked for', async () => {
-    const ctx = await boot({ executionMode: 'receipt' });
-    try {
-      const sent = await send(ctx, payment(ctx, 10, now()));
-      assert.equal(sent.status, 200, JSON.stringify(sent.body));
-      assert.equal(sent.body.data.pending, false);
-      assert.equal(await earned(ctx, ctx.alice.id), STARTING - 10n * PRECISION);
-      assert.equal(commitPendingTransactions(ctx.db).applied.length, 0, 'nothing left to apply');
-    } finally {
-      ctx.server.close();
-      ctx.db.close();
-    }
-  });
-});

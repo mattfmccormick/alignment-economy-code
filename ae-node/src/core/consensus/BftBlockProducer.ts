@@ -1061,7 +1061,7 @@ export class BftBlockProducer {
         // Distribute the block's fees per WP economics. Idempotent — every
         // node (proposer + followers replaying via this same path) reaches
         // the same balances.
-        commitBlockSideEffects(this.db, block.number, block.hash);
+        commitBlockSideEffects(this.db, block.number, block.hash, block.timestamp);
 
         // Clear pending payments that can no longer go into any block, so a
         // node that never proposes still keeps its pending pool tidy. Pending

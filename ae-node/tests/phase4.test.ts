@@ -7,8 +7,7 @@ import { createAccount, getAccount, updateBalance, updatePercentHuman } from '..
 import { PRECISION } from '../src/core/constants.js';
 import { registerMiner, getMiner, getActiveMiners, setMinerTier, deactivateMiner } from '../src/mining/registration.js';
 import { evaluateMinerTier } from '../src/mining/tiers.js';
-import { distributeFees } from '../src/mining/rewards.js';
-import { selectLotteryWinner, generateVRFProof, proofToValue } from '../src/mining/vrf.js';
+import { distributeFeesPublicLottery } from '../src/mining/rewards.js';
 import { assignMinersToPanel, resetRoundRobin } from '../src/mining/fifo-queue.js';
 import { generateKeyPair } from '../src/core/crypto.js';
 
@@ -49,94 +48,6 @@ describe('Phase 4: Mining System', () => {
     assert.equal(eval1.newTier, 2, `Should be promoted to Tier 2: ${eval1.reason}`);
 
     db.close();
-  });
-
-  // Test 3: Fee distribution with white paper example
-  it('distributes fees correctly per white paper example', () => {
-    const db = freshDb();
-    const keys = new Map<string, string>();
-
-    // Create 4 Tier 1 and 6 Tier 2 miners
-    const tier1Miners: string[] = [];
-    const tier2Miners: string[] = [];
-
-    for (let i = 0; i < 10; i++) {
-      const m = createMinerAccount(db);
-      keys.set(m.minerId, m.privateKey);
-      if (i < 4) {
-        tier1Miners.push(m.minerId);
-        // Already tier 1 by default
-      } else {
-        tier2Miners.push(m.minerId);
-        setMinerTier(db, m.minerId, 2, 'test setup');
-      }
-    }
-
-    // totalFees = 10000 (100.00 points)
-    const totalFees = pts(100);
-
-    const dist = distributeFees(db, 1, totalFees, 'abc123previoushash', keys);
-    assert.ok(dist, 'Distribution should not be null');
-
-    // tier1Pool = 20% of 100 = 20.00, tier2Pool = 80.00
-    assert.equal(dist!.tier1MinerCount, 4);
-    assert.equal(dist!.tier2MinerCount, 6);
-
-    // Per Tier 1 = 20 / 4 = 5.00
-    const perTier1Display = Number(dist!.perTier1Miner) / Number(PRECISION);
-    assert.ok(Math.abs(perTier1Display - 5.0) < 0.01, `Per T1 should be ~5.00, got ${perTier1Display}`);
-
-    // Tier 2 pool = 80.00
-    // Lottery = 80 * 0.60 = 48.00
-    // Baseline = 80 * 0.40 = 32.00
-    // Per T2 baseline = 32.00 / 6 = 5.33
-    const perT2Display = Number(dist!.perTier2MinerBaseline) / Number(PRECISION);
-    assert.ok(Math.abs(perT2Display - 5.33) < 0.1, `Per T2 baseline should be ~5.33, got ${perT2Display}`);
-
-    // Lottery winner should exist
-    assert.ok(dist!.lotteryWinnerId, 'Should have a lottery winner');
-    assert.ok(tier2Miners.includes(dist!.lotteryWinnerId!), 'Winner should be a Tier 2 miner');
-
-    // Verify balance changes
-    for (const mid of tier1Miners) {
-      const miner = getMiner(db, mid)!;
-      const acct = getAccount(db, miner.accountId)!;
-      assert.ok(acct.earnedBalance > pts(10000), 'Tier 1 miner should have earned fees');
-    }
-
-    db.close();
-  });
-
-  // Test 4: VRF lottery determinism
-  it('VRF lottery is deterministic and varies with seed', () => {
-    const miners = [];
-    for (let i = 0; i < 6; i++) {
-      const kp = generateKeyPair();
-      miners.push({ minerId: `miner-${i}`, privateKeyHex: kp.privateKey });
-    }
-
-    // Same seed = same winner
-    const result1 = selectLotteryWinner(miners, 'seed-block-hash-1');
-    const result2 = selectLotteryWinner(miners, 'seed-block-hash-1');
-    assert.equal(result1!.winnerId, result2!.winnerId, 'Same seed should give same winner');
-
-    // Different seed = likely different winner (run several to confirm variation)
-    const winners = new Set<string>();
-    for (let i = 0; i < 100; i++) {
-      const result = selectLotteryWinner(miners, `seed-${i}`);
-      winners.add(result!.winnerId);
-    }
-    assert.ok(winners.size > 1, `Should have multiple different winners over 100 seeds, got ${winners.size}`);
-
-    // Check rough distribution (no miner should win >50% of 100 rounds)
-    const winCounts = new Map<string, number>();
-    for (let i = 0; i < 100; i++) {
-      const result = selectLotteryWinner(miners, `dist-seed-${i}`);
-      winCounts.set(result!.winnerId, (winCounts.get(result!.winnerId) || 0) + 1);
-    }
-    for (const [id, count] of winCounts) {
-      assert.ok(count <= 50, `Miner ${id} won ${count}/100 times, should be <50`);
-    }
   });
 
   // Test 5: FIFO queue round-robin
@@ -219,7 +130,7 @@ describe('Phase 4: Mining System', () => {
     }
 
     const totalFees = pts(100);
-    const dist = distributeFees(db, 1, totalFees, 'seed123', keys);
+    const dist = distributeFeesPublicLottery(db, 1, 'seed123', totalFees);
 
     assert.ok(dist, 'Should still distribute');
     // All fees go to Tier 1

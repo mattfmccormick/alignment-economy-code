@@ -1,43 +1,10 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-/**
- * When a transaction's effect on balances happens.
- *
- * 'receipt' — the historical behaviour. Balances move the moment the API or
- * gossip accepts a transaction; the block that later contains it merely records
- * that it happened.
- *
- * 'commit' — balances move only when the block carrying the transaction
- * commits.
- *
- * 'receipt' has a double-spend vector, and it is not subtle. Submit two
- * conflicting spends to two different validators simultaneously and each
- * accepts the one it saw first, because each is individually valid against the
- * state that node held. The nodes now disagree about the sender's balance, and
- * the first block containing both is unappliable on both of them. State becomes
- * a function of message arrival order instead of the chain — which also means
- * no state root can ever be enforced, because honest nodes legitimately differ.
- *
- * 'commit' fixes that: ordering is decided once, by consensus, and every node
- * applies the same sequence.
- *
- * MUST BE IDENTICAL ON EVERY NODE OF A NETWORK. Mixing modes means half the
- * validators have applied a transaction the other half have not, which is the
- * divergence this is meant to remove.
- */
-export type ExecutionMode = 'receipt' | 'commit';
 
 export interface AENodeConfig {
   // Node identity
   nodeId: string;
-
-  /**
-   * When transaction effects are applied. Always 'commit' on a real node: the
-   * legacy 'receipt' mode is refused at load time (see loadConfig). Kept as a
-   * field so the runner hands one explicit value to the API and the P2P layer.
-   */
-  executionMode: 'commit';
 
   // Network
   apiPort: number;
@@ -52,6 +19,10 @@ export interface AENodeConfig {
    * port, not the API, so a validator does not need its API exposed to peer.
    */
   apiHost: string;
+  /**
+   * Interface the P2P port listens on. '0.0.0.0' (the default) means every
+   * interface, IPv4 and IPv6; set an address to listen on that one only.
+   */
   p2pHost: string;
   /**
    * Browser origins allowed to call the API (CORS). Requests that carry an
@@ -135,9 +106,6 @@ export interface AENodeConfig {
    */
   blockIntervalMs: number;
 
-  // SSL
-  sslCert?: string;
-  sslKey?: string;
 
   // Logging
   logLevel: 'debug' | 'info' | 'warn' | 'error';
@@ -182,7 +150,6 @@ export const DEFAULT_SOLO_DB_PATH = './data/solo/ae-node.db';
 
 const DEFAULT_CONFIG: AENodeConfig = {
   nodeId: '',
-  executionMode: 'commit',
   apiPort: 3000,
   p2pPort: 9000,
   // Local only by default. See the apiHost comment on AENodeConfig.
@@ -228,7 +195,10 @@ export function loadConfig(configPath?: string): AENodeConfig {
         'With no genesis file the node starts its own private one-validator chain.',
     );
   }
-  const executionMode = process.env.AE_EXECUTION_MODE ?? fileConfig.executionMode;
+  // Transactions always take effect when the block carrying them commits.
+  // Applying them on receipt let two conflicting spends sent to two
+  // validators each be accepted, and the nodes then disagreed.
+  const executionMode = process.env.AE_EXECUTION_MODE ?? legacy.executionMode;
   if (executionMode !== undefined && executionMode !== 'commit') {
     throw new Error(
       `executionMode "${String(executionMode)}" is no longer supported. Transactions take effect when the ` +
@@ -239,6 +209,7 @@ export function loadConfig(configPath?: string): AENodeConfig {
     delete legacy[key];
   }
   delete legacy.consensusMode;
+  delete legacy.executionMode;
 
   const genesisConfigPath = process.env.AE_GENESIS_CONFIG_PATH ?? fileConfig.genesisConfigPath;
 
@@ -247,7 +218,6 @@ export function loadConfig(configPath?: string): AENodeConfig {
     ...DEFAULT_CONFIG,
     ...fileConfig,
     nodeId: process.env.AE_NODE_ID ?? fileConfig.nodeId ?? DEFAULT_CONFIG.nodeId,
-    executionMode: 'commit',
     apiPort: (parseInt(process.env.AE_API_PORT ?? '', 10) || 0) || (fileConfig.apiPort ?? DEFAULT_CONFIG.apiPort),
     p2pPort: (parseInt(process.env.AE_P2P_PORT ?? '', 10) || 0) || (fileConfig.p2pPort ?? DEFAULT_CONFIG.p2pPort),
     apiHost: process.env.AE_API_HOST ?? fileConfig.apiHost ?? DEFAULT_CONFIG.apiHost,
@@ -271,8 +241,6 @@ export function loadConfig(configPath?: string): AENodeConfig {
       : (fileConfig.seedNodes ?? DEFAULT_CONFIG.seedNodes),
     maxPeers: (parseInt(process.env.AE_MAX_PEERS ?? '', 10) || 0) || (fileConfig.maxPeers ?? DEFAULT_CONFIG.maxPeers),
     blockIntervalMs: (parseInt(process.env.AE_BLOCK_INTERVAL_MS ?? '', 10) || 0) || (fileConfig.blockIntervalMs ?? DEFAULT_CONFIG.blockIntervalMs),
-    sslCert: process.env.AE_SSL_CERT ?? fileConfig.sslCert,
-    sslKey: process.env.AE_SSL_KEY ?? fileConfig.sslKey,
     logLevel: (process.env.AE_LOG_LEVEL as AENodeConfig['logLevel']) ?? fileConfig.logLevel ?? DEFAULT_CONFIG.logLevel,
   };
 

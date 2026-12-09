@@ -1,5 +1,5 @@
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
-import { createHash, createHmac } from 'node:crypto';
+import { createHash } from 'node:crypto';
 
 export interface KeyPair {
   publicKey: string;   // hex-encoded ML-DSA-65 public key (1952 bytes)
@@ -41,10 +41,6 @@ export function verify(
 
 export function sha256(data: Buffer | Uint8Array | string): string {
   return createHash('sha256').update(data).digest('hex');
-}
-
-export function hmacSha256(key: Buffer | string, data: Buffer | string): string {
-  return createHmac('sha256', key).update(data).digest('hex');
 }
 
 // ── Transaction signatures ────────────────────────────────────────────
