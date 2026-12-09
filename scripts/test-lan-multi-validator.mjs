@@ -186,6 +186,31 @@ async function signedPost(apiPort, path, ks, payload) {
   });
 }
 
+// A signed GET (ae-request-v2 in X-AE-* headers, payload {}), for reads that
+// are owner-only, such as a person's own tag list.
+async function signedGetJson(apiPort, path, ks) {
+  const signingUrl = pathToFileURL(join(aeNodeRoot, 'dist', 'core', 'request-signing.js')).href;
+  const { signRequest } = await import(signingUrl);
+  const networkId = await networkIdFor(apiPort);
+  const timestamp = Math.floor(Date.now() / 1000);
+  const nonce = randomBytes(16).toString('hex');
+  const signature = signRequest(
+    { networkId, method: 'GET', path, accountId: ks.accountId, timestamp, nonce, payload: {} },
+    ks.account.privateKey,
+  );
+  const res = await fetch(`http://127.0.0.1:${apiPort}${path}`, {
+    headers: {
+      'X-AE-Account': ks.accountId,
+      'X-AE-Timestamp': String(timestamp),
+      'X-AE-Nonce': nonce,
+      'X-AE-Signature': signature,
+    },
+    signal: AbortSignal.timeout(3000),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
 // Sign and submit an earned-point transfer between two genesis validators, so
 // the convergence checks below run on state that transactions actually moved -
 // not just the static genesis + mint state. Uses the node's own compiled
@@ -375,13 +400,15 @@ async function waitForProductOnAllNodes(ports, productId, deadlineMs = 30000) {
 
 // A supportive tag converges when every node returns the same pointsAllocated
 // for the account+day (the value that flows to the manufacturer at finalization).
-async function waitForSupportiveTagOnAllNodes(ports, accountId, day, deadlineMs = 30000) {
+async function waitForSupportiveTagOnAllNodes(ports, ks, day, deadlineMs = 30000) {
+  const accountId = ks.accountId;
   const deadline = Date.now() + deadlineMs;
   while (Date.now() < deadline) {
     const seen = [];
     for (const port of ports) {
       try {
-        const r = await fetchJson(`http://127.0.0.1:${port}/api/v1/tags/supportive/${accountId}/${day}`);
+        // Owner-only read: signed by the tagger.
+        const r = await signedGetJson(port, `/api/v1/tags/supportive/${accountId}/${day}`, ks);
         const tags = r?.tags ?? [];
         seen.push(tags.length === 1 ? `${tags[0].productId}:${tags[0].pointsAllocated}` : `n=${tags.length}`);
       } catch {
@@ -687,7 +714,7 @@ async function main() {
     err(`supportive tag POST failed: HTTP ${tagRes.status} ${JSON.stringify(tagRes.body)}`);
     process.exit(10);
   }
-  const tagSeen = await waitForSupportiveTagOnAllNodes(apiPorts, keystores[0].accountId, tagDay);
+  const tagSeen = await waitForSupportiveTagOnAllNodes(apiPorts, keystores[0], tagDay);
   if (!tagSeen) {
     teardown('supportive tag did not converge');
     err('supportive tag pointsAllocated did not converge across nodes within the deadline');
