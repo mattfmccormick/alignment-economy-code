@@ -7,6 +7,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { v4 as uuid } from 'uuid';
 import { getAccount } from '../core/account.js';
+import { sha256 } from '../core/crypto.js';
 import { NotFoundError, ValidationError, ConflictError } from '../core/errors.js';
 import { getParam } from '../config/params.js';
 import { SqliteMiningStore } from '../core/stores/SqliteMiningStore.js';
@@ -138,16 +139,25 @@ export function setMinerTier(
   minerId: string,
   newTier: 1 | 2,
   reason: string,
+  // The block timestamp, on every consensus path (the day-cycle tier
+  // evaluation, a court settlement run from the day cycle). The change time and
+  // the log row's id then come from the block, so every node writes the same
+  // row. Omitted only by tests and setup scripts, which keep the wall clock and
+  // a random id.
+  atSec?: number,
 ): void {
   const store = miningStore(db);
   const miner = store.findMinerById(minerId);
   if (!miner) throw new NotFoundError(`Miner not found: ${minerId}`);
   if (miner.tier === newTier) return;
 
-  const now = Math.floor(Date.now() / 1000);
+  const now = atSec ?? Math.floor(Date.now() / 1000);
+  const id = atSec === undefined
+    ? uuid()
+    : sha256(`miner.tier-change.v1|${minerId}|${miner.tier}|${newTier}|${atSec}`).slice(0, 40);
   store.setMinerTier(minerId, newTier);
   store.recordTierChange({
-    id: uuid(),
+    id,
     minerId,
     fromTier: miner.tier,
     toTier: newTier,

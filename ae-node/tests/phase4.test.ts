@@ -6,7 +6,6 @@ import { seedParams } from '../src/config/params.js';
 import { createAccount, getAccount, updateBalance, updatePercentHuman } from '../src/core/account.js';
 import { PRECISION } from '../src/core/constants.js';
 import { registerMiner, getMiner, getActiveMiners, setMinerTier, deactivateMiner } from '../src/mining/registration.js';
-import { recordHeartbeat, calculateUptime } from '../src/mining/heartbeat.js';
 import { evaluateMinerTier } from '../src/mining/tiers.js';
 import { distributeFees } from '../src/mining/rewards.js';
 import { selectLotteryWinner, generateVRFProof, proofToValue } from '../src/mining/vrf.js';
@@ -34,79 +33,19 @@ function createMinerAccount(db: DatabaseSync, percentHuman: number = 100): { acc
 
 describe('Phase 4: Mining System', () => {
 
-  // Test 1: Register miners, verify tier based on uptime
-  it('registers miners and assigns tiers based on uptime', () => {
-    const db = freshDb();
-    const now = Math.floor(Date.now() / 1000);
-    const networkStart = now - 86400 * 30; // 30 days ago
-
-    // Create 15 miners
-    const miners: Array<{ accountId: string; minerId: string }> = [];
-    for (let i = 0; i < 15; i++) {
-      miners.push(createMinerAccount(db));
-    }
-
-    // 10 miners with 95%+ heartbeats (qualify for Tier 1)
-    const interval = 60; // 60 second heartbeat interval
-    const expectedBeats = Math.floor(86400 * 30 / interval); // ~43200
-
-    for (let i = 0; i < 10; i++) {
-      // Send 95% of expected heartbeats
-      const beats = Math.floor(expectedBeats * 0.95);
-      for (let b = 0; b < beats; b++) {
-        const ts = networkStart + b * interval;
-        db.prepare('INSERT INTO miner_heartbeats (miner_id, timestamp, block_height) VALUES (?, ?, ?)').run(
-          miners[i].minerId, ts, b,
-        );
-      }
-    }
-
-    // 5 miners with 80% heartbeats (below threshold)
-    for (let i = 10; i < 15; i++) {
-      const beats = Math.floor(expectedBeats * 0.80);
-      for (let b = 0; b < beats; b++) {
-        const ts = networkStart + b * interval;
-        db.prepare('INSERT INTO miner_heartbeats (miner_id, timestamp, block_height) VALUES (?, ?, ?)').run(
-          miners[i].minerId, ts, b,
-        );
-      }
-    }
-
-    // Evaluate all miners
-    for (let i = 0; i < 10; i++) {
-      const uptime = calculateUptime(db, miners[i].minerId, 86400 * 30, networkStart);
-      assert.ok(uptime >= 90, `Miner ${i} uptime ${uptime} should be >= 90`);
-    }
-
-    for (let i = 10; i < 15; i++) {
-      const uptime = calculateUptime(db, miners[i].minerId, 86400 * 30, networkStart);
-      assert.ok(uptime < 90, `Miner ${i} uptime ${uptime} should be < 90`);
-    }
-
-    db.close();
-  });
+  // Test 1 (registration and uptime-based tiers) was removed in December 2026
+  // along with the uptime rule. Tier rules now live in miner-tiers-chain.test.ts.
 
   // Test 2: Tier 2 promotion with all requirements met
   it('promotes miners to Tier 2 when all requirements met', () => {
     const db = freshDb();
     const now = Math.floor(Date.now() / 1000);
-    const networkStart = now - 86400 * 30;
 
     const m = createMinerAccount(db);
 
-    // Give enough heartbeats for 95% uptime
-    const interval = 60;
-    const beats = Math.floor((86400 * 30 / interval) * 0.95);
-    for (let b = 0; b < beats; b++) {
-      db.prepare('INSERT INTO miner_heartbeats (miner_id, timestamp, block_height) VALUES (?, ?, ?)').run(
-        m.minerId, networkStart + b * interval, b,
-      );
-    }
-
-    // Evaluate: should be Tier 1 (meets uptime, new miner with no verifications = 100% composite by default)
-    const eval1 = evaluateMinerTier(db, m.minerId, networkStart);
-    // New miner with 100% default composite accuracy, perfect jury attendance (no calls)
-    // Should promote to Tier 2
+    // New miner with no verifications = 100% composite accuracy by default,
+    // perfect jury attendance (no calls). Should promote to Tier 2.
+    const eval1 = evaluateMinerTier(db, m.minerId, now);
     assert.equal(eval1.newTier, 2, `Should be promoted to Tier 2: ${eval1.reason}`);
 
     db.close();
@@ -242,18 +181,8 @@ describe('Phase 4: Mining System', () => {
   it('demotes Tier 2 miner when accuracy drops below threshold', () => {
     const db = freshDb();
     const now = Math.floor(Date.now() / 1000);
-    const networkStart = now - 86400 * 30;
 
     const m = createMinerAccount(db);
-
-    // Give good uptime
-    const interval = 60;
-    const beats = Math.floor((86400 * 30 / interval) * 0.95);
-    for (let b = 0; b < beats; b++) {
-      db.prepare('INSERT INTO miner_heartbeats (miner_id, timestamp, block_height) VALUES (?, ?, ?)').run(
-        m.minerId, networkStart + b * interval, b,
-      );
-    }
 
     // Promote to Tier 2
     setMinerTier(db, m.minerId, 2, 'test setup');
@@ -267,7 +196,7 @@ describe('Phase 4: Mining System', () => {
       ).run(`jury-${i}`, m.minerId, `case-${i}`, now, matched);
     }
 
-    const eval1 = evaluateMinerTier(db, m.minerId, networkStart);
+    const eval1 = evaluateMinerTier(db, m.minerId, now);
     assert.equal(eval1.newTier, 1, 'Should be demoted to Tier 1');
     assert.ok(eval1.reason.includes('accuracy'), `Reason should mention accuracy: ${eval1.reason}`);
 
@@ -313,11 +242,12 @@ describe('Phase 4: Mining System', () => {
     // Drop percentHuman
     updatePercentHuman(db, m.accountId, 40);
 
-    const eval1 = evaluateMinerTier(db, m.minerId);
+    const eval1 = evaluateMinerTier(db, m.minerId, now);
     assert.ok(eval1.reason.includes('Deactivated'), `Should be deactivated: ${eval1.reason}`);
 
     const miner = getMiner(db, m.minerId)!;
     assert.equal(miner.isActive, false);
+    assert.equal(miner.deactivatedAt, now, 'deactivation is stamped with the given block time');
 
     db.close();
   });

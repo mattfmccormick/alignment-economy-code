@@ -136,8 +136,8 @@ describe('Phase 74: Parameter governance (WP v2 Appendix A)', () => {
     setParam(db, 'network.block_interval_seconds', 5);
     assert.equal(getParam(db, 'network.block_interval_seconds'), 5);
 
-    setParam(db, 'mining.heartbeat_interval_seconds', 120);
-    assert.equal(getParam(db, 'mining.heartbeat_interval_seconds'), 120);
+    setParam(db, 'mining.verification_deadline_hours', 96);
+    assert.equal(getParam(db, 'mining.verification_deadline_hours'), 96);
     db.close();
   });
 

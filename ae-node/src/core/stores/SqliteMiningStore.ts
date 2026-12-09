@@ -120,34 +120,6 @@ export class SqliteMiningStore implements IMiningStore {
       .run(input.id, input.minerId, input.fromTier, input.toTier, input.reason, input.timestamp);
   }
 
-  // ── miner_heartbeats ───────────────────────────────────────────
-
-  insertHeartbeat(minerId: string, blockHeight: number, timestamp: number): void {
-    this.db
-      .prepare('INSERT INTO miner_heartbeats (miner_id, timestamp, block_height) VALUES (?, ?, ?)')
-      .run(minerId, timestamp, blockHeight);
-  }
-
-  countHeartbeatsSince(minerId: string, sinceTimestamp: number): number {
-    const row = this.db
-      .prepare(
-        'SELECT COUNT(*) as cnt FROM miner_heartbeats WHERE miner_id = ? AND timestamp >= ?',
-      )
-      .get(minerId, sinceTimestamp) as { cnt: number };
-    return row.cnt;
-  }
-
-  lastHeartbeatAt(minerId: string): number | null {
-    const row = this.db
-      .prepare('SELECT MAX(timestamp) as ts FROM miner_heartbeats WHERE miner_id = ?')
-      .get(minerId) as { ts: number | null };
-    return row.ts;
-  }
-
-  deleteHeartbeatsBefore(cutoffTimestamp: number): void {
-    this.db.prepare('DELETE FROM miner_heartbeats WHERE timestamp < ?').run(cutoffTimestamp);
-  }
-
   // ── miner_verification_assignments ─────────────────────────────
 
   insertAssignment(input: AssignmentInsert): void {

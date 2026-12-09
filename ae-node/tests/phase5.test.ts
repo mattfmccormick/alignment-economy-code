@@ -453,19 +453,9 @@ describe('Phase 5: Court and Enforcement System', () => {
   it('tracks jury attendance and impacts tier evaluation', () => {
     const db = freshDb();
     const now = Math.floor(Date.now() / 1000);
-    const networkStart = now - 86400 * 30;
 
-    // Create a T2 miner with good uptime
+    // A T2 miner
     const m = createMinerAccount(db, 2, 10000);
-
-    // Give them enough heartbeats for 95% uptime
-    const interval = 60;
-    const beats = Math.floor((86400 * 30 / interval) * 0.95);
-    for (let b = 0; b < beats; b++) {
-      db.prepare('INSERT INTO miner_heartbeats (miner_id, timestamp, block_height) VALUES (?, ?, ?)').run(
-        m.minerId, networkStart + b * interval, b,
-      );
-    }
 
     // Record jury service where miner was called but did NOT vote
     db.prepare(
@@ -478,7 +468,7 @@ describe('Phase 5: Court and Enforcement System', () => {
     assert.equal(attendance, 0, 'Attendance should be 0 (missed duty)');
 
     // Evaluate tier - should be demoted since jury attendance < 100%
-    const eval1 = evaluateMinerTier(db, m.minerId, networkStart);
+    const eval1 = evaluateMinerTier(db, m.minerId, now);
     assert.equal(eval1.newTier, 1, 'Should be demoted to Tier 1 for missed jury duty');
     assert.ok(eval1.reason.includes('jury'), `Reason should mention jury: ${eval1.reason}`);
 

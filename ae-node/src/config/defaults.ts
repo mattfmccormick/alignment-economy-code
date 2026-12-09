@@ -35,10 +35,8 @@ export const DEFAULT_PARAMS: Record<string, unknown> = {
   'mining.tier2_fee_share': 0.80,
   'mining.tier2_lottery_share': 0.60,
   'mining.tier2_baseline_share': 0.40,
-  'mining.tier1_uptime_threshold': 0.90,
   'mining.tier2_accuracy_threshold': 0.80,
   'mining.tier2_jury_attendance_required': 1.00,
-  'mining.rolling_window_days': 30,
   'mining.min_miners_for_jury': 11,
   // How many miners a network may seat before the percentHuman >= 50 floor
   // starts applying. Raising a score needs a completed verification panel, a
@@ -49,7 +47,6 @@ export const DEFAULT_PARAMS: Record<string, unknown> = {
   // from there.
   'mining.bootstrap_miner_count': 3,
   'mining.panel_size': 3,
-  'mining.heartbeat_interval_seconds': 60,
   'mining.verification_deadline_hours': 72,
 
   // Court

@@ -20,6 +20,9 @@ import { createAccount, updatePercentHuman } from '../src/core/account.js';
 import { registerMiner, getMiner } from '../src/mining/registration.js';
 import { evaluateMinerTier } from '../src/mining/tiers.js';
 
+/** The day-boundary block's timestamp the evaluation runs at. */
+const BLOCK_TS = 1_800_000_000;
+
 function freshDb(): DatabaseSync {
   const db = new DatabaseSync(':memory:');
   db.exec('PRAGMA foreign_keys = ON');
@@ -37,7 +40,7 @@ describe('miner tiers: the bootstrap exemption survives evaluation', () => {
     const m = registerMiner(db, a.account.id);
     assert.equal(getMiner(db, m.id)!.isActive, true, 'bootstrap registration should succeed');
 
-    evaluateMinerTier(db, m.id);
+    evaluateMinerTier(db, m.id, BLOCK_TS);
 
     assert.equal(
       getMiner(db, m.id)!.isActive,
@@ -59,7 +62,7 @@ describe('miner tiers: the bootstrap exemption survives evaluation', () => {
     const second = registerMiner(db, b.account.id);
     updatePercentHuman(db, b.account.id, 10);
 
-    evaluateMinerTier(db, second.id);
+    evaluateMinerTier(db, second.id, BLOCK_TS);
 
     assert.equal(
       getMiner(db, second.id)!.isActive,

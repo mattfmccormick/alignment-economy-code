@@ -43,8 +43,8 @@
 // deadline-driven sweep that lets a short-staffed panel finish with whoever
 // showed up (mirroring the chain-driven day-cycle boundary) is the next slice.
 // The `deadline` column is written now so that slice needs no migration.
-// Conflict-of-interest and heartbeat liveness remain node-local UI hints; they
-// no longer feed the consensus threshold.
+// The FIFO conflict-of-interest filter remains a node-local hint; it no longer
+// feeds the consensus threshold. (Heartbeat liveness is gone entirely.)
 
 import { DatabaseSync } from 'node:sqlite';
 import { sha256, sign, verify } from '../core/crypto.js';
