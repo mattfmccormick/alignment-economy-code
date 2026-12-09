@@ -25,7 +25,6 @@
   },
   "dashboard": {
     "title": "Miner Dashboard",
-    "uptime": "Uptime",
     "tier": "Tier",
     "earnings": "Earnings"
   }

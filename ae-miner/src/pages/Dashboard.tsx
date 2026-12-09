@@ -137,6 +137,11 @@ export default function Dashboard() {
           ? 'pending'
           : 'stuck';
   const tier = miner?.tier === 2 ? 2 : 1;
+  // Tier 2 needs the miner's own account verified as human (50% or more, the
+  // same floor that keeps a miner active). A miner let in early under the
+  // network's start-up exemption can sit below it, and doing good work alone
+  // will never move them up, so say what will.
+  const needsVerification = account !== null && account.percentHuman < 50;
 
   return (
     <div className="space-y-5 max-w-4xl">
@@ -151,7 +156,9 @@ export default function Dashboard() {
           <p className="text-sm text-muted mt-2">
             {tier === 2
               ? 'Tier 2 miners take the larger share of network fees. Keep reviews accurate and never miss jury duty to stay here.'
-              : 'Tier 1 is where every miner starts. Do the work accurately and show up for jury duty to move up to Tier 2.'}
+              : needsVerification
+                ? 'Tier 1 is where every miner starts. Your own account has to be verified as human before you can move up to Tier 2.'
+                : 'Tier 1 is where every miner starts. Do the work accurately and show up for jury duty to move up to Tier 2.'}
             {' '}
             <button onClick={() => setShowTiers((v) => !v)} className="text-teal hover:underline">
               {showTiers ? 'Hide' : 'How tiers work'}
@@ -296,7 +303,9 @@ function Stat({ label, value }: { label: string; value: string }) {
 
 // The numbers behind tiers are network parameters that can be changed by
 // governance, so this states the rules without quoting figures that would go
-// stale. The old card listed stake and uptime thresholds the protocol never had.
+// stale. The old card listed stake and uptime thresholds the protocol never had,
+// and later an "online reliably" rule that was dropped in December 2026.
+// Mirrors ae-node/src/mining/tiers.ts.
 function TierExplainer() {
   return (
     <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -309,7 +318,7 @@ function TierExplainer() {
       <div className="bg-bg border border-border rounded-lg p-4">
         <div className="text-sm font-semibold text-white mb-1">Tier 2</div>
         <p className="text-xs text-muted leading-relaxed">
-          Miners with a track record: online reliably, accurate reviews, every assignment finished, no missed jury duty. They share the larger part of fees. Slip on any of those and you drop back to Tier 1.
+          Verified miners with a track record: accurate reviews, every assignment finished, no missed jury duty. They share the larger part of fees. Tiers are checked once a day. Slip on any of those and you drop back to Tier 1.
         </p>
       </div>
     </div>

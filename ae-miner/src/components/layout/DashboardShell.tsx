@@ -65,7 +65,7 @@ export default function DashboardShell() {
             <h1 className="text-sm font-semibold text-white whitespace-nowrap">Alignment Economy Miner</h1>
           </div>
           <div className="flex items-center gap-4">
-            {/* Heartbeat indicator */}
+            {/* Node status: is the local node answering? (Not a miner heartbeat; those no longer exist.) */}
             <div className={`flex items-center gap-2 px-3 py-1.5 rounded-full border ${
               nodeHealthy === true
                 ? 'bg-teal/10 border-teal/20'
