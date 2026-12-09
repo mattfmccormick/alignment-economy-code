@@ -20,7 +20,8 @@
 // replayed on the real one; the proposal id stops one approval being reused
 // for a second change of the same key to the same value later.
 //
-// A change applies, as the LAST lane of its block, only when:
+// A change applies, as the very last step of its block (after every other
+// lane and the fee distribution; see applyBlockParamChanges), only when:
 //   - the key may be governed and the value is inside its bounds
 //     (validateParamChange) and of the type the code reads (paramValueProblem);
 //   - every approval is from a different validator that is active when the
@@ -55,6 +56,9 @@ export const MAX_PARAM_CHANGES_PER_BLOCK = 16;
 
 /** Most approvals one change may carry (more than any validator set we expect). */
 export const MAX_APPROVALS_PER_CHANGE = 256;
+
+/** Rough byte budget for one block's parameter-change lane (see drainParamChanges). */
+const MAX_PARAM_LANE_BYTES = 1024 * 1024;
 
 const PROPOSAL_ID_RE = /^[0-9a-f]{32}$/;
 // Every registered key is lower-case letters, digits, dots and underscores.
@@ -282,7 +286,17 @@ export function drainParamChanges(db: DatabaseSync, limit: number = MAX_PARAM_CH
   const rows = db
     .prepare('SELECT change_json FROM pending_param_changes ORDER BY created_at ASC, id ASC LIMIT ?')
     .all(limit) as Array<{ change_json: string }>;
-  return rows.map((r) => JSON.parse(r.change_json) as ParamChange);
+  // Each approval is ~6.6 KB of signature, so a few big bundles could push a
+  // block past the 8 MiB P2P frame limit and it would never gossip. Keep the
+  // lane under a byte budget; the rest waits for the next block.
+  const out: ParamChange[] = [];
+  let bytes = 0;
+  for (const r of rows) {
+    if (out.length > 0 && bytes + r.change_json.length > MAX_PARAM_LANE_BYTES) break;
+    out.push(JSON.parse(r.change_json) as ParamChange);
+    bytes += r.change_json.length;
+  }
+  return out;
 }
 
 /** Remove queued changes a committed block carried. Returns how many were removed. */

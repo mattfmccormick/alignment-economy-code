@@ -93,7 +93,7 @@ const keyFile = {
   ],
 };
 
-writeFileSync('./data/test-keys.json', JSON.stringify(keyFile, null, 2));
+writeFileSync(join(dir, 'test-keys.json'), JSON.stringify(keyFile, null, 2));
 
 console.log('');
 console.log('--- ACCOUNT 1 (Matt) ---');
@@ -114,7 +114,7 @@ console.log(`  Human Score: 100%`);
 console.log('');
 console.log(`Current Day: ${state.currentDay}`);
 console.log('');
-console.log('Keys saved to: ./data/test-keys.json');
+console.log(`Keys saved to: ${join(dir, 'test-keys.json')}`);
 console.log('');
 console.log('Start the node:  npm run dev');
 console.log('Then open:       http://localhost:5173 (wallet)');
