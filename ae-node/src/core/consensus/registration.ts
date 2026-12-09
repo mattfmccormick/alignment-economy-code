@@ -29,6 +29,7 @@ import { recordLog } from '../transaction.js';
 import { SqliteValidatorSet } from './SqliteValidatorSet.js';
 import type { ValidatorInfo } from './IValidatorSet.js';
 import { PRECISION } from '../constants.js';
+import { jailProblem } from './jail.js';
 
 // Minimum stake to become a validator: 100 points.
 //
@@ -39,6 +40,12 @@ import { PRECISION } from '../constants.js';
 // meant. It is a consensus parameter: every node must agree on it, and a
 // chain started under the old value needs a fresh genesis.
 export const MIN_VALIDATOR_STAKE: bigint = 100n * PRECISION;
+
+/** The height of the block after this node's head. */
+function nextBlockHeight(db: DatabaseSync): number {
+  const row = db.prepare('SELECT MAX(number) AS n FROM blocks').get() as { n: number | null } | undefined;
+  return (row?.n ?? 0) + 1;
+}
 
 function isHex32(s: unknown): boolean {
   return typeof s === 'string' && /^[0-9a-fA-F]{64}$/.test(s);
@@ -55,6 +62,12 @@ export interface RegisterValidatorInput {
   stake: bigint;
   /** Override the timestamp (for tests / deterministic replays). */
   now?: number;
+  /**
+   * Height of the block the registration applies in, for the jail check. The
+   * block lane passes the block being applied; left out, it is the block after
+   * this node's head, which is what an API caller is asking about.
+   */
+  atHeight?: number;
 }
 
 /**
@@ -79,6 +92,11 @@ export function checkValidatorRegistration(
   const account = getAccount(db, input.accountId);
   if (!account) return `Account not found: ${input.accountId}`;
   if (!account.isActive) return `Account is inactive: ${input.accountId}`;
+  // A validator removed for double-signing or for being offline sits out
+  // consensus.jail_blocks blocks first (jail.ts). Compared by block height, so
+  // every node agrees.
+  const jailed = jailProblem(db, input.accountId, input.atHeight ?? nextBlockHeight(db));
+  if (jailed) return jailed;
   if (account.earnedBalance < input.stake) {
     return `Insufficient earned balance to stake: has ${account.earnedBalance}, needs ${input.stake}`;
   }

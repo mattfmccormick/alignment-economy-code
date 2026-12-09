@@ -43,6 +43,21 @@ export interface SoloNetwork {
 const SOLO_INITIAL_EARNED = 5000;
 const SOLO_STAKE = 1000;
 
+/**
+ * Starting params for a network of a handful of people. The defaults assume
+ * a crowd: a 3-miner verification panel and 11 miners before a jury, which a
+ * two-person test can never reach, so nobody could ever be verified. These go
+ * in the genesis file (so they are chain state every node agrees on), and
+ * several sit below their governance floor on purpose: the floor limits later
+ * on-chain changes, not where a network starts. Used by the solo network and
+ * by `genesis:init --small-network`.
+ */
+export const SMALL_NETWORK_PARAMS: Readonly<Record<string, unknown>> = Object.freeze({
+  'court.jury_size': 1,
+  'mining.panel_size': 1,
+  'mining.min_miners_for_jury': 1,
+});
+
 function readSoloNetwork(dir: string): SoloNetwork {
   const genesisPath = join(dir, 'genesis.json');
   const keysDir = join(dir, 'keys');
@@ -89,6 +104,7 @@ export function ensureSoloNetwork(dir: string): SoloNetwork {
     names: ['solo-validator'],
     initialEarnedDisplay: SOLO_INITIAL_EARNED,
     stakeDisplay: SOLO_STAKE,
+    protocolParams: { ...SMALL_NETWORK_PARAMS },
   });
   mkdirSync(dirname(target), { recursive: true });
   const staging = `${target}.tmp-${randomBytes(4).toString('hex')}`;

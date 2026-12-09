@@ -14,6 +14,7 @@ import { courtRoutes } from './routes/court.js';
 import { validatorRoutes } from './routes/validators.js';
 import { tagRoutes } from './routes/tags.js';
 import { founderRoutes } from './routes/founder.js';
+import { governanceRoutes, type ParamChangeBroadcaster } from './routes/governance.js';
 import { rateLimitMiddleware } from './middleware/rateLimit.js';
 import { requestIdMiddleware } from './middleware/requestId.js';
 import { errorHandler } from './middleware/errorHandler.js';
@@ -137,6 +138,8 @@ export interface CreateAppOptions {
   panelOpBroadcaster?: (op: unknown) => void;
   /** Gossip a signed tagging operation to peers (audit #16). */
   taggingOpBroadcaster?: (op: unknown) => void;
+  /** Gossip an approved protocol parameter change so every node queues it. */
+  paramChangeBroadcaster?: ParamChangeBroadcaster;
   /**
    * Allow the legacy POST /validators/register and /deregister routes to write
    * this node's validator table directly. The runner sets false on BFT chains
@@ -175,6 +178,9 @@ export interface CreateAppOptions {
 
 /** Body size limit for POST /founder/generate-genesis (50 validators with room to spare). */
 const FOUNDER_GENESIS_BODY_LIMIT = '512kb';
+// An approved parameter change carries one ML-DSA signature (about 6.6 KB of
+// hex) per approving validator, up to MAX_APPROVALS_PER_CHANGE (256).
+const PARAM_CHANGE_BODY_LIMIT = '2mb';
 
 /** Desktop token from the options, else from the environment. */
 function desktopOriginTokenFor(opts: CreateAppOptions): string | undefined {
@@ -209,6 +215,7 @@ export function createApp(db: DatabaseSync, opts: CreateAppOptions = {}) {
   // (about 4 KB of hex), so 50 validators pass the default 100 KB limit. Only
   // this path gets more room; the parser below skips a body already parsed.
   app.use('/api/v1/founder/generate-genesis', express.json({ limit: FOUNDER_GENESIS_BODY_LIMIT }));
+  app.use('/api/v1/governance/param-changes', express.json({ limit: PARAM_CHANGE_BODY_LIMIT }));
   app.use(express.json());
   app.use(rateLimitMiddleware());
 
@@ -228,6 +235,7 @@ export function createApp(db: DatabaseSync, opts: CreateAppOptions = {}) {
   app.use('/api/v1/court', courtRoutes(db));
   app.use('/api/v1/validators', validatorRoutes(db, { allowDirectWrites: opts.validatorDirectWrites }));
   app.use('/api/v1/tags', tagRoutes(db, opts.taggingOpBroadcaster));
+  app.use('/api/v1/governance', governanceRoutes(db, opts.paramChangeBroadcaster));
   app.use(
     '/api/v1/founder',
     founderRoutes(db, { validatorKeyDir: opts.validatorKeyDir ?? process.env.AE_VALIDATOR_KEY_DIR }),

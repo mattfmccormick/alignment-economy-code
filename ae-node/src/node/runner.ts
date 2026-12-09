@@ -2,10 +2,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { initializeSchema } from '../db/schema.js';
-import { seedParams } from '../config/params.js';
-import { getLatestBlock, getBlock, computeBlockHash } from '../core/block.js';
-import { sha256 } from '../core/crypto.js';
-import { loadGenesisSpec, applyGenesisSpec, genesisSpecHash } from './genesis-config.js';
+import { getLatestBlock, getBlock } from '../core/block.js';
+import { loadGenesisSpec, applyGenesisSpec, genesisSpecHash, genesisBlockHash } from './genesis-config.js';
 import { resumeCycle, getCycleState, applyChainDayCycle } from '../core/day-cycle.js';
 import { startServer } from '../api/server.js';
 import { bindNetworkId, readStoredNetworkId } from '../core/network-id.js';
@@ -26,7 +24,22 @@ import {
   drainAccountRegistrations,
   removeAppliedAccountRegistrations,
 } from '../core/account-registration.js';
-import { applyBlockAccountRegistrations, applyBlockOperations } from '../core/consensus/apply-operations.js';
+import {
+  applyBlockAccountRegistrations,
+  applyBlockOperations,
+  applyBlockParamChanges,
+} from '../core/consensus/apply-operations.js';
+import {
+  drainParamChanges,
+  removeAppliedParamChanges,
+} from '../core/consensus/param-change.js';
+import {
+  drainEvidence,
+  removeAppliedEvidence,
+  evidenceAdmissionProblem,
+  enqueueEvidence,
+  type EquivocationEvidence,
+} from '../core/consensus/equivocation-evidence.js';
 import type { IValidatorSet } from '../core/consensus/IValidatorSet.js';
 import { eventBus } from '../api/websocket.js';
 import { recordStateRoot } from '../core/state-root.js';
@@ -143,7 +156,9 @@ export class AENodeRunner {
     this.db.exec('PRAGMA journal_mode = WAL');
     this.db.exec('PRAGMA foreign_keys = ON');
     initializeSchema(this.db);
-    seedParams(this.db);
+    // No param seeding here: a network's params come from its genesis file
+    // (applyGenesisSpec, below) and change only through approved on-chain
+    // changes. A key with no row reads as its default.
 
     // Ensure genesis block exists. Three paths:
     //   1. Genesis already in DB → no-op (any prior boot already applied
@@ -193,18 +208,12 @@ export class AENodeRunner {
       // forever, and the only message an operator sees is a generic mismatch
       // from the far end.
       //
-      // Genesis is fully determined by the spec (timestamp and day are the
-      // only variable inputs to its hash), so recomputing it here is exact.
+      // Genesis is fully determined by the spec (its hash commits to the
+      // timestamp, day and the whole spec), so recomputing it here is exact.
       // Refuse to start rather than run a node that can never peer.
       const block0 = getBlock(this.db, 0);
       if (block0) {
-        const expectedHash = computeBlockHash(
-          0,
-          '0'.repeat(64),
-          spec.genesisTimestamp,
-          sha256('genesis'),
-          spec.genesisDay,
-        );
+        const expectedHash = genesisBlockHash(spec);
         if (block0.hash !== expectedHash) {
           throw new Error(
             `Genesis mismatch: this database was created under a different genesis than ` +
@@ -305,6 +314,7 @@ export class AENodeRunner {
       minerOpBroadcaster: (op) => this.p2pNode?.broadcastMinerOp(op as never),
       panelOpBroadcaster: (op) => this.p2pNode?.broadcastPanelOp(op as never),
       taggingOpBroadcaster: (op) => this.p2pNode?.broadcastTaggingOp(op as never),
+      paramChangeBroadcaster: (change) => this.p2pNode?.broadcastParamChange(change),
     });
     logger.info('api', `API server listening on ${this.config.apiHost}:${this.config.apiPort}`);
   }
@@ -438,6 +448,7 @@ export class AENodeRunner {
               this.db,
               {
                 validatorChanges,
+                evidence: payload.evidence ?? [],
                 vouchOperations: payload.vouchOperations ?? [],
                 minerOperations: payload.minerOperations ?? [],
                 panelOperations: payload.panelOperations ?? [],
@@ -451,6 +462,10 @@ export class AENodeRunner {
             // Distribute fees per WP economics. Idempotent — matches the
             // distribution the original proposer ran on its side.
             commitBlockSideEffects(this.db, block.number, block.hash, block.timestamp);
+
+            // Parameter changes last, exactly where the live commit path
+            // applies them.
+            applyBlockParamChanges(this.db, payload.paramChanges ?? [], block.timestamp, block.number);
           });
 
           // Run the day cycle for this block, exactly as the live commit path
@@ -643,6 +658,18 @@ export class AENodeRunner {
           logger.info('tags', `${removed} tagging operation(s) committed on-chain and drained`);
         }
       },
+      pendingEvidence: (height) => drainEvidence(this.db, height),
+      onEvidenceApplied: (list) => {
+        removeAppliedEvidence(this.db, list);
+      },
+      pendingParamChanges: () => drainParamChanges(this.db),
+      onParamChangesApplied: (changes) => {
+        const removed = removeAppliedParamChanges(this.db, changes);
+        if (removed > 0) {
+          logger.info('params', `${removed} parameter change(s) committed on-chain and drained`);
+        }
+      },
+      onEquivocation: (ev) => this.recordEquivocation(ev),
       onBlockCommitted: (block) => {
         // Notify API clients + tell the consensus engine the chain
         // advanced so observability stays current. notifyHeightAdvanced
@@ -690,6 +717,26 @@ export class AENodeRunner {
     });
     this.bftBlockProducer.start();
     logger.info('blocks', 'BFT consensus loop started');
+  }
+
+  /**
+   * Consensus saw a validator sign two conflicting votes. Check the pair,
+   * queue it for a block and gossip it, so whichever validator proposes next
+   * includes it and every node slashes the offender at commit.
+   */
+  private recordEquivocation(ev: EquivocationEvidence): void {
+    const problem = evidenceAdmissionProblem(this.db, ev);
+    if (problem) {
+      logger.warn('bft', `Saw conflicting votes but cannot use them as evidence: ${problem}`);
+      return;
+    }
+    if (!enqueueEvidence(this.db, ev)) return;
+    logger.warn(
+      'bft',
+      `Validator ${ev.first.validatorAccountId.slice(0, 12)}… signed two different ${ev.first.kind}s at ` +
+        `height ${ev.first.height}, round ${ev.first.round}. Evidence queued for the next block.`,
+    );
+    this.p2pNode?.broadcastEvidence(ev);
   }
 
   private registerSignalHandlers(): void {

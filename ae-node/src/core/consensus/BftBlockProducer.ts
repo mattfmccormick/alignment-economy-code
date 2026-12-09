@@ -63,6 +63,8 @@ import {
   computeTaggingOperationsHash,
   type TaggingOperation,
 } from '../../tagging/tagging-operation.js';
+import { computeEvidenceListHash, type EquivocationEvidence } from './equivocation-evidence.js';
+import { computeParamChangesHash, type ParamChange } from './param-change.js';
 
 /**
  * Sentinel thrown to unwind a successful dry run so runTransaction rolls it
@@ -221,7 +223,7 @@ import type { LocalValidator, TimeoutConfig } from './round-controller.js';
 import type { CommitCertificate } from './commit-certificate.js';
 import { computeCertHash, verifyCommitCertificate } from './commit-certificate.js';
 import { SnapshotValidatorSet } from './SnapshotValidatorSet.js';
-import { applyBlockAccountRegistrations, applyBlockOperations } from './apply-operations.js';
+import { applyBlockAccountRegistrations, applyBlockOperations, applyBlockParamChanges } from './apply-operations.js';
 import {
   computeValidatorChangesHash,
   type ValidatorChange,
@@ -323,6 +325,23 @@ export interface BftBlockProducerConfig {
   /** Fired after a block's tagging operations applied locally; must be idempotent. */
   onTaggingOperationsApplied?: (ops: TaggingOperation[]) => void;
   /**
+   * Pull double-sign evidence for the block this node is about to propose at
+   * `height`. Only evidence for earlier heights may go in (the validator set
+   * that signed it must be on record).
+   */
+  pendingEvidence?: (height: number) => EquivocationEvidence[];
+  /** Fired after a block's evidence applied locally; must be idempotent. */
+  onEvidenceApplied?: (evidence: EquivocationEvidence[]) => void;
+  /** Pull approved protocol parameter changes for the next block this node proposes. */
+  pendingParamChanges?: () => ParamChange[];
+  /** Fired after a block's parameter changes applied locally; must be idempotent. */
+  onParamChangesApplied?: (changes: ParamChange[]) => void;
+  /**
+   * Consensus saw one validator sign two conflicting votes. The node checks,
+   * queues and gossips the pair so it lands in a block.
+   */
+  onEquivocation?: (evidence: EquivocationEvidence) => void;
+  /**
    * Fired after a block's transactions have been applied to balances.
    *
    * Under commit-time execution this is the moment money actually moves, so it
@@ -386,6 +405,10 @@ export class BftBlockProducer {
   private readonly onPanelOperationsApplied: ((ops: PanelOperation[]) => void) | undefined;
   private readonly pendingTaggingOperations: (() => TaggingOperation[]) | undefined;
   private readonly onTaggingOperationsApplied: ((ops: TaggingOperation[]) => void) | undefined;
+  private readonly pendingEvidence: ((height: number) => EquivocationEvidence[]) | undefined;
+  private readonly onEvidenceApplied: ((evidence: EquivocationEvidence[]) => void) | undefined;
+  private readonly pendingParamChanges: (() => ParamChange[]) | undefined;
+  private readonly onParamChangesApplied: ((changes: ParamChange[]) => void) | undefined;
   private readonly pendingAccountRegistrations: (() => AccountRegistration[]) | undefined;
   private readonly onAccountRegistrationsApplied:
     | ((regs: AccountRegistration[]) => void)
@@ -411,6 +434,10 @@ export class BftBlockProducer {
     this.onPanelOperationsApplied = config.onPanelOperationsApplied;
     this.pendingTaggingOperations = config.pendingTaggingOperations;
     this.onTaggingOperationsApplied = config.onTaggingOperationsApplied;
+    this.pendingEvidence = config.pendingEvidence;
+    this.onEvidenceApplied = config.onEvidenceApplied;
+    this.pendingParamChanges = config.pendingParamChanges;
+    this.onParamChangesApplied = config.onParamChangesApplied;
     this.onTransactionsApplied = config.onTransactionsApplied;
 
     const latest = getLatestBlock(this.db);
@@ -440,6 +467,7 @@ export class BftBlockProducer {
       validateBlockContent: (hash) => this.validateStashedBlock(hash),
       onCommit: (h, hash, cert) => this.onCommit(h, hash, cert),
       onApplyFailed: config.onApplyFailed,
+      onEquivocation: config.onEquivocation,
       timeouts: config.timeouts,
       clock: config.clock,
       startupDelayMs: config.startupDelayMs,
@@ -842,6 +870,13 @@ export class BftBlockProducer {
     const taggingOperationsHash =
       taggingOperations.length > 0 ? computeTaggingOperationsHash(taggingOperations) : null;
 
+    // Double-sign evidence for earlier heights, and approved parameter
+    // changes. Same queue-and-fold pattern as the lanes above.
+    const evidence: EquivocationEvidence[] = this.pendingEvidence ? this.pendingEvidence(height) : [];
+    const evidenceListHash = evidence.length > 0 ? computeEvidenceListHash(evidence) : null;
+    const paramChanges: ParamChange[] = this.pendingParamChanges ? this.pendingParamChanges() : [];
+    const paramChangesHash = paramChanges.length > 0 ? computeParamChangesHash(paramChanges) : null;
+
     const hash = computeBlockHash(
       height,
       previousHash,
@@ -855,6 +890,8 @@ export class BftBlockProducer {
       minerOperationsHash,
       panelOperationsHash,
       taggingOperationsHash,
+      evidenceListHash,
+      paramChangesHash,
     );
 
     // Session 53 fix: include parentCertificate + parentValidatorSnapshot
@@ -907,6 +944,8 @@ export class BftBlockProducer {
       ...(minerOperations.length > 0 ? { minerOperations } : {}),
       ...(panelOperations.length > 0 ? { panelOperations } : {}),
       ...(taggingOperations.length > 0 ? { taggingOperations } : {}),
+      ...(evidence.length > 0 ? { evidence } : {}),
+      ...(paramChanges.length > 0 ? { paramChanges } : {}),
       ...(parentCert ? { parentCertificate: parentCert } : {}),
       ...(parentSnapshot ? { parentValidatorSnapshot: parentSnapshot } : {}),
     };
@@ -968,6 +1007,8 @@ export class BftBlockProducer {
     const minerOperations: MinerOperation[] = payload.minerOperations ?? [];
     const panelOperations: PanelOperation[] = payload.panelOperations ?? [];
     const taggingOperations: TaggingOperation[] = payload.taggingOperations ?? [];
+    const evidence: EquivocationEvidence[] = payload.evidence ?? [];
+    const paramChanges: ParamChange[] = payload.paramChanges ?? [];
 
     // Everything below is one DB transaction, so a throw anywhere rolls the
     // whole block back — the node keeps a consistent view of height N-1 rather
@@ -1048,6 +1089,7 @@ export class BftBlockProducer {
           this.db,
           {
             validatorChanges,
+            evidence,
             vouchOperations,
             minerOperations,
             panelOperations,
@@ -1062,6 +1104,10 @@ export class BftBlockProducer {
         // node (proposer + followers replaying via this same path) reaches
         // the same balances.
         commitBlockSideEffects(this.db, block.number, block.hash, block.timestamp);
+
+        // Parameter changes last of all, so nothing in this block ran under a
+        // value the block itself changed. Same position in catch-up sync.
+        applyBlockParamChanges(this.db, paramChanges, block.timestamp, height);
 
         // Clear pending payments that can no longer go into any block, so a
         // node that never proposes still keeps its pending pool tidy. Pending
@@ -1138,6 +1184,22 @@ export class BftBlockProducer {
     if (taggingOperations.length > 0 && this.onTaggingOperationsApplied) {
       try {
         this.onTaggingOperationsApplied(taggingOperations);
+      } catch (err) {
+        void err;
+      }
+    }
+
+    if (evidence.length > 0 && this.onEvidenceApplied) {
+      try {
+        this.onEvidenceApplied(evidence);
+      } catch (err) {
+        void err;
+      }
+    }
+
+    if (paramChanges.length > 0 && this.onParamChangesApplied) {
+      try {
+        this.onParamChangesApplied(paramChanges);
       } catch (err) {
         void err;
       }

@@ -1,50 +1,32 @@
-// Slashing pipeline — economic consequence for Byzantine validator behavior.
+// Slashing: the economic consequence of a validator signing two conflicting
+// votes.
 //
-// Equivocation (signing two different vote bodies for the same voteId,
-// e.g. prevoting for block A AND block B at the same height/round) is
-// the classic "provably malicious" pattern in BFT consensus. VoteSet
-// already detects and records this evidence (Session 15). This module
-// turns evidence into action:
+// Equivocation (two different votes for the same block at the same height,
+// round and step, e.g. a prevote for block A AND a prevote for block B) is the
+// classic provably-malicious pattern in BFT consensus. VoteSet records it; the
+// round controller hands it up; the node queues and gossips it; a block
+// carries it (equivocation-evidence.ts); and every node applies it here:
 //
-//   1. verifyEquivocationEvidence — independent check that the two
-//      votes really do constitute slashable equivocation:
-//        - same voteId (kind, height, round, validator)
-//        - different signed bytes (different blockHash typically)
-//        - both signatures cryptographically verify against the same
-//          embedded validatorPublicKey
-//        - validator account / publicKey match the registered values
+//   1. verifyEquivocationEvidence: the two votes really are a slashable
+//      double-sign. Pure, needs nothing but the votes.
+//   2. slashValidator: in the block's transaction, take
+//      `consensus.double_sign_slash_percent` of the validator's locked stake
+//      into the fee pool (so total supply is conserved, the same rule the
+//      court's burns follow), then take the validator out of the active set
+//      and unlock whatever stake is left. The last active validator is never
+//      removed: with no validators nobody can sign the block that would add
+//      one back.
 //
-//   2. slashValidator — atomically:
-//        - mark the validator inactive (prevents future block production)
-//        - burn the validator's locked stake (lockedBalance → 0; the
-//          stake is permanently destroyed, not refunded)
-//        - audit-log the event
-//
-// What this module does NOT do (yet):
-//
-//   - Auto-detect-and-slash. Real Tendermint bakes evidence INTO blocks
-//     so all validators consensus on slashing. Our implementation
-//     surfaces the API and lets the caller (a future session) decide
-//     when to invoke. Local-detection-and-slash is consistent enough
-//     for honest networks; for Byzantine resilience, evidence-in-block
-//     is the production path.
-//
-//   - Slash for unavailability (failing to vote). Tendermint slashes
-//     this at a much smaller rate than equivocation. We only handle
-//     equivocation here.
-//
-//   - Slash less than the full stake. Real chains often slash a fixed
-//     fraction (1-5%) for equivocation. Our policy is "full burn" for
-//     simplicity; a later session can add a configurable fraction.
+// Deterministic: every input comes from the block (its height and timestamp)
+// and chain state. No wall clock, no random ids.
 
 import { DatabaseSync } from 'node:sqlite';
-import { v4 as uuid } from 'uuid';
 import { runTransaction } from '../../db/connection.js';
 import { getAccount, updateBalance } from '../account.js';
 import { recordLog } from '../transaction.js';
+import { addToFeePool } from '../fee-pool.js';
 import { SqliteValidatorSet } from './SqliteValidatorSet.js';
-import { verifyVote } from './votes.js';
-import { voteId } from './votes.js';
+import { verifyVote, voteId } from './votes.js';
 import type { EquivocationEvidence } from './vote-aggregator.js';
 
 export interface VerifyEvidenceResult {
@@ -56,22 +38,23 @@ export interface VerifyEvidenceResult {
  * Verify that an EquivocationEvidence really constitutes slashable
  * Byzantine behavior. All of these must hold:
  *
- *   1. Same voteId (the equivocation predicate)
- *   2. Different signed bytes (otherwise it's a duplicate, not equivocation)
- *   3. Both signatures cryptographically verify
- *   4. Both votes claim the SAME validatorAccountId (otherwise different
- *      validators just happened to vote on different things — not slashable)
- *   5. Both votes claim the SAME validatorPublicKey
+ *   1. Same voteId (kind, height, round, validator)
+ *   2. Different block hashes. Two signatures over the SAME block (NIL counts
+ *      as a block here) are not a double-sign: a validator that restarts and
+ *      votes again for the block it already voted for signs a fresh
+ *      timestamp, and that must never cost it its stake.
+ *   3. Both votes claim the SAME validatorAccountId and validatorPublicKey
+ *   4. Both signatures cryptographically verify
  *
- * Verification is INDEPENDENT of the local validator set — anyone who
- * receives the evidence can confirm it without trusting the reporter.
- * That's what makes slashing evidence portable.
+ * Independent of any validator set, so anyone can check it. Whether that key
+ * belonged to that validator at that height is checked by the caller against
+ * the chain's record (equivocation-evidence.ts).
  */
 export function verifyEquivocationEvidence(
   evidence: EquivocationEvidence,
 ): VerifyEvidenceResult {
-  const a = evidence.first;
-  const b = evidence.second;
+  const a = evidence?.first;
+  const b = evidence?.second;
 
   if (!a || !b) return { valid: false, reason: 'missing votes in evidence' };
   if (voteId(a) !== voteId(b)) {
@@ -86,53 +69,70 @@ export function verifyEquivocationEvidence(
       reason: 'identical signatures — duplicate vote, not equivocation',
     };
   }
+  if ((a.blockHash ?? null) === (b.blockHash ?? null)) {
+    return { valid: false, reason: 'both votes are for the same block; re-signing one vote is not equivocation' };
+  }
   if (a.validatorAccountId !== b.validatorAccountId) {
     return { valid: false, reason: 'different validatorAccountId' };
   }
   if (a.validatorPublicKey !== b.validatorPublicKey) {
     return { valid: false, reason: 'different validatorPublicKey' };
   }
-  // Both signatures must verify. We pass replayWindowSec=0 + nowSec equal
-  // to each vote's own timestamp because evidence may be old by the time
-  // it's reported — the cryptographic check is what matters, not the
-  // freshness window.
-  if (
-    !verifyVote(a, { replayWindowSec: 0, nowSec: a.timestamp })
-  ) {
+  // replayWindowSec=0 with nowSec equal to each vote's own timestamp: evidence
+  // may be old by the time it lands, and only the signature matters. This also
+  // keeps the check free of the wall clock.
+  if (!verifyVote(a, { replayWindowSec: 0, nowSec: a.timestamp })) {
     return { valid: false, reason: 'first vote signature invalid' };
   }
-  if (
-    !verifyVote(b, { replayWindowSec: 0, nowSec: b.timestamp })
-  ) {
+  if (!verifyVote(b, { replayWindowSec: 0, nowSec: b.timestamp })) {
     return { valid: false, reason: 'second vote signature invalid' };
   }
   return { valid: true };
 }
 
+export interface SlashOptions {
+  /** Timestamp for the audit log and the removal. Block timestamp on the apply path. */
+  now?: number;
+  /** Height of the block applying the slash; makes the audit reference identical on every node. */
+  height?: number;
+  /** Share of the validator's stake to slash, 0-100. Default 100. */
+  slashPercent?: number;
+  /**
+   * The validator's node key at the evidence height, from the chain's
+   * validator-set record. When omitted the currently registered key is used,
+   * which is wrong once a validator has re-registered with new keys.
+   */
+  keyAtEvidenceHeight?: string;
+}
+
 export interface SlashResult {
   slashed: boolean;
   reason?: string;
-  /** When slashed === true, the amount burned (the validator's stake). */
+  /** When slashed: the amount taken from the stake and moved into the fee pool. */
   burnedAmount?: bigint;
+  /** When slashed: whether the validator left the active set (false only for the last validator). */
+  removed?: boolean;
 }
 
 /**
  * Slash a validator for proven equivocation.
  *
- * Atomic: the validator is marked inactive AND their locked stake is
- * burned (lockedBalance -= stake) in a single DB transaction. An audit
- * log entry tagged 'court_burn' records the slash.
+ * Atomic. Takes `slashPercent` of the recorded stake (capped at what is
+ * actually locked) out of the locked balance and into the fee pool. Then, if
+ * another validator remains active, marks this one inactive and unlocks the
+ * rest of its stake to its earned balance; the last active validator stays,
+ * with its recorded stake reduced by the slash.
  *
- * Idempotent: a validator that's already inactive returns
- * { slashed: false, reason: 'already inactive' } — no double-burn.
+ * Returns { slashed: false } with a reason, changing nothing, when the
+ * evidence does not verify, names someone else, or the validator is not
+ * active (already removed: nothing to take, and no double punishment).
  */
 export function slashValidator(
   db: DatabaseSync,
   accountId: string,
   evidence: EquivocationEvidence,
-  opts: { now?: number } = {},
+  opts: SlashOptions = {},
 ): SlashResult {
-  // Evidence must be valid and bind to the accountId we're slashing
   const ev = verifyEquivocationEvidence(evidence);
   if (!ev.valid) return { slashed: false, reason: ev.reason };
   if (evidence.first.validatorAccountId !== accountId) {
@@ -150,14 +150,11 @@ export function slashValidator(
   if (!validator.isActive) {
     return { slashed: false, reason: 'already inactive' };
   }
-  // Defense-in-depth: the registered nodePublicKey must match the
-  // publicKey on the evidence, otherwise the evidence is for a
-  // different key (could happen if the validator rotated keys —
-  // distinct entity, different slashing decision).
-  if (validator.nodePublicKey !== evidence.first.validatorPublicKey) {
+  const expectedKey = opts.keyAtEvidenceHeight ?? validator.nodePublicKey;
+  if (expectedKey !== evidence.first.validatorPublicKey) {
     return {
       slashed: false,
-      reason: 'evidence publicKey does not match registered nodePublicKey',
+      reason: 'evidence publicKey does not match registered nodePublicKey (the validator key on record)',
     };
   }
 
@@ -166,36 +163,45 @@ export function slashValidator(
     return { slashed: false, reason: `account vanished: ${accountId}` };
   }
 
-  const stake = validator.stake;
-  const newLocked = account.lockedBalance - stake;
-  if (newLocked < 0n) {
-    return {
-      slashed: false,
-      reason: `lockedBalance underflow during slash (stake=${stake}, locked=${account.lockedBalance})`,
-    };
-  }
+  // A genesis file may set the percent outside its governance bounds, so
+  // clamp, and work in basis points to keep the arithmetic in bigint.
+  const pct = opts.slashPercent ?? 100;
+  const basisPoints = BigInt(Math.round(Math.min(100, Math.max(0, Number.isFinite(pct) ? pct : 100)) * 100));
+  let slash = (validator.stake * basisPoints) / 10_000n;
+  if (slash > account.lockedBalance) slash = account.lockedBalance;
+  if (slash < 0n) slash = 0n;
 
+  const removing = validatorSet.activeCount() > 1;
   const now = opts.now ?? Math.floor(Date.now() / 1000);
+  const ref = `${accountId}:${opts.height ?? now}`;
 
   runTransaction(db, () => {
-    updateBalance(db, accountId, 'locked_balance', newLocked);
-    validatorSet.markInactive(accountId, now);
-    // Audit log. 'court_burn' is the closest existing change-type for
-    // "stake permanently destroyed by protocol enforcement"; a dedicated
-    // 'slash' change-type can be added when the audit-log vocabulary
-    // gets a refresh.
-    recordLog(
-      db,
-      accountId,
-      'court_burn',
-      'earned',
-      stake,
-      account.lockedBalance,
-      newLocked,
-      `slash:${uuid()}`,
-      now,
-    );
+    const lockedAfterSlash = account.lockedBalance - slash;
+    if (slash > 0n) {
+      updateBalance(db, accountId, 'locked_balance', lockedAfterSlash);
+      addToFeePool(db, slash);
+      // 'court_burn' is the existing change type for "stake taken by protocol
+      // enforcement"; the amount goes to the fee pool, like the court's burns.
+      recordLog(db, accountId, 'court_burn', 'earned', slash, account.lockedBalance, lockedAfterSlash, `slash:${ref}`, now);
+    }
+    if (removing) {
+      // What is left of the stake goes back to earned, as on any removal.
+      const remaining = validator.stake - slash;
+      const unlock = remaining <= 0n ? 0n : remaining > lockedAfterSlash ? lockedAfterSlash : remaining;
+      validatorSet.markInactive(accountId, now);
+      db.prepare('DELETE FROM validator_liveness WHERE account_id = ?').run(accountId);
+      if (unlock > 0n) {
+        const newEarned = account.earnedBalance + unlock;
+        updateBalance(db, accountId, 'earned_balance', newEarned);
+        updateBalance(db, accountId, 'locked_balance', lockedAfterSlash - unlock);
+        recordLog(db, accountId, 'vouch_unlock', 'earned', unlock, account.earnedBalance, newEarned, `slash-removal:${ref}`, now);
+      }
+    } else {
+      // The last validator keeps the chain alive; it keeps only the stake the
+      // slash left it.
+      db.prepare('UPDATE validators SET stake = ? WHERE account_id = ?').run((validator.stake - slash).toString(), accountId);
+    }
   });
 
-  return { slashed: true, burnedAmount: stake };
+  return { slashed: true, burnedAmount: slash, removed: removing };
 }

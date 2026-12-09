@@ -24,6 +24,12 @@ import {
   type TaggingOperation,
 } from '../tagging/tagging-operation.js';
 import { getAccount } from '../core/account.js';
+import { paramChangeProblem, enqueueParamChange, type ParamChange } from '../core/consensus/param-change.js';
+import {
+  evidenceAdmissionProblem,
+  enqueueEvidence,
+  type EquivocationEvidence,
+} from '../core/consensus/equivocation-evidence.js';
 import type { IConsensusEngine } from '../core/consensus/IConsensusEngine.js';
 import { BFTConsensus } from '../core/consensus/BFTConsensus.js';
 import type { IValidatorSet } from '../core/consensus/IValidatorSet.js';
@@ -258,6 +264,46 @@ export class AENode {
         logger.warn('p2p', `Rejected gossiped tagging op: ${err instanceof Error ? err.message : String(err)}`);
       }
     });
+
+    // Approved parameter changes: check shape, approvals and stake against
+    // this node's chain state before queueing, so a peer cannot fill the
+    // queue with bundles that would only be skipped.
+    this.peerManager.on('param_change:received', (data: unknown) => {
+      try {
+        const change = data as ParamChange;
+        const problem = paramChangeProblem(this.db, change);
+        if (problem) {
+          logger.warn('p2p', `Rejected gossiped parameter change: ${problem}`);
+          return;
+        }
+        if (enqueueParamChange(this.db, change)) {
+          logger.info('p2p', `Queued gossiped parameter change ${change.key} (proposal ${change.proposalId.slice(0, 12)}…)`);
+        }
+      } catch (err) {
+        logger.warn('p2p', `Rejected gossiped parameter change: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    });
+
+    // Double-sign evidence: verify both votes against the validator's key
+    // before queueing it for a block.
+    this.peerManager.on('evidence:received', (data: unknown) => {
+      try {
+        const ev = data as EquivocationEvidence;
+        const problem = evidenceAdmissionProblem(this.db, ev);
+        if (problem) {
+          logger.warn('p2p', `Rejected gossiped double-sign evidence: ${problem}`);
+          return;
+        }
+        if (enqueueEvidence(this.db, ev)) {
+          logger.warn(
+            'p2p',
+            `Queued double-sign evidence against ${ev.first.validatorAccountId.slice(0, 12)}… at height ${ev.first.height}`,
+          );
+        }
+      } catch (err) {
+        logger.warn('p2p', `Rejected gossiped double-sign evidence: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    });
   }
 
   /** Broadcast a newly created account so every peer can replay its txs. */
@@ -283,6 +329,16 @@ export class AENode {
   /** Gossip a signed tagging operation so every node queues it for the next block. */
   broadcastTaggingOp(op: TaggingOperation): void {
     this.peerManager.broadcast('new_tagging_op', op as unknown as Record<string, unknown>);
+  }
+
+  /** Gossip an approved parameter change so every node queues it for the next block. */
+  broadcastParamChange(change: ParamChange): void {
+    this.peerManager.broadcast('new_param_change', change as unknown as Record<string, unknown>);
+  }
+
+  /** Gossip double-sign evidence so every node queues it for the next block. */
+  broadcastEvidence(ev: EquivocationEvidence): void {
+    this.peerManager.broadcast('new_evidence', ev as unknown as Record<string, unknown>);
   }
 
   /** Start the P2P WebSocket server and connect to the network */

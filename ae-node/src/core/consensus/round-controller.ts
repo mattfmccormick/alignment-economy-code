@@ -51,9 +51,10 @@
 //     after every NIL round to escape adversarial network conditions.
 //     Here timeouts are fixed per controller; the driver can vary
 //     them across rounds.
-//   - Slashing-evidence emission. The VoteSet already records
-//     equivocation; this controller doesn't yet hoist that into an
-//     emit-evidence action.
+//   (Slashing evidence IS emitted: when the VoteSet records two
+//   conflicting votes from one validator, the controller emits an
+//   'equivocation' action and the driver hands the pair to the node,
+//   which queues it for a block. See equivocation-evidence.ts.)
 
 import type { Vote, VoteKind } from './votes.js';
 import { signVote } from './votes.js';
@@ -61,7 +62,7 @@ import type { Proposal } from './proposal.js';
 import { signProposal, verifyProposal } from './proposal.js';
 import type { IValidatorSet, ValidatorInfo } from './IValidatorSet.js';
 import { selectProposer } from './proposer-selection.js';
-import { VoteSet } from './vote-aggregator.js';
+import { VoteSet, type EquivocationEvidence } from './vote-aggregator.js';
 import {
   buildCommitCertificate,
   type CommitCertificate,
@@ -103,7 +104,13 @@ export type RoundAction =
    * lower round, this polka enables Tendermint's "polka unlock":
    * unlock + follow the network's newer consensus.
    */
-  | { type: 'observed-polka'; round: number; blockHash: string };
+  | { type: 'observed-polka'; round: number; blockHash: string }
+  /**
+   * A validator signed two different votes for the same slot (kind, height,
+   * round). The driver passes the pair on so the node can put it in a block
+   * and get the validator slashed. Changes nothing about this round.
+   */
+  | { type: 'equivocation'; evidence: EquivocationEvidence };
 
 /**
  * Tendermint-style lock state. A validator who has precommitted a real
@@ -472,9 +479,14 @@ export class RoundController {
 
     const target = vote.kind === 'prevote' ? this.prevotes : this.precommits;
     const result = target.addVote(vote);
+    if (result.status === 'equivocation') {
+      // Both votes passed the VoteSet's signature and membership checks, so
+      // this is proof of double-signing. Report it; the round itself goes on
+      // with the first vote counted.
+      return [{ type: 'equivocation', evidence: result.evidence }];
+    }
     if (result.status !== 'added') {
-      // duplicate, equivocation, or rejected — nothing to act on here.
-      // Equivocation evidence is captured inside the VoteSet for slashing.
+      // duplicate or rejected: nothing to act on here.
       return [];
     }
 

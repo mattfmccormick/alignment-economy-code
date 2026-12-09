@@ -21,6 +21,7 @@ import type { IValidatorSet } from './IValidatorSet.js';
 import type { Vote } from './votes.js';
 import type { Proposal } from './proposal.js';
 import type { CommitCertificate } from './commit-certificate.js';
+import type { EquivocationEvidence } from './vote-aggregator.js';
 import { logger } from '../../node/logger.js';
 import {
   RoundController,
@@ -193,6 +194,12 @@ export interface BftDriverConfig {
    * direct SQL write such as scripts/dev-bump-ph.mjs on one node only.
    */
   onApplyFailed?: (height: number, blockHash: string, err: unknown) => void;
+  /**
+   * Fired when a round sees two conflicting votes signed by one validator.
+   * The node queues the pair as slashing evidence. Must not throw into
+   * consensus; failures are logged and ignored.
+   */
+  onEquivocation?: (evidence: EquivocationEvidence) => void;
   /**
    * Minimum wall-clock gap between committing one block and starting the round
    * for the next. 0 (the default) restores the previous behaviour of starting
@@ -538,6 +545,16 @@ export class BftDriver {
           break;
         case 'advance-round':
           this.onAdvance();
+          break;
+        case 'equivocation':
+          try {
+            this.config.onEquivocation?.(action.evidence);
+          } catch (err) {
+            logger.warn(
+              'bft',
+              `Could not record double-sign evidence: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
           break;
       }
     }

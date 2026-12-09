@@ -53,6 +53,11 @@ export type MessageType =
   | 'new_miner_op'
   | 'new_panel_op'
   | 'new_tagging_op'
+  // Approved protocol parameter changes and double-sign evidence: gossiped to
+  // every node's queue so whichever validator proposes next puts them in a
+  // block. Receivers check before queueing; nothing applies until commit.
+  | 'new_param_change'
+  | 'new_evidence'
   | 'get_blocks'
   | 'blocks'
   | 'ping'

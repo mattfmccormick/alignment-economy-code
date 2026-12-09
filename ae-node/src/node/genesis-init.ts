@@ -33,6 +33,7 @@ import { generateNodeIdentity } from '../network/node-identity.js';
 import { Ed25519VrfProvider } from '../core/consensus/Ed25519VrfProvider.js';
 import { MIN_VALIDATOR_STAKE } from '../core/consensus/registration.js';
 import { PRECISION } from '../core/constants.js';
+import { genesisParamProblem } from '../config/governance.js';
 import {
   NETWORK_ID_REGEX,
   validateGenesisSpec,
@@ -101,6 +102,11 @@ export interface BuildGenesisSetOptions {
    * ["validator-1", "validator-2", ...].
    */
   names?: string[];
+  /**
+   * Starting protocol params for the network (GenesisSpec.protocolParams).
+   * Checked here so a bad key fails when the file is made, not at boot.
+   */
+  protocolParams?: Record<string, unknown>;
 }
 
 export interface BuildGenesisSetResult {
@@ -236,12 +242,19 @@ export function buildGenesisSet(opts: BuildGenesisSetOptions): BuildGenesisSetRe
     });
   }
 
+  const params = opts.protocolParams ?? {};
+  for (const [key, value] of Object.entries(params)) {
+    const problem = genesisParamProblem(key, value);
+    if (problem) throw new Error(`protocolParams.${key}: ${problem}`);
+  }
+
   const spec: GenesisSpec = {
     version: 2,
     networkId: opts.networkId,
     genesisTimestamp,
     genesisDay,
     accounts,
+    ...(Object.keys(params).length > 0 ? { protocolParams: { ...params } } : {}),
   };
 
   return { spec, keystores };

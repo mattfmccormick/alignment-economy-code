@@ -79,6 +79,19 @@ import {
   type AccountRegistration,
   accountRegistrationShapeProblem,
 } from '../core/account-registration.js';
+import {
+  computeEvidenceListHash,
+  evidenceHash,
+  evidenceShapeProblem,
+  MAX_EVIDENCE_PER_BLOCK,
+  type EquivocationEvidence,
+} from '../core/consensus/equivocation-evidence.js';
+import {
+  computeParamChangesHash,
+  paramChangeShapeProblem,
+  MAX_PARAM_CHANGES_PER_BLOCK,
+  type ParamChange,
+} from '../core/consensus/param-change.js';
 
 /**
  * Wire shape of a single transaction inside a block payload. bigint fields
@@ -208,6 +221,17 @@ export interface IncomingBlockPayload {
   minerOperations?: MinerOperation[];
   panelOperations?: PanelOperation[];
   taggingOperations?: TaggingOperation[];
+  /**
+   * Double-sign evidence (schema v25). Shape is checked here (a malformed
+   * entry rejects the block); whether it verifies against the validator's
+   * key at the evidence height is checked at apply, where a failure skips.
+   */
+  evidence?: EquivocationEvidence[];
+  /**
+   * Approved protocol parameter changes (schema v25). Shape checked here;
+   * approvals, stake and bounds checked at apply, where a failure skips.
+   */
+  paramChanges?: ParamChange[];
 }
 
 export interface ValidationResult {
@@ -695,6 +719,8 @@ export function payloadToBlock(payload: IncomingBlockPayload): Block {
       payload.taggingOperations && payload.taggingOperations.length > 0
         ? payload.taggingOperations
         : null,
+    evidence: payload.evidence && payload.evidence.length > 0 ? payload.evidence : null,
+    paramChanges: payload.paramChanges && payload.paramChanges.length > 0 ? payload.paramChanges : null,
   };
 }
 
@@ -764,6 +790,39 @@ function checkOperationListShapes(payload: IncomingBlockPayload): ValidationResu
       if (problem) return { valid: false, error: `accountRegistrations[${i}]: ${problem}` };
     }
   }
+  const evidence = p.evidence;
+  if (evidence !== undefined && evidence !== null) {
+    if (!Array.isArray(evidence)) return { valid: false, error: 'evidence must be an array' };
+    if (evidence.length > MAX_EVIDENCE_PER_BLOCK) {
+      return { valid: false, error: `evidence carries ${evidence.length} entries, more than ${MAX_EVIDENCE_PER_BLOCK}` };
+    }
+    const seen = new Set<string>();
+    for (let i = 0; i < evidence.length; i++) {
+      const problem = evidenceShapeProblem(evidence[i]);
+      if (problem) return { valid: false, error: `evidence[${i}]: ${problem}` };
+      const h = evidenceHash(evidence[i] as EquivocationEvidence);
+      if (seen.has(h)) return { valid: false, error: `evidence[${i}] repeats an offense already in this block` };
+      seen.add(h);
+    }
+  }
+  const paramChanges = p.paramChanges;
+  if (paramChanges !== undefined && paramChanges !== null) {
+    if (!Array.isArray(paramChanges)) return { valid: false, error: 'paramChanges must be an array' };
+    if (paramChanges.length > MAX_PARAM_CHANGES_PER_BLOCK) {
+      return {
+        valid: false,
+        error: `paramChanges carries ${paramChanges.length} entries, more than ${MAX_PARAM_CHANGES_PER_BLOCK}`,
+      };
+    }
+    const seen = new Set<string>();
+    for (let i = 0; i < paramChanges.length; i++) {
+      const problem = paramChangeShapeProblem(paramChanges[i]);
+      if (problem) return { valid: false, error: `paramChanges[${i}]: ${problem}` };
+      const id = (paramChanges[i] as ParamChange).proposalId;
+      if (seen.has(id)) return { valid: false, error: `paramChanges[${i}] repeats proposal ${id} in this block` };
+      seen.add(id);
+    }
+  }
   return { valid: true };
 }
 
@@ -814,6 +873,10 @@ function checkBlockContentIntegrityInner(
     payload.taggingOperations && payload.taggingOperations.length > 0
       ? computeTaggingOperationsHash(payload.taggingOperations)
       : null;
+  const evidenceListHash =
+    payload.evidence && payload.evidence.length > 0 ? computeEvidenceListHash(payload.evidence) : null;
+  const paramChangesHash =
+    payload.paramChanges && payload.paramChanges.length > 0 ? computeParamChangesHash(payload.paramChanges) : null;
   const expectedHash = computeBlockHash(
     payload.number,
     payload.previousHash,
@@ -827,6 +890,8 @@ function checkBlockContentIntegrityInner(
     minerOperationsHash,
     panelOperationsHash,
     taggingOperationsHash,
+    evidenceListHash,
+    paramChangesHash,
   );
   if (payload.hash !== expectedHash) {
     return {

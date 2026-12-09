@@ -86,6 +86,28 @@ export const DEFAULT_PARAMS: Record<string, unknown> = {
   // Blockchain
   'blockchain.history_window_years': 7,
 
+  // Consensus punishment.
+  // Share of a double-signer's locked stake that is slashed (into the fee
+  // pool, so supply is conserved) when evidence of two conflicting votes lands
+  // in a block. Signing two different blocks at the same height and round is
+  // not something a careful operator does by accident, and anything less than
+  // the full stake makes an attack on finality cheaper.
+  'consensus.double_sign_slash_percent': 100,
+  // Blocks a validator removed for double-signing or for being offline waits
+  // before it may register again. 8,640 blocks is one day at the default
+  // 10-second block interval, the same length as the offline-removal window:
+  // an operator whose machine was gone for a day sits out about a day more.
+  // That stops a flapping machine from churning the validator set (every
+  // removal and return is a set change each node snapshots) without making a
+  // bad week permanent. A double-signer also loses its stake, which is the
+  // real deterrent; the jail keeps it out while people look at what happened.
+  'consensus.jail_blocks': 8640,
+  // Oldest double-sign evidence, in blocks, that a block may carry. 17,280
+  // blocks is two days at 10-second blocks (Tendermint's default window).
+  // Evidence normally lands in the next block; the window covers a node that
+  // was briefly offline, and stops very old evidence from being dug up.
+  'consensus.evidence_max_age_blocks': 17280,
+
   // Network
   'network.day_length_seconds': 86400,
   'network.block_interval_seconds': 10,

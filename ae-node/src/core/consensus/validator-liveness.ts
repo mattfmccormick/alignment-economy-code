@@ -23,8 +23,9 @@
 //   3. an active validator unseen for OFFLINE_REMOVAL_AFTER_SEC of block time
 //      AND at least OFFLINE_REMOVAL_MIN_BLOCKS blocks is taken out of the
 //      active set and its stake is unlocked back to its earned balance. No
-//      penalty: being offline is not cheating. It can rejoin with a normal
-//      registration once it is back.
+//      slash: being offline is not cheating. It can rejoin with a normal
+//      registration after sitting out consensus.jail_blocks blocks (jail.ts),
+//      which stops a flaky machine from churning the set.
 //
 // Both thresholds have to pass so neither a burst of fast blocks nor one block
 // after a long quiet spell removes anyone on thin evidence.
@@ -48,6 +49,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { CommitCertificate } from './commit-certificate.js';
 import { SqliteValidatorSet } from './SqliteValidatorSet.js';
 import { removeOfflineValidator } from './registration.js';
+import { jailValidator } from './jail.js';
 import { logger } from '../../node/logger.js';
 
 /** Unseen for a full day of block time. */
@@ -169,13 +171,17 @@ export function applyValidatorLiveness(
 
     if (removeOfflineValidator(db, row.account_id, blockTimestampSec)) {
       db.prepare('DELETE FROM validator_liveness WHERE account_id = ?').run(row.account_id);
+      // Sit out consensus.jail_blocks before re-registering, so an unreliable
+      // machine cannot bounce in and out of the set (each re-entry shifts
+      // proposer weight and the 2/3 quorum).
+      const releasedAt = jailValidator(db, row.account_id, blockHeight, 'downtime');
       activeCount--;
       removed.push(row.account_id);
       logger.warn(
         'bft',
         `Validator ${row.account_id.slice(0, 12)}… removed from the active set at block ${blockHeight}: ` +
           `it has not signed a block in ${Math.floor(silentFor / 3600)}h (${missedBlocks} blocks). ` +
-          `Its stake is unlocked; it can register again once it is back online.`,
+          `Its stake is unlocked; it can register again from block ${releasedAt}.`,
       );
     }
   }

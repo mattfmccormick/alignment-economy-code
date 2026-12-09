@@ -1,6 +1,14 @@
 import { DatabaseSync } from 'node:sqlite';
 
-const SCHEMA_VERSION = 24;
+const SCHEMA_VERSION = 25;
+
+// Indexes on columns added in v25. Kept out of INDEXES because older
+// migrations re-run INDEXES before the v25 columns exist.
+const V25_INDEXES = `
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_param_changes_proposal
+    ON protocol_param_changes(proposal_id) WHERE proposal_id IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS idx_pending_evidence_height ON pending_evidence(height);
+`;
 
 // Notes a miner sends an applicant about a live verification call, usually a
 // meeting link made on the miner's own call tool. Node-local like
@@ -206,7 +214,16 @@ const TABLES = `
     -- hash like the lanes above. These carry the products/spaces/tag rows that
     -- day-boundary finalization reads, so this lane is what stops finalization
     -- from forking across nodes.
-    tagging_operations TEXT
+    tagging_operations TEXT,
+    -- Double-sign evidence carried by THIS block (schema v25). JSON-encoded
+    -- EquivocationEvidence[]: two conflicting signed votes from one validator.
+    -- Applying it slashes and removes that validator on every node. NULL when
+    -- none. Folded into the block hash like the lanes above.
+    evidence TEXT,
+    -- Approved protocol-param changes carried by THIS block (schema v25).
+    -- JSON-encoded ParamChange[]. Applied last in the block. NULL when none.
+    -- Folded into the block hash like the lanes above.
+    param_changes TEXT
   );
 
   CREATE TABLE IF NOT EXISTS rebase_events (
@@ -240,7 +257,54 @@ const TABLES = `
     new_value TEXT NOT NULL,
     updated_at INTEGER NOT NULL,
     updated_by TEXT,
-    signature TEXT
+    signature TEXT,
+    -- Schema v25. Set for a change that rode a block (param-change.ts): the
+    -- block that carried it and the proposal id, which may apply only once.
+    -- NULL for a local write (tests, tools).
+    block_number INTEGER,
+    proposal_id TEXT
+  );
+
+  -- Approved param changes waiting for a block this node proposes (schema v25).
+  -- Node-local queue, same lifecycle as pending_validator_changes.
+  CREATE TABLE IF NOT EXISTS pending_param_changes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    proposal_id TEXT NOT NULL UNIQUE,
+    change_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+
+  -- Double-sign evidence waiting for a block this node proposes (schema v25).
+  -- Node-local queue. evidence_hash identifies the offense (one validator, one
+  -- vote slot), so a second pair of votes for the same slot is not queued twice.
+  CREATE TABLE IF NOT EXISTS pending_evidence (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    evidence_hash TEXT NOT NULL UNIQUE,
+    height INTEGER NOT NULL,
+    evidence_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+
+  -- Double-sign evidence a committed block applied (schema v25). Chain state:
+  -- written only while applying a block, so every node holds the same rows.
+  -- The primary key is what stops one offense being punished twice.
+  CREATE TABLE IF NOT EXISTS applied_evidence (
+    evidence_hash TEXT PRIMARY KEY,
+    validator_account_id TEXT NOT NULL,
+    evidence_height INTEGER NOT NULL,
+    block_number INTEGER NOT NULL,
+    slashed_amount TEXT NOT NULL,
+    removed INTEGER NOT NULL
+  );
+
+  -- Validators that may not register again until a block height (schema v25):
+  -- removed for double-signing or for being offline. Chain state, written only
+  -- while applying a block.
+  CREATE TABLE IF NOT EXISTS validator_jail (
+    account_id TEXT PRIMARY KEY,
+    jailed_at_height INTEGER NOT NULL,
+    jailed_until_height INTEGER NOT NULL,
+    reason TEXT NOT NULL
   );
 
   CREATE TABLE IF NOT EXISTS verification_evidence (
@@ -753,6 +817,7 @@ export function initializeSchema(db: DatabaseSync): void {
     try {
       db.exec(TABLES);
       db.exec(INDEXES);
+      db.exec(V25_INDEXES);
       // DELETE first so a retry after a partial init cannot leave two rows.
       db.prepare('DELETE FROM schema_version').run();
       db.prepare('INSERT INTO schema_version (version) VALUES (?)').run(SCHEMA_VERSION);
@@ -1101,5 +1166,23 @@ function runMigrations(db: DatabaseSync, from: number, _to: number): void {
     // The heartbeat and smart-contract tables are no longer created; an old
     // database keeps them, empty and unread.
     db.exec(REQUEST_NONCES_TABLE);
+  }
+  if (from < 25) {
+    // On-chain governance and validator punishment: two block lanes (evidence,
+    // param_changes), the block and proposal a param change rode in, the two
+    // node-local queues, applied evidence and the validator jail. Idempotent,
+    // so it is safe whatever number this migration ends up with.
+    const blockCols = db.prepare('PRAGMA table_info(blocks)').all() as Array<{ name: string }>;
+    if (!blockCols.some((c) => c.name === 'evidence')) db.exec('ALTER TABLE blocks ADD COLUMN evidence TEXT');
+    if (!blockCols.some((c) => c.name === 'param_changes')) db.exec('ALTER TABLE blocks ADD COLUMN param_changes TEXT');
+    const changeCols = db.prepare('PRAGMA table_info(protocol_param_changes)').all() as Array<{ name: string }>;
+    if (!changeCols.some((c) => c.name === 'block_number')) {
+      db.exec('ALTER TABLE protocol_param_changes ADD COLUMN block_number INTEGER');
+    }
+    if (!changeCols.some((c) => c.name === 'proposal_id')) {
+      db.exec('ALTER TABLE protocol_param_changes ADD COLUMN proposal_id TEXT');
+    }
+    db.exec(TABLES);
+    db.exec(V25_INDEXES);
   }
 }

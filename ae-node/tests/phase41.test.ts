@@ -10,8 +10,10 @@
 //     4. Same validatorAccountId + validatorPublicKey
 //
 //   slashValidator(db, accountId, evidence)
-//     - Atomically: mark inactive, burn stake (lockedBalance → 0),
-//       audit-log entry. Idempotent on already-inactive.
+//     - Atomically: mark inactive, slash stake into the fee pool
+//       (lockedBalance → 0 at the default 100%), audit-log entry.
+//       Idempotent on already-inactive. Never removes the last active
+//       validator, so these fixtures seat a second, bystander validator.
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -67,6 +69,15 @@ function setupValidator(): {
   registerValidator(db, {
     accountId,
     nodePublicKey: identity.publicKey,
+    vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
+    stake,
+  });
+  // A second validator, so removing the slashed one never empties the set.
+  const bystander = createAccount(db, 'individual', 1, 100);
+  db.prepare('UPDATE accounts SET earned_balance = ? WHERE id = ?').run(pts(500).toString(), bystander.account.id);
+  registerValidator(db, {
+    accountId: bystander.account.id,
+    nodePublicKey: generateNodeIdentity().publicKey,
     vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
     stake,
   });

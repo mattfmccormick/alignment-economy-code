@@ -24,8 +24,9 @@ export function getPolicy(db: DatabaseSync): VerificationPolicy {
   try {
     return getParam<VerificationPolicy>(db, 'verification_policy');
   } catch {
-    // Seed default policy
-    setParam(db, 'verification_policy', DEFAULT_POLICY);
+    // No policy on chain: use the default. Never write here. A read that
+    // wrote would put a row in one node's params that no block carried, and
+    // inside a block apply it would change state as a side effect of looking.
     return DEFAULT_POLICY;
   }
 }

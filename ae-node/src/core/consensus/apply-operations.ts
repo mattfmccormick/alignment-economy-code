@@ -40,6 +40,8 @@ import { applyAccountRegistration, type AccountRegistration } from '../account-r
 import { applyValidatorChange, type ValidatorChange } from './validator-change.js';
 import { applyValidatorLiveness } from './validator-liveness.js';
 import type { CommitCertificate } from './commit-certificate.js';
+import { applyEquivocationEvidence, type EquivocationEvidence } from './equivocation-evidence.js';
+import { applyParamChange, type ParamChange } from './param-change.js';
 import { applyVouchOperation, type VouchOperation } from '../../verification/vouch-operation.js';
 import { applyMinerOperation, type MinerOperation } from '../../mining/miner-operation.js';
 import { applyPanelOperation, type PanelOperation } from '../../verification/panel-operation.js';
@@ -56,7 +58,9 @@ export type OperationLane =
   | 'miner'
   | 'panel'
   | 'tagging'
-  | 'validator_liveness';
+  | 'validator_liveness'
+  | 'evidence'
+  | 'param_change';
 
 /**
  * Run one operation's apply inside a savepoint. Returns true if it applied
@@ -133,6 +137,7 @@ export function applyBlockAccountRegistrations(
 
 export interface BlockOperations {
   validatorChanges?: ValidatorChange[];
+  evidence?: EquivocationEvidence[] | null;
   vouchOperations?: VouchOperation[];
   minerOperations?: MinerOperation[];
   panelOperations?: PanelOperation[];
@@ -151,15 +156,21 @@ export interface BlockOperations {
  * (runner) so the two can never drift apart again.
  *
  * Order matters and is the same on every node:
- *   1. validator changes (after transactions, so stakes see settled balances)
- *   2. vouches
- *   3. miner sign-ups (before panels, which read the miner set)
- *   4. verification panels
- *   5. tags, in canonical order (matches the sorted hash, so a proposer cannot
+ *   1. double-sign evidence: slash, remove, jail. First, so a validator that
+ *      tries to deregister in the same block it is caught is slashed before
+ *      its stake unlocks (its deregistration then skips: it is already out)
+ *   2. validator changes (after transactions, so stakes see settled balances)
+ *   3. vouches
+ *   4. miner sign-ups (before panels, which read the miner set)
+ *   5. verification panels
+ *   6. tags, in canonical order (matches the sorted hash, so a proposer cannot
  *      fork followers by shipping two orderings that hash the same)
- *   6. validator liveness: who signed the parent block, and removal of any
+ *   7. validator liveness: who signed the parent block, and removal of any
  *      validator silent for a full day (after the block's own validator
  *      changes, so a validator that deregistered here is not also removed)
+ *
+ * Protocol parameter changes are not here: they go through
+ * applyBlockParamChanges after the block's fee distribution.
  */
 export function applyBlockOperations(
   db: DatabaseSync,
@@ -167,9 +178,18 @@ export function applyBlockOperations(
   blockTimestampSec: number,
   height: number,
 ): void {
+  for (const ev of asList(ops.evidence)) {
+    applyOrSkip(
+      db,
+      'evidence',
+      () => `double-sign by ${String(ev?.first?.validatorAccountId).slice(0, 12)} at ${String(ev?.first?.height)}`,
+      height,
+      () => applyEquivocationEvidence(db, ev, height, blockTimestampSec),
+    );
+  }
   for (const change of asList(ops.validatorChanges)) {
     applyOrSkip(db, 'validator_change', () => shortRef(change), height, () =>
-      applyValidatorChange(db, change, blockTimestampSec),
+      applyValidatorChange(db, change, blockTimestampSec, height),
     );
   }
   for (const op of asList(ops.vouchOperations)) {
@@ -188,6 +208,30 @@ export function applyBlockOperations(
     const cert = ops.parentCertificate;
     applyOrSkip(db, 'validator_liveness', `parent cert ${cert.height}`, height, () =>
       applyValidatorLiveness(db, cert, height, blockTimestampSec),
+    );
+  }
+}
+
+/**
+ * Apply a block's protocol parameter changes. The very last thing a block
+ * does (after every operation lane and the fee distribution, in both the live
+ * commit path and catch-up sync), so nothing in the block runs under a value
+ * the block itself changed, and approvals are counted against the validator
+ * set as the block leaves it (after any slashing or removal in it).
+ */
+export function applyBlockParamChanges(
+  db: DatabaseSync,
+  changes: ParamChange[] | null | undefined,
+  blockTimestampSec: number,
+  height: number,
+): void {
+  for (const change of asList(changes ?? [])) {
+    applyOrSkip(
+      db,
+      'param_change',
+      () => `param ${String(change?.key).slice(0, 60)} proposal ${String(change?.proposalId).slice(0, 12)}`,
+      height,
+      () => applyParamChange(db, change, height, blockTimestampSec),
     );
   }
 }

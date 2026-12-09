@@ -6,6 +6,8 @@
 //   Algorithmic    — set by formula, no vote
 //   Open           — freely governable, low blast radius
 
+import { DEFAULT_PARAMS } from './defaults.js';
+
 export type ParamClass = 'constitutional' | 'bounded' | 'algorithmic' | 'open';
 
 export interface ParamSpec {
@@ -84,6 +86,12 @@ export const PARAM_GOVERNANCE: Record<string, ParamSpec> = {
   'governance.referendum_quorum':          { class: 'bounded', low: 0.05, high: 0.25, description: 'Referendum quorum (% of verified participants)' },
   'governance.referendum_supermajority':   { class: 'constitutional', description: 'Referendum supermajority (2/3 of votes cast)' },
 
+  // ── Consensus punishment (Bounded) ────────────────────────────────
+
+  'consensus.double_sign_slash_percent':   { class: 'bounded', low: 5, high: 100, description: 'Share of locked stake slashed for double-signing (%)' },
+  'consensus.jail_blocks':                 { class: 'bounded', low: 360, high: 3_153_600, description: 'Blocks a removed validator waits before it may register again' },
+  'consensus.evidence_max_age_blocks':     { class: 'bounded', low: 100, high: 518_400, description: 'Oldest double-sign evidence (in blocks) a block may carry' },
+
   // ── Blockchain & Infrastructure ───────────────────────────────────
 
   'blockchain.history_window_years':       { class: 'bounded', low: 3, high: 15, description: 'Rolling history window for pruning (years)' },
@@ -114,8 +122,10 @@ export function validateParamChange(key: string, value: unknown): void {
   }
 
   if (spec.class === 'bounded') {
-    if (typeof value !== 'number') {
-      throw new Error(`Bounded parameter '${key}' must be a number, got ${typeof value}`);
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      throw new Error(
+        `Bounded parameter '${key}' must be a number, got ${typeof value === 'number' ? String(value) : typeof value}`,
+      );
     }
     if (spec.low !== undefined && value < spec.low) {
       throw new Error(
@@ -128,4 +138,97 @@ export function validateParamChange(key: string, value: unknown): void {
       );
     }
   }
+}
+
+// ── Value shape (genesis and on-chain changes) ─────────────────────────
+//
+// validateParamChange checks the governance class and bounds. A value written
+// from a genesis file or a block also has to be something every node stores
+// and reads back identically, and something the code that reads the param can
+// use: a string where the code expects a number would not fail until some
+// later block tried to use it.
+
+/** Largest canonical JSON a param value may take (the verification policy is the biggest, ~3 KB). */
+export const MAX_PARAM_VALUE_BYTES = 16 * 1024;
+
+/**
+ * JSON with object keys sorted at every level, so the same value always
+ * produces the same string (and so the same signature and hash) however it
+ * was built. Throws on anything JSON cannot carry exactly: undefined,
+ * functions, bigints, symbols, NaN and the infinities.
+ */
+export function canonicalParamJson(value: unknown): string {
+  if (value === null) return 'null';
+  switch (typeof value) {
+    case 'number':
+      if (!Number.isFinite(value)) throw new Error('numbers must be finite');
+      return JSON.stringify(value);
+    case 'string':
+    case 'boolean':
+      return JSON.stringify(value);
+    case 'object': {
+      if (Array.isArray(value)) return `[${value.map((v) => canonicalParamJson(v)).join(',')}]`;
+      const proto = Object.getPrototypeOf(value);
+      if (proto !== Object.prototype && proto !== null) throw new Error('only plain objects are allowed');
+      const obj = value as Record<string, unknown>;
+      const keys = Object.keys(obj).sort();
+      return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalParamJson(obj[k])}`).join(',')}}`;
+    }
+    default:
+      throw new Error(`${typeof value} cannot be stored as a protocol param`);
+  }
+}
+
+// The verification policy has no entry in DEFAULT_PARAMS (its default lives in
+// verification/policy.ts), so its expected type is spelled out here.
+const EXPECTED_TYPE_OVERRIDES: Record<string, 'object'> = { verification_policy: 'object' };
+
+/**
+ * Why `value` cannot be stored under `key`, or null. Does not check the
+ * governance class or bounds (see validateParamChange / genesisParamProblem).
+ *
+ * The type must match the default's type, so a value the reading code cannot
+ * use is refused when it is proposed rather than when a later block reads it.
+ */
+export function paramValueProblem(key: string, value: unknown): string | null {
+  let json: string;
+  try {
+    json = canonicalParamJson(value);
+  } catch (err) {
+    return `value for '${key}' is not plain JSON: ${err instanceof Error ? err.message : String(err)}`;
+  }
+  if (json.length > MAX_PARAM_VALUE_BYTES) {
+    return `value for '${key}' is ${json.length} bytes of JSON; the limit is ${MAX_PARAM_VALUE_BYTES}`;
+  }
+  const def = DEFAULT_PARAMS[key];
+  const expected = EXPECTED_TYPE_OVERRIDES[key] ?? (def === undefined || def === null ? null : typeof def);
+  if (expected === null) return null;
+  if (expected === 'object') {
+    if (value === null || typeof value !== 'object' || Array.isArray(value) !== Array.isArray(def ?? {})) {
+      return `value for '${key}' must be ${Array.isArray(def) ? 'an array' : 'an object'}`;
+    }
+    return null;
+  }
+  if (typeof value !== expected) return `value for '${key}' must be a ${expected}, got ${value === null ? 'null' : typeof value}`;
+  return null;
+}
+
+/**
+ * Why `key` cannot be set to `value` in a genesis file, or null.
+ *
+ * Same as an on-chain change except the bounds: a bounded param must be a
+ * number but may sit outside its governance range. The bounds limit what a
+ * live network can vote itself into; a brand-new test network may need to
+ * start outside them (a panel of 1 on a one-person network), and every
+ * operator sees the value in the genesis file they agree to run.
+ */
+export function genesisParamProblem(key: string, value: unknown): string | null {
+  const spec = PARAM_GOVERNANCE[key];
+  if (!spec) return `'${key}' is not a registered protocol parameter`;
+  if (spec.class === 'constitutional') return `'${key}' is constitutional and cannot be set`;
+  if (spec.class === 'algorithmic') return `'${key}' is algorithmic (set by formula) and cannot be set`;
+  if (spec.class === 'bounded' && (typeof value !== 'number' || !Number.isFinite(value))) {
+    return `'${key}' is bounded and must be a finite number`;
+  }
+  return paramValueProblem(key, value);
 }

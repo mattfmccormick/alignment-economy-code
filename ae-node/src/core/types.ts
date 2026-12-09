@@ -8,6 +8,8 @@ import type { VouchOperation } from '../verification/vouch-operation.js';
 import type { MinerOperation } from '../mining/miner-operation.js';
 import type { PanelOperation } from '../verification/panel-operation.js';
 import type { TaggingOperation } from '../tagging/tagging-operation.js';
+import type { EquivocationEvidence } from './consensus/vote-aggregator.js';
+import type { ParamChange } from './consensus/param-change.js';
 
 export type AccountType = 'individual' | 'company' | 'government' | 'ai_bot';
 export type PointType = 'active' | 'supportive' | 'ambient' | 'earned';
@@ -209,6 +211,23 @@ export interface Block {
    * this lane makes tag finalization consensus-consistent. `null` when none.
    */
   taggingOperations: TaggingOperation[] | null;
+
+  /**
+   * Double-sign evidence carried by this block (schema v25): pairs of
+   * conflicting votes from one validator. Every node verifies each against the
+   * validator's key at the evidence height, then slashes, removes and jails
+   * (equivocation-evidence.ts). Optional and null/absent when none, so blocks
+   * without it keep their hash.
+   */
+  evidence?: EquivocationEvidence[] | null;
+
+  /**
+   * Protocol parameter changes carried by this block (schema v25), each with
+   * approvals from validators holding more than 2/3 of active stake
+   * (param-change.ts). Applied as the block's last lane. Optional and
+   * null/absent when none.
+   */
+  paramChanges?: ParamChange[] | null;
 }
 
 export interface RebaseEvent {

@@ -203,12 +203,14 @@ export function applyValidatorChange(
   db: DatabaseSync,
   change: ValidatorChange,
   blockTimestampSec: number,
+  /** Height of the block carrying the change (for the jail check); omitted means the block after this node's head. */
+  blockHeight?: number,
 ): void {
   // Skip, never throw, on a change that cannot apply (no balance, already a
   // validator, keys taken, the last validator leaving). A throw here used to
   // roll back the whole committed block on every node and halt the chain.
   // The check reads chain state only, so every node skips the same changes.
-  if (validateValidatorChangeApplicable(db, change, blockTimestampSec) !== null) return;
+  if (validateValidatorChangeApplicable(db, change, blockTimestampSec, blockHeight) !== null) return;
   if (change.type === 'register') {
     registerValidator(db, {
       accountId: change.accountId,
@@ -216,6 +218,7 @@ export function applyValidatorChange(
       vrfPublicKey: change.vrfPublicKey,
       stake: BigInt(change.stake),
       now: blockTimestampSec,
+      atHeight: blockHeight,
     });
   } else {
     deregisterValidator(db, {
@@ -236,6 +239,8 @@ export function validateValidatorChangeApplicable(
   change: ValidatorChange,
   /** The block's timestamp at apply; the node's clock when a route pre-checks. */
   nowSec: number = Math.floor(Date.now() / 1000),
+  /** The block's height at apply; omitted when a route pre-checks (then: the next block). */
+  blockHeight?: number,
 ): string | null {
   if (typeof change?.timestamp !== 'number' || !Number.isInteger(change.timestamp)) {
     return 'timestamp must be a whole number of seconds';
@@ -254,6 +259,7 @@ export function validateValidatorChangeApplicable(
       nodePublicKey: change.nodePublicKey,
       vrfPublicKey: change.vrfPublicKey,
       stake,
+      atHeight: blockHeight,
     });
   }
   if (change.type === 'deregister') return checkValidatorDeregistration(db, change.accountId);

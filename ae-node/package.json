@@ -19,6 +19,8 @@
     "genesis:init": "tsx src/scripts/init-genesis.ts",
     "validator:setup": "tsx src/scripts/setup-validator.ts",
     "validator:register": "tsx src/scripts/register-validator.ts",
+    "param:approve": "tsx src/scripts/param-approve.ts",
+    "param:bundle": "tsx src/scripts/param-bundle.ts",
     "snapshot": "node scripts/snapshot.mjs"
   },
   "bin": {

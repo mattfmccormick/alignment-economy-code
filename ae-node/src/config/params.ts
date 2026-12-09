@@ -1,12 +1,35 @@
-import { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import { DEFAULT_PARAMS } from './defaults.js';
-import { validateParamChange } from './governance.js';
+import { PARAM_GOVERNANCE, validateParamChange, type ParamClass } from './governance.js';
 import { runTransaction } from '../db/connection.js';
 
-const cache = new Map<string, unknown>();
+// Protocol params are chain state. A network's starting values come from its
+// genesis file (applyGenesisParams) and every later change rides a block
+// (core/consensus/param-change.ts). A key missing from the table falls back to
+// DEFAULT_PARAMS, which is the same on every node running the same code.
+//
+// There is deliberately no value cache. The old one was a single map for the
+// whole process, so two databases open in one process (tests, a node plus a
+// tool) read each other's values, and a write made inside a block that was
+// then rolled back stayed in the cache as if it had happened. A read is one
+// indexed row; only the prepared statement is reused, per database.
+const selectStatements = new WeakMap<DatabaseSync, StatementSync>();
 
-export function seedParams(db: DatabaseSync): void {
-  const now = Math.floor(Date.now() / 1000);
+function selectValue(db: DatabaseSync, key: string): string | undefined {
+  let stmt = selectStatements.get(db);
+  if (!stmt) {
+    stmt = db.prepare('SELECT value FROM protocol_params WHERE key = ?');
+    selectStatements.set(db, stmt);
+  }
+  return (stmt.get(key) as { value: string } | undefined)?.value;
+}
+
+/**
+ * Write DEFAULT_PARAMS into an empty table. Kept for hand-built databases
+ * (tests, tools). A node never calls it: its params come from its genesis
+ * file, and a key with no row reads as its default anyway.
+ */
+export function seedParams(db: DatabaseSync, now: number = Math.floor(Date.now() / 1000)): void {
   const insert = db.prepare(
     'INSERT OR IGNORE INTO protocol_params (key, value, updated_at) VALUES (?, ?, ?)'
   );
@@ -15,36 +38,52 @@ export function seedParams(db: DatabaseSync): void {
       insert.run(key, JSON.stringify(value), now);
     }
   });
-  cache.clear();
+}
+
+/**
+ * Write a network's starting params: DEFAULT_PARAMS, overridden by the
+ * genesis file's `protocolParams`. Stamped with the genesis timestamp so
+ * every node writes identical rows. The caller has validated the overrides
+ * (genesis-config.ts validateGenesisSpec).
+ */
+export function applyGenesisParams(
+  db: DatabaseSync,
+  overrides: Record<string, unknown> | undefined,
+  genesisTimestamp: number,
+): void {
+  const upsert = db.prepare(
+    `INSERT INTO protocol_params (key, value, updated_at, updated_by, signature)
+     VALUES (?, ?, ?, 'genesis', NULL)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at,
+       updated_by = excluded.updated_by, signature = NULL`,
+  );
+  const values: Record<string, unknown> = { ...DEFAULT_PARAMS, ...(overrides ?? {}) };
+  runTransaction(db, () => {
+    for (const key of Object.keys(values).sort()) {
+      upsert.run(key, JSON.stringify(values[key]), genesisTimestamp);
+    }
+  });
 }
 
 export function getParam<T = unknown>(db: DatabaseSync, key: string): T {
-  if (cache.has(key)) {
-    return cache.get(key) as T;
-  }
-
-  const row = db.prepare('SELECT value FROM protocol_params WHERE key = ?').get(key) as
-    | { value: string }
-    | undefined;
-
-  if (!row) {
+  const raw = selectValue(db, key);
+  if (raw === undefined) {
     const defaultVal = DEFAULT_PARAMS[key];
     if (defaultVal === undefined) {
       throw new Error(`Unknown protocol param: ${key}`);
     }
     return defaultVal as T;
   }
-
-  const parsed = JSON.parse(row.value) as T;
-  cache.set(key, parsed);
-  return parsed;
+  return JSON.parse(raw) as T;
 }
 
-// skipGovernance: bypass governance validation for admin/dev operations.
-// Governance validation enforces WP v2 Appendix A rules (constitutional
-// immutability, bounded ranges). Admin and dev seed scripts may need to
-// set values outside normal governance bounds (e.g., jury_size=1 for
-// small-network testing).
+// A LOCAL write: it changes this database only and never rides a block. For
+// tests, hand-built tools and node-local bookkeeping. On a network, params
+// change through an approved on-chain change (core/consensus/param-change.ts);
+// writing one node's table directly would leave it disagreeing with the rest.
+//
+// skipGovernance: bypass governance validation (WP v2 Appendix A: constitutional
+// immutability, bounded ranges) for tests that need a value outside the bounds.
 export function setParam(
   db: DatabaseSync,
   key: string,
@@ -58,29 +97,53 @@ export function setParam(
   const now = Math.floor(Date.now() / 1000);
   const jsonValue = JSON.stringify(value);
 
-  const existing = db.prepare('SELECT value FROM protocol_params WHERE key = ?').get(key) as
-    | { value: string }
-    | undefined;
+  const existing = selectValue(db, key);
 
   runTransaction(db, () => {
     db.prepare(
       `INSERT INTO protocol_param_changes (key, old_value, new_value, updated_at, updated_by, signature)
        VALUES (?, ?, ?, ?, ?, ?)`
-    ).run(key, existing?.value ?? null, jsonValue, now, updatedBy ?? null, signature ?? null);
+    ).run(key, existing ?? null, jsonValue, now, updatedBy ?? null, signature ?? null);
 
-    // Upsert
-    if (existing) {
-      db.prepare(
-        'UPDATE protocol_params SET value = ?, updated_at = ?, updated_by = ?, signature = ? WHERE key = ?'
-      ).run(jsonValue, now, updatedBy ?? null, signature ?? null, key);
-    } else {
-      db.prepare(
-        'INSERT INTO protocol_params (key, value, updated_at, updated_by, signature) VALUES (?, ?, ?, ?, ?)'
-      ).run(key, jsonValue, now, updatedBy ?? null, signature ?? null);
-    }
+    db.prepare(
+      `INSERT INTO protocol_params (key, value, updated_at, updated_by, signature) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at,
+         updated_by = excluded.updated_by, signature = excluded.signature`
+    ).run(key, jsonValue, now, updatedBy ?? null, signature ?? null);
   });
+}
 
-  cache.set(key, value);
+/**
+ * Apply an approved on-chain change (core/consensus/param-change.ts). Runs
+ * inside a committed block's apply, so every value comes from the block:
+ * updated_at is the block timestamp and the history row names the block and
+ * the proposal, never this node's clock.
+ */
+export function writeParamFromChain(
+  db: DatabaseSync,
+  change: { key: string; value: unknown; proposalId: string; blockNumber: number; blockTimestamp: number },
+): void {
+  const jsonValue = JSON.stringify(change.value);
+  const existing = selectValue(db, change.key);
+  const updatedBy = `proposal:${change.proposalId}`;
+  db.prepare(
+    `INSERT INTO protocol_param_changes
+       (key, old_value, new_value, updated_at, updated_by, signature, block_number, proposal_id)
+     VALUES (?, ?, ?, ?, ?, NULL, ?, ?)`,
+  ).run(change.key, existing ?? null, jsonValue, change.blockTimestamp, updatedBy, change.blockNumber, change.proposalId);
+  db.prepare(
+    `INSERT INTO protocol_params (key, value, updated_at, updated_by, signature) VALUES (?, ?, ?, ?, NULL)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at,
+       updated_by = excluded.updated_by, signature = NULL`,
+  ).run(change.key, jsonValue, change.blockTimestamp, updatedBy);
+}
+
+/** Has an on-chain change with this proposal id ever been applied here? */
+export function isParamProposalApplied(db: DatabaseSync, proposalId: string): boolean {
+  return (
+    db.prepare('SELECT 1 AS x FROM protocol_param_changes WHERE proposal_id = ? LIMIT 1').get(proposalId) !==
+    undefined
+  );
 }
 
 export function getAllParams(db: DatabaseSync): Record<string, unknown> {
@@ -93,4 +156,98 @@ export function getAllParams(db: DatabaseSync): Record<string, unknown> {
     result[row.key] = JSON.parse(row.value);
   }
   return result;
+}
+
+export interface EffectiveParam {
+  key: string;
+  /** The value in force: the stored row, else the default. */
+  value: unknown;
+  /** 'chain' when a stored row (genesis or a later change) sets it, 'default' otherwise. */
+  source: 'chain' | 'default';
+  defaultValue: unknown;
+  updatedAt: number | null;
+  updatedBy: string | null;
+  class: ParamClass | null;
+  low: number | null;
+  high: number | null;
+  description: string | null;
+}
+
+/** Every registered or defaulted param with the value in force, sorted by key. */
+export function listEffectiveParams(db: DatabaseSync): EffectiveParam[] {
+  const rows = db
+    .prepare('SELECT key, value, updated_at, updated_by FROM protocol_params')
+    .all() as Array<{ key: string; value: string; updated_at: number; updated_by: string | null }>;
+  const stored = new Map(rows.map((r) => [r.key, r]));
+  const keys = [...new Set([...Object.keys(DEFAULT_PARAMS), ...Object.keys(PARAM_GOVERNANCE)])].sort();
+  return keys.map((key) => {
+    const row = stored.get(key);
+    const spec = PARAM_GOVERNANCE[key];
+    return {
+      key,
+      value: row ? JSON.parse(row.value) : (DEFAULT_PARAMS[key] ?? null),
+      source: row ? 'chain' : 'default',
+      defaultValue: DEFAULT_PARAMS[key] ?? null,
+      updatedAt: row?.updated_at ?? null,
+      updatedBy: row?.updated_by ?? null,
+      class: spec?.class ?? null,
+      low: spec?.low ?? null,
+      high: spec?.high ?? null,
+      description: spec?.description ?? null,
+    };
+  });
+}
+
+export interface ParamChangeRecord {
+  id: number;
+  key: string;
+  oldValue: unknown;
+  newValue: unknown;
+  updatedAt: number;
+  updatedBy: string | null;
+  /** The block that carried the change; null for a local write. */
+  blockNumber: number | null;
+  proposalId: string | null;
+}
+
+/** Recorded param changes, newest first. */
+export function listParamChanges(
+  db: DatabaseSync,
+  opts: { key?: string; limit?: number } = {},
+): ParamChangeRecord[] {
+  const limit = Math.max(1, Math.min(500, Math.floor(opts.limit ?? 100)));
+  const rows = (
+    opts.key
+      ? db
+          .prepare(
+            `SELECT id, key, old_value, new_value, updated_at, updated_by, block_number, proposal_id
+               FROM protocol_param_changes WHERE key = ? ORDER BY id DESC LIMIT ?`,
+          )
+          .all(opts.key, limit)
+      : db
+          .prepare(
+            `SELECT id, key, old_value, new_value, updated_at, updated_by, block_number, proposal_id
+               FROM protocol_param_changes ORDER BY id DESC LIMIT ?`,
+          )
+          .all(limit)
+  ) as Array<{
+    id: number;
+    key: string;
+    old_value: string | null;
+    new_value: string;
+    updated_at: number;
+    updated_by: string | null;
+    block_number: number | null;
+    proposal_id: string | null;
+  }>;
+  return rows.map((r) => ({
+    id: r.id,
+    key: r.key,
+    oldValue: r.old_value === null ? null : JSON.parse(r.old_value),
+    newValue: JSON.parse(r.new_value),
+    updatedAt: r.updated_at,
+    updatedBy: r.updated_by,
+    blockNumber: r.block_number,
+    proposalId: r.proposal_id,
+  }));
 }

@@ -100,4 +100,8 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
  */
 // 2026-12-09.2: miner tiers dropped the uptime rule (a day boundary now promotes
 // miners an older node would have left at Tier 1, which changes the fee split).
-export const CHAIN_RULES_VERSION = '2026-12-09.2';
+// 2026-12-09.3: protocol params come from genesis and change only through an
+// approved block lane; double-sign evidence rides blocks and slashes, removes
+// and jails the signer; offline removal jails too. Both new lanes are folded
+// into the block hash, and the genesis block now commits to the genesis file.
+export const CHAIN_RULES_VERSION = '2026-12-09.3';
