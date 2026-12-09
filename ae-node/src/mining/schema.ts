@@ -12,14 +12,6 @@ export function initializeMiningSchema(db: DatabaseSync): void {
       FOREIGN KEY (account_id) REFERENCES accounts(id)
     );
 
-    CREATE TABLE IF NOT EXISTS miner_heartbeats (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      miner_id TEXT NOT NULL,
-      timestamp INTEGER NOT NULL,
-      block_height INTEGER NOT NULL,
-      FOREIGN KEY (miner_id) REFERENCES miners(id)
-    );
-
     CREATE TABLE IF NOT EXISTS miner_tier_changes (
       id TEXT PRIMARY KEY,
       miner_id TEXT NOT NULL,
@@ -65,8 +57,6 @@ export function initializeMiningSchema(db: DatabaseSync): void {
       FOREIGN KEY (miner_id) REFERENCES miners(id)
     );
 
-    CREATE INDEX IF NOT EXISTS idx_heartbeats_miner ON miner_heartbeats(miner_id);
-    CREATE INDEX IF NOT EXISTS idx_heartbeats_time ON miner_heartbeats(timestamp);
     CREATE INDEX IF NOT EXISTS idx_miners_active ON miners(is_active);
     CREATE INDEX IF NOT EXISTS idx_miners_tier ON miners(tier);
     CREATE INDEX IF NOT EXISTS idx_miner_assignments ON miner_verification_assignments(miner_id);

@@ -1,11 +1,20 @@
 // FIFO miner-assignment queue.
 //
 // White paper 7.1: verifications are assigned via a FIFO queue rather than
-// chosen by the miner. Two filters apply on top of FIFO:
-//   - heartbeat liveness (skip miners who have gone offline)
-//   - conflict-of-interest (skip miners with direct transaction history with
-//     either party in the case)
-// Both filters fall back gracefully on a small early network.
+// chosen by the miner. A conflict-of-interest filter applies on top of FIFO
+// (skip miners with direct transaction history with the applicant), and falls
+// back gracefully on a small early network.
+//
+// LEGACY: nothing in production calls assignMinersToPanel since verification
+// panels moved on chain (verification/panel-operation.ts), where any active
+// miner may score and the completion target is snapshotted from chain state.
+// It uses the wall clock and a module-level cursor, so it must never be wired
+// into a consensus path as it stands. The rows it writes feed miner tiers
+// (mining/tiers.ts), which is one more reason. expireOverdueAssignments below
+// is still called by the day cycle, with the block timestamp.
+//
+// The heartbeat liveness filter that used to sit here is gone along with
+// heartbeats themselves (December 2026).
 
 import { DatabaseSync } from 'node:sqlite';
 import { v4 as uuid } from 'uuid';
@@ -43,18 +52,6 @@ export function assignMinersToPanel(
   }
   if (eligible.length === 0) return []; // no miners available
 
-  // Heartbeat liveness filter. A miner that hasn't sent a heartbeat in three
-  // intervals is treated as offline and skipped. Bootstrap exception:
-  // miners that have never sent ANY heartbeat are still eligible (this is
-  // the very first miner before block production starts).
-  const heartbeatInterval = getParam<number>(db, 'mining.heartbeat_interval_seconds');
-  const stalenessThreshold = now - 3 * heartbeatInterval;
-  eligible = eligible.filter((m) => {
-    const last = mining.lastHeartbeatAt(m.id);
-    if (last === null) return true; // never seen — bootstrap allowance
-    return last >= stalenessThreshold;
-  });
-
   // Filter out miners with transaction history with this account.
   // (Still inline — the conflict-of-interest query crosses tables in a way
   // ITransactionStore could grow to express, but a single dedicated method
@@ -68,7 +65,7 @@ export function assignMinersToPanel(
     return txCount.cnt === 0;
   });
 
-  // Small-network fallback, mirroring the heartbeat bootstrap allowance above.
+  // Small-network fallback.
   //
   // On an early network every active miner may have transacted with the
   // applicant, which empties the pool. Returning [] there is not a soft

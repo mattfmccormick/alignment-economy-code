@@ -2,7 +2,6 @@
 //
 // Tables behind this interface:
 //   - miners                         (one row per active miner identity)
-//   - miner_heartbeats               (append-only liveness pings)
 //   - miner_verification_assignments (FIFO queue rows for verification panels)
 //   - miner_jury_service             (audit trail for jury attendance + accuracy)
 //   - miner_tier_changes             (audit trail for tier promotions/demotions)
@@ -98,20 +97,6 @@ export interface IMiningStore {
 
   /** Append an audit row to miner_tier_changes. */
   recordTierChange(input: TierChangeInsert): void;
-
-  // ── miner_heartbeats ───────────────────────────────────────────
-
-  /** Append a heartbeat. */
-  insertHeartbeat(minerId: string, blockHeight: number, timestamp: number): void;
-
-  /** Count of heartbeats from this miner at or after the given timestamp. */
-  countHeartbeatsSince(minerId: string, sinceTimestamp: number): number;
-
-  /** The most recent heartbeat timestamp for a miner, or null if never seen. */
-  lastHeartbeatAt(minerId: string): number | null;
-
-  /** Delete heartbeats older than the cutoff. Used by the daily cleanup. */
-  deleteHeartbeatsBefore(cutoffTimestamp: number): void;
 
   // ── miner_verification_assignments ─────────────────────────────
 

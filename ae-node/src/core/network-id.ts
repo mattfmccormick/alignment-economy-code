@@ -98,4 +98,6 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
  * instead of failing in confusing ways later. Refused only when the database
  * already has blocks past genesis; an empty one is simply stamped.
  */
-export const CHAIN_RULES_VERSION = '2026-12-09';
+// 2026-12-09.2: miner tiers dropped the uptime rule (a day boundary now promotes
+// miners an older node would have left at Tier 1, which changes the fee split).
+export const CHAIN_RULES_VERSION = '2026-12-09.2';

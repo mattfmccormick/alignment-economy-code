@@ -117,3 +117,33 @@ export function runSavepoint<T>(
     throw e;
   }
 }
+
+/** The database cannot continue safely (for example a savepoint could not be rolled back). */
+export class LocalDatabaseFailure extends Error {}
+
+// SQLite result codes that describe this machine, not the data: busy, locked,
+// out of memory, read-only, I/O error, corrupt, disk full, cannot open, not a
+// database. (Extended codes carry the primary code in the low byte.) Same list
+// as isLocalFailure in core/consensus/apply-operations.ts, which could import
+// this one instead of keeping its own copy.
+const LOCAL_SQLITE_CODES = new Set([5, 6, 7, 8, 10, 11, 13, 14, 26]);
+const LOCAL_SQLITE_MESSAGES =
+  /database is locked|database table is locked|out of memory|attempt to write a readonly database|disk I.O error|database disk image is malformed|database or disk is full|unable to open database file|file is not a database/i;
+
+/**
+ * True when an error is a failure of THIS machine's database rather than a
+ * property of the data being processed.
+ *
+ * A deterministic state machine that contains per-item failures (skip this one,
+ * carry on with the rest) must rethrow these. Every node hits a data error the
+ * same way, so they all skip together; a disk-full or locked-database error
+ * happens on one machine only, and skipping it would leave that node quietly
+ * out of step with the others.
+ */
+export function isLocalDatabaseFailure(err: unknown): boolean {
+  if (err instanceof LocalDatabaseFailure) return true;
+  const code = (err as { errcode?: unknown } | null)?.errcode;
+  if (typeof code === 'number' && LOCAL_SQLITE_CODES.has(code & 0xff)) return true;
+  const msg = err instanceof Error ? err.message : String(err);
+  return LOCAL_SQLITE_MESSAGES.test(msg);
+}

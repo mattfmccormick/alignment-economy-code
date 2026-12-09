@@ -17,12 +17,6 @@ export interface Miner {
   bootstrapAdmitted?: boolean;
 }
 
-export interface MinerHeartbeat {
-  minerId: string;
-  timestamp: number;
-  blockHeight: number;
-}
-
 export interface TierChange {
   id: string;
   minerId: string;

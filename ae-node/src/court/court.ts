@@ -1079,7 +1079,7 @@ function dismissCase(db: DatabaseSync, caseId: string, nowSec: number): void {
       setEscrowed(db, courtCase.defendantId, false);
     }
     store.setVerdict(caseId, null, 'dismissed', nowSec);
-    recordJuryService(db, caseId, null);
+    recordJuryService(db, caseId, null, nowSec);
 
     if (isAppeal && courtCase.appealOf) {
       const original = getCase(db, courtCase.appealOf);
@@ -1214,8 +1214,8 @@ function finalizeCase(db: DatabaseSync, caseId: string, finalVerdict: Verdict, n
     // (the white paper's "miner accuracy is measured against court outcomes")
     // and to every juror's duty record. Once, at the end, so an overturned
     // verdict never touches anyone's record.
-    applyAccuracyImpact(db, { ...original, verdict: finalVerdict });
-    for (const id of roundIds) recordJuryService(db, id, finalVerdict);
+    applyAccuracyImpact(db, { ...original, verdict: finalVerdict }, nowSec);
+    for (const id of roundIds) recordJuryService(db, id, finalVerdict, nowSec);
   });
 }
 
@@ -1428,7 +1428,15 @@ export function resolveAppeal(db: DatabaseSync, appealCaseId: string, nowSec: nu
 
 // ========== Accuracy Impact ==========
 
-export function applyAccuracyImpact(db: DatabaseSync, courtCase: CourtCase): void {
+// applyAccuracyImpact and recordJuryService write the records miner tiers are
+// computed from (mining/tiers.ts: verification accuracy, jury accuracy and
+// attendance), and applyAccuracyImpact can demote a Tier 2 miner directly.
+// Tier is consensus state (it sets the fee split), but the court is still
+// node-local. That is consistent only because new cases are refused on a
+// network with more than one active validator (COURT_NOT_ON_CHAIN). When the
+// court moves on chain, these writes must ride that path. `nowSec` is the
+// sweep's time, which is the block timestamp when the day cycle runs it.
+export function applyAccuracyImpact(db: DatabaseSync, courtCase: CourtCase, nowSec: number = nowSeconds()): void {
   if (courtCase.verdict !== 'guilty') return;
 
   // Find the original verification panel for the defendant
@@ -1443,7 +1451,7 @@ export function applyAccuracyImpact(db: DatabaseSync, courtCase: CourtCase): voi
     'SELECT miner_id, score FROM panel_reviews WHERE panel_id = ?'
   ).all(panel.id) as Array<{ miner_id: string; score: number }>;
 
-  const now = nowSeconds();
+  const now = nowSec;
 
   for (const review of reviews) {
     // A score of 50 or more judged the account likely human, which the court
@@ -1461,7 +1469,7 @@ export function applyAccuracyImpact(db: DatabaseSync, courtCase: CourtCase): voi
       const accuracy = getCompositeAccuracy(db, review.miner_id);
       const threshold = getParam<number>(db, 'mining.tier2_accuracy_threshold') * 100;
       if (accuracy < threshold) {
-        setMinerTier(db, review.miner_id, 1, `Demoted: accuracy ${accuracy.toFixed(1)}% after court verdict`);
+        setMinerTier(db, review.miner_id, 1, `Demoted: accuracy ${accuracy.toFixed(1)}% after court verdict`, nowSec);
       }
     }
   }
@@ -1481,12 +1489,17 @@ export function applyAccuracyImpact(db: DatabaseSync, courtCase: CourtCase): voi
  * This had no production caller, so attendance was always 100% and jury
  * accuracy was never measured.
  */
-export function recordJuryService(db: DatabaseSync, caseId: string, finalVerdict?: Verdict | null): void {
+export function recordJuryService(
+  db: DatabaseSync,
+  caseId: string,
+  finalVerdict?: Verdict | null,
+  nowSec: number = nowSeconds(),
+): void {
   const jurors = courtStore(db).findJurorsByCase(caseId);
   const courtCase = getCase(db, caseId)!;
   const verdict = finalVerdict === undefined ? courtCase.verdict : finalVerdict;
   const mining = miningStore(db);
-  const now = nowSeconds();
+  const now = nowSec;
 
   for (const juror of jurors) {
     const voted = juror.vote !== null;

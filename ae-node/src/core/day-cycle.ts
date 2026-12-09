@@ -467,13 +467,11 @@ export function runExpireAndRebase(db: DatabaseSync, blockTimestampSec?: number)
   // queue held an applicant at their existing percentHuman indefinitely â€” zero
   // for a new joiner, which means every spend burns.
   expireOverdueAssignments(db, nowSec);
-  // Re-evaluate miner tiers on the rolling window, and prune heartbeats past
-  // it. evaluateMinerTier had no production caller, so a miner's tier was
-  // whatever it was at registration, permanently — nobody promoted for doing
-  // the work well, nobody demoted for going dark. Tier 2 is who gets seated on
-  // juries, so an inert tier system means jury composition never reflects
-  // conduct.
-  runMinerTierEvaluation(db);
+  // Re-evaluate miner tiers. Tier decides the fee split, so it is consensus
+  // state: evaluated here, at the block that crosses the boundary, from chain
+  // state and the block's timestamp only, so every node (and a node replaying
+  // this boundary days later) reaches the same tiers. See mining/tiers.ts.
+  runMinerTierEvaluation(db, nowSec);
   expireDaily(db);                  // phase: expiring
   const event = rebase(db);         // phase: rebasing
   rebalanceVouchLocks(db);          // WP v2: percentage-based locks scale with balance
