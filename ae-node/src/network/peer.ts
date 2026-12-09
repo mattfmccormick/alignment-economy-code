@@ -62,6 +62,25 @@ function proposalDedupKey(data: unknown): string {
 }
 
 /**
+ * Dedup key for a gossiped candidate block: its hash plus the consensus round
+ * the sender (re-)proposed it in (`proposalRound`, outside the block hash).
+ *
+ * Keyed on the hash alone, a locked validator's re-proposal of a block peers
+ * had seen in an earlier round was dropped by every peer, so a validator that
+ * had lost the payload could never get it back. With the round in the key each
+ * (hash, round) is still relayed at most once per node, so relaying cannot
+ * loop. Only a small non-negative integer counts as a round; anything else
+ * falls back to the bare hash.
+ */
+export function blockDedupKey(data: unknown): string | undefined {
+  const d = data as { hash?: unknown; proposalRound?: unknown } | null;
+  if (!d || typeof d.hash !== 'string') return undefined;
+  const r = d.proposalRound;
+  if (typeof r === 'number' && Number.isInteger(r) && r >= 0 && r <= 100_000) return `${d.hash}:${r}`;
+  return d.hash;
+}
+
+/**
  * Dedup key for a Vote payload (prevote or precommit).
  * (kind, height, round, validator, blockHash) — including blockHash so
  * a double-voting validator's two distinct votes don't collapse into
@@ -426,8 +445,9 @@ export class PeerManager extends EventEmitter {
       }
       case 'new_block': {
         if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
-        const blockHash = (msg.data as { hash: string }).hash;
-        if (!this.markSeenAndAccept(this.seenBlocks, blockHash, 1000)) return;
+        const blockKey = blockDedupKey(msg.data);
+        if (blockKey === undefined) return; // no hash: nothing anyone could stash or apply
+        if (!this.markSeenAndAccept(this.seenBlocks, blockKey, 1000)) return;
         // The third arg (publicKey) lets validators bind producer identity to
         // the cryptographic key, not just the spoofable senderId string.
         this.emit('block:received', msg.data, msg.senderId, msg.publicKey);

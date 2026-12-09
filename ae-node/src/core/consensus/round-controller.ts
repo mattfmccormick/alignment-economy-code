@@ -337,6 +337,15 @@ export class RoundController {
   }
 
   /**
+   * Hash of the proposal this round accepted (our own, or a verified one from
+   * the expected proposer), or null before one arrives. The driver collects it
+   * so the content for that hash stays stashed while the height is undecided.
+   */
+  getProposalHash(): string | null {
+    return this.proposal?.blockHash ?? null;
+  }
+
+  /**
    * True when our priorLock is overridden by a more recent polka:
    *   priorLock exists, priorPolka exists,
    *   priorPolka.round > priorLock.round,

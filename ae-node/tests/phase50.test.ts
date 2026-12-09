@@ -402,9 +402,23 @@ describe('Phase 50: Block timestamp bounds', () => {
       pm.emit('block:received', stale);
       assert.equal(producer.stashSize(), before + 1, 'a block at a decided height is dropped');
 
-      // However many distinct candidates a peer sends, the stash stays bounded.
+      // However many distinct candidates one peer sends, it holds at most
+      // MAX_STASH_PER_RELAYER slots (its own oldest go first)...
       for (let i = 2; i < BftBlockProducer.MAX_STASH + 20; i++) {
-        pm.emit('block:received', nextBlockPayload(env.db, ts - i));
+        pm.emit('block:received', nextBlockPayload(env.db, ts - i), 'peer-a', 'aa'.repeat(32));
+      }
+      assert.ok(
+        producer.stashSize() <= before + 1 + BftBlockProducer.MAX_STASH_PER_RELAYER,
+        `one relaying peer is capped (stash ${producer.stashSize()})`,
+      );
+      // ...and however many peers send them, the stash stays bounded.
+      for (let i = 0; i < BftBlockProducer.MAX_STASH + 20; i++) {
+        pm.emit(
+          'block:received',
+          nextBlockPayload(env.db, ts - 200 - i),
+          `peer-${i}`,
+          i.toString(16).padStart(64, '0'),
+        );
       }
       assert.equal(producer.stashSize(), BftBlockProducer.MAX_STASH, 'the stash is capped');
     } finally {

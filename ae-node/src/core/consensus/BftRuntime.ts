@@ -111,4 +111,19 @@ export class BftRuntime {
   getCurrentRound(): number {
     return this.driver.getCurrentRound();
   }
+
+  /** Hashes the round state references at the current height. See BftDriver.getPinnedHashes. */
+  getPinnedHashes(): ReadonlySet<string> {
+    return this.driver.getPinnedHashes();
+  }
+
+  /** Move to a later height after the chain advanced by another path. See BftDriver.advanceToHeight. */
+  advanceToHeight(height: number): void {
+    this.driver.advanceToHeight(height);
+  }
+
+  /** True while paused on a certified block whose content has not arrived. */
+  isAwaitingContent(): boolean {
+    return this.driver.isAwaitingContent();
+  }
 }

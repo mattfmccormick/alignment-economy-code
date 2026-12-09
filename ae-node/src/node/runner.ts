@@ -489,6 +489,10 @@ export class AENodeRunner {
           recordStateRoot(this.db, block.number);
 
           this.p2pNode.consensus.notifyHeightAdvanced?.(block.number);
+          // Move the consensus loop up to the new head, or a node that started
+          // behind keeps running rounds for a height the network has left and
+          // never votes again (BftBlockProducer.syncToChainHead).
+          this.bftBlockProducer?.syncToChainHead();
           logger.info(
             'blocks',
             `Synced historical block ${block.number} (${txs.length} txs replayed, ${validatorChanges.length} validator changes applied)`,
