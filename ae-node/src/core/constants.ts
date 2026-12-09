@@ -16,6 +16,25 @@ export const TARGET_EARNED_PER_PERSON = 52_560_000_000_000n;  // 525,600.0000000
 export const TRANSACTION_FEE_RATE = 50n;
 export const FEE_DENOMINATOR = 10_000n;
 
+// Ambient points climb a space hierarchy (room, building, city, state, ...)
+// and each level above the room takes its collection cut out of the level
+// below it. This is how many levels ABOVE the tagged space can take a cut.
+//
+// Why 8: the deepest real-world chain we can name is room, floor, building,
+// block or campus, neighbourhood, city, county or region, state or province,
+// nation. That is 8 levels above the room. Anything deeper is either a mistake
+// or someone stacking empty spaces to skim a cut at every level.
+//
+// Why a cap at all: the walk runs for every ambient tag on every node at the
+// day boundary, so it must be bounded. Beyond the cap the walk stops climbing
+// and higher levels get nothing from that tag. The cap also guarantees the walk
+// ends even if the spaces table ever held a loop.
+//
+// Why a constant and not a governed parameter: changing it changes who gets
+// paid, so every node must use the same value at every height. A constant
+// moves with the code version. A parameter would need an activation height.
+export const MAX_SPACE_HIERARCHY_ANCESTORS = 8;
+
 // Protocol rules (boolean constants)
 export const POINTS_EXPIRE_DAILY = true;
 export const ONLY_INDIVIDUALS_RECEIVE_ALLOCATIONS = true;

@@ -113,17 +113,30 @@ describe('Phase 6: Tagging System', () => {
     const dist = distributeAmbientThroughHierarchy(db, room.id, DAILY_AMBIENT_POINTS);
     assert.ok(dist.length >= 2, 'Should have distributions for room and ancestors');
 
-    // Room gets full amount, building takes 30% of that, city takes 10% of building's take, etc.
+    // Cut sizes: building collects 30% of the room's value, city collects 10%
+    // of the building's collection, and so on up.
+    //
+    // Expectation changed (tag payout conservation fix): this test used to
+    // assert the room KEPT the full amount while every ancestor was paid its cut
+    // on top, which paid out about 133% of what the tagger spent. Now each cut
+    // comes out of the level below it: `collected` is the cut a level took in
+    // (the old expected values, unchanged), and `amount` is what it keeps after
+    // the level above takes its cut. The kept amounts add up to exactly 100%.
     const roomDist = dist.find(d => d.spaceId === room.id)!;
-    assert.equal(roomDist.amount, DAILY_AMBIENT_POINTS);
+    assert.equal(roomDist.collected, DAILY_AMBIENT_POINTS);
 
     const buildingDist = dist.find(d => d.spaceId === building.id)!;
     const expectedBuilding = (DAILY_AMBIENT_POINTS * 3000n) / 10000n; // 30%
-    assert.equal(buildingDist.amount, expectedBuilding);
+    assert.equal(buildingDist.collected, expectedBuilding);
+    assert.equal(roomDist.amount, DAILY_AMBIENT_POINTS - expectedBuilding, 'the room keeps what the building did not take');
 
     const cityDist = dist.find(d => d.spaceId === city.id)!;
     const expectedCity = (expectedBuilding * 1000n) / 10000n; // 10% of building's take
-    assert.equal(cityDist.amount, expectedCity);
+    assert.equal(cityDist.collected, expectedCity);
+    assert.equal(buildingDist.amount, expectedBuilding - expectedCity, "the city's cut comes out of the building's");
+
+    const totalKept = dist.reduce((s, d) => s + d.amount, 0n);
+    assert.equal(totalKept, DAILY_AMBIENT_POINTS, 'the hierarchy splits the value; it never pays out more');
 
     // Submit ambient tags and finalize
     submitAmbientTags(db, user.account.id, 1, [{ spaceId: room.id, minutesOccupied: 1440 }]);
