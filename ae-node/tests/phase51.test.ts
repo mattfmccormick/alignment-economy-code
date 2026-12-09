@@ -443,9 +443,16 @@ describe('Phase 51: Content-validation gate', () => {
         const bare = { ...payload, parentCertificate: undefined, prevCommitCertHash: null };
         bare.hash = computeBlockHash(bare.number, bare.previousHash, ts, merkleRoot, 1, null);
         env.pm.emit('block:received', bare);
-        const r2 = (env.producer as unknown as {
+        // Refused at the door now: it never takes a stash slot.
+        assert.equal(env.producer.hasStashed(bare.hash), false, 'a block without its parent certificate is not stashed');
+        const internals = env.producer as unknown as {
           validateStashedBlock: (hash: string) => { valid: boolean; error?: string };
-        }).validateStashedBlock(bare.hash);
+          addToStash: (p: IncomingBlockPayload, relayer: string, fromValidator: boolean) => void;
+        };
+        assert.equal(internals.validateStashedBlock(bare.hash).valid, false);
+        // And the vote gate still refuses it on its own, should one ever get in.
+        internals.addToStash(bare as IncomingBlockPayload, 'unknown', false);
+        const r2 = internals.validateStashedBlock(bare.hash);
         assert.equal(r2.valid, false);
         assert.match(r2.error ?? '', /no parent certificate/);
       }

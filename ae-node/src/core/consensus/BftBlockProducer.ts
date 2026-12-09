@@ -26,18 +26,22 @@
 //     - Drain the stash entry.
 //     - notifyHeightAdvanced + notifyFinalized on the consensus engine.
 //
-// What this class does NOT yet handle (call-out comments mark each):
-//   - The race where onCommit fires before the stashed block arrives.
-//     Practically rare under our BFT timeouts (rounds take 1.5+ seconds,
-//     block content travels in milliseconds), and full mesh + ordered
-//     WebSocket frames make it practically impossible. A bulletproof
-//     fix is to bundle block content INTO the Proposal payload.
-//   - Stash size cap / TTL. Forks or aborted rounds leave entries
-//     unclaimed; eventually we'll want a sweep.
-//   - Transaction gossip. Locally-submitted transactions on one node
-//     don't yet reach other nodes' unblocked queues — that's a
-//     separate session. For now the proposer can only include txs
-//     that hit their own DB.
+// Stash discipline (anyone can send a new_block, so the stash is attack
+// surface):
+//   - Admission: only heights head+1 and head+2, contents matching the hash,
+//     and a parent certificate that verifies against the validator set.
+//   - Pinning: every hash the round state references at the current height
+//     (our candidate, accepted proposals, our votes, the lock, polkas) is
+//     never evicted. A flood can delay content that has not been proposed
+//     yet, never take away what consensus is already using.
+//   - Eviction: head+2 before head+1, blocks relayed by non-validators
+//     before blocks relayed by validators, oldest first; plus a cap per
+//     relaying peer.
+//
+// When onCommit fires for a hash whose content never arrived (possible once
+// a quorum can form without this node, or on an observer), the driver pauses
+// at that height instead of halting, and resumes when the block arrives by
+// late gossip or catch-up sync (syncToChainHead).
 
 import { DatabaseSync } from 'node:sqlite';
 import { runTransaction } from '../../db/connection.js';
@@ -215,7 +219,7 @@ import {
 import { commitBlockSideEffects } from '../../mining/rewards.js';
 import type { Block } from '../types.js';
 import { BftRuntime } from './BftRuntime.js';
-import type { IBftClock } from './bft-driver.js';
+import { BlockContentUnavailableError, type IBftClock } from './bft-driver.js';
 import type { IValidatorSet } from './IValidatorSet.js';
 import type { LocalValidator, TimeoutConfig } from './round-controller.js';
 import type { CommitCertificate } from './commit-certificate.js';
@@ -352,17 +356,53 @@ export interface BftBlockProducerConfig {
   blockIntervalMs?: number;
 }
 
+/** A stashed candidate block and who handed it to us. */
+interface StashEntry {
+  payload: IncomingBlockPayload;
+  /** Public key of the peer that delivered it ('self' for our own candidates). */
+  relayer: string;
+  /** The relayer is an active validator (or us). Kept longer under pressure. */
+  fromValidator: boolean;
+}
+
 export class BftBlockProducer {
   private readonly db: DatabaseSync;
   private readonly peerManager: PeerManager;
-  private readonly stash = new Map<string, IncomingBlockPayload>();
+  /** Insertion-ordered (oldest first); re-inserting moves an entry to the end. */
+  private readonly stash = new Map<string, StashEntry>();
   /**
-   * Most candidate blocks held at once. Gossip is relayed by every node, so
-   * anything a peer sends lands here; without a bound, a peer streaming
-   * internally consistent junk blocks could grow memory without limit. A
-   * healthy chain needs a handful (one per round at the current height).
+   * Most candidate blocks held at once, not counting pinned ones (see
+   * pinnedHashes, bounded by rounds at one height). Gossip is relayed by every
+   * node, so anything a peer sends lands here; without a bound, a peer
+   * streaming internally consistent junk blocks could grow memory without
+   * limit. A healthy chain needs a handful (one per round at the current
+   * height).
    */
   static readonly MAX_STASH = 64;
+  /**
+   * Most unpinned entries one relaying peer can hold. An honest peer relays
+   * about one candidate per round, so this only bites a flooder, who then
+   * evicts its own junk instead of other peers' blocks. Peer identities are
+   * cheap, so this narrows a flood rather than stopping it; pinning and the
+   * eviction order are what protect the blocks consensus needs.
+   */
+  static readonly MAX_STASH_PER_RELAYER = 8;
+  /** Our own candidates at the current height. Pinned. Cleared on height change. */
+  private readonly ownCandidates = new Set<string>();
+  /**
+   * A block this node holds a commit certificate for but not the content of.
+   * The driver is paused at its height (BlockContentUnavailableError) until the
+   * content arrives by gossip (applied here with this certificate) or catch-up
+   * sync applies the block (syncToChainHead).
+   */
+  private awaitingContent: { height: number; hash: string; cert: CommitCertificate } | null = null;
+  /**
+   * Parent-certificate verdicts by (height, cert hash). Every candidate at a
+   * height seals one of very few distinct parent certificates, so admission
+   * pays for the signature checks once per certificate, not once per block.
+   */
+  private readonly parentCertVerdicts = new Map<string, boolean>();
+  private readonly onApplyFailed: ((height: number, blockHash: string, err: unknown) => void) | undefined;
   /**
    * Memoised dry-run verdicts, keyed by block hash. The round controller
    * validates a candidate twice per round (once before prevote, once before
@@ -391,7 +431,9 @@ export class BftBlockProducer {
     | ((regs: AccountRegistration[]) => void)
     | undefined;
   private readonly onTransactionsApplied: ((txs: WireTransaction[]) => void) | undefined;
-  private incomingBlockHandler: ((data: unknown) => void) | null = null;
+  private incomingBlockHandler:
+    | ((data: unknown, senderId?: unknown, senderPublicKey?: unknown) => void)
+    | null = null;
 
   constructor(config: BftBlockProducerConfig) {
     this.db = config.db;
@@ -412,6 +454,7 @@ export class BftBlockProducer {
     this.pendingTaggingOperations = config.pendingTaggingOperations;
     this.onTaggingOperationsApplied = config.onTaggingOperationsApplied;
     this.onTransactionsApplied = config.onTransactionsApplied;
+    this.onApplyFailed = config.onApplyFailed;
 
     const latest = getLatestBlock(this.db);
     const initialHeight = (latest?.number ?? 0) + 1;
@@ -458,21 +501,39 @@ export class BftBlockProducer {
     // This is apply-time defense; it doesn't prevent the cert from
     // forming if quorum signs blindly. Future work: gate prevote on
     // content validation inside RoundController.
-    this.incomingBlockHandler = (data: unknown) => {
+    //
+    // peer.ts passes (data, senderId, senderPublicKey); the sender is the
+    // peer that handed us this copy, which may be a relay rather than the
+    // block's producer (the payload does not name its producer).
+    this.incomingBlockHandler = (data: unknown, senderId?: unknown, senderPublicKey?: unknown) => {
       const payload = data as IncomingBlockPayload;
       if (typeof payload?.hash !== 'string') return;
       if (typeof payload?.timestamp !== 'number') return;
-      const ts = validateBlockTimestamp(
-        payload.timestamp,
-        Math.floor(Date.now() / 1000),
-        DEFAULT_MAX_TIMESTAMP_DRIFT_SEC,
-      );
-      if (!ts.valid) {
-        // Telemetry only; no throw. The block is silently dropped from
-        // this validator's view. If the rest of the network agrees the
-        // block is bad, no cert forms; if Byzantine quorum forces a
-        // cert, this validator falls behind and recovers via sync.
+      // Only the heights consensus can be working on: the next block, or one
+      // past it if a peer is a round ahead. Anything older is already decided
+      // and anything further out cannot be voted on yet (sync fetches it).
+      // Cheapest check first: junk at other heights costs nothing.
+      const head = getLatestBlock(this.db);
+      const headNumber = head?.number ?? 0;
+      if (typeof payload.number !== 'number' || payload.number <= headNumber || payload.number > headNumber + 2) {
         return;
+      }
+      // A block we already hold a commit certificate for: the certificate is
+      // the proof, so the clock-drift and admission checks below do not apply.
+      const awaited = this.awaitingContent?.hash === payload.hash;
+      if (!awaited) {
+        const ts = validateBlockTimestamp(
+          payload.timestamp,
+          Math.floor(Date.now() / 1000),
+          DEFAULT_MAX_TIMESTAMP_DRIFT_SEC,
+        );
+        if (!ts.valid) {
+          // Telemetry only; no throw. The block is silently dropped from
+          // this validator's view. If the rest of the network agrees the
+          // block is bad, no cert forms; if Byzantine quorum forces a
+          // cert, this validator falls behind and recovers via sync.
+          return;
+        }
       }
       // The contents must be the ones the hash commits to before they are
       // filed under that hash. Otherwise a proposer could hand different
@@ -484,12 +545,22 @@ export class BftBlockProducer {
         logger.warn('bft', `Ignoring block ${payload.hash.slice(0, 12)}…: ${seal.error}`);
         return;
       }
-      // Only the heights consensus can be working on: the next block, or one
-      // past it if a peer is a round ahead. Anything older is already decided
-      // and anything further out cannot be voted on yet (sync fetches it).
-      const head = getLatestBlock(this.db)?.number ?? 0;
-      if (typeof payload.number !== 'number' || payload.number <= head || payload.number > head + 2) return;
-      this.addToStash(payload);
+      const relayer = typeof senderPublicKey === 'string' && senderPublicKey ? senderPublicKey : 'unknown';
+      const fromValidator =
+        typeof senderId === 'string' &&
+        typeof senderPublicKey === 'string' &&
+        this.isActiveValidator(senderId, senderPublicKey);
+      if (awaited) {
+        this.addToStash(payload, relayer, fromValidator);
+        this.applyAwaitedContent();
+        return;
+      }
+      const problem = this.admissionProblem(payload, head?.hash ?? null, headNumber);
+      if (problem) {
+        logger.debug('bft', `Not stashing block ${payload.hash.slice(0, 12)}…: ${problem}`);
+        return;
+      }
+      this.addToStash(payload, relayer, fromValidator);
     };
     this.peerManager.on('block:received', this.incomingBlockHandler);
 
@@ -504,21 +575,221 @@ export class BftBlockProducer {
     }
     this.stash.clear();
     this.dryRunCache.clear();
+    this.ownCandidates.clear();
+    this.parentCertVerdicts.clear();
+    this.awaitingContent = null;
   }
 
-  /** Stash a candidate block, evicting the oldest entries past MAX_STASH. */
-  private addToStash(payload: IncomingBlockPayload): void {
-    this.stash.delete(payload.hash); // re-insert moves it to the newest slot
-    this.stash.set(payload.hash, payload);
-    while (this.stash.size > BftBlockProducer.MAX_STASH) {
-      const oldest = this.stash.keys().next().value as string;
-      this.stash.delete(oldest);
+  /**
+   * Why a gossiped candidate should not be stashed, or null to stash it. Runs
+   * after the content-integrity and seal checks, so the hash already commits
+   * to everything read here.
+   *
+   * head+1: it must extend our head and, past block 1, carry a parent
+   * certificate that verifies against the validators recorded for the head.
+   * The vote gate checks the same thing later; doing it here means junk built
+   * on a forged or missing certificate never takes a stash slot.
+   *
+   * head+2 (a peer one block ahead): it must seal a parent certificate, and
+   * that certificate (for a head+1 block we do not have yet) must verify
+   * against the live set, which is the set voting at head+1. Junk can only
+   * reach this tier by copying a real certificate, i.e. after the network has
+   * genuinely committed head+1, and even then it is evicted first.
+   */
+  private admissionProblem(payload: IncomingBlockPayload, headHash: string | null, headNumber: number): string | null {
+    const cert = payload.parentCertificate;
+    if (payload.number === headNumber + 1) {
+      if (headHash !== null && payload.previousHash !== headHash) {
+        return `does not extend our head ${headNumber}`;
+      }
+      if (payload.number === 1) return null; // block 1's parent is genesis: no certificate exists
+      if (!cert) return 'carries no parent certificate';
+      const snap = blockStore(this.db).findValidatorSnapshot(payload.number - 1);
+      const signers = snap && snap.length > 0 ? new SnapshotValidatorSet(snap) : this.validatorSet;
+      return this.parentCertVerifies(payload, signers) ? null : 'parent certificate does not verify';
     }
+    // head+2
+    if (!cert || !payload.prevCommitCertHash) return 'seals no parent certificate';
+    return this.parentCertVerifies(payload, this.validatorSet) ? null : 'parent certificate does not verify';
+  }
+
+  /** Cached verifyCommitCertificate on a block's (already seal-checked) parent certificate. */
+  private parentCertVerifies(payload: IncomingBlockPayload, signers: IValidatorSet): boolean {
+    const cert = payload.parentCertificate!;
+    // The seal check proved prevCommitCertHash === computeCertHash(cert).
+    const key = `${payload.number - 1}:${payload.prevCommitCertHash}`;
+    const known = this.parentCertVerdicts.get(key);
+    if (known !== undefined) return known;
+    const ok = verifyCommitCertificate(cert, signers, { skipTimestampWindow: true }).valid;
+    if (this.parentCertVerdicts.size >= 256) this.parentCertVerdicts.clear();
+    this.parentCertVerdicts.set(key, ok);
+    return ok;
+  }
+
+  /** Same test BFTConsensus.validateBlockProducer applies: active, and the key matches. */
+  private isActiveValidator(accountId: string, nodePublicKey: string): boolean {
+    const v = this.validatorSet.findByAccountId(accountId);
+    return !!v && v.isActive && v.nodePublicKey === nodePublicKey;
+  }
+
+  /**
+   * Hashes that must never be evicted: whatever the round state references at
+   * the current height (accepted proposals, our votes, the lock, polkas), our
+   * own candidates, and a certified block we are still waiting for.
+   */
+  private pinnedHashes(): Set<string> {
+    const pinned = new Set<string>(this.runtime.getPinnedHashes());
+    for (const h of this.ownCandidates) pinned.add(h);
+    if (this.awaitingContent) pinned.add(this.awaitingContent.hash);
+    return pinned;
+  }
+
+  /**
+   * Stash a candidate block, then enforce the per-relayer cap and MAX_STASH.
+   *
+   * The old policy evicted the oldest entry whatever it was, so 64 junk blocks
+   * from any peer flushed the real proposal: every round voted NIL, a node that
+   * had precommitted could lose the payload before the certificate landed and
+   * fail-stop, and a locked validator could lose the value it is obliged to
+   * re-propose. Now pinned entries are never evicted, and among the rest the
+   * least useful go first (see evictionRank).
+   */
+  private addToStash(payload: IncomingBlockPayload, relayer: string, fromValidator: boolean): void {
+    const existing = this.stash.get(payload.hash);
+    // A block already held keeps its best provenance: a validator's copy does
+    // not become a stranger's because the stranger relayed it again.
+    const keepOld = existing !== undefined && existing.fromValidator && !fromValidator;
+    const entry: StashEntry = {
+      payload,
+      relayer: keepOld ? existing.relayer : relayer,
+      fromValidator: fromValidator || (existing?.fromValidator ?? false),
+    };
+    this.stash.delete(payload.hash); // re-insert moves it to the newest slot
+    this.stash.set(payload.hash, entry);
+
+    const overCapacity = () => this.stash.size > BftBlockProducer.MAX_STASH;
+    const relayerCount = (pinned?: Set<string>) => {
+      let n = 0;
+      for (const [h, e] of this.stash) if (e.relayer === entry.relayer && !pinned?.has(h)) n++;
+      return n;
+    };
+    // Our own candidates are pinned and exempt from the per-relayer cap.
+    const perRelayerApplies =
+      entry.relayer !== 'self' && relayerCount() > BftBlockProducer.MAX_STASH_PER_RELAYER;
+    if (!overCapacity() && !perRelayerApplies) return;
+    const pinned = this.pinnedHashes();
+    const headNumber = getLatestBlock(this.db)?.number ?? 0;
+    if (perRelayerApplies) {
+      while (relayerCount(pinned) > BftBlockProducer.MAX_STASH_PER_RELAYER) {
+        const victim = this.pickEvictionVictim(pinned, headNumber, (e) => e.relayer === entry.relayer);
+        if (!victim) break;
+        this.stash.delete(victim);
+      }
+    }
+    while (overCapacity()) {
+      const victim = this.pickEvictionVictim(pinned, headNumber, () => true);
+      if (!victim) break; // only pinned entries left; they are bounded by rounds at one height
+      this.stash.delete(victim);
+    }
+  }
+
+  /**
+   * Lower ranks are evicted first: head+2 (cannot be voted on yet), then head+1
+   * relayed by a non-validator, then head+1 relayed by a validator. In a
+   * validator mesh the real proposal arrives straight from its proposer, so a
+   * non-validator flooding the next height cannot displace it.
+   */
+  private evictionRank(e: StashEntry, headNumber: number): number {
+    if (e.payload.number !== headNumber + 1) return 0;
+    return e.fromValidator ? 2 : 1;
+  }
+
+  /** Oldest unpinned entry of the lowest rank matching `filter`, or undefined. */
+  private pickEvictionVictim(
+    pinned: Set<string>,
+    headNumber: number,
+    filter: (e: StashEntry) => boolean,
+  ): string | undefined {
+    let victim: string | undefined;
+    let victimRank = Infinity;
+    // Map iteration is insertion order, so the strict < keeps the oldest.
+    for (const [h, e] of this.stash) {
+      if (pinned.has(h) || !filter(e)) continue;
+      const rank = this.evictionRank(e, headNumber);
+      if (rank < victimRank) {
+        victim = h;
+        victimRank = rank;
+      }
+    }
+    return victim;
+  }
+
+  /** Drop everything at or below `headNumber`; it can never commit now. */
+  private pruneStash(headNumber: number): void {
+    for (const [h, e] of this.stash) {
+      if (typeof e.payload.number !== 'number' || e.payload.number <= headNumber) this.stash.delete(h);
+    }
+    this.ownCandidates.clear();
+    // Verdicts were against the old state; and keeping them would grow forever.
+    this.dryRunCache.clear();
   }
 
   /** Number of stashed candidate blocks. Useful for tests / metrics. */
   stashSize(): number {
     return this.stash.size;
+  }
+
+  /** True if content for this hash is stashed. Test / metrics hook. */
+  hasStashed(blockHash: string): boolean {
+    return this.stash.has(blockHash);
+  }
+
+  /** Height the consensus loop is working on. Test / observability hook. */
+  getConsensusHeight(): number {
+    return this.runtime.getCurrentHeight();
+  }
+
+  /** True while paused on a certified block whose content has not arrived. */
+  isAwaitingContent(): boolean {
+    return this.runtime.isAwaitingContent();
+  }
+
+  /**
+   * Bring consensus up to the chain head after blocks were applied by another
+   * path (catch-up sync). The driver's height used to be fixed at boot, so a
+   * node that started behind never joined live rounds. Safe to call often and
+   * redundantly: it only ever moves forward.
+   */
+  syncToChainHead(): void {
+    const headNumber = getLatestBlock(this.db)?.number ?? 0;
+    if (headNumber + 1 <= this.runtime.getCurrentHeight()) return;
+    this.pruneStash(headNumber);
+    if (this.awaitingContent && this.awaitingContent.height <= headNumber) this.awaitingContent = null;
+    this.runtime.advanceToHeight(headNumber + 1);
+  }
+
+  /**
+   * The content of a block we already hold a commit certificate for has
+   * arrived. Apply it with that certificate and resume consensus.
+   */
+  private applyAwaitedContent(): void {
+    const awaited = this.awaitingContent;
+    if (!awaited) return;
+    const payload = this.stash.get(awaited.hash)?.payload;
+    if (!payload) return;
+    try {
+      this.applyCommittedBlock(awaited.height, awaited.hash, awaited.cert, payload);
+    } catch (err) {
+      // Same fail-stop the driver applies to a block it cannot apply: the
+      // content is here and still will not apply, so local state disagrees.
+      this.awaitingContent = null;
+      this.runtime.stop();
+      this.onApplyFailed?.(awaited.height, awaited.hash, err);
+      return;
+    }
+    this.awaitingContent = null;
+    logger.info('bft', `Applied late content for certified block ${awaited.height}; resuming consensus`);
+    this.runtime.advanceToHeight(awaited.height + 1);
   }
 
   /**
@@ -535,7 +806,7 @@ export class BftBlockProducer {
    * can't see, voting NIL is strictly safer than voting blind.
    */
   private validateStashedBlock(blockHash: string): { valid: boolean; error?: string } {
-    const payload = this.stash.get(blockHash);
+    const payload = this.stash.get(blockHash)?.payload;
     if (!payload) {
       return { valid: false, error: `no stashed content for blockHash ${blockHash.slice(0, 12)}…` };
     }
@@ -718,20 +989,15 @@ export class BftBlockProducer {
    * change tracked separately - but it strictly improves liveness and never
    * risks safety.
    */
-  private provideBlock(height: number, _round: number, lockedHash?: string): string {
+  private provideBlock(height: number, round: number, lockedHash?: string): string {
     if (lockedHash) {
-      const payload = this.stash.get(lockedHash);
+      const payload = this.stash.get(lockedHash)?.payload;
       if (payload) {
         // Re-broadcast the stashed content so any peer that evicted it can
-        // still validate and prevote, then propose the same hash. Same
-        // broadcast shape buildCandidateBlock uses.
-        this.peerManager.broadcast(
-          'new_block',
-          { ...serializeBlock(payload as unknown as Record<string, unknown>) } as Record<
-            string,
-            unknown
-          >,
-        );
+        // still validate and prevote, then propose the same hash. Tagged with
+        // this round: peers de-duplicate gossip on (hash, round), so a copy
+        // they saw in an earlier round no longer blocks this one.
+        this.broadcastBlock(payload, round);
         logger.info(
           'bft',
           `re-proposing locked block ${lockedHash.slice(0, 10)}… at height ${height} instead of a fresh candidate`,
@@ -746,10 +1012,24 @@ export class BftBlockProducer {
         `locked on ${lockedHash.slice(0, 10)}… but its payload is not stashed; building a fresh candidate`,
       );
     }
-    return this.buildCandidateBlock(height);
+    return this.buildCandidateBlock(height, round);
   }
 
-  private buildCandidateBlock(height: number): string {
+  /**
+   * Gossip a candidate block. `proposalRound` rides outside the block hash and
+   * only feeds peer.ts's de-duplication key (hash, round): without it, a
+   * locked re-proposal of a block peers saw in an earlier round was dropped by
+   * every peer's seen-set and never reached the ones that had lost it. Each
+   * (hash, round) is still relayed at most once per node, so no loop.
+   */
+  private broadcastBlock(payload: IncomingBlockPayload, round: number): void {
+    this.peerManager.broadcast('new_block', {
+      ...serializeBlock(payload as unknown as Record<string, unknown>),
+      proposalRound: round,
+    } as Record<string, unknown>);
+  }
+
+  private buildCandidateBlock(height: number, round: number): string {
     const latest = getLatestBlock(this.db);
     const previousHash = latest?.hash ?? '0'.repeat(64);
     // Drop transactions that cannot apply after the ones ahead of them. Under
@@ -911,7 +1191,8 @@ export class BftBlockProducer {
       ...(parentSnapshot ? { parentValidatorSnapshot: parentSnapshot } : {}),
     };
 
-    this.addToStash(payload);
+    this.ownCandidates.add(hash);
+    this.addToStash(payload, 'self', true);
 
     // Broadcast block content BEFORE the proposal goes out, so peers
     // have the bytes ready by the time they need to replay on commit.
@@ -920,10 +1201,7 @@ export class BftBlockProducer {
     // returns.) See class doc — bundling into the proposal would
     // close the race definitively; for now we rely on ordered WS
     // frames + small block sizes.
-    this.peerManager.broadcast(
-      'new_block',
-      { ...serializeBlock(payload as unknown as Record<string, unknown>) } as Record<string, unknown>,
-    );
+    this.broadcastBlock(payload, round);
 
     return hash;
   }
@@ -933,30 +1211,63 @@ export class BftBlockProducer {
    * block + replays transactions in one DB transaction.
    */
   private onCommit(height: number, hash: string, cert: CommitCertificate): void {
-    const payload = this.stash.get(hash);
+    const head = getLatestBlock(this.db);
+    if (head && head.number >= height) {
+      // Catch-up sync applied this height first (it normally also moves the
+      // driver past it, see syncToChainHead). Inserting again would throw on
+      // the duplicate row and fail-stop an honest node; the same block is
+      // already there, so there is nothing to do. A DIFFERENT block at this
+      // height means two certified blocks, which no honest quorum produces:
+      // halt.
+      const existing = blockStore(this.db).findByNumber(height);
+      if (existing?.hash === hash) {
+        this.pruneStash(head.number);
+        return;
+      }
+      throw new Error(
+        `Committed block ${height} (${hash.slice(0, 12)}…) conflicts with block ` +
+          `${existing?.hash.slice(0, 12) ?? '?'}… already applied at that height.`,
+      );
+    }
+
+    const payload = this.stash.get(hash)?.payload;
     if (!payload) {
       // We hold a commit certificate for a block whose CONTENT never reached
-      // us (audit #23). Returning here silently advanced the consensus height
-      // without applying the block, which writes a permanent hole in this
-      // node's chain: the next block builds on a height this node never
-      // applied, and every descendant hash then mismatches.
-      //
-      // Throw instead, so BftDriver's fail-stop engages and this node halts
-      // loudly at this height rather than diverging - the same "halting beats
-      // diverging" rule the apply path below relies on. Recovery is a restart
-      // + sync, which refetches the block, instead of a silent fork discovered
-      // blocks later.
-      //
-      // Not reachable while quorum equals the validator count (n<=3): a commit
-      // certificate then requires every validator to have precommitted, which
-      // requires every validator to have validated - and therefore stashed -
-      // the block. It becomes reachable at n>=4, where a node can see a cert
-      // formed by a quorum that does not include it. A "fetch block by hash"
-      // request is the graceful upgrade; halting is the correct floor.
+      // us (audit #23): possible once a quorum can form without this node
+      // (n >= 4) or on an observer, or after a flood evicted unpinned content.
+      // Skipping the height would write a permanent hole in this chain, and
+      // halting (the old behaviour) needed a restart even though nothing is
+      // wrong locally. So pause: the driver stays at this height running no
+      // rounds, and resumes when the block arrives, either by gossip
+      // (applyAwaitedContent, using this certificate) or by catch-up sync
+      // (syncToChainHead). Peers that committed it advertise the next height
+      // as soon as they gossip a candidate, which is what triggers the sync.
+      this.awaitingContent = { height, hash, cert };
+      throw new BlockContentUnavailableError(height, hash);
+    }
+
+    this.applyCommittedBlock(height, hash, cert, payload);
+  }
+
+  /**
+   * Apply a certified block: replay it and persist it in one DB transaction,
+   * then run the post-commit hooks. Throws (and rolls back) if the block does
+   * not apply; callers treat that as fail-stop.
+   */
+  private applyCommittedBlock(
+    height: number,
+    hash: string,
+    cert: CommitCertificate,
+    payload: IncomingBlockPayload,
+  ): void {
+    // The certificate names the hash and the hash commits to the height and
+    // parent, so for an honest local chain these always hold. They are checked
+    // because an observer commits without running the vote gate.
+    const head = getLatestBlock(this.db);
+    if (payload.number !== height || (head && payload.previousHash !== head.hash)) {
       throw new Error(
-        `Committed block ${height} (${hash.slice(0, 12)}…) has no local content ` +
-          `to apply. Halting rather than skipping the height. Restart to sync ` +
-          `the missing block from a peer.`,
+        `Committed block ${height} (${hash.slice(0, 12)}…) does not extend this node's head ` +
+          `${head?.number ?? '?'}; local chain disagrees with the certified one.`,
       );
     }
 
@@ -1169,10 +1480,7 @@ export class BftBlockProducer {
 
     // Drain the stash: this block, and every candidate at this height or
     // below (other rounds' proposals, forks), which can never commit now.
-    this.stash.delete(hash);
-    for (const [h, p] of this.stash) {
-      if (typeof p.number !== 'number' || p.number <= height) this.stash.delete(h);
-    }
+    this.pruneStash(height);
 
     // Fingerprint the resulting state. Deliberately AFTER the day cycle (which
     // ran inside the block's transaction above): a

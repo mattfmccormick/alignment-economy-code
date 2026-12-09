@@ -468,7 +468,22 @@ export class ChainSync {
           blockData,
           senderId,
           senderPublicKey,
-          { bftValidatorSet: this.validatorSet },
+          {
+            bftValidatorSet: this.validatorSet,
+            // The envelope sender is whoever relayed this copy: peer.ts
+            // re-wraps every relayed block under the relayer's own key, and
+            // the payload does not name its producer. Checking the relayer
+            // against the validator set banned every observer (the default
+            // for a node without a validator account) for relaying an honest
+            // block. Who sent it proves nothing either way; finality does.
+            // Nothing here applies the block: BftBlockProducer applies it
+            // only with this node's own commit certificate for its hash, and
+            // catch-up sync only with a verified certificate (its own, or the
+            // next block's sealed parent certificate). Every other check
+            // (height, hash, merkle, timestamp, parent certificate signatures,
+            // operation signatures) still runs and still bans.
+            skipProducerCheck: true,
+          },
         );
         if (!result.valid) {
           // A next-height block that fails on signature, hash or cert is
@@ -485,7 +500,8 @@ export class ChainSync {
         }
 
         // Valid next-height block: BftBlockProducer (also subscribed to
-        // 'block:received') stashes it and commits it once certified.
+        // 'block:received') stashes it and applies it only once this node
+        // holds a commit certificate for its hash.
       },
     );
   }

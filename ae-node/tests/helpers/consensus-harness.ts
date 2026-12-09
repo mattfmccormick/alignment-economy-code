@@ -1,0 +1,212 @@
+// Test harness for driving one node's consensus loop by hand: a manual clock,
+// an in-memory peer that records what the node broadcasts, signed proposals
+// and votes from remote validators, and candidate-block payloads.
+//
+//   const clock = new ManualClock();
+//   const peer = new BusPeer();
+//   const producer = new BftBlockProducer({ ..., peerManager: peer.asPeerManager(), clock, startupDelayMs: 0 });
+//   producer.start();
+//   peer.deliverBlock(payload, remote);              // new_block from a peer
+//   peer.deliverProposal(proposalFrom(remote, 1, 0, hash));
+//   peer.deliverVote(voteFrom(remote, 'prevote', 1, 0, hash));
+//   peer.votesBroadcast('prevote')                    // what this node voted
+
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import type { DatabaseSync } from 'node:sqlite';
+import { blockStore, computeBlockHash, computeMerkleRoot, getLatestBlock } from '../../src/core/block.js';
+import type { IBftClock, TimerId } from '../../src/core/consensus/bft-driver.js';
+import type { IValidatorSet } from '../../src/core/consensus/IValidatorSet.js';
+import { signProposal, type Proposal } from '../../src/core/consensus/proposal.js';
+import { signVote, type Vote } from '../../src/core/consensus/votes.js';
+import { VoteSet } from '../../src/core/consensus/vote-aggregator.js';
+import {
+  buildCommitCertificate,
+  computeCertHash,
+  type CommitCertificate,
+} from '../../src/core/consensus/commit-certificate.js';
+import type { IncomingBlockPayload } from '../../src/network/block-validator.js';
+import type { PeerManager } from '../../src/network/peer.js';
+import { createAccount } from '../../src/core/account.js';
+import { registerValidator } from '../../src/core/consensus/registration.js';
+import { selectProposer } from '../../src/core/consensus/proposer-selection.js';
+import { PRECISION } from '../../src/core/constants.js';
+import type { TestValidator } from './bft-chain.js';
+
+/** A clock that only moves when the test says so. */
+export class ManualClock implements IBftClock {
+  private nextId = 1;
+  private now = 0;
+  private readonly timers = new Map<number, { at: number; cb: () => void }>();
+
+  setTimeout(cb: () => void, ms: number): TimerId {
+    const id = this.nextId++;
+    this.timers.set(id, { at: this.now + ms, cb });
+    return id;
+  }
+
+  clearTimeout(id: TimerId): void {
+    this.timers.delete(id as number);
+  }
+
+  /** Move time forward, firing every timer that falls due, in order. */
+  advance(ms: number): void {
+    const target = this.now + ms;
+    for (;;) {
+      let due: [number, { at: number; cb: () => void }] | null = null;
+      for (const entry of this.timers) {
+        if (entry[1].at <= target && (!due || entry[1].at < due[1].at)) due = entry;
+      }
+      if (!due) break;
+      this.timers.delete(due[0]);
+      this.now = due[1].at;
+      due[1].cb();
+    }
+    this.now = target;
+  }
+}
+
+/** Stands in for PeerManager: tests deliver messages, broadcasts are recorded. */
+export class BusPeer extends EventEmitter {
+  readonly sent: Array<{ type: string; data: Record<string, unknown> }> = [];
+
+  broadcast(type: string, data: unknown): void {
+    this.sent.push({ type, data: data as Record<string, unknown> });
+  }
+
+  asPeerManager(): PeerManager {
+    return this as unknown as PeerManager;
+  }
+
+  /** A new_block as peer.ts emits it: payload, relaying sender id, relaying sender key. */
+  deliverBlock(payload: IncomingBlockPayload, senderId: string, senderPublicKey: string): void {
+    this.emit('block:received', payload, senderId, senderPublicKey);
+  }
+
+  deliverProposal(p: Proposal): void {
+    this.emit('proposal:received', p);
+  }
+
+  deliverVote(v: Vote): void {
+    this.emit(v.kind === 'prevote' ? 'prevote:received' : 'precommit:received', v);
+  }
+
+  votesBroadcast(kind: 'prevote' | 'precommit'): Vote[] {
+    return this.sent.filter((m) => m.type === kind).map((m) => m.data as unknown as Vote);
+  }
+
+  blocksBroadcast(): Array<Record<string, unknown>> {
+    return this.sent.filter((m) => m.type === 'new_block').map((m) => m.data);
+  }
+}
+
+export function proposalFrom(v: TestValidator, height: number, round: number, blockHash: string): Proposal {
+  return signProposal({
+    height,
+    round,
+    blockHash,
+    proposerAccountId: v.accountId,
+    proposerPublicKey: v.identity.publicKey,
+    proposerSecretKey: v.identity.secretKey,
+  });
+}
+
+export function voteFrom(
+  v: TestValidator,
+  kind: 'prevote' | 'precommit',
+  height: number,
+  round: number,
+  blockHash: string | null,
+): Vote {
+  return signVote({
+    kind,
+    height,
+    round,
+    blockHash,
+    validatorAccountId: v.accountId,
+    validatorPublicKey: v.identity.publicKey,
+    validatorSecretKey: v.identity.secretKey,
+  });
+}
+
+/** A commit certificate signed by every validator in `signers`. */
+export function certificateByAll(
+  set: IValidatorSet,
+  signers: TestValidator[],
+  height: number,
+  blockHash: string,
+): CommitCertificate {
+  const precommits = new VoteSet('precommit', height, 0, set);
+  for (const v of signers) precommits.addVote(voteFrom(v, 'precommit', height, 0, blockHash));
+  const cert = buildCommitCertificate(precommits);
+  assert.ok(cert, 'signers must reach quorum');
+  return cert;
+}
+
+/**
+ * A well-formed candidate for height `number` on top of `previousHash`,
+ * sealing `parentCertificate` when given. `day` varies the hash, so a test can
+ * mint as many distinct blocks as it likes.
+ */
+export function candidatePayload(opts: {
+  number: number;
+  previousHash: string;
+  parentCertificate?: CommitCertificate;
+  day?: number;
+  timestamp?: number;
+}): IncomingBlockPayload {
+  const timestamp = opts.timestamp ?? Math.floor(Date.now() / 1000);
+  const day = opts.day ?? 1;
+  const merkleRoot = computeMerkleRoot([]);
+  const prevCommitCertHash = opts.parentCertificate ? computeCertHash(opts.parentCertificate) : null;
+  return {
+    number: opts.number,
+    day,
+    timestamp,
+    previousHash: opts.previousHash,
+    hash: computeBlockHash(opts.number, opts.previousHash, timestamp, merkleRoot, day, prevCommitCertHash),
+    merkleRoot,
+    transactionCount: 0,
+    rebaseEvent: null,
+    txIds: [],
+    transactions: [],
+    prevCommitCertHash,
+    ...(opts.parentCertificate ? { parentCertificate: opts.parentCertificate } : {}),
+  };
+}
+
+/** Register `v` as a further validator (funded, 100% human) in this database. */
+export function addValidator(db: DatabaseSync, v: TestValidator): void {
+  const acct = createAccount(db, 'individual', 1, 100);
+  db.prepare('UPDATE accounts SET id = ? WHERE id = ?').run(v.accountId, acct.account.id);
+  db.prepare('UPDATE accounts SET earned_balance = ? WHERE id = ?').run((500n * PRECISION).toString(), v.accountId);
+  registerValidator(db, {
+    accountId: v.accountId,
+    nodePublicKey: v.identity.publicKey,
+    vrfPublicKey: v.vrfPublicKey,
+    stake: 200n * PRECISION,
+  });
+}
+
+/**
+ * Two validators, `a` and `b`, ordered so that `remote` is the proposer at
+ * (height 1, round 0) on this genesis and `local` is not.
+ */
+export function splitProposer(
+  set: IValidatorSet,
+  db: DatabaseSync,
+  a: TestValidator,
+  b: TestValidator,
+): { local: TestValidator; remote: TestValidator } {
+  const seed = getLatestBlock(db)!.hash;
+  const p = selectProposer(set.listActive(), 1, seed, 0)!;
+  return p.accountId === a.accountId ? { local: b, remote: a } : { local: a, remote: b };
+}
+
+/** The honest next block on this database's head (sealing the head's certificate past block 1). */
+export function nextBlockOn(db: DatabaseSync, day = 1): IncomingBlockPayload {
+  const head = getLatestBlock(db)!;
+  const parentCertificate =
+    head.number >= 1 ? (blockStore(db).findCommitCertificate(head.number) ?? undefined) : undefined;
+  return candidatePayload({ number: head.number + 1, previousHash: head.hash, parentCertificate, day });
+}

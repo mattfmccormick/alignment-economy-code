@@ -29,6 +29,7 @@ import {
   type Phase,
   type PolkaState,
   type RoundAction,
+  type RoundEvent,
   type TimeoutConfig,
   type TimeoutScaling,
 } from './round-controller.js';
@@ -82,6 +83,24 @@ export type TimerId = number | object;
 export interface IBftClock {
   setTimeout(callback: () => void, durationMs: number): TimerId;
   clearTimeout(id: TimerId): void;
+}
+
+/**
+ * Thrown by an onCommit implementation that holds a valid commit certificate
+ * but not the block it certifies (the content never reached this node). Unlike
+ * any other onCommit error this is NOT a fail-stop: nothing local disagrees
+ * with the network, the bytes are simply missing. The driver pauses at the
+ * height instead of halting, and resumes when the wrapper calls
+ * advanceToHeight() after the block arrives (late gossip or catch-up sync).
+ */
+export class BlockContentUnavailableError extends Error {
+  constructor(
+    readonly height: number,
+    readonly blockHash: string,
+  ) {
+    super(`committed block ${height} (${blockHash.slice(0, 12)}…) has no local content yet`);
+    this.name = 'BlockContentUnavailableError';
+  }
 }
 
 /** Concrete IBftClock backed by real setTimeout/clearTimeout. */
@@ -278,6 +297,22 @@ export class BftDriver {
   private preStartupProposals: Proposal[] = [];
   private preStartupVotes: Vote[] = [];
   private static readonly MAX_PRESTARTUP_BUFFER = 256;
+  /**
+   * Every block hash the round state has referenced at the CURRENT height:
+   * accepted proposals (any round), hashes this node prevoted or precommitted,
+   * locks and polkas. Cleared on every height change. The block producer pins
+   * these in its stash: evicting one of them can cost the node a vote it is
+   * entitled to, or the content of a block it already precommitted.
+   */
+  private readonly heightReferencedHashes = new Set<string>();
+  /** Pending startup-delay timer, so advanceToHeight does not start a second round. */
+  private startupTimer: TimerId | null = null;
+  /**
+   * True while paused at currentHeight holding a commit certificate for a block
+   * whose content has not arrived (BlockContentUnavailableError). The height is
+   * decided, so no round runs; advanceToHeight() resumes the loop.
+   */
+  private awaitingContent = false;
 
   constructor(config: BftDriverConfig) {
     this.config = config;
@@ -301,7 +336,8 @@ export class BftDriver {
     this.config.transport.onVote(this.voteHandler);
     const delay = this.config.startupDelayMs ?? 0;
     if (delay > 0) {
-      this.config.clock.setTimeout(() => {
+      this.startupTimer = this.config.clock.setTimeout(() => {
+        this.startupTimer = null;
         if (this.running) this.startRound();
       }, delay);
     } else {
@@ -313,10 +349,71 @@ export class BftDriver {
   stop(): void {
     this.running = false;
     this.cancelAllTimers();
+    if (this.startupTimer !== null) {
+      this.config.clock.clearTimeout(this.startupTimer);
+      this.startupTimer = null;
+    }
   }
 
   getCurrentHeight(): number {
     return this.currentHeight;
+  }
+
+  /** Block hashes the round state references at the current height. See heightReferencedHashes. */
+  getPinnedHashes(): ReadonlySet<string> {
+    return this.heightReferencedHashes;
+  }
+
+  /** True while paused on a certified block whose content has not arrived. */
+  isAwaitingContent(): boolean {
+    return this.awaitingContent;
+  }
+
+  /**
+   * Jump to `height`, round 0, because the chain advanced by a path other than
+   * this driver's own commit: catch-up sync applied blocks, or a certified
+   * block's content arrived after the commit. The driver's height used to be
+   * fixed at boot and only move on its own commits, so a node that started
+   * behind kept running rounds for a height the network had long left: it
+   * followed only through the sync poll and never voted again, and a validator
+   * that synced and then registered stalled the chain.
+   *
+   * Never moves backward. Everything scoped to the old height (round state,
+   * lock, polka, timers, pinned hashes, buffered messages for older heights)
+   * is dropped: the height is decided, so none of it can matter. Messages
+   * already buffered for the new height are kept and replayed.
+   *
+   * The round itself starts on a zero-delay timer, so a sync batch that
+   * applies a hundred blocks in one go starts one round, not one per block.
+   * The validator set is read afresh by the next round, so whether this node
+   * votes at the new height reflects any validator changes just applied.
+   */
+  advanceToHeight(height: number): void {
+    if (height <= this.currentHeight) return;
+    const local = this.config.localValidator;
+    const inSet = local ? this.config.validatorSet.findByAccountId(local.accountId)?.isActive === true : false;
+    logger.info(
+      'bft',
+      `advancing h=${this.currentHeight} → h=${height} (chain moved without this driver's commit); ` +
+        (inSet ? 'voting' : local ? 'not in the validator set yet, following only' : 'observer'),
+    );
+    this.cancelAllTimers();
+    this.currentHeight = height;
+    this.currentRound = 0;
+    this.currentLock = null;
+    this.latestPolka = null;
+    this.heightReferencedHashes.clear();
+    this.awaitingContent = false;
+    this.controller = null;
+    this.preStartupProposals = this.preStartupProposals.filter((p) => p.height >= height);
+    this.preStartupVotes = this.preStartupVotes.filter((v) => v.height >= height);
+    if (!this.running) return;
+    // Still inside the startup delay: that timer starts the round, at the new height.
+    if (this.startupTimer !== null) return;
+    this.pacingTimer = this.config.clock.setTimeout(() => {
+      this.pacingTimer = null;
+      if (this.running) this.startRound();
+    }, 0);
   }
 
   getCurrentRound(): number {
@@ -385,8 +482,7 @@ export class BftDriver {
     const startedRound = this.currentRound;
     this.startingRound = true;
     try {
-      const actions = this.controller.handle({ type: 'start' });
-      this.executeActions(actions);
+      this.dispatch({ type: 'start' });
 
       // Session 54: drain pre-startup buffers. Messages received before
       // startRound() fires (during the startup-delay window) are
@@ -410,12 +506,12 @@ export class BftDriver {
       this.preStartupVotes = [];
       for (const p of bufferedProposals) {
         if (stillThisRound() && p.height === this.currentHeight && p.round === this.currentRound) {
-          this.executeActions(this.controller!.handle({ type: 'received-proposal', proposal: p }));
+          this.dispatch({ type: 'received-proposal', proposal: p });
         }
       }
       for (const v of bufferedVotes) {
         if (stillThisRound() && v.height === this.currentHeight && v.round === this.currentRound) {
-          this.executeActions(this.controller!.handle({ type: 'received-vote', vote: v }));
+          this.dispatch({ type: 'received-vote', vote: v });
         }
       }
     } finally {
@@ -477,26 +573,51 @@ export class BftDriver {
     // the peer's pre-startup proposals/votes and the BFT loop never
     // converges. See preStartupProposals comment for rationale.
     if (!this.controller) {
-      if (this.preStartupProposals.length < BftDriver.MAX_PRESTARTUP_BUFFER) {
+      if (
+        this.isBufferable(p.height) &&
+        this.preStartupProposals.length < BftDriver.MAX_PRESTARTUP_BUFFER
+      ) {
         this.preStartupProposals.push(p);
       }
       return;
     }
     if (p.height !== this.currentHeight || p.round !== this.currentRound) return;
-    const actions = this.controller.handle({ type: 'received-proposal', proposal: p });
-    this.executeActions(actions);
+    this.dispatch({ type: 'received-proposal', proposal: p });
   }
 
   private routeVote(v: Vote): void {
     if (!this.running) return;
     if (!this.controller) {
-      if (this.preStartupVotes.length < BftDriver.MAX_PRESTARTUP_BUFFER) {
+      if (this.isBufferable(v.height) && this.preStartupVotes.length < BftDriver.MAX_PRESTARTUP_BUFFER) {
         this.preStartupVotes.push(v);
       }
       return;
     }
     if (v.height !== this.currentHeight || v.round !== this.currentRound) return;
-    const actions = this.controller.handle({ type: 'received-vote', vote: v });
+    this.dispatch({ type: 'received-vote', vote: v });
+  }
+
+  /**
+   * Only messages that a coming round could use are worth buffering. Ones for
+   * a decided height would just fill the capped buffer and crowd out the next
+   * height's proposal: while awaiting content the current height is decided
+   * too, so only later heights qualify.
+   */
+  private isBufferable(height: number): boolean {
+    if (typeof height !== 'number') return false;
+    return this.awaitingContent ? height > this.currentHeight : height >= this.currentHeight;
+  }
+
+  /**
+   * Feed one event to the current controller, remember any proposal it has now
+   * accepted (see heightReferencedHashes), and carry out the actions.
+   */
+  private dispatch(event: RoundEvent): void {
+    const controller = this.controller;
+    if (!controller) return;
+    const actions = controller.handle(event);
+    const proposed = controller.getProposalHash();
+    if (proposed && controller.height === this.currentHeight) this.heightReferencedHashes.add(proposed);
     this.executeActions(actions);
   }
 
@@ -507,6 +628,11 @@ export class BftDriver {
           this.config.transport.broadcastProposal(action.proposal);
           break;
         case 'broadcast-vote':
+          // A hash we voted for must stay servable: we may be asked to
+          // precommit it, or be locked on it, or see it certified.
+          if (action.vote.blockHash !== null && action.vote.height === this.currentHeight) {
+            this.heightReferencedHashes.add(action.vote.blockHash);
+          }
           this.config.transport.broadcastVote(action.vote);
           break;
         case 'set-timeout':
@@ -516,12 +642,16 @@ export class BftDriver {
           // Record the lock so it carries into round+1 of the same
           // height. Cleared in onCommit when we move to height+1.
           this.currentLock = action.lockState;
+          this.heightReferencedHashes.add(action.lockState.blockHash);
           logger.info(
             'bft',
             `locked h=${this.currentHeight} r=${this.currentRound} on ${action.lockState.blockHash.slice(0, 10)}…`,
           );
           break;
         case 'observed-polka':
+          // Every polka hash is pinned (2/3 prevoted it, so it may yet commit),
+          // not only the highest-round one tracked for unlocking.
+          this.heightReferencedHashes.add(action.blockHash);
           // Track the highest-round polka. Multiple rounds at this
           // height may emit polkas; we keep the most recent so the
           // lock-bypass condition (polka.round > lock.round) uses
@@ -564,8 +694,7 @@ export class BftDriver {
         : phase === 'prevote'
           ? 'prevote-timeout'
           : 'precommit-timeout';
-    const actions = this.controller.handle({ type: eventType } as Parameters<RoundController['handle']>[0]);
-    this.executeActions(actions);
+    this.dispatch({ type: eventType } as RoundEvent);
   }
 
   private cancelAllTimers(): void {
@@ -592,6 +721,20 @@ export class BftDriver {
     try {
       this.config.onCommit(this.currentHeight, blockHash, cert);
     } catch (err) {
+      if (err instanceof BlockContentUnavailableError) {
+        // Not a disagreement, just missing bytes: pause at this height rather
+        // than halt. No round runs (the height is decided); the wrapper calls
+        // advanceToHeight() once the block is applied by another path.
+        this.cancelAllTimers();
+        this.controller = null;
+        this.awaitingContent = true;
+        logger.warn(
+          'bft',
+          `paused at h=${this.currentHeight}: certified block ${blockHash.slice(0, 12)}… has not reached ` +
+            `this node yet; resuming when it arrives by gossip or catch-up sync`,
+        );
+        return;
+      }
       this.stop();
       this.config.onApplyFailed?.(this.currentHeight, blockHash, err);
       return;
@@ -603,6 +746,7 @@ export class BftDriver {
     this.currentRound = 0;
     this.currentLock = null;
     this.latestPolka = null;
+    this.heightReferencedHashes.clear();
 
     // Pace the next round if an interval is configured.
     //
