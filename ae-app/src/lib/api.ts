@@ -27,6 +27,14 @@ import type {
   SharePoint,
 } from './types';
 import { randomNonce, signRequest } from './request-signing';
+import { deriveAccountId } from './crypto';
+import {
+  buildAccountRegistration,
+  DEFAULT_REGISTRATION_POW_BITS,
+  type AccountRegistration,
+  type AccountType,
+  type RegistrationStage,
+} from './registration';
 
 // Pick the right backend URL for the current runtime:
 //   - Vite dev server: same-origin '/api/v1' (proxied to localhost:3000 by vite.config)
@@ -231,12 +239,138 @@ export async function signedRequest<T>(
   return sendSigned<T>(method, path, signer, payload, fresh);
 }
 
+/** What POST /accounts answers: pending until a block carries the account. */
+export interface CreateAccountResponse {
+  accountId: string;
+  publicKey: string;
+  type?: string;
+  pending: boolean;
+  alreadyRegistered?: boolean;
+  account?: AccountData;
+}
+
+export type RegisterAccountResult =
+  | { success: true; accountId: string; account: AccountDetail }
+  | { success: false; accountId: string; code: string; message: string };
+
+const REGISTRATION_TIMEOUT_MESSAGE =
+  'The Alignment Economy network has not added your account yet. Your node may still be ' +
+  'starting up or catching up. Wait a minute, then try again. Trying again picks up where this left off.';
+
+/**
+ * Poll GET /accounts/:id until the account exists (a block carried it) or
+ * `timeoutMs` passes. Reports the seconds waited on each check.
+ */
+async function waitForAccount(
+  accountId: string,
+  opts: { timeoutMs?: number; pollMs?: number; onTick?: (secondsWaited: number) => void; signal?: AbortSignal } = {},
+): Promise<RegisterAccountResult> {
+  const started = Date.now();
+  const timeoutMs = opts.timeoutMs ?? 90_000;
+  const pollMs = opts.pollMs ?? 2_000;
+  for (;;) {
+    if (opts.signal?.aborted) {
+      return { success: false, accountId, code: 'CANCELLED', message: 'Account setup was cancelled.' };
+    }
+    const res = await request<AccountDetail>('GET', `/accounts/${accountId}`);
+    if (res.success && res.data?.id === accountId) return { success: true, accountId, account: res.data };
+    const waited = Date.now() - started;
+    if (waited >= timeoutMs) {
+      return { success: false, accountId, code: 'REGISTRATION_TIMEOUT', message: REGISTRATION_TIMEOUT_MESSAGE };
+    }
+    opts.onTick?.(Math.floor(waited / 1000));
+    await new Promise((r) => setTimeout(r, pollMs));
+  }
+}
+
+/**
+ * Create an account on the network for a keypair made on this device.
+ *
+ * 1. If the account already exists, return it (a restore, or a retry after it
+ *    landed). If this node already holds its registration, just wait.
+ * 2. Otherwise sign the registration and do the proof of work, in slices so
+ *    the page stays responsive (onStage reports progress).
+ * 3. Send it, then wait for a block to carry it.
+ *
+ * Only the public key, the signature and the proof leave this device.
+ * Calling this again with the same keys is safe and resumes.
+ */
+async function registerAccount(args: {
+  publicKey: string;
+  privateKey: string;
+  type?: AccountType;
+  onStage?: (stage: RegistrationStage) => void;
+  timeoutMs?: number;
+  pollMs?: number;
+  signal?: AbortSignal;
+}): Promise<RegisterAccountResult> {
+  const publicKey = args.publicKey.toLowerCase();
+  const accountId = deriveAccountId(publicKey);
+  const fail = (code: string, message: string): RegisterAccountResult => ({ success: false, accountId, code, message });
+  const wait = () =>
+    waitForAccount(accountId, {
+      timeoutMs: args.timeoutMs,
+      pollMs: args.pollMs,
+      signal: args.signal,
+      onTick: (secondsWaited) => args.onStage?.({ stage: 'waiting', secondsWaited }),
+    });
+
+  const existing = await request<AccountDetail>('GET', `/accounts/${accountId}`);
+  if (existing.success && existing.data?.id === accountId) return { success: true, accountId, account: existing.data };
+  const notFound = existing.error?.code === 'NOT_FOUND';
+  if (!notFound) return fail(existing.error?.code ?? 'UNKNOWN', existing.error?.message ?? 'Could not reach the node.');
+  if ((existing.error as { pending?: boolean } | undefined)?.pending) {
+    args.onStage?.({ stage: 'waiting', secondsWaited: 0 });
+    return wait();
+  }
+
+  const status = await request<{ networkId?: string; accountRegistration?: { powBits?: number } }>('GET', '/status');
+  const networkId = status.data?.networkId;
+  if (!status.success || typeof networkId !== 'string' || networkId.length === 0) {
+    return fail(status.error?.code ?? 'NO_NETWORK_ID', status.error?.message ?? 'Could not read the network id from the node.');
+  }
+  const powBits = status.data.accountRegistration?.powBits ?? DEFAULT_REGISTRATION_POW_BITS;
+
+  args.onStage?.({ stage: 'working', percent: 0 });
+  let reg: AccountRegistration;
+  try {
+    reg = await buildAccountRegistration({
+      networkId,
+      publicKey,
+      privateKey: args.privateKey,
+      type: args.type,
+      powBits,
+      signal: args.signal,
+      onProgress: (p) => args.onStage?.({ stage: 'working', percent: p.percent }),
+    });
+  } catch (e) {
+    return fail('CANCELLED', e instanceof Error ? e.message : String(e));
+  }
+
+  args.onStage?.({ stage: 'sending' });
+  const sent = await api.createAccount(reg);
+  if (!sent.success) return fail(sent.error?.code ?? 'UNKNOWN', sent.error?.message ?? 'The node did not accept the new account.');
+  args.onStage?.({ stage: 'waiting', secondsWaited: 0 });
+  return wait();
+}
+
 export const api = {
   // Accounts
   // Client custody only: the keypair is made on this device (from the 12
-  // words) and only the public key is sent. The node no longer generates keys.
-  createAccount: (type: string, publicKey: string) =>
-    request<{ account: AccountData; publicKey: string; alreadyRegistered?: boolean }>('POST', '/accounts', { type, publicKey }),
+  // words) and only the public key goes to the node, with a signature and a
+  // proof of work (see registration.ts). The node answers "pending"; the
+  // account exists once a block carries it. Most callers want registerAccount,
+  // which does the whole thing.
+  createAccount: (reg: AccountRegistration) =>
+    request<CreateAccountResponse>('POST', '/accounts', {
+      type: reg.type,
+      publicKey: reg.publicKey,
+      nonce: reg.nonce,
+      signature: reg.signature,
+    }),
+
+  registerAccount,
+  waitForAccount,
 
   getAccount: (id: string) =>
     request<AccountDetail>('GET', `/accounts/${id}`),

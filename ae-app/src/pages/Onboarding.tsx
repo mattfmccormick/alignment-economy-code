@@ -1,8 +1,9 @@
-﻿import { useState, useMemo } from 'react';
+﻿import { useState, useMemo, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { api } from '../lib/api';
 import { saveWalletFromMnemonic, saveJoinerWallet, saveJoinedNetwork, loadWallet, hasWallet } from '../lib/keys';
 import { newMnemonic, mnemonicToKeypair, isValidMnemonic, deriveAccountId } from '../lib/crypto';
+import { registrationStageText } from '../lib/registration';
 import { truncateId } from '../lib/formatting';
 import { encodeInviteLink, decodeInviteLink } from '../lib/invite';
 import {
@@ -119,6 +120,12 @@ export function Onboarding() {
   const [wallet, setWallet] = useState<NewWalletState | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Plain progress text while a new account is set up and the network adds it.
+  const [progress, setProgress] = useState<string | null>(null);
+  // Keys for a new account whose registration started but is not confirmed
+  // yet. Trying again reuses them, so the 12 words shown afterwards are always
+  // the ones the network holds, and a slow network never strands a key.
+  const pendingKeys = useRef<{ mnemonic: string; publicKey: string; privateKey: string } | null>(null);
   const [confirmInputs, setConfirmInputs] = useState<{ [k: number]: string }>({});
   const [confirmError, setConfirmError] = useState(false);
 
@@ -293,10 +300,18 @@ export function Onboarding() {
       // the node (the id is sha256(publicKey), so it returns the existing
       // account rather than 409), which means a failure here is a real failure
       // and not a duplicate.
+      //
+      // The node now adds the account through a block, after a short proof
+      // of work done here, so this waits (with progress text on the busy
+      // screen) until the account exists.
       try {
-        const acctRes = await api.createAccount('individual', session.publicKey);
+        const acctRes = await api.registerAccount({
+          publicKey: session.publicKey,
+          privateKey: session.privateKey,
+          onStage: (stage) => setProgress(registrationStageText(stage)),
+        });
         if (!acctRes.success) {
-          throw new Error(acctRes.error?.message ?? 'the node rejected the registration');
+          throw new Error(acctRes.message);
         }
       } catch (nodeErr) {
         setPlatformError(
@@ -307,6 +322,8 @@ export function Onboarding() {
         );
         setFlow('platform-signup');
         return;
+      } finally {
+        setProgress(null);
       }
       savePlatformSession(sessionFromSdk(platformEmail.trim(), session));
       setFlow('encourage-2fa');
@@ -743,25 +760,41 @@ export function Onboarding() {
     setJoinError(null);
     try {
       // Client-side keygen: the 12-word mnemonic and private key never leave
-      // this browser. Only the public key is sent to the node.
-      const mnemonic = newMnemonic();
-      const { publicKey } = mnemonicToKeypair(mnemonic);
-      const res = await api.createAccount('individual', publicKey);
+      // this browser. Only the public key (with a signature and a proof of
+      // work) is sent to the node.
+      const keys = keysForNewAccount();
+      const res = await api.registerAccount({
+        publicKey: keys.publicKey,
+        privateKey: keys.privateKey,
+        onStage: (stage) => setProgress(registrationStageText(stage)),
+      });
       if (res.success) {
+        pendingKeys.current = null;
         // Record the network before the recovery flow persists the wallet and
         // lands the user in the app, so loadJoinedNetwork() knows where we are.
         saveJoinedNetwork(joinSpec);
         persistNetworkMode('join');
-        setWallet({ accountId: res.data.account.id, publicKey, mnemonic });
+        setWallet({ accountId: res.accountId, publicKey: keys.publicKey, mnemonic: keys.mnemonic });
         setFlow('learn-recovery');
       } else {
-        setJoinError(res.error?.message || 'Failed to create account');
+        setJoinError(res.message);
       }
     } catch (e) {
       setJoinError(e instanceof Error ? e.message : 'Network error. Is the backend running?');
     } finally {
       setLoading(false);
+      setProgress(null);
     }
+  }
+
+  /** A fresh 12-word wallet, or the one whose registration is still under way. */
+  function keysForNewAccount(): { mnemonic: string; publicKey: string; privateKey: string } {
+    if (!pendingKeys.current) {
+      const mnemonic = newMnemonic();
+      const { publicKey, privateKey } = mnemonicToKeypair(mnemonic);
+      pendingKeys.current = { mnemonic, publicKey, privateKey };
+    }
+    return pendingKeys.current;
   }
 
   async function createAccount() {
@@ -770,17 +803,22 @@ export function Onboarding() {
     try {
       // 1) Client-side: generate a 12-word BIP39 mnemonic and derive the keypair.
       //    The private key never leaves this browser.
-      const mnemonic = newMnemonic();
-      const { publicKey } = mnemonicToKeypair(mnemonic);
+      const keys = keysForNewAccount();
 
-      // 2) Send only the publicKey to the server. The server stores it and
-      //    derives the accountId; it has no access to the private key.
-      const res = await api.createAccount('individual', publicKey);
+      // 2) Sign a registration and do the short proof of work here, send only
+      //    the public key with them, and wait for the network to add the
+      //    account in a block. The node never sees the private key.
+      const res = await api.registerAccount({
+        publicKey: keys.publicKey,
+        privateKey: keys.privateKey,
+        onStage: (stage) => setProgress(registrationStageText(stage)),
+      });
       if (res.success) {
+        pendingKeys.current = null;
         setWallet({
-          accountId: res.data.account.id,
-          publicKey,
-          mnemonic,
+          accountId: res.accountId,
+          publicKey: keys.publicKey,
+          mnemonic: keys.mnemonic,
         });
         // Route through the recovery-phrase explainer first instead of
         // dropping the user straight onto 12 words. Most non-technical
@@ -789,12 +827,13 @@ export function Onboarding() {
         // before they're shown the actual words.
         setFlow('learn-recovery');
       } else {
-        setError(res.error?.message || 'Failed to create account');
+        setError(res.message);
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Network error. Is the backend running?');
     } finally {
       setLoading(false);
+      setProgress(null);
     }
   }
 
@@ -947,7 +986,8 @@ export function Onboarding() {
           Sign In
         </button>
 
-        {error && <p className="text-sm text-red-400 mt-4">{error}</p>}
+        {progress && <p className="text-sm text-gray-300 mt-4 max-w-xs text-center" role="status">{progress}</p>}
+        {error && <p className="text-sm text-red-400 mt-4 max-w-xs text-center">{error}</p>}
       </div>
     );
   }
@@ -1016,6 +1056,7 @@ export function Onboarding() {
           Back
         </button>
 
+        {progress && <p className="text-sm text-gray-300 mt-4 max-w-sm text-center" role="status">{progress}</p>}
         {error && <p className="text-sm text-red-400 mt-4 max-w-sm text-center">{error}</p>}
       </div>
     );
@@ -1477,6 +1518,7 @@ export function Onboarding() {
           )
         )}
 
+        {progress && <p className="text-sm text-gray-300 mb-4 max-w-sm text-center" role="status">{progress}</p>}
         {joinError && <p className="text-sm text-red-400 mb-4 max-w-sm text-center">{joinError}</p>}
 
         <button
@@ -1651,6 +1693,8 @@ export function Onboarding() {
         </div>
 
         {platformError && <p className="text-sm text-red-400 mb-4 max-w-sm text-center">{platformError}</p>}
+        {progress && <p className="text-sm text-gray-300 mb-4 max-w-sm text-center" role="status">{progress}</p>}
+        {error && <p className="text-sm text-red-400 mb-4 max-w-sm text-center">{error}</p>}
 
         <button
           onClick={handlePlatformSignup}
@@ -1675,7 +1719,7 @@ export function Onboarding() {
         <div className="w-12 h-12 rounded-full bg-teal/20 flex items-center justify-center mb-4 animate-pulse">
           <span className="text-xl text-teal">â‹¯</span>
         </div>
-        <p className="text-sm text-gray-400">Working on it...</p>
+        <p className="text-sm text-gray-400 max-w-sm" role="status">{progress ?? 'Working on it...'}</p>
       </div>
     );
   }
