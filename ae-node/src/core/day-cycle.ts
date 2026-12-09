@@ -68,8 +68,19 @@ function advanceDay(db: DatabaseSync): void {
  * Per-account failures are contained: one malformed tag row must not stop the
  * whole network's day from rolling over. The account is logged and skipped, its
  * balance then expires normally like an untagged one.
+ *
+ * Each finalizer pays out only what the tagger actually holds, so no account's
+ * tags can create points (see finalizeSupportiveTags). Credits land on
+ * recipients' earned balances and the caps read supportive/ambient balances, so
+ * one account's payout cannot change what another account may spend.
+ *
+ * `nowSec` stamps the ledger rows. The chain-driven cycle passes the block
+ * timestamp; the wall clock is only the fallback for the legacy timer path.
  */
-export function finalizeDailyTags(db: DatabaseSync): {
+export function finalizeDailyTags(
+  db: DatabaseSync,
+  nowSec: number = Math.floor(Date.now() / 1000),
+): {
   accounts: number;
   transferred: bigint;
   burned: bigint;
@@ -102,8 +113,8 @@ export function finalizeDailyTags(db: DatabaseSync): {
 
   for (const { account_id: accountId } of rows) {
     try {
-      const s = finalizeSupportiveTags(db, accountId, day);
-      const a = finalizeAmbientTags(db, accountId, day);
+      const s = finalizeSupportiveTags(db, accountId, day, nowSec);
+      const a = finalizeAmbientTags(db, accountId, day, nowSec);
       transferred += s.transferred + a.transferred;
       burned += s.burned + a.burned;
       fees += s.fees + a.fees;
@@ -430,8 +441,10 @@ export function rebase(db: DatabaseSync): RebaseEvent | null {
 // because every account's daily balances are zero. The phase guard in
 // processTransaction enforces this.
 
-export function runExpireAndRebase(db: DatabaseSync): RebaseEvent | null {
-  finalizeDailyTags(db);            // pay supportive/ambient BEFORE expiry zeroes them
+// `blockTimestampSec` is the committing block's timestamp when the chain drives
+// the cycle (applyChainDayCycle). Tag payouts stamp their ledger rows with it.
+export function runExpireAndRebase(db: DatabaseSync, blockTimestampSec?: number): RebaseEvent | null {
+  finalizeDailyTags(db, blockTimestampSec); // pay supportive/ambient BEFORE expiry zeroes them
   // Close out court cases whose deadlines have passed, BEFORE the rebase, so a
   // case that is already over settles against the balances it was decided on
   // rather than against rescaled ones. Until this existed nothing ever read
@@ -656,7 +669,7 @@ export function applyChainDayCycle(
     if (nextAt === null) break;
 
     if (shouldTriggerExpireAndRebase(blockTimestampSec, cycleState.cyclePhase, nextAt)) {
-      runExpireAndRebase(db);
+      runExpireAndRebase(db, blockTimestampSec);
       expirePhasesRan++;
       continue;
     }

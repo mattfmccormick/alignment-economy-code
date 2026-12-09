@@ -127,11 +127,16 @@ week or more).
    finalization should see only accounts whose registration has committed,
    and registration needs a cost or a rate.
 
-4. **Tag payouts can create points.** [S] REPORTED. Ambient hierarchy pays the
-   leaf in full and each ancestor on top (more than 100%), with no depth cap,
-   and the tagger's debit is clamped at zero. Supportive tags pay the maker
-   without checking the tagger still holds the points. Subtract the cuts, cap
-   the depth, cap payouts at the tagger's balance, add a conservation test.
+4. **Tag payouts can create points.** [S] CONFIRMED and FIXED (branch
+   `fix/tag-payouts`). Ambient hierarchy paid the leaf in full and each ancestor
+   on top (more than 100%), with no depth cap, and the tagger's debit was
+   clamped at zero. Supportive tags paid the maker without checking the tagger
+   still held the points, so sending supportive or ambient points in a
+   transaction and then tagging spent them twice. Now: each ancestor's cut
+   comes out of the level below it, the walk stops after
+   `MAX_SPACE_HIERARCHY_ANCESTORS` (8) levels or on a loop, and every payout is
+   capped at the tagger's real balance (`tagging/payout-cap.ts`, proportional
+   scale-down). Proven by `tests/tag-payout-conservation.test.ts`.
 
 5. **Miner tiers do not work, and they decide who sits on juries.** [M]
    CONFIRMED. No client ever calls `POST /miners/heartbeat`, so uptime is 0%
