@@ -16,6 +16,7 @@ import { createAccount } from '../src/core/account.js';
 import { createApp } from '../src/api/server.js';
 import { signPayload, signTransactionPayload } from '../src/core/crypto.js';
 import { signedBody, freshNonce } from './helpers/auth.js';
+import { commitPendingTransactions } from './helpers/commit-block.js';
 import { PRECISION } from '../src/core/constants.js';
 
 interface Ctx {
@@ -40,9 +41,10 @@ async function boot(): Promise<Ctx> {
     a.account.id,
   );
 
-  // receipt mode so a POSTed transaction settles immediately and a replay is a
-  // clean second attempt against known state.
-  const server = createServer(createApp(db, { executionMode: 'receipt' }));
+  // Commit-time execution, the createApp default and what real nodes run: a
+  // POSTed payment is pending until commitPendingTransactions stands in for
+  // the block that carries it.
+  const server = createServer(createApp(db));
   const port: number = await new Promise((resolve) => {
     server.listen(0, '127.0.0.1', () => resolve((server.address() as { port: number }).port));
   });
@@ -110,6 +112,14 @@ describe('security cluster', () => {
 
     const first = await post(ctx.base, '/transactions', env);
     assert.equal(first.status, 200, JSON.stringify(first.body));
+    assert.equal(first.body.data.pending, true, 'accepted, waiting for a block');
+
+    // A replay while the first copy is still pending is already a duplicate.
+    const early = await post(ctx.base, '/transactions', env);
+    assert.equal(early.status, 400, JSON.stringify(early.body));
+    assert.equal(early.body.error.code, 'DUPLICATE_TRANSACTION');
+
+    assert.equal(commitPendingTransactions(ctx.db).applied.length, 1);
 
     // Byte-identical resubmission: same signed bytes -> same derived id ->
     // rejected, rather than moving the money a second time.
@@ -121,7 +131,9 @@ describe('security cluster', () => {
     assert.equal(replay.status, 400, JSON.stringify(replay.body));
     assert.equal(replay.body.error.code, 'DUPLICATE_TRANSACTION');
 
-    // The replay moved no money: bob's balance is exactly what it was.
+    // The replay moved no money, even after another block: bob's balance is
+    // exactly what it was.
+    assert.equal(commitPendingTransactions(ctx.db).applied.length, 0);
     const afterReplay = await fetch(`${ctx.base}/accounts/${ctx.bob.id}`).then((r) => r.json());
     assert.equal(afterReplay.data.earnedBalance, bobAfterOne.toString());
   });
@@ -133,6 +145,7 @@ describe('security cluster', () => {
     const b = await post(ctx.base, '/transactions', txEnvelope(ctx, 10, ts + 1));
     assert.equal(a.status, 200, JSON.stringify(a.body));
     assert.equal(b.status, 200, JSON.stringify(b.body));
+    assert.equal(commitPendingTransactions(ctx.db).applied.length, 2);
     // Both distinct payments landed. Exact value is net of fee; the point is
     // that the second was NOT rejected as a duplicate, so bob got two credits.
     const bob = await fetch(`${ctx.base}/accounts/${ctx.bob.id}`).then((r) => r.json());
