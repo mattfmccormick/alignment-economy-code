@@ -1,4 +1,12 @@
 import { randomNonce, signRequest } from './request-signing';
+import {
+  buildAccountRegistration,
+  DEFAULT_REGISTRATION_POW_BITS,
+  deriveAccountId,
+  type AccountRegistration,
+  type AccountType,
+  type RegistrationStage,
+} from './registration';
 
 // Resolution order (mirrors src/lib/websocket.ts):
 //   1. VITE_API_URL — explicit override, wins everywhere.
@@ -23,10 +31,13 @@ export interface ApiResponse<T = unknown> {
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string | undefined;
-  constructor(message: string, status: number, code: string | undefined) {
+  /** The node's error object, when it sent one (e.g. { code, message, pending }). */
+  readonly error: Record<string, unknown> | undefined;
+  constructor(message: string, status: number, code: string | undefined, error?: Record<string, unknown>) {
     super(message);
     this.status = status;
     this.code = code;
+    this.error = error;
   }
 }
 
@@ -46,10 +57,12 @@ async function request<T>(
   if (!res.ok) {
     const text = await res.text().catch(() => '');
     let code: string | undefined;
+    let error: Record<string, unknown> | undefined;
     try {
-      code = (JSON.parse(text) as { error?: { code?: string } }).error?.code;
+      error = (JSON.parse(text) as { error?: Record<string, unknown> }).error;
+      code = typeof error?.code === 'string' ? error.code : undefined;
     } catch { /* not JSON */ }
-    throw new ApiError(`API ${method} ${path} failed (${res.status}): ${text}`, res.status, code);
+    throw new ApiError(`API ${method} ${path} failed (${res.status}): ${text}`, res.status, code, error);
   }
   const json = await res.json();
   // Some routes return the standard { success, data } envelope; others return
@@ -388,11 +401,19 @@ export const api = {
     ),
 
   // Client custody only: the keypair is made on this device (from the 12
-  // words) and only the public key is sent. The node no longer generates keys.
-  createAccount: (type: 'individual' | 'company' | 'government' | 'ai_bot', publicKey: string) =>
-    request<ApiResponse<{ account: Account; publicKey: string; alreadyRegistered?: boolean }>>(
-      'POST', '/accounts', { type, publicKey },
-    ),
+  // words) and only the public key goes to the node, with a signature and a
+  // proof of work (see registration.ts). The node answers "pending"; the
+  // account exists once a block carries it. Most callers want registerAccount.
+  createAccount: (reg: AccountRegistration) =>
+    request<ApiResponse<CreateAccountResponse>>('POST', '/accounts', {
+      type: reg.type,
+      publicKey: reg.publicKey,
+      nonce: reg.nonce,
+      signature: reg.signature,
+    }),
+
+  registerAccount: (args: Parameters<typeof registerAccount>[0]) => registerAccount(args),
+  waitForAccount: (accountId: string, opts?: Parameters<typeof waitForAccount>[1]) => waitForAccount(accountId, opts),
 
   // Miner
   getMinerStatus: (accountId: string) =>
@@ -483,3 +504,127 @@ export const api = {
     request<ApiResponse<NetworkStatus>>('GET', '/network/status'),
 
 };
+
+// --- New accounts ---
+
+/** What POST /accounts answers: pending until a block carries the account. */
+export interface CreateAccountResponse {
+  accountId: string;
+  publicKey: string;
+  type?: string;
+  pending: boolean;
+  alreadyRegistered?: boolean;
+  account?: Account;
+}
+
+export type RegisterAccountResult =
+  | { success: true; accountId: string; account: Account }
+  | { success: false; accountId: string; code: string; message: string };
+
+const REGISTRATION_TIMEOUT_MESSAGE =
+  'The Alignment Economy network has not added your account yet. Your node may still be ' +
+  'starting up or catching up. Wait a minute, then try again. Trying again picks up where this left off.';
+
+type Lookup = { found: true; account: Account } | { found: false; pending: boolean } | { error: string; message: string };
+
+async function lookUpAccount(accountId: string): Promise<Lookup> {
+  try {
+    const res = await request<ApiResponse<Account>>('GET', `/accounts/${accountId}`);
+    if (res.success && res.data?.id === accountId) return { found: true, account: res.data };
+    return { found: false, pending: false };
+  } catch (err) {
+    if (err instanceof ApiError && err.code === 'NOT_FOUND') return { found: false, pending: err.error?.pending === true };
+    return { error: err instanceof ApiError ? err.code ?? 'UNKNOWN' : 'NODE_UNREACHABLE', message: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** Poll until the account exists (a block carried it) or `timeoutMs` passes. */
+async function waitForAccount(
+  accountId: string,
+  opts: { timeoutMs?: number; pollMs?: number; onTick?: (secondsWaited: number) => void; signal?: AbortSignal } = {},
+): Promise<RegisterAccountResult> {
+  const started = Date.now();
+  const timeoutMs = opts.timeoutMs ?? 90_000;
+  const pollMs = opts.pollMs ?? 2_000;
+  for (;;) {
+    if (opts.signal?.aborted) return { success: false, accountId, code: 'CANCELLED', message: 'Account setup was cancelled.' };
+    const found = await lookUpAccount(accountId);
+    if ('found' in found && found.found) return { success: true, accountId, account: found.account };
+    const waited = Date.now() - started;
+    if (waited >= timeoutMs) return { success: false, accountId, code: 'REGISTRATION_TIMEOUT', message: REGISTRATION_TIMEOUT_MESSAGE };
+    opts.onTick?.(Math.floor(waited / 1000));
+    await new Promise((r) => setTimeout(r, pollMs));
+  }
+}
+
+/**
+ * Create an account on the network for a keypair made on this device: return
+ * it if it already exists, otherwise sign, do the proof of work in slices
+ * (onStage reports progress), send, and wait for a block to carry it. Calling
+ * again with the same keys is safe and resumes.
+ */
+async function registerAccount(args: {
+  publicKey: string;
+  privateKey: string;
+  type?: AccountType;
+  onStage?: (stage: RegistrationStage) => void;
+  timeoutMs?: number;
+  pollMs?: number;
+  signal?: AbortSignal;
+}): Promise<RegisterAccountResult> {
+  const publicKey = args.publicKey.toLowerCase();
+  const accountId = deriveAccountId(publicKey);
+  const fail = (code: string, message: string): RegisterAccountResult => ({ success: false, accountId, code, message });
+  const wait = () =>
+    waitForAccount(accountId, {
+      timeoutMs: args.timeoutMs,
+      pollMs: args.pollMs,
+      signal: args.signal,
+      onTick: (secondsWaited) => args.onStage?.({ stage: 'waiting', secondsWaited }),
+    });
+
+  const existing = await lookUpAccount(accountId);
+  if ('error' in existing) return fail(existing.error, existing.message);
+  if (existing.found) return { success: true, accountId, account: existing.account };
+  if (existing.pending) {
+    args.onStage?.({ stage: 'waiting', secondsWaited: 0 });
+    return wait();
+  }
+
+  let networkId: string;
+  let powBits = DEFAULT_REGISTRATION_POW_BITS;
+  try {
+    const status = await request<ApiResponse<{ networkId?: string; accountRegistration?: { powBits?: number } }>>('GET', '/status');
+    networkId = status.data?.networkId ?? '';
+    powBits = status.data?.accountRegistration?.powBits ?? DEFAULT_REGISTRATION_POW_BITS;
+  } catch (err) {
+    return fail('NODE_UNREACHABLE', err instanceof Error ? err.message : String(err));
+  }
+  if (!networkId) return fail('NO_NETWORK_ID', 'Could not read the network id from the node.');
+
+  args.onStage?.({ stage: 'working', percent: 0 });
+  let reg: AccountRegistration;
+  try {
+    reg = await buildAccountRegistration({
+      networkId,
+      publicKey,
+      privateKey: args.privateKey,
+      type: args.type,
+      powBits,
+      signal: args.signal,
+      onProgress: (p) => args.onStage?.({ stage: 'working', percent: p.percent }),
+    });
+  } catch (err) {
+    return fail('CANCELLED', err instanceof Error ? err.message : String(err));
+  }
+
+  args.onStage?.({ stage: 'sending' });
+  try {
+    await api.createAccount(reg);
+  } catch (err) {
+    const nodeMessage = err instanceof ApiError && typeof err.error?.message === 'string' ? err.error.message : undefined;
+    return fail(err instanceof ApiError ? err.code ?? 'UNKNOWN' : 'NODE_UNREACHABLE', nodeMessage ?? (err instanceof Error ? err.message : String(err)));
+  }
+  args.onStage?.({ stage: 'waiting', secondsWaited: 0 });
+  return wait();
+}
