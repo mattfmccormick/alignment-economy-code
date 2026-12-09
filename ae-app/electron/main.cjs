@@ -30,6 +30,9 @@ try {
 }
 
 const isDev = process.env.ELECTRON_DEV === '1';
+// Network ids are lower-case letters, digits and hyphens (NETWORK_ID_REGEX in
+// ae-node), so a saved id can name a folder. Anything else never reaches a path.
+const NETWORK_ID_RE = /^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$/;
 const NODE_PORT = 3000;
 const HEALTH_URL = `http://localhost:${NODE_PORT}/api/v1/health`;
 
@@ -141,10 +144,20 @@ function startAeNode() {
     // Listing "null" in AE_CORS_ORIGINS, as this app used to, no longer opens
     // it: that let any web page's sandboxed iframe read from this node.
     AE_DESKTOP_ORIGIN_TOKEN: DESKTOP_ORIGIN_TOKEN,
+    // Where POST /founder/validator-keys writes the keys it makes, in both
+    // modes. Without this the node writes next to its database, which in Solo
+    // mode is solo/, and aeNetwork:saveConfig (validatorKeyFilePath) never
+    // finds the key the founder ceremony just made.
+    AE_VALIDATOR_KEY_DIR: validatorKeyDir(),
   };
   if (cfg && cfg.mode === 'bft' && cfg.accountId) {
     Object.assign(env, {
-      AE_DB_PATH: path.join(dataDir, 'ae-node.db'),
+      // One database per network, so switching networks, or upgrading from the
+      // old single-authority Solo mode (which used ae-node.db), never opens
+      // another chain's database.
+      AE_DB_PATH: path.join(
+        dataDir, 'networks', NETWORK_ID_RE.test(cfg.networkId || '') ? cfg.networkId : 'unnamed', 'ae-node.db',
+      ),
       AE_GENESIS_CONFIG_PATH: np.genesis,
       // The key file this node made for itself during the founder ceremony
       // (cfg.nodeKeyPath), or a keystore an operator loaded from the
@@ -175,24 +188,49 @@ function startAeNode() {
     }
   });
 
-  // Poll /health every 500ms until it returns 200, max 30 seconds.
+  // Poll /health every 500ms until OUR node answers, max 30 seconds. A node
+  // left over from an earlier launch can still hold the port and answer
+  // /health; it does not know this launch's token, so it reports a mismatch
+  // and we keep waiting instead of talking to the wrong node.
+  let staleNodeSeen = false;
   return new Promise((resolve, reject) => {
     const deadline = Date.now() + 30_000;
     const poll = () => {
-      const req = http.get(HEALTH_URL, { timeout: 1000 }, (res) => {
-        if (res.statusCode === 200) return resolve();
-        scheduleNext();
+      const req = http.get(HEALTH_URL, { timeout: 1000, headers: { 'X-AE-Desktop-Token': DESKTOP_ORIGIN_TOKEN } }, (res) => {
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => { body += chunk; });
+        res.on('end', () => {
+          let tokenState = null;
+          try { tokenState = JSON.parse(body).desktopToken; } catch { /* not JSON yet */ }
+          if (res.statusCode === 200 && tokenState === 'match') return resolve();
+          if (tokenState === 'mismatch') staleNodeSeen = true;
+          scheduleNext();
+        });
       });
       req.on('error', scheduleNext);
       req.on('timeout', () => { req.destroy(); scheduleNext(); });
     };
     const scheduleNext = () => {
       if (Date.now() > deadline) {
-        return reject(new Error('ae-node did not respond on /api/v1/health within 30s'));
+        return reject(new Error(staleNodeSeen
+          ? `Another copy of the Alignment Economy node is still running on port ${NODE_PORT}. Close it (or restart the computer) and open the app again.`
+          : 'ae-node did not respond on /api/v1/health within 30s'));
       }
       setTimeout(poll, 500);
     };
     poll();
+  });
+}
+
+function stopAeNodeAndWait(timeoutMs = 5000) {
+  const child = nodeChild;
+  if (!child || child.exitCode !== null) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => { clearTimeout(timer); resolve(); };
+    const timer = setTimeout(done, timeoutMs);
+    child.once('exit', done);
+    stopAeNode();
   });
 }
 
@@ -345,6 +383,15 @@ function createWindow() {
     }
   });
 
+  // The window only ever shows this app. A navigation anywhere else would hand
+  // that page the desktop token (attachDesktopToken adds it to every request
+  // from this window) and the aeNetwork bridge, so links leave for the browser.
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (url.startsWith('file://') || (isDev && url.startsWith('http://localhost:5173'))) return;
+    event.preventDefault();
+    if (url.startsWith('https://') || url.startsWith('http://')) shell.openExternal(url);
+  });
+
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('http')) {
       shell.openExternal(url);
@@ -354,11 +401,15 @@ function createWindow() {
   });
 }
 
-// Where the bundled node keeps the validator key files it makes
-// (POST /api/v1/founder/validator-keys writes validator-keys/ next to its
-// database). Must match defaultValidatorKeyDir in ae-node/src/api/routes/founder.ts.
+// Where the bundled node keeps the validator key files it makes. Passed to
+// the node as AE_VALIDATOR_KEY_DIR, so the node and this file agree whatever
+// database path the current mode uses.
+function validatorKeyDir() {
+  return path.join(app.getPath('userData'), 'ae-node-data', 'validator-keys');
+}
+
 function validatorKeyFilePath(nodePublicKey) {
-  return path.join(app.getPath('userData'), 'ae-node-data', 'validator-keys', `${nodePublicKey}.json`);
+  return path.join(validatorKeyDir(), `${nodePublicKey}.json`);
 }
 
 // Renderer asks main to write the active network config + spec + keystore to
@@ -428,7 +479,11 @@ ipcMain.handle('aeNetwork:saveConfig', async (_event, opts) => {
 // config — the running ae-node child has stale spawn env until the next
 // startup, so we cleanly tear down + relaunch. Returns nothing because
 // the process is gone immediately after.
-ipcMain.handle('aeNetwork:relaunch', () => {
+ipcMain.handle('aeNetwork:relaunch', async () => {
+  // app.exit() skips before-quit and window-all-closed, so stop the node here
+  // and wait for it to exit. Otherwise it can outlive us and hold the port the
+  // next launch needs.
+  await stopAeNodeAndWait();
   app.relaunch();
   app.exit(0);
 });

@@ -35,6 +35,9 @@ try {
 }
 
 const isDev = process.env.ELECTRON_DEV === '1';
+// Network ids are lower-case letters, digits and hyphens (NETWORK_ID_REGEX in
+// ae-node), so a saved id can name a folder. Anything else never reaches a path.
+const NETWORK_ID_RE = /^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$/;
 const NODE_PORT = 3001;
 const HEALTH_URL = `http://localhost:${NODE_PORT}/api/v1/health`;
 
@@ -129,7 +132,12 @@ function startAeNode() {
   };
   if (cfg && cfg.mode === 'bft' && cfg.accountId) {
     Object.assign(env, {
-      AE_DB_PATH: path.join(dataDir, 'ae-node.db'),
+      // One database per network, so switching networks, or upgrading from the
+      // old single-authority Solo mode (which used ae-node.db), never opens
+      // another chain's database.
+      AE_DB_PATH: path.join(
+        dataDir, 'networks', NETWORK_ID_RE.test(cfg.networkId || '') ? cfg.networkId : 'unnamed', 'ae-node.db',
+      ),
       AE_GENESIS_CONFIG_PATH: np.genesis,
       AE_NODE_KEY_PATH: np.keystore,
       AE_BFT_LOCAL_ACCOUNT_ID: cfg.accountId,
@@ -158,23 +166,49 @@ function startAeNode() {
     }
   });
 
+  // Poll /health every 500ms until OUR node answers, max 30 seconds. A node
+  // left over from an earlier launch can still hold the port and answer
+  // /health; it does not know this launch's token, so it reports a mismatch
+  // and we keep waiting instead of talking to the wrong node.
+  let staleNodeSeen = false;
   return new Promise((resolve, reject) => {
     const deadline = Date.now() + 30_000;
     const poll = () => {
-      const req = http.get(HEALTH_URL, { timeout: 1000 }, (res) => {
-        if (res.statusCode === 200) return resolve();
-        scheduleNext();
+      const req = http.get(HEALTH_URL, { timeout: 1000, headers: { 'X-AE-Desktop-Token': DESKTOP_ORIGIN_TOKEN } }, (res) => {
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => { body += chunk; });
+        res.on('end', () => {
+          let tokenState = null;
+          try { tokenState = JSON.parse(body).desktopToken; } catch { /* not JSON yet */ }
+          if (res.statusCode === 200 && tokenState === 'match') return resolve();
+          if (tokenState === 'mismatch') staleNodeSeen = true;
+          scheduleNext();
+        });
       });
       req.on('error', scheduleNext);
       req.on('timeout', () => { req.destroy(); scheduleNext(); });
     };
     const scheduleNext = () => {
       if (Date.now() > deadline) {
-        return reject(new Error('ae-node did not respond on /api/v1/health within 30s'));
+        return reject(new Error(staleNodeSeen
+          ? `Another copy of the Alignment Economy node is still running on port ${NODE_PORT}. Close it (or restart the computer) and open the app again.`
+          : 'ae-node did not respond on /api/v1/health within 30s'));
       }
       setTimeout(poll, 500);
     };
     poll();
+  });
+}
+
+function stopAeNodeAndWait(timeoutMs = 5000) {
+  const child = nodeChild;
+  if (!child || child.exitCode !== null) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => { clearTimeout(timer); resolve(); };
+    const timer = setTimeout(done, timeoutMs);
+    child.once('exit', done);
+    stopAeNode();
   });
 }
 
@@ -245,6 +279,15 @@ function createWindow() {
     }
   });
 
+  // The window only ever shows this app. A navigation anywhere else would hand
+  // that page the desktop token (attachDesktopToken adds it to every request
+  // from this window) and the aeNetwork bridge, so links leave for the browser.
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (url.startsWith('file://') || (isDev && url.startsWith('http://localhost:5174'))) return;
+    event.preventDefault();
+    if (url.startsWith('https://') || url.startsWith('http://')) shell.openExternal(url);
+  });
+
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('http')) {
       shell.openExternal(url);
@@ -287,7 +330,11 @@ ipcMain.handle('aeNetwork:saveConfig', async (_event, opts) => {
   return { ok: true, mode: 'bft', configPath: np.config };
 });
 
-ipcMain.handle('aeNetwork:relaunch', () => {
+ipcMain.handle('aeNetwork:relaunch', async () => {
+  // app.exit() skips before-quit and window-all-closed, so stop the node here
+  // and wait for it to exit. Otherwise it can outlive us and hold the port the
+  // next launch needs.
+  await stopAeNodeAndWait();
   app.relaunch();
   app.exit(0);
 });

@@ -10,22 +10,27 @@
 //
 // The founder collects the cards, builds the genesis spec from them, and sends
 // everyone genesis.json (or an invite link). Nothing on a card is secret, so it
-// can travel by any channel. A card swapped on the way shows up later: the
-// real validator's app will not find itself in genesis.json
-// (specListsOwnValidator) and refuses to join.
+// can travel by any channel. The account key signs the card, so someone who
+// swaps the node or VRF key on the way (keeping the victim's account key, to
+// take that validator's voting power) is caught when the founder reads the
+// card. As a second check, the real validator's app will not find itself in
+// genesis.json (specListsOwnValidator) and refuses to join.
 
+import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import { deriveAccountId } from './crypto';
 
 export const VALIDATOR_CARD_TYPE = 'ae-validator-card';
 
 export interface ValidatorCard {
   type: typeof VALIDATOR_CARD_TYPE;
-  version: 1;
+  version: 2;
   name: string;
   accountId: string;
   accountPublicKey: string;
   nodePublicKey: string;
   vrfPublicKey: string;
+  /** ML-DSA-65 signature by the account key over cardSigningBytes. */
+  signature: string;
 }
 
 /** The public keys a validator's genesis entry needs, as the node's route takes them. */
@@ -37,17 +42,41 @@ export interface GenesisValidatorKeys {
 }
 
 const ML_DSA_65_PUBLIC_KEY_HEX = /^[0-9a-f]{3904}$/;
+const ML_DSA_65_SIGNATURE_HEX = /^[0-9a-f]{6618}$/;
 const HEX_64 = /^[0-9a-f]{64}$/;
 
-export function makeValidatorCard(keys: GenesisValidatorKeys): ValidatorCard {
-  return {
-    type: VALIDATOR_CARD_TYPE,
-    version: 1,
+function hexToBytes(hex: string): Uint8Array {
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** What the account key signs: every field the founder copies into genesis. */
+export function cardSigningBytes(card: { name: string; accountId: string; nodePublicKey: string; vrfPublicKey: string }): Uint8Array {
+  return new TextEncoder().encode(
+    `ae-validator-card:v2|${card.name}|${card.accountId}|${card.nodePublicKey}|${card.vrfPublicKey}`,
+  );
+}
+
+/** Make a card, signed by the account's private key (which never leaves this wallet). */
+export function makeValidatorCard(keys: GenesisValidatorKeys, accountPrivateKey: string): ValidatorCard {
+  const unsigned = {
     name: keys.name.trim(),
     accountId: deriveAccountId(keys.accountPublicKey),
-    accountPublicKey: keys.accountPublicKey,
     nodePublicKey: keys.nodePublicKey,
     vrfPublicKey: keys.vrfPublicKey,
+  };
+  const signature = bytesToHex(ml_dsa65.sign(cardSigningBytes(unsigned), hexToBytes(accountPrivateKey)));
+  return {
+    type: VALIDATOR_CARD_TYPE,
+    version: 2,
+    ...unsigned,
+    accountPublicKey: keys.accountPublicKey,
+    signature,
   };
 }
 
@@ -77,7 +106,15 @@ export function parseValidatorCard(text: string): ValidatorCard {
     );
   }
   const c = (parsed ?? {}) as Record<string, unknown>;
-  if (c.type !== VALIDATOR_CARD_TYPE || c.version !== 1) {
+  if (c.type !== VALIDATOR_CARD_TYPE) {
+    throw new Error("That isn't a validator card. Ask the validator to make one in their own app.");
+  }
+  if (c.version === 1) {
+    throw new Error(
+      'This card was made by an older version of the app and is not signed. Ask the validator to update the app and make a fresh card.',
+    );
+  }
+  if (c.version !== 2) {
     throw new Error("That isn't a validator card. Ask the validator to make one in their own app.");
   }
   const name = typeof c.name === 'string' ? c.name.trim() : '';
@@ -92,7 +129,25 @@ export function parseValidatorCard(text: string): ValidatorCard {
   if (c.accountId !== accountId) {
     throw new Error(`The card for ${name} is damaged: its account ID does not match its key. Ask for a fresh copy.`);
   }
-  return { type: VALIDATOR_CARD_TYPE, version: 1, name, accountId, accountPublicKey, nodePublicKey, vrfPublicKey };
+  const signature = String(c.signature ?? '');
+  let signed = false;
+  if (ML_DSA_65_SIGNATURE_HEX.test(signature)) {
+    try {
+      signed = ml_dsa65.verify(
+        hexToBytes(signature),
+        cardSigningBytes({ name, accountId, nodePublicKey, vrfPublicKey }),
+        hexToBytes(accountPublicKey),
+      );
+    } catch {
+      signed = false;
+    }
+  }
+  if (!signed) {
+    throw new Error(
+      `The card for ${name} was changed after it was made, or is damaged. Do not use it. Ask ${name} for a fresh card, ideally over a different channel.`,
+    );
+  }
+  return { type: VALIDATOR_CARD_TYPE, version: 2, name, accountId, accountPublicKey, nodePublicKey, vrfPublicKey, signature };
 }
 
 /** Just what the genesis route takes. */

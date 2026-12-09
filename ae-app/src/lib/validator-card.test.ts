@@ -18,13 +18,13 @@ const keys = { name: 'bob', accountPublicKey: kp.publicKey, nodePublicKey: 'ab'.
 
 describe('validator cards', () => {
   it('round-trips, and hands the node only the four public fields', () => {
-    const card = makeValidatorCard(keys);
+    const card = makeValidatorCard(keys, kp.privateKey);
     expect(parseValidatorCard(JSON.stringify(card))).toEqual(card);
     expect(cardToGenesisKeys(card)).toEqual(keys);
   });
 
   it('refuses keystores, damaged cards, and things that are not cards', () => {
-    const card = makeValidatorCard(keys);
+    const card = makeValidatorCard(keys, kp.privateKey);
     const cases: Array<[string, RegExp]> = [
       ['not json', /isn't a validator card/],
       [JSON.stringify({ ...card, account: { privateKey: kp.privateKey } }), /holds private keys/],
@@ -37,6 +37,24 @@ describe('validator cards', () => {
     ];
     for (const [text, reason] of cases) expect(() => parseValidatorCard(text)).toThrow(reason);
   });
+
+  it('catches a card whose node or VRF key was swapped on the way', () => {
+    const card = makeValidatorCard(keys, kp.privateKey);
+    for (const tampered of [
+      { ...card, nodePublicKey: 'ee'.repeat(32) },
+      { ...card, vrfPublicKey: 'ee'.repeat(32) },
+      { ...card, name: 'mallory' },
+      { ...card, signature: '' },
+    ]) {
+      expect(() => parseValidatorCard(JSON.stringify(tampered))).toThrow(/changed after it was made|damaged/);
+    }
+  });
+
+  it('refuses unsigned cards from older versions of the app', () => {
+    const unsigned: Record<string, unknown> = { ...makeValidatorCard(keys, kp.privateKey), version: 1 };
+    delete unsigned.signature;
+    expect(() => parseValidatorCard(JSON.stringify(unsigned))).toThrow(/older version/);
+  });
 });
 
 describe('this computer\'s own validator keys', () => {
@@ -44,7 +62,7 @@ describe('this computer\'s own validator keys', () => {
 
   it('are remembered (public halves only) and found in a spec that lists them', () => {
     expect(loadOwnValidatorKeys()).toBeNull();
-    const card = makeValidatorCard(keys);
+    const card = makeValidatorCard(keys, kp.privateKey);
     const own = { accountId: card.accountId, nodePublicKey: keys.nodePublicKey, vrfPublicKey: keys.vrfPublicKey };
     saveOwnValidatorKeys(own);
     expect(loadOwnValidatorKeys()).toEqual(own);

@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { Onboarding } from './Onboarding';
 import { api } from '../lib/api';
 import { mnemonicToKeypair, deriveAccountId } from '../lib/crypto';
-import { makeValidatorCard } from '../lib/validator-card';
+import { makeValidatorCard, parseValidatorCard } from '../lib/validator-card';
 import { loadWallet } from '../lib/keys';
 
 // The founder ceremony used to have the node generate every validator's keys
@@ -29,7 +29,7 @@ const bobCard = makeValidatorCard({
   accountPublicKey: bobKeys.publicKey,
   nodePublicKey: '3c'.repeat(32),
   vrfPublicKey: '4d'.repeat(32),
-});
+}, bobKeys.privateKey);
 const SPEC = { version: 2, networkId: 'ae-devnet-test', accounts: [] as unknown[] };
 
 function renderSetup() {
@@ -169,7 +169,14 @@ describe('Onboarding: founder ceremony keeps every private key at home', () => {
     await screen.findByText('Your validator card');
     fireEvent.click(screen.getByText('Copy card'));
     const copied = JSON.parse(vi.mocked(navigator.clipboard.writeText).mock.calls[0][0]);
-    expect(copied).toEqual(bobCard);
+    // ML-DSA signatures are randomized, so compare everything but the
+    // signature, and check that the copied card's own signature verifies.
+    const { signature: copiedSig, ...copiedFields } = copied;
+    const { signature: expectedSig, ...expectedFields } = bobCard;
+    expect(copiedFields).toEqual(expectedFields);
+    expect(copiedSig).toMatch(/^[0-9a-f]{6618}$/);
+    expect(expectedSig).toMatch(/^[0-9a-f]{6618}$/);
+    expect(parseValidatorCard(JSON.stringify(copied)).accountId).toBe(bobCard.accountId);
 
     fireEvent.click(screen.getByText("I've sent it"));
     // A spec that does not list this computer is refused.

@@ -22,7 +22,7 @@ import { buildOpenApiSpec } from './openapi.js';
 import { logger } from '../node/logger.js';
 import { DEFAULT_CORS_ORIGINS } from '../node/config.js';
 import { API_PUBLIC_PATH_PREFIX_SETTING, normalizeApiPublicPathPrefix } from './middleware/auth.js';
-import { DESKTOP_TOKEN_HEADER, buildOriginPolicy, isDesktopOrigin, isOriginAllowed } from './origin-policy.js';
+import { DESKTOP_TOKEN_HEADER, buildOriginPolicy, desktopTokenMatches, isDesktopOrigin, isOriginAllowed } from './origin-policy.js';
 
 // Request headers a browser may send cross-origin. The X-AE-* four carry the
 // signature on signed GET requests (see middleware/auth.ts); X-AE-Desktop-Token
@@ -171,6 +171,52 @@ export interface CreateAppOptions {
    * database file (see routes/founder.ts).
    */
   validatorKeyDir?: string;
+  /**
+   * Express 'trust proxy' setting, for a node behind a reverse proxy: 'true',
+   * a hop count, 'loopback', or a list of proxy addresses. Unset means the
+   * node trusts no X-Forwarded-For header, which is right when clients
+   * connect directly. Behind a proxy without it, every client shares the
+   * proxy's address, so the rate limiter puts the whole public in one bucket.
+   * Defaults to AE_TRUST_PROXY.
+   */
+  trustProxy?: string;
+}
+
+/** Turn a trust-proxy string into the value Express expects. */
+export function parseTrustProxy(raw: string | undefined): boolean | number | string | undefined {
+  const v = raw?.trim();
+  if (!v || v === 'false') return undefined;
+  if (v === 'true') return true;
+  if (/^\d+$/.test(v)) return Number(v);
+  return v;
+}
+
+/**
+ * Is this request from this computer, with no proxy in between? A proxy on
+ * the same machine also connects from 127.0.0.1, so any forwarding header
+ * counts as remote.
+ */
+export function isDirectLocalRequest(req: Request): boolean {
+  if (req.headers['x-forwarded-for'] || req.headers['forwarded'] || req.headers['x-real-ip']) return false;
+  const addr = req.socket.remoteAddress ?? '';
+  return addr === '::1' || addr.startsWith('127.') || addr.startsWith('::ffff:127.');
+}
+
+/**
+ * The founder ceremony (making validator keys, writing the genesis file) is
+ * for the operator at this computer. Anyone else who could reach it could use
+ * up the key-file cap and block the real ceremony. AE_FOUNDER_ROUTES_REMOTE=1
+ * opens it to other machines for an operator who runs the ceremony remotely.
+ */
+function founderLocalOnly(req: Request, res: Response, next: NextFunction): void {
+  if (process.env.AE_FOUNDER_ROUTES_REMOTE === '1' || isDirectLocalRequest(req)) return next();
+  res.status(403).json({
+    success: false,
+    error: {
+      code: 'FOUNDER_LOCAL_ONLY',
+      message: 'Network setup can only be run on the computer this node runs on.',
+    },
+  });
 }
 
 /** Body size limit for POST /founder/generate-genesis (50 validators with room to spare). */
@@ -203,14 +249,20 @@ export function createApp(db: DatabaseSync, opts: CreateAppOptions = {}) {
   // Middleware. requestId runs first so every later step (and the error
   // handler) can log and return a stable request id. CORS runs before body
   // parsing so a refused origin costs the node nothing.
+  const trustProxy = parseTrustProxy(opts.trustProxy ?? process.env.AE_TRUST_PROXY);
+  if (trustProxy !== undefined) app.set('trust proxy', trustProxy);
+
   app.use(requestIdMiddleware);
   app.use(corsMiddleware(opts.corsOrigins ?? DEFAULT_CORS_ORIGINS, desktopOriginTokenFor(opts)));
+  // The rate limiter runs before any body is read, so a flood of large
+  // bodies is refused before the node spends memory parsing them.
+  app.use(rateLimitMiddleware());
+  app.use('/api/v1/founder', founderLocalOnly);
   // A genesis request carries each founding validator's ML-DSA public key
   // (about 4 KB of hex), so 50 validators pass the default 100 KB limit. Only
   // this path gets more room; the parser below skips a body already parsed.
   app.use('/api/v1/founder/generate-genesis', express.json({ limit: FOUNDER_GENESIS_BODY_LIMIT }));
   app.use(express.json());
-  app.use(rateLimitMiddleware());
 
   // Routes
   app.use('/api/v1/accounts', accountRoutes(db, opts.accountBroadcaster));
@@ -219,7 +271,11 @@ export function createApp(db: DatabaseSync, opts: CreateAppOptions = {}) {
     transactionRoutes(db, opts.txBroadcaster),
   );
   app.use('/api/v1/network', networkRoutes(db));
-  app.use('/api/v1', healthRoutes(db, opts.nodeIdentity, opts.getPeerCount));
+  const desktopPolicy = buildOriginPolicy([], desktopOriginTokenFor(opts));
+  app.use(
+    '/api/v1',
+    healthRoutes(db, opts.nodeIdentity, opts.getPeerCount, (t) => desktopTokenMatches(desktopPolicy, t)),
+  );
   app.use('/api/v1/admin', adminRoutes(db));
   app.use('/api/v1/contacts', contactRoutes(db));
   app.use('/api/v1/miners', minerRoutes(db, opts.vouchOpBroadcaster, opts.minerOpBroadcaster));

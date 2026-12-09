@@ -287,6 +287,7 @@ export class AENodeRunner {
       // The path prefix a reverse proxy adds in front of /api/v1, so a signed
       // request still verifies after the proxy rewrites the address.
       apiPublicPathPrefix: this.config.apiPublicPathPrefix,
+      trustProxy: this.config.trustProxy,
       txBroadcaster,
       accountBroadcaster,
       // Validator changes must ride a block. The legacy direct-write routes

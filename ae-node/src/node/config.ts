@@ -41,6 +41,8 @@ export interface AENodeConfig {
    * AE_API_PUBLIC_PATH_PREFIX. Unset when there is no such proxy.
    */
   apiPublicPathPrefix?: string;
+  /** Express trust-proxy setting for a node behind a reverse proxy (env AE_TRUST_PROXY). See CreateAppOptions.trustProxy. */
+  trustProxy?: string;
 
   // Database
   dbPath: string;
@@ -226,6 +228,7 @@ export function loadConfig(configPath?: string): AENodeConfig {
       ? parseCorsOrigins(process.env.AE_CORS_ORIGINS)
       : (Array.isArray(fileConfig.corsOrigins) ? fileConfig.corsOrigins : DEFAULT_CONFIG.corsOrigins),
     apiPublicPathPrefix: process.env.AE_API_PUBLIC_PATH_PREFIX ?? fileConfig.apiPublicPathPrefix,
+    trustProxy: process.env.AE_TRUST_PROXY ?? fileConfig.trustProxy,
     dbPath:
       process.env.AE_DB_PATH ??
       fileConfig.dbPath ??

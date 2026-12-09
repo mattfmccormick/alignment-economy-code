@@ -54,6 +54,8 @@ interface GeneratedGenesis {
 interface LocalValidator {
   accountId: string;
   publicKey: string;
+  /** Signs this computer's validator card. Held in memory only, like the unlocked wallet. */
+  privateKey: string;
   /** Set only for a fresh wallet, which still has to be backed up and saved. */
   mnemonic?: string;
   nodePublicKey: string;
@@ -450,21 +452,21 @@ export function Onboarding() {
    */
   async function getLocalValidator(): Promise<LocalValidator> {
     if (localValidator) return localValidator;
-    let account: { accountId: string; publicKey: string; mnemonic?: string };
+    let account: { accountId: string; publicKey: string; privateKey: string; mnemonic?: string };
     const existing = loadWallet();
     if (existing) {
-      if (!existing.publicKey) {
+      if (!existing.publicKey || !existing.privateKey) {
         throw new Error('This wallet is too old to run a validator. Create a new account first.');
       }
-      account = { accountId: existing.accountId, publicKey: existing.publicKey };
+      account = { accountId: existing.accountId, publicKey: existing.publicKey, privateKey: existing.privateKey };
     } else if (hasWallet()) {
       // Locked: the wallet is here but we cannot read it. Never make a new one
       // over it.
       throw new Error('Your wallet is locked. Unlock it, then come back to network setup.');
     } else {
       const mnemonic = newMnemonic();
-      const { publicKey } = mnemonicToKeypair(mnemonic);
-      account = { accountId: deriveAccountId(publicKey), publicKey, mnemonic };
+      const { publicKey, privateKey } = mnemonicToKeypair(mnemonic);
+      account = { accountId: deriveAccountId(publicKey), publicKey, privateKey, mnemonic };
     }
     const keys = await api.createValidatorKeys();
     if (!keys.success || !keys.data) {
@@ -505,7 +507,7 @@ export function Onboarding() {
         accountPublicKey: me.publicKey,
         nodePublicKey: me.nodePublicKey,
         vrfPublicKey: me.vrfPublicKey,
-      });
+      }, me.privateKey);
       const validators = [founderCard, ...inviteeCards];
       const res = await api.generateGenesis({
         networkId: founderNetworkId.trim(),
@@ -601,7 +603,7 @@ export function Onboarding() {
         accountPublicKey: me.publicKey,
         nodePublicKey: me.nodePublicKey,
         vrfPublicKey: me.vrfPublicKey,
-      });
+      }, me.privateKey);
       setOwnCard(card);
       if (me.mnemonic) {
         setWallet({ accountId: me.accountId, publicKey: me.publicKey, mnemonic: me.mnemonic });
@@ -705,7 +707,20 @@ export function Onboarding() {
       setJoinError('Keystore is missing the account keypair.');
       return;
     }
-    saveJoinerWallet({ accountId: joinKeystore.accountId, account: joinKeystore.account });
+    // Never replace a wallet that is already here: its 12 words may not be
+    // written down. The same account is fine; nothing needs saving then.
+    if (hasWallet()) {
+      const existing = loadWallet();
+      if (!existing || existing.accountId !== joinKeystore.accountId) {
+        setJoinError(
+          'This device already has a wallet for a different account. Joining with this keystore would replace it, ' +
+            'and you would lose that account unless its 12 words are written down. Move it off this device first (More, then Remove wallet), then try again.',
+        );
+        return;
+      }
+    } else {
+      saveJoinerWallet({ accountId: joinKeystore.accountId, account: joinKeystore.account });
+    }
     saveJoinedNetwork(joinSpec);
     let savedToDisk = false;
     if (window.aeNetwork) {

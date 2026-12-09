@@ -271,3 +271,73 @@ describe('signed requests behind a reverse proxy that adds a path prefix', () =>
     db.close();
   });
 });
+
+describe('desktop startup, founder setup and proxies (wave 1 review fixes)', () => {
+  beforeEach(() => resetRateLimits());
+
+  it('/health tells the desktop app whether it reached the node it started', async () => {
+    const app = createApp(freshDb(), { desktopOriginToken: TOKEN });
+    const ours = await call(app, 'GET', '/api/v1/health', { headers: { 'X-AE-Desktop-Token': TOKEN } });
+    assert.equal(ours.status, 200);
+    assert.equal(ours.data.desktopToken, 'match');
+    const stale = await call(app, 'GET', '/api/v1/health', { headers: { 'X-AE-Desktop-Token': 'f'.repeat(64) } });
+    assert.equal(stale.data.desktopToken, 'mismatch', 'a leftover node from another launch says mismatch');
+    const plain = await call(app, 'GET', '/api/v1/health');
+    assert.equal(plain.data.desktopToken, undefined, 'load balancers see the usual body');
+    assert.ok(!JSON.stringify(ours.data).includes(TOKEN), 'never echoes the token itself');
+  });
+
+  it('a node no desktop app started answers mismatch to any token', async () => {
+    const app = createApp(freshDb(), { desktopOriginToken: '' });
+    const r = await call(app, 'GET', '/api/v1/health', { headers: { 'X-AE-Desktop-Token': TOKEN } });
+    assert.equal(r.data.desktopToken, 'mismatch');
+  });
+
+  it('founder setup refuses requests that came through a proxy', async () => {
+    const prev = process.env.AE_FOUNDER_ROUTES_REMOTE;
+    delete process.env.AE_FOUNDER_ROUTES_REMOTE;
+    try {
+      const app = createApp(freshDb());
+      for (const header of ['X-Forwarded-For', 'Forwarded', 'X-Real-IP']) {
+        const r = await call(app, 'POST', '/api/v1/founder/validator-keys', {
+          body: {},
+          headers: { [header]: header === 'Forwarded' ? 'for=203.0.113.9' : '203.0.113.9' },
+        });
+        assert.equal(r.status, 403, `${header} marks the request as remote`);
+        assert.equal(r.data.error.code, 'FOUNDER_LOCAL_ONLY');
+      }
+      const local = await call(app, 'POST', '/api/v1/founder/validator-keys', { body: {} });
+      assert.notEqual(local.status, 403, 'a direct request from this computer reaches the route');
+    } finally {
+      if (prev === undefined) delete process.env.AE_FOUNDER_ROUTES_REMOTE;
+      else process.env.AE_FOUNDER_ROUTES_REMOTE = prev;
+    }
+  });
+
+  it('AE_FOUNDER_ROUTES_REMOTE=1 opens founder setup to other machines', async () => {
+    const prev = process.env.AE_FOUNDER_ROUTES_REMOTE;
+    process.env.AE_FOUNDER_ROUTES_REMOTE = '1';
+    try {
+      const app = createApp(freshDb());
+      const r = await call(app, 'POST', '/api/v1/founder/validator-keys', {
+        body: {},
+        headers: { 'X-Forwarded-For': '203.0.113.9' },
+      });
+      assert.notEqual(r.status, 403);
+    } finally {
+      if (prev === undefined) delete process.env.AE_FOUNDER_ROUTES_REMOTE;
+      else process.env.AE_FOUNDER_ROUTES_REMOTE = prev;
+    }
+  });
+
+  it('trust proxy: parsed from config, so clients behind a proxy get their own rate-limit bucket', async () => {
+    const { parseTrustProxy } = await import('../src/api/server.js');
+    assert.equal(parseTrustProxy(undefined), undefined);
+    assert.equal(parseTrustProxy('false'), undefined);
+    assert.equal(parseTrustProxy('true'), true);
+    assert.equal(parseTrustProxy('1'), 1);
+    assert.equal(parseTrustProxy('loopback'), 'loopback');
+    assert.equal(createApp(freshDb(), { trustProxy: 'loopback' }).get('trust proxy'), 'loopback');
+    assert.equal(createApp(freshDb()).get('trust proxy'), false, 'off unless the operator sets it');
+  });
+});

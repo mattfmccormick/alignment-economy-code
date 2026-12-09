@@ -19,15 +19,25 @@ export function healthRoutes(
   db: DatabaseSync,
   identity?: NodeIdentitySummary,
   getPeerCount?: () => number,
+  /**
+   * Checks an X-AE-Desktop-Token header against this launch's token. The
+   * desktop app polls /health with its token at startup; a node left over
+   * from an earlier launch answers 'mismatch', so the app never mistakes it
+   * for the node it just started. Says only match or mismatch, never the token.
+   */
+  checkDesktopToken?: (presented: string | string[] | undefined) => boolean,
 ) {
   const router = Router();
 
   // Basic health check (for load balancers, Docker HEALTHCHECK)
-  router.get('/health', (_req, res) => {
+  router.get('/health', (req, res) => {
     try {
       // Quick DB check
       db.prepare('SELECT 1').get();
-      res.json({ status: 'ok', timestamp: Math.floor(Date.now() / 1000) });
+      const presented = req.headers['x-ae-desktop-token'];
+      const desktopToken =
+        presented === undefined ? undefined : checkDesktopToken?.(presented) ? 'match' : 'mismatch';
+      res.json({ status: 'ok', timestamp: Math.floor(Date.now() / 1000), ...(desktopToken ? { desktopToken } : {}) });
     } catch {
       res.status(503).json({ status: 'unhealthy', timestamp: Math.floor(Date.now() / 1000) });
     }

@@ -74,7 +74,7 @@ export function isDesktopOrigin(origin: string): boolean {
   return DESKTOP_ORIGINS.has(origin);
 }
 
-function tokenMatches(policy: OriginPolicy, presented: string | string[] | undefined): boolean {
+export function desktopTokenMatches(policy: OriginPolicy, presented: string | string[] | undefined): boolean {
   if (!policy.desktopToken || typeof presented !== 'string') return false;
   const given = Buffer.from(presented, 'utf8');
   return given.length === policy.desktopToken.length && timingSafeEqual(given, policy.desktopToken);
@@ -91,6 +91,6 @@ export function isOriginAllowed(
   presentedToken: string | string[] | undefined,
 ): boolean {
   if (policy.allowAll) return true;
-  if (DESKTOP_ORIGINS.has(origin)) return tokenMatches(policy, presentedToken);
+  if (DESKTOP_ORIGINS.has(origin)) return desktopTokenMatches(policy, presentedToken);
   return policy.allowed.has(origin);
 }

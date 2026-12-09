@@ -226,6 +226,9 @@ export function saveWallet(wallet: { accountId: string; publicKey: string; priva
  * (see lib/validator-card.ts).
  */
 export function saveJoinerWallet(keystore: { accountId: string; account: { publicKey: string; privateKey: string } }): void {
+  // Second line of defence behind the onboarding check: never overwrite a
+  // stored wallet, encrypted or not, with a keystore.
+  if (hasWallet()) throw new Error('A wallet is already stored on this device; refusing to replace it.');
   const wallet: StoredWalletV1 = {
     accountId: keystore.accountId,
     publicKey: keystore.account.publicKey,
