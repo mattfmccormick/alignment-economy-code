@@ -8,7 +8,7 @@ import { createApp } from '../src/api/server.js';
 import { setupWebSocket, eventBus } from '../src/api/websocket.js';
 import { createAccount, getAccount, updateBalance, countActiveParticipants, getTotalEarnedPool } from '../src/core/account.js';
 import { PRECISION, DAILY_ACTIVE_POINTS } from '../src/core/constants.js';
-import { signPayload, generateKeyPair } from '../src/core/crypto.js';
+import { signPayload, generateKeyPair, signTransactionPayload } from '../src/core/crypto.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
 import WebSocket from 'ws';
 
@@ -109,7 +109,7 @@ describe('Phase 7: API Layer', () => {
       memo: '',
     };
     const timestamp = Math.floor(Date.now() / 1000);
-    const signature = signPayload(internalPayload, timestamp, sender.privateKey);
+    const signature = signTransactionPayload(internalPayload, timestamp, sender.privateKey);
 
     // The API payload carries the base-unit integer string — the same value
     // that was signed above.
@@ -357,7 +357,7 @@ describe('Phase 7: API Layer', () => {
     const sender = createAccount(db, 'individual', 1, 100);
     const payload = { to: 'nonexistent', amount: -100, pointType: 'active', isInPerson: false, recipientIsHuman: false, memo: '' };
     const timestamp = Math.floor(Date.now() / 1000);
-    const signature = signPayload(payload, timestamp, sender.privateKey);
+    const signature = signTransactionPayload(payload, timestamp, sender.privateKey);
 
     const { status, data } = await request(app, 'POST', '/api/v1/transactions', {
       accountId: sender.account.id, timestamp, signature, payload,

@@ -36,7 +36,7 @@ import { createAccount, getAccount } from '../src/core/account.js';
 import { generateNodeIdentity, type NodeIdentity } from '../src/network/node-identity.js';
 import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js';
 import { registerValidator } from '../src/core/consensus/registration.js';
-import { generateKeyPair, signPayload, deriveAccountId } from '../src/core/crypto.js';
+import { generateKeyPair, deriveAccountId, signTransactionPayload } from '../src/core/crypto.js';
 import { transactionStore } from '../src/core/transaction.js';
 import { getBlock, getLatestBlock } from '../src/core/block.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
@@ -271,7 +271,7 @@ describe('Phase 35: Multi-runner end-to-end BFT', () => {
       recipientIsHuman: false,
       memo: '',
     };
-    const signature = signPayload(internalPayload, txTimestamp, senderKeys.privateKey);
+    const signature = signTransactionPayload(internalPayload, txTimestamp, senderKeys.privateKey);
     const apiBody = {
       accountId: senderId,
       timestamp: txTimestamp,

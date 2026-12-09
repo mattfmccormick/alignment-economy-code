@@ -33,11 +33,7 @@ import {
   getLatestBlock,
   getBlock,
 } from '../src/core/block.js';
-import {
-  generateKeyPair,
-  signPayload,
-  deriveAccountId,
-} from '../src/core/crypto.js';
+import { generateKeyPair, deriveAccountId, signTransactionPayload } from '../src/core/crypto.js';
 import {
   processTransaction,
   transactionStore,
@@ -235,7 +231,7 @@ describe('Phase 31: BFT block production with a real transaction', () => {
       recipientIsHuman: false,
       memo: '',
     };
-    const txSig = signPayload(payload, txTimestamp, senderKeys.privateKey);
+    const txSig = signTransactionPayload(payload, txTimestamp, senderKeys.privateKey);
     const proposerDb = dbs[proposerIndex];
     const result = processTransaction(proposerDb, {
       from: senderId,

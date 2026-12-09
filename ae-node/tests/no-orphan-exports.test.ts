@@ -38,6 +38,7 @@ const KNOWN_ORPHANS: Record<string, string> = {
   createApp: 'server entry, started by cli.ts / tests',
   buildOpenApiSpec: 'served at /api/v1/openapi.json',
   signPayload: 'client-side signing; ae-node only ever verifies',
+  signTransactionPayload: 'payment signing; wallets sign in their own code, the node only verifies. Kept so tests and scripts sign the exact bytes the node checks',
   signVouchCreate: 'client-side (ae-miner) + test signing of a vouch operation',
   signVouchWithdraw: 'client-side (ae-miner) + test signing of a vouch operation',
   pendingVouchOperationCount: 'test/observability helper for the vouch-op queue',

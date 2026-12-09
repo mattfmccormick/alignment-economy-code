@@ -7,7 +7,9 @@
 
 import { DatabaseSync } from 'node:sqlite';
 import { v4 as uuid } from 'uuid';
-import { verifyPayload, sha256 } from './crypto.js';
+import { verifyTransactionPayload, sha256 } from './crypto.js';
+import { getNetworkId } from './network-id.js';
+import { txTimestampProblem, dropExpiredPendingTransactions } from './tx-expiry.js';
 import { TRANSACTION_FEE_RATE, FEE_DENOMINATOR } from './constants.js';
 import { getAccount, updateBalance, accountStore } from './account.js';
 import { addToFeePool } from './fee-pool.js';
@@ -320,6 +322,11 @@ export function acceptPendingTransaction(db: DatabaseSync, input: ReplayInput): 
 
   assertTransferInvariants(input, 'Pending');
 
+  // A payment gossiped to us after it expired (or dated in the future) could
+  // never go into a block; do not let it sit in the pending pool.
+  const timeProblem = txTimestampProblem(input.timestamp, Math.floor(Date.now() / 1000));
+  if (timeProblem) throw new Error(`Pending: ${timeProblem} (tx ${input.id})`);
+
   const sender = getAccount(db, input.from);
   if (!sender) throw new Error(`Pending: sender account not found: ${input.from}`);
   const recipient = getAccount(db, input.to);
@@ -334,14 +341,14 @@ export function acceptPendingTransaction(db: DatabaseSync, input: ReplayInput): 
     recipientIsHuman: input.recipientIsHuman,
     memo: input.memo,
   };
-  if (!verifyPayload(payload, input.timestamp, input.signature, sender.publicKey)) {
+  if (!verifyTransactionPayload(payload, input.timestamp, input.signature, sender.publicKey, getNetworkId(db))) {
     throw new Error(`Pending: invalid signature on tx ${input.id}`);
   }
   if (input.isInPerson) {
     if (!input.receiverSignature) {
       throw new Error(`Pending: in-person tx ${input.id} missing receiver countersignature`);
     }
-    if (!verifyPayload(payload, input.timestamp, input.receiverSignature, recipient.publicKey)) {
+    if (!verifyTransactionPayload(payload, input.timestamp, input.receiverSignature, recipient.publicKey, getNetworkId(db))) {
       throw new Error(`Pending: invalid receiver countersignature on tx ${input.id}`);
     }
   }
@@ -420,14 +427,14 @@ export function replayTransaction(
     recipientIsHuman: input.recipientIsHuman,
     memo: input.memo,
   };
-  const validSig = verifyPayload(payload, input.timestamp, input.signature, sender.publicKey);
+  const validSig = verifyTransactionPayload(payload, input.timestamp, input.signature, sender.publicKey, getNetworkId(db));
   if (!validSig) throw new Error(`Replay: invalid signature on tx ${input.id}`);
 
   if (input.isInPerson) {
     if (!input.receiverSignature) {
       throw new Error(`Replay: in-person tx ${input.id} missing receiver countersignature`);
     }
-    const validCounter = verifyPayload(payload, input.timestamp, input.receiverSignature, recipient.publicKey);
+    const validCounter = verifyTransactionPayload(payload, input.timestamp, input.receiverSignature, recipient.publicKey, getNetworkId(db));
     if (!validCounter) throw new Error(`Replay: invalid receiver countersignature on tx ${input.id}`);
   }
 
@@ -597,7 +604,7 @@ export function processTransaction(
     recipientIsHuman: input.recipientIsHuman ?? false,
     memo: input.memo ?? '',
   };
-  const validSig = verifyPayload(payload, input.timestamp, input.signature, sender.publicKey);
+  const validSig = verifyTransactionPayload(payload, input.timestamp, input.signature, sender.publicKey, getNetworkId(db));
   if (!validSig) throw new ValidationError('Invalid transaction signature', 'INVALID_SIGNATURE');
 
   // In-person attestation requires the receiver's countersignature over the
@@ -609,7 +616,7 @@ export function processTransaction(
     if (!input.receiverSignature) {
       throw new ValidationError('In-person transactions require the receiver countersignature', 'MISSING_COUNTERSIGNATURE');
     }
-    const validCounter = verifyPayload(payload, input.timestamp, input.receiverSignature, recipient.publicKey);
+    const validCounter = verifyTransactionPayload(payload, input.timestamp, input.receiverSignature, recipient.publicKey, getNetworkId(db));
     if (!validCounter) throw new ValidationError('Invalid receiver countersignature on in-person transaction', 'INVALID_COUNTERSIGNATURE');
   }
 
@@ -621,6 +628,18 @@ export function processTransaction(
   // points being promised twice — receipt-time execution got that for free by
   // mutating on the spot.
   const senderBalance = getBalanceForType(sender, input.pointType);
+  if (defer) {
+    // Under commit-time execution (every BFT node) the payment waits in the
+    // pending pool for a block, so it must still be valid when the block is
+    // built: refuse one that is already expired or dated in the future, and
+    // clear out expired pending payments so they stop counting against what
+    // this sender can spend. Receipt-time execution settles on the spot, so
+    // the age of the signature does not matter there.
+    const now = Math.floor(Date.now() / 1000);
+    const timeProblem = txTimestampProblem(input.timestamp, now);
+    if (timeProblem) throw new ValidationError(timeProblem, 'TX_EXPIRED');
+    dropExpiredPendingTransactions(db, now);
+  }
   const inFlight = defer
     ? transactionStore(db).pendingOutgoingTotal(input.from, input.pointType)
     : 0n;

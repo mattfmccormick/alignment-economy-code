@@ -345,7 +345,11 @@ describe('Phase 50: Block timestamp bounds', () => {
 
     try {
       const before = producer.stashSize();
-      const ts = Math.floor(Date.now() / 1000); // current
+      // One second back: still fresh, and a different hash from any block
+      // the runtime may have stashed itself this second. The hash has to be
+      // the real one; a block whose contents do not match its hash is never
+      // stashed.
+      const ts = Math.floor(Date.now() / 1000) - 1;
       const merkleRoot = computeMerkleRoot([]);
       const prev = getLatestBlock(env.db)!;
       const payload: IncomingBlockPayload = {
@@ -353,9 +357,7 @@ describe('Phase 50: Block timestamp bounds', () => {
         day: 1,
         timestamp: ts,
         previousHash: prev.hash,
-        // Distinct hash so we add a NEW entry rather than overwriting
-        // any block the runtime may have stashed itself.
-        hash: 'aa'.repeat(32),
+        hash: computeBlockHash(1, prev.hash, ts, merkleRoot, 1, null),
         merkleRoot,
         transactionCount: 0,
         rebaseEvent: null,

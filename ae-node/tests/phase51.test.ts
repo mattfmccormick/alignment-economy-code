@@ -407,9 +407,13 @@ describe('Phase 51: Content-validation gate', () => {
       const ts = Math.floor(Date.now() / 1000);
       const merkleRoot = computeMerkleRoot([]);
       const prev = getLatestBlock(env.db)!;
-      const hash = 'aa'.repeat(32);
+      // The real hash: a block whose contents do not match its hash is never
+      // stashed (checkBlockContentIntegrity).
+      // Build on whatever the head is now: a one-validator runtime may already
+      // have committed its own block 1 during start().
+      const hash = computeBlockHash(prev.number + 1, prev.hash, ts, merkleRoot, 1, null);
       const payload: IncomingBlockPayload = {
-        number: 1,
+        number: prev.number + 1,
         day: 1,
         timestamp: ts,
         previousHash: prev.hash,

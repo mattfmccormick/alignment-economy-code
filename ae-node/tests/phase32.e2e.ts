@@ -37,11 +37,7 @@ import { initializeSchema } from '../src/db/schema.js';
 import { seedParams } from '../src/config/params.js';
 import { createAccount, getAccount } from '../src/core/account.js';
 import { createGenesisBlock } from '../src/core/block.js';
-import {
-  generateKeyPair,
-  signPayload,
-  deriveAccountId,
-} from '../src/core/crypto.js';
+import { generateKeyPair, deriveAccountId, signTransactionPayload } from '../src/core/crypto.js';
 import {
   processTransaction,
   transactionStore,
@@ -235,7 +231,7 @@ describe('Phase 32: BFT-mode transaction gossip', () => {
       recipientIsHuman: false,
       memo: '',
     };
-    const txSig = signPayload(payload, txTimestamp, senderKeys.privateKey);
+    const txSig = signTransactionPayload(payload, txTimestamp, senderKeys.privateKey);
     const result = processTransaction(setupA.db, {
       from: senderId,
       to: receiverId,
@@ -392,7 +388,7 @@ describe('Phase 32: BFT-mode transaction gossip', () => {
       recipientIsHuman: false,
       memo: '',
     };
-    const txSig = signPayload(txPayload, txTimestamp, senderKeys.privateKey);
+    const txSig = signTransactionPayload(txPayload, txTimestamp, senderKeys.privateKey);
     const result = processTransaction(setupA.db, {
       from: senderId,
       to: receiverId,

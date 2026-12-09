@@ -35,7 +35,7 @@ import {
   deriveTxId,
 } from '../src/core/transaction.js';
 import { selectApplicableTransactions } from '../src/core/consensus/BftBlockProducer.js';
-import { generateKeyPair, signPayload } from '../src/core/crypto.js';
+import { generateKeyPair, signTransactionPayload } from '../src/core/crypto.js';
 import type { WireTransaction } from '../src/core/types.js';
 
 function freshDb(): DatabaseSync {
@@ -45,10 +45,12 @@ function freshDb(): DatabaseSync {
   return db;
 }
 
-const TS = 1786890000;
+// Now, not a fixed date: a pending payment must be signed within the last hour
+// (tx-expiry.ts), so a hard-coded past timestamp is refused as expired.
+const TS = Math.floor(Date.now() / 1000);
 
 function sign(from: string, to: string, amount: bigint, privateKey: string): string {
-  return signPayload(
+  return signTransactionPayload(
     {
       from,
       to,

@@ -22,7 +22,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { initializeSchema } from '../src/db/schema.js';
 import { seedParams } from '../src/config/params.js';
 import { createAccount, getAccount, updateBalance, updatePercentHuman } from '../src/core/account.js';
-import { generateKeyPair, deriveAccountId, signPayload } from '../src/core/crypto.js';
+import { generateKeyPair, deriveAccountId, signTransactionPayload } from '../src/core/crypto.js';
 import {
   replayTransaction,
   acceptPendingTransaction,
@@ -58,7 +58,8 @@ function wireTx(
   wireFee: bigint,
   wireNet: bigint,
 ) {
-  const timestamp = 1_700_000_000;
+  // Now, not a fixed date: pending payments expire after an hour (tx-expiry.ts).
+  const timestamp = Math.floor(Date.now() / 1000);
   const payload = {
     from: sender.id,
     to: recipient.id,
@@ -68,7 +69,7 @@ function wireTx(
     recipientIsHuman: false,
     memo: '',
   };
-  const signature = signPayload(payload, timestamp, sender.priv);
+  const signature = signTransactionPayload(payload, timestamp, sender.priv);
   return {
     id: deriveTxId(signature),
     from: sender.id,

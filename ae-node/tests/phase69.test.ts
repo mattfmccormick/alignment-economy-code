@@ -30,7 +30,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { initializeSchema } from '../src/db/schema.js';
 import { seedParams } from '../src/config/params.js';
 import { createAccount, getAccount, updateBalance } from '../src/core/account.js';
-import { signPayload } from '../src/core/crypto.js';
+import { signPayload, signTransactionPayload } from '../src/core/crypto.js';
 import { processTransaction } from '../src/core/transaction.js';
 import { setInheritance, claimInheritance, InheritanceError } from '../src/core/inheritance.js';
 import { PRECISION } from '../src/core/constants.js';
@@ -137,7 +137,7 @@ describe('Phase 69: inheritance + dead-man-switch', () => {
     const recipient = makeParty(db);
     const ts = 1_700_000_000;
     const payload = { from: sender.accountId, to: recipient.accountId, amount: pts(50).toString(), pointType: 'earned', isInPerson: false, recipientIsHuman: false, memo: '' };
-    const sig = signPayload(payload, ts, sender.privateKey);
+    const sig = signTransactionPayload(payload, ts, sender.privateKey);
     processTransaction(db, {
       from: sender.accountId,
       to: recipient.accountId,
@@ -167,7 +167,7 @@ describe('Phase 69: inheritance + dead-man-switch', () => {
 
     // Owner sends, starting the clock.
     const payload = { from: owner.accountId, to: a.accountId, amount: pts(1).toString(), pointType: 'earned', isInPerson: false, recipientIsHuman: false, memo: '' };
-    const sig = signPayload(payload, ts0, owner.privateKey);
+    const sig = signTransactionPayload(payload, ts0, owner.privateKey);
     processTransaction(db, {
       from: owner.accountId, to: a.accountId, amount: pts(1), pointType: 'earned',
       isInPerson: false, recipientIsHuman: false, memo: '', timestamp: ts0, signature: sig,
@@ -197,7 +197,7 @@ describe('Phase 69: inheritance + dead-man-switch', () => {
     const ts0 = 1_700_000_000;
 
     const payload = { from: owner.accountId, to: a.accountId, amount: pts(1).toString(), pointType: 'earned', isInPerson: false, recipientIsHuman: false, memo: '' };
-    const sig = signPayload(payload, ts0, owner.privateKey);
+    const sig = signTransactionPayload(payload, ts0, owner.privateKey);
     processTransaction(db, {
       from: owner.accountId, to: a.accountId, amount: pts(1), pointType: 'earned',
       isInPerson: false, recipientIsHuman: false, memo: '', timestamp: ts0, signature: sig,
@@ -234,7 +234,7 @@ describe('Phase 69: inheritance + dead-man-switch', () => {
 
     // Arm the switch.
     const payload = { from: owner.accountId, to: a.accountId, amount: pts(1).toString(), pointType: 'earned', isInPerson: false, recipientIsHuman: false, memo: '' };
-    const sig = signPayload(payload, ts0, owner.privateKey);
+    const sig = signTransactionPayload(payload, ts0, owner.privateKey);
     processTransaction(db, {
       from: owner.accountId, to: a.accountId, amount: pts(1), pointType: 'earned',
       isInPerson: false, recipientIsHuman: false, memo: '', timestamp: ts0, signature: sig,
@@ -283,7 +283,7 @@ describe('Phase 69: inheritance + dead-man-switch', () => {
     const ts0 = 1_700_000_000;
 
     const payload = { from: owner.accountId, to: a.accountId, amount: pts(1).toString(), pointType: 'earned', isInPerson: false, recipientIsHuman: false, memo: '' };
-    const sig = signPayload(payload, ts0, owner.privateKey);
+    const sig = signTransactionPayload(payload, ts0, owner.privateKey);
     processTransaction(db, {
       from: owner.accountId, to: a.accountId, amount: pts(1), pointType: 'earned',
       isInPerson: false, recipientIsHuman: false, memo: '', timestamp: ts0, signature: sig,
@@ -313,7 +313,7 @@ describe('Phase 69: inheritance + dead-man-switch', () => {
     const ts0 = 1_700_000_000;
 
     const payload = { from: owner.accountId, to: a.accountId, amount: pts(1).toString(), pointType: 'earned', isInPerson: false, recipientIsHuman: false, memo: '' };
-    const sig = signPayload(payload, ts0, owner.privateKey);
+    const sig = signTransactionPayload(payload, ts0, owner.privateKey);
     processTransaction(db, {
       from: owner.accountId, to: a.accountId, amount: pts(1), pointType: 'earned',
       isInPerson: false, recipientIsHuman: false, memo: '', timestamp: ts0, signature: sig,

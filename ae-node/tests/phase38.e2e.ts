@@ -38,7 +38,7 @@ import {
   blockStore,
   getLatestBlock,
 } from '../src/core/block.js';
-import { generateKeyPair, signPayload, deriveAccountId } from '../src/core/crypto.js';
+import { generateKeyPair, deriveAccountId, signTransactionPayload } from '../src/core/crypto.js';
 import { processTransaction, replayTransaction, transactionStore } from '../src/core/transaction.js';
 import { generateNodeIdentity } from '../src/network/node-identity.js';
 import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js';
@@ -154,7 +154,7 @@ describe('Phase 38: BFT catch-up sync', () => {
       recipientIsHuman: false,
       memo: '',
     };
-    const txSig = signPayload(txInternalPayload, txTimestamp, senderKeys.privateKey);
+    const txSig = signTransactionPayload(txInternalPayload, txTimestamp, senderKeys.privateKey);
     const txResult = processTransaction(source.db, {
       from: senderId,
       to: receiverId,

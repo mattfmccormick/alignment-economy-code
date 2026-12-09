@@ -27,7 +27,7 @@ import { initializeSchema } from '../src/db/schema.js';
 import { seedParams } from '../src/config/params.js';
 import { createAccount } from '../src/core/account.js';
 import { processTransaction, transactionStore } from '../src/core/transaction.js';
-import { signPayload } from '../src/core/crypto.js';
+import { signTransactionPayload } from '../src/core/crypto.js';
 import {
   createGenesisBlock,
   createBlock,
@@ -111,7 +111,7 @@ function submitTx(
     recipientIsHuman: false,
     memo: '',
   };
-  const signature = signPayload(payload, timestamp, sender.privateKey);
+  const signature = signTransactionPayload(payload, timestamp, sender.privateKey);
   const result = processTransaction(db, {
     from: sender.account.id,
     to: receiver.account.id,

@@ -10,6 +10,7 @@ import type { WebSocket } from 'ws';
 import type { PeerManager } from './peer.js';
 import type { IConsensusEngine } from '../core/consensus/IConsensusEngine.js';
 import type { IValidatorSet } from '../core/consensus/IValidatorSet.js';
+import { verifyCommitCertificate, type CommitCertificate } from '../core/consensus/commit-certificate.js';
 
 /**
  * Is this validation failure a transient ordering race rather than misbehaviour?
@@ -245,7 +246,8 @@ export class ChainSync {
           return;
         }
 
-        for (const blockData of blocks) {
+        for (let idx = 0; idx < blocks.length; idx++) {
+          const blockData = blocks[idx];
           // A retried request can bring back blocks we already applied on a
           // previous (late) reply. Skip them: validating a stale block against
           // our now-advanced head would fail and wrongly ban an honest peer
@@ -298,6 +300,39 @@ export class ChainSync {
             this.peerManager.banPeer(senderPublicKey, `bad sync block: ${result.error ?? 'unknown'}`);
             this.finishSync();
             return;
+          }
+
+          // Proof that THIS block was finalized, before we apply it.
+          //
+          // validateIncomingBlock proves the PARENT was finalized (via the
+          // parent certificate). Nothing proved the block itself was, so the
+          // newest block of every reply was taken on the peer's word: a
+          // dishonest peer could append a block nobody committed and we would
+          // build on it. The proof is either the certificate the peer ships
+          // for this block or the parent certificate of the next block in the
+          // same reply, checked against the validators we hold right now
+          // (the set that votes on this height). With neither, stop here
+          // without blaming the peer: the newest block's certificate may
+          // simply not exist yet, and the next round of sync picks it up.
+          if (this.validatorSet) {
+            const proof: CommitCertificate | undefined =
+              blockData.commitCertificate ?? blocks[idx + 1]?.parentCertificate;
+            if (!proof) {
+              this.finishSync();
+              return;
+            }
+            const proofOk =
+              proof.height === blockData.number &&
+              proof.blockHash === blockData.hash &&
+              verifyCommitCertificate(proof, this.validatorSet, { skipTimestampWindow: true }).valid;
+            if (!proofOk) {
+              this.peerManager.banPeer(
+                senderPublicKey,
+                `bad sync block: block ${blockData.number} has no valid commit certificate`,
+              );
+              this.finishSync();
+              return;
+            }
           }
 
           if (this.onSyncBlockApply) {
@@ -373,6 +408,9 @@ export class ChainSync {
         // validateIncomingBlock skips the parent-cert check.
         const parentCertificate =
           i >= 2 ? (bStore.findCommitCertificate(i - 1) ?? undefined) : undefined;
+        // This block's own certificate, so the receiver can check it was
+        // finalized before applying it (see the blocks:received handler).
+        const commitCertificate = bStore.findCommitCertificate(i) ?? undefined;
         // The validator-set snapshot from block N-1 — what signed the
         // cert. Without this, slashed validators' old signatures fail
         // to verify because their entries are inactive in the current set.
@@ -397,6 +435,7 @@ export class ChainSync {
           transactions,
           parentCertificate,
           parentValidatorSnapshot,
+          commitCertificate,
         });
       }
 

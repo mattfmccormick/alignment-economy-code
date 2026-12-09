@@ -18,7 +18,7 @@ import { seedParams } from '../src/config/params.js';
 import { createAccount, getAccount } from '../src/core/account.js';
 import { processTransaction, replayTransaction, type ReplayInput } from '../src/core/transaction.js';
 import { computeStateRoot } from '../src/core/state-root.js';
-import { signPayload, generateKeyPair, deriveAccountId } from '../src/core/crypto.js';
+import { generateKeyPair, deriveAccountId, signTransactionPayload } from '../src/core/crypto.js';
 import { PRECISION } from '../src/core/constants.js';
 
 interface Party {
@@ -65,7 +65,7 @@ function makeWireTx(
     recipientIsHuman: false,
     memo: '',
   };
-  const signature = signPayload(payload, timestamp, alice.priv);
+  const signature = signTransactionPayload(payload, timestamp, alice.priv);
   const { transaction: tx } = processTransaction(origin, {
     from: alice.id,
     to: bob.id,

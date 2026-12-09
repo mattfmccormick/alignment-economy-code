@@ -133,6 +133,10 @@ export function registerValidator(
     };
     if (returning) validatorSet.reactivate(row);
     else validatorSet.insert(row);
+    // A returning validator (say, one removed for being offline) starts its
+    // liveness record fresh; otherwise its old "last signed" time would get
+    // it removed again on the very next block. See validator-liveness.ts.
+    db.prepare('DELETE FROM validator_liveness WHERE account_id = ?').run(input.accountId);
     // Audit-log the stake lock. Re-uses the 'vouch_lock' change type, which
     // already means "earned points locked by a protocol action". The reference
     // is built from the account and timestamp (not a random id) so the log is
@@ -221,4 +225,46 @@ export function deregisterValidator(
       now,
     );
   });
+}
+
+/**
+ * Take a validator out of the active set because it stopped signing blocks
+ * (see validator-liveness.ts). Unlike deregisterValidator this needs no
+ * signature from the validator, since an offline machine cannot sign, and it
+ * does not apply the last-validator rule because the liveness check keeps its
+ * own floor. The stake comes back to the earned balance; there is no penalty.
+ *
+ * Runs only while applying a committed block, with the block's timestamp as
+ * `now`, so every node writes the same rows. Returns false when the account is
+ * not an active validator (nothing to do).
+ */
+export function removeOfflineValidator(db: DatabaseSync, accountId: string, now: number): boolean {
+  const validatorSet = new SqliteValidatorSet(db);
+  const validator = validatorSet.findByAccountId(accountId);
+  if (!validator || !validator.isActive) return false;
+  const account = getAccount(db, accountId);
+
+  runTransaction(db, () => {
+    validatorSet.markInactive(accountId, now);
+    if (!account) return;
+    // Unlock what is actually locked, capped at the stake. Genesis validators
+    // may have been seated without a lock, and this must never fail halfway.
+    const unlock = account.lockedBalance < validator.stake ? account.lockedBalance : validator.stake;
+    if (unlock <= 0n) return;
+    const newEarned = account.earnedBalance + unlock;
+    updateBalance(db, accountId, 'earned_balance', newEarned);
+    updateBalance(db, accountId, 'locked_balance', account.lockedBalance - unlock);
+    recordLog(
+      db,
+      accountId,
+      'vouch_unlock',
+      'earned',
+      unlock,
+      account.earnedBalance,
+      newEarned,
+      `validator-offline-removal:${accountId}:${now}`,
+      now,
+    );
+  });
+  return true;
 }

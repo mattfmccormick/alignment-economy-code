@@ -30,7 +30,7 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { generateKeyPair, signPayload, verifyPayload } from '../src/core/crypto.js';
+import { generateKeyPair, signTransactionPayload, verifyTransactionPayload } from '../src/core/crypto.js';
 
 // The canonical transaction signing payload, in the exact order
 // src/core/transaction.ts builds it before calling verifyPayload.
@@ -74,8 +74,8 @@ describe('signing payload contract (ae-node <-> clients)', () => {
     const ts = 1786890000;
     const payload = canonicalTxPayload();
 
-    const sig = signPayload(payload, ts, privateKey);
-    assert.equal(verifyPayload(payload, ts, sig, publicKey), true);
+    const sig = signTransactionPayload(payload, ts, privateKey);
+    assert.equal(verifyTransactionPayload(payload, ts, sig, publicKey), true);
   });
 
   it('rejects a signature that omits recipientIsHuman (the Aug 16 2026 bug)', () => {
@@ -91,11 +91,11 @@ describe('signing payload contract (ae-node <-> clients)', () => {
       isInPerson: false,
       memo: '',
     };
-    const sig = signPayload(clientPayload, ts, privateKey);
+    const sig = signTransactionPayload(clientPayload, ts, privateKey);
 
     // Exactly what the node rebuilds and verifies.
     assert.equal(
-      verifyPayload(canonicalTxPayload(), ts, sig, publicKey),
+      verifyTransactionPayload(canonicalTxPayload(), ts, sig, publicKey),
       false,
       'A payload missing recipientIsHuman must NOT verify. If this passes, ' +
         'something started canonicalizing keys and this whole class of bug ' +
@@ -118,10 +118,10 @@ describe('signing payload contract (ae-node <-> clients)', () => {
       memo: '',
       recipientIsHuman: false,
     };
-    const sig = signPayload(reordered, ts, privateKey);
+    const sig = signTransactionPayload(reordered, ts, privateKey);
 
     assert.equal(
-      verifyPayload(canonicalTxPayload(), ts, sig, publicKey),
+      verifyTransactionPayload(canonicalTxPayload(), ts, sig, publicKey),
       false,
       'Key order is part of the signed bytes today. If this ever passes, ' +
         'signPayload gained canonicalization and the ordering requirement ' +
@@ -132,18 +132,18 @@ describe('signing payload contract (ae-node <-> clients)', () => {
   it('binds the signature to the timestamp', () => {
     const { publicKey, privateKey } = generateKeyPair();
     const payload = canonicalTxPayload();
-    const sig = signPayload(payload, 1786890000, privateKey);
+    const sig = signTransactionPayload(payload, 1786890000, privateKey);
 
-    assert.equal(verifyPayload(payload, 1786890001, sig, publicKey), false);
+    assert.equal(verifyTransactionPayload(payload, 1786890001, sig, publicKey), false);
   });
 
   it('binds the signature to the amount', () => {
     const { publicKey, privateKey } = generateKeyPair();
     const ts = 1786890000;
-    const sig = signPayload(canonicalTxPayload(), ts, privateKey);
+    const sig = signTransactionPayload(canonicalTxPayload(), ts, privateKey);
 
     assert.equal(
-      verifyPayload(canonicalTxPayload({ amount: '9900000000' }), ts, sig, publicKey),
+      verifyTransactionPayload(canonicalTxPayload({ amount: '9900000000' }), ts, sig, publicKey),
       false,
     );
   });

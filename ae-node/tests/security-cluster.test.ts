@@ -14,7 +14,7 @@ import { seedParams } from '../src/config/params.js';
 import { createGenesisBlock } from '../src/core/block.js';
 import { createAccount } from '../src/core/account.js';
 import { createApp } from '../src/api/server.js';
-import { signPayload } from '../src/core/crypto.js';
+import { signPayload, signTransactionPayload } from '../src/core/crypto.js';
 import { PRECISION } from '../src/core/constants.js';
 
 interface Ctx {
@@ -65,7 +65,7 @@ function txEnvelope(ctx: Ctx, amountPts: number, timestamp: number) {
     recipientIsHuman: false,
     memo: '',
   };
-  const signature = signPayload(payload, timestamp, ctx.alice.priv);
+  const signature = signTransactionPayload(payload, timestamp, ctx.alice.priv);
   // Wire shape the route expects: from is the top-level accountId, the rest ride
   // in `payload`. The SIGNATURE is over the full internal payload (including
   // from), which is what Send.tsx signs and processTransaction re-verifies.
@@ -175,7 +175,7 @@ describe('security cluster', () => {
       recipientIsHuman: false,
       memo: '',
     };
-    const txSig = signPayload(txPayload, ts, ctx.alice.priv);
+    const txSig = signTransactionPayload(txPayload, ts, ctx.alice.priv);
 
     const res = await post(ctx.base, '/miners/register', {
       accountId: ctx.alice.id,
@@ -184,7 +184,14 @@ describe('security cluster', () => {
       payload: txPayload, // the transaction payload, reused as the auth payload
     });
     assert.equal(res.status, 401, JSON.stringify(res.body));
-    assert.equal(res.body.error.code, 'AUTH_TX_SIGNATURE_REUSE');
+    // Payment signatures now carry their own prefix and network id
+    // (signTransactionPayload), so one no longer even verifies as a request
+    // signature: it fails the signature check itself. The older shape check
+    // (AUTH_TX_SIGNATURE_REUSE) stays as a second line of defence.
+    assert.ok(
+      ['AUTH_INVALID', 'AUTH_TX_SIGNATURE_REUSE'].includes(res.body.error.code),
+      JSON.stringify(res.body),
+    );
   });
 
   it('an auth request with a missing payload is rejected, not treated as {} (audit #15)', async () => {

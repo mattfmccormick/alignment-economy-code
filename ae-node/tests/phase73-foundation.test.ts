@@ -26,7 +26,7 @@ import { rebase } from '../src/core/day-cycle.js';
 import { addToFeePool } from '../src/core/fee-pool.js';
 import { distributeFeesPublicLottery } from '../src/mining/rewards.js';
 import { registerMiner, setMinerTier } from '../src/mining/registration.js';
-import { signPayload } from '../src/core/crypto.js';
+import { signTransactionPayload } from '../src/core/crypto.js';
 import { PRECISION, TARGET_EARNED_PER_PERSON } from '../src/core/constants.js';
 
 function freshDb(): DatabaseSync {
@@ -87,7 +87,7 @@ describe('Phase 73 F3: Supply conservation integration', () => {
         memo: '',
       };
       const timestamp = now + i;
-      const signature = signPayload(payload, timestamp, sender.privateKey);
+      const signature = signTransactionPayload(payload, timestamp, sender.privateKey);
 
       const result = processTransaction(db, {
         from: sender.id,
@@ -146,7 +146,7 @@ describe('Phase 73 F3: Supply conservation integration', () => {
         memo: '',
       };
       const timestamp = now + i;
-      const signature = signPayload(payload, timestamp, sender.privateKey);
+      const signature = signTransactionPayload(payload, timestamp, sender.privateKey);
 
       processTransaction(db, {
         from: sender.id,

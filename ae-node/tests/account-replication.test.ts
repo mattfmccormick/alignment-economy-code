@@ -32,7 +32,7 @@ import {
   updateBalance,
 } from '../src/core/account.js';
 import { replayTransaction, calculateFee, deriveTxId } from '../src/core/transaction.js';
-import { generateKeyPair, deriveAccountId, signPayload } from '../src/core/crypto.js';
+import { generateKeyPair, deriveAccountId, signTransactionPayload } from '../src/core/crypto.js';
 
 function freshDb(): DatabaseSync {
   const db = new DatabaseSync(':memory:');
@@ -170,7 +170,7 @@ describe('account replication between nodes', () => {
     // Earned points take no percentHuman discount but still pay the fee.
     const fee = calculateFee(amount);
     const net = amount - fee;
-    const signature = signPayload(payload, timestamp, senderKp.privateKey);
+    const signature = signTransactionPayload(payload, timestamp, senderKp.privateKey);
     const wireTx = {
       id: deriveTxId(signature),
       from: sender.account.id,

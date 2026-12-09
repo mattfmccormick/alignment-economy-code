@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { initializeSchema } from '../src/db/schema.js';
 import { seedParams } from '../src/config/params.js';
-import { generateKeyPair, deriveAccountId, signPayload } from '../src/core/crypto.js';
+import { generateKeyPair, deriveAccountId, signTransactionPayload } from '../src/core/crypto.js';
 import {
   createAccount,
   getAccount,
@@ -48,7 +48,7 @@ function signTx(
     recipientIsHuman: false,
     memo: opts.memo ?? '',
   };
-  const signature = signPayload(payload, timestamp, privateKey);
+  const signature = signTransactionPayload(payload, timestamp, privateKey);
   return { timestamp, signature };
 }
 
@@ -177,7 +177,7 @@ describe('Phase 1: Core Ledger Engine', () => {
         from: sender.account.id, to: receiver.account.id,
         amount: txAmount.toString(), pointType: 'earned', isInPerson: false, recipientIsHuman: false, memo: '',
       };
-      const sig = signPayload(payload, timestamp, sender.privateKey);
+      const sig = signTransactionPayload(payload, timestamp, sender.privateKey);
 
       const result = processTransaction(db, {
         from: sender.account.id, to: receiver.account.id,

@@ -25,7 +25,7 @@ import { initializeSchema } from '../src/db/schema.js';
 import { seedParams } from '../src/config/params.js';
 import { createAccount, getAccount, updateBalance } from '../src/core/account.js';
 import { dryRunBlockTransactions } from '../src/core/consensus/BftBlockProducer.js';
-import { generateKeyPair, signPayload } from '../src/core/crypto.js';
+import { generateKeyPair, signTransactionPayload } from '../src/core/crypto.js';
 import { deriveTxId } from '../src/core/transaction.js';
 import type { WireTransaction } from '../src/core/types.js';
 
@@ -55,7 +55,7 @@ function makeTx(
   };
   // The id is derived from the signature, as on a real node. ML-DSA signing
   // is randomised, so two otherwise identical calls still get distinct ids.
-  const signature = signPayload(payload, TS, privateKey);
+  const signature = signTransactionPayload(payload, TS, privateKey);
   return {
     id: deriveTxId(signature),
     from,

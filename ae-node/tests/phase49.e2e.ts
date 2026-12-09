@@ -32,7 +32,7 @@ import http from 'http';
 
 import { AENodeRunner } from '../src/node/runner.js';
 import { buildGenesisSet, writeGenesisSet } from '../src/node/genesis-init.js';
-import { signPayload } from '../src/core/crypto.js';
+import { signTransactionPayload } from '../src/core/crypto.js';
 import { getLatestBlock } from '../src/core/block.js';
 import { getAccount } from '../src/core/account.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
@@ -207,7 +207,7 @@ describe('Phase 49: Spec-driven two-runner bootstrap', () => {
       recipientIsHuman: false,
       memo: '',
     };
-    const signature = signPayload(internalPayload, txTimestamp, ksA.account.privateKey);
+    const signature = signTransactionPayload(internalPayload, txTimestamp, ksA.account.privateKey);
     const apiBody = {
       accountId: ksA.accountId,
       timestamp: txTimestamp,

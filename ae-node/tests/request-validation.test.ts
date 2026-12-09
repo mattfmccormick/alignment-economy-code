@@ -15,7 +15,7 @@ import { initializeSchema } from '../src/db/schema.js';
 import { seedParams } from '../src/config/params.js';
 import { createApp } from '../src/api/server.js';
 import { createAccount, updateBalance } from '../src/core/account.js';
-import { signPayload, generateKeyPair } from '../src/core/crypto.js';
+import { signPayload, generateKeyPair, signTransactionPayload } from '../src/core/crypto.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
 
 function freshDb(): DatabaseSync {
@@ -174,7 +174,7 @@ describe('B3: base-unit integer-string transaction amounts', () => {
       recipientIsHuman: false,
       memo: '',
     };
-    const signature = signPayload(signedPayload, timestamp, sender.privateKey);
+    const signature = signTransactionPayload(signedPayload, timestamp, sender.privateKey);
 
     const r = await request(app, 'POST', '/api/v1/transactions', {
       accountId: sender.accountId,

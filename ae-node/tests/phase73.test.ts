@@ -18,7 +18,7 @@ import { initializeSchema } from '../src/db/schema.js';
 import { seedParams } from '../src/config/params.js';
 import { createAccount, getAccount, updateBalance } from '../src/core/account.js';
 import { processTransaction } from '../src/core/transaction.js';
-import { signPayload } from '../src/core/crypto.js';
+import { signTransactionPayload } from '../src/core/crypto.js';
 import { PRECISION } from '../src/core/constants.js';
 import { registerMiner, setMinerTier } from '../src/mining/registration.js';
 import { createVouch } from '../src/verification/vouching.js';
@@ -117,7 +117,7 @@ describe('Phase 73: Court escrow (WP v2 §9.3)', () => {
       recipientIsHuman: false,
       memo: '',
     };
-    const signature = signPayload(payload, timestamp, defendant.privateKey);
+    const signature = signTransactionPayload(payload, timestamp, defendant.privateKey);
 
     assert.throws(
       () => processTransaction(db, {
@@ -160,7 +160,7 @@ describe('Phase 73: Court escrow (WP v2 §9.3)', () => {
       recipientIsHuman: false,
       memo: '',
     };
-    const signature = signPayload(payload, timestamp, defendant.privateKey);
+    const signature = signTransactionPayload(payload, timestamp, defendant.privateKey);
 
     const result = processTransaction(db, {
       from: defendant.accountId,
@@ -200,7 +200,7 @@ describe('Phase 73: Court escrow (WP v2 §9.3)', () => {
       recipientIsHuman: false,
       memo: '',
     };
-    const signature = signPayload(payload, timestamp, sender.privateKey);
+    const signature = signTransactionPayload(payload, timestamp, sender.privateKey);
 
     processTransaction(db, {
       from: sender.account.id,
@@ -373,7 +373,7 @@ describe('Phase 73: Court escrow (WP v2 §9.3)', () => {
       recipientIsHuman: false,
       memo: '',
     };
-    const signature = signPayload(payload, timestamp, defendant.privateKey);
+    const signature = signTransactionPayload(payload, timestamp, defendant.privateKey);
 
     const result = processTransaction(db, {
       from: defendant.accountId,

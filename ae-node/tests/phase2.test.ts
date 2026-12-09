@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { initializeSchema } from '../src/db/schema.js';
 import { seedParams } from '../src/config/params.js';
-import { signPayload } from '../src/core/crypto.js';
+import { signTransactionPayload } from '../src/core/crypto.js';
 import { createAccount, getAccount, updateBalance, getAllAccounts } from '../src/core/account.js';
 import { processTransaction } from '../src/core/transaction.js';
 import {
@@ -44,7 +44,7 @@ function sendActive(
     from: from.id, to: to.id, amount: amount.toString(),
     pointType: 'active', isInPerson: false, recipientIsHuman: false, memo: '',
   };
-  const signature = signPayload(payload, timestamp, from.privateKey);
+  const signature = signTransactionPayload(payload, timestamp, from.privateKey);
   return processTransaction(db, {
     from: from.id, to: to.id, amount, pointType: 'active',
     isInPerson: false, recipientIsHuman: false, memo: '', timestamp, signature,
@@ -209,7 +209,7 @@ describe('Phase 2: Daily Cycle', () => {
       from: ind.account.id, to: co.account.id, amount: DAILY_ACTIVE_POINTS.toString(),
       pointType: 'active', isInPerson: false, recipientIsHuman: false, memo: '',
     };
-    const sig = signPayload(payload, timestamp, ind.privateKey);
+    const sig = signTransactionPayload(payload, timestamp, ind.privateKey);
     processTransaction(db, {
       from: ind.account.id, to: co.account.id, amount: DAILY_ACTIVE_POINTS,
       pointType: 'active', timestamp, signature: sig,
@@ -336,7 +336,7 @@ describe('Phase 2: Daily Cycle', () => {
         };
         processTransaction(db, {
           from: sender.account.id, to: receiver.account.id, amount: acct.activeBalance,
-          pointType: 'active', timestamp: ts, signature: signPayload(payload, ts, sender.privateKey),
+          pointType: 'active', timestamp: ts, signature: signTransactionPayload(payload, ts, sender.privateKey),
         });
       }
     }

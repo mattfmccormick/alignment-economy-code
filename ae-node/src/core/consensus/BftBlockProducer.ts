@@ -207,6 +207,11 @@ import {
 } from '../block.js';
 import { transactionStore, replayTransaction } from '../transaction.js';
 import { applyChainDayCycle } from '../day-cycle.js';
+import {
+  dropExpiredPendingTransactions,
+  isTxTimestampValidForBlock,
+  txTimestampProblem,
+} from '../tx-expiry.js';
 import { commitBlockSideEffects } from '../../mining/rewards.js';
 import type { Block } from '../types.js';
 import { BftRuntime } from './BftRuntime.js';
@@ -214,7 +219,8 @@ import type { IBftClock } from './bft-driver.js';
 import type { IValidatorSet } from './IValidatorSet.js';
 import type { LocalValidator, TimeoutConfig } from './round-controller.js';
 import type { CommitCertificate } from './commit-certificate.js';
-import { computeCertHash } from './commit-certificate.js';
+import { computeCertHash, verifyCommitCertificate } from './commit-certificate.js';
+import { SnapshotValidatorSet } from './SnapshotValidatorSet.js';
 import { applyBlockAccountRegistrations, applyBlockOperations } from './apply-operations.js';
 import {
   computeValidatorChangesHash,
@@ -229,6 +235,8 @@ import {
   payloadToBlock,
   validateBlockTimestamp,
   DEFAULT_MAX_TIMESTAMP_DRIFT_SEC,
+  checkBlockContentIntegrity,
+  checkParentCertificateSeal,
 } from '../../network/block-validator.js';
 import type { TransactionRow } from '../stores/ITransactionStore.js';
 import { serializeBlock } from '../../network/messages.js';
@@ -457,6 +465,16 @@ export class BftBlockProducer {
         // cert, this validator falls behind and recovers via sync.
         return;
       }
+      // The contents must be the ones the hash commits to before they are
+      // filed under that hash. Otherwise a proposer could hand different
+      // validators different transactions under one hash, they would all
+      // vote for "the same" block, and each would apply something else.
+      const integrity = checkBlockContentIntegrity(payload);
+      const seal = integrity.valid ? checkParentCertificateSeal(payload) : integrity;
+      if (!seal.valid) {
+        logger.warn('bft', `Ignoring block ${payload.hash.slice(0, 12)}…: ${seal.error}`);
+        return;
+      }
       this.stash.set(payload.hash, payload);
     };
     this.peerManager.on('block:received', this.incomingBlockHandler);
@@ -506,6 +524,41 @@ export class BftBlockProducer {
       DEFAULT_MAX_TIMESTAMP_DRIFT_SEC,
     );
     if (!timestampCheck.valid) return timestampCheck;
+
+    // The block must be the one its hash names (stashing already checked
+    // this; checking again here keeps the vote gate self-contained), it must
+    // extend our chain head, and the parent certificate it seals must really
+    // be signed by the validators we recorded for the parent's height.
+    const integrity = checkBlockContentIntegrity(payload);
+    if (!integrity.valid) return integrity;
+    const seal = checkParentCertificateSeal(payload);
+    if (!seal.valid) return seal;
+    const head = getLatestBlock(this.db);
+    if (head && (payload.number !== head.number + 1 || payload.previousHash !== head.hash)) {
+      return { valid: false, error: `block ${payload.number} does not extend our head ${head.number}` };
+    }
+    if (payload.parentCertificate) {
+      const snap = blockStore(this.db).findValidatorSnapshot(payload.number - 1);
+      const signers = snap && snap.length > 0 ? new SnapshotValidatorSet(snap) : this.validatorSet;
+      const certCheck = verifyCommitCertificate(payload.parentCertificate, signers, {
+        skipTimestampWindow: true,
+      });
+      if (!certCheck.valid) {
+        return { valid: false, error: `parent certificate does not verify: ${certCheck.error}` };
+      }
+    }
+
+    // Every payment must have been signed within the validity window of THIS
+    // block's timestamp. Both numbers are in the block, so every validator
+    // reaches the same verdict; a proposer that ships an expired payment gets
+    // NIL votes and the round moves on without it.
+    for (const tx of payload.transactions ?? []) {
+      const problem = txTimestampProblem(tx.timestamp, payload.timestamp);
+      if (problem) {
+        logger.warn('bft', `Voting NIL on ${blockHash.slice(0, 12)}…: tx ${String(tx.id).slice(0, 12)}… ${problem}`);
+        return { valid: false, error: `tx ${tx.id}: ${problem}` };
+      }
+    }
 
     // State-root agreement. DIAGNOSTIC ONLY — this deliberately does not
     // affect the vote.
@@ -668,14 +721,24 @@ export class BftBlockProducer {
     // same points promised twice, submitted to two validators at once), and
     // shipping both would produce a block that no node — including this one —
     // can apply.
+    //
+    // The block timestamp is fixed first because it decides which payments are
+    // still valid: a payment signed more than an hour before the block cannot
+    // go in (validators vote NIL on a block that carries one), and expired
+    // ones are cleared from this node's pending pool so they stop being
+    // re-tried every round and counted against their sender's balance.
+    const timestamp = Math.floor(Date.now() / 1000);
+    dropExpiredPendingTransactions(this.db, timestamp);
     const txs = selectApplicableTransactions(
       this.db,
-      transactionStore(this.db).findUnblockedTransactions().map(txRowToWire),
+      transactionStore(this.db)
+        .findUnblockedTransactions()
+        .map(txRowToWire)
+        .filter((t) => isTxTimestampValidForBlock(t.timestamp, timestamp)),
       height,
     );
     const txIds = txs.map((t) => t.id);
     const merkleRoot = computeMerkleRoot(txIds);
-    const timestamp = Math.floor(Date.now() / 1000);
 
     // Promote the parent cert into this block's hash. For block 1 (parent
     // is genesis, no cert) and the first BFT block after an Authority-era
@@ -914,6 +977,16 @@ export class BftBlockProducer {
         // block's parentCertificate, enabling full cert-verified
         // multi-block catch-up.
         store.saveCommitCertificate(height, cert);
+        // Replace our own copy of the PARENT's certificate with the one this
+        // block sealed into its hash. Each node builds its own certificate
+        // from the votes it happened to receive, so copies can list different
+        // signers once there are four or more validators. The sealed copy is
+        // the one everybody agrees on, and the one a node syncing from us
+        // checks against this block's hash: serving our own copy instead got
+        // honest nodes banned for a "prevCommitCertHash mismatch".
+        if (payload.parentCertificate) {
+          store.saveCommitCertificate(height - 1, payload.parentCertificate);
+        }
         // Snapshot the validator set BEFORE applying this block's
         // validator changes. cert(N) was signed by validators voting
         // at the START of height N — i.e., the set as it was AT THE
@@ -937,7 +1010,14 @@ export class BftBlockProducer {
         // and halting the chain. See apply-operations.ts.
         applyBlockOperations(
           this.db,
-          { validatorChanges, vouchOperations, minerOperations, panelOperations, taggingOperations },
+          {
+            validatorChanges,
+            vouchOperations,
+            minerOperations,
+            panelOperations,
+            taggingOperations,
+            parentCertificate: payload.parentCertificate ?? null,
+          },
           block.timestamp,
           height,
         );

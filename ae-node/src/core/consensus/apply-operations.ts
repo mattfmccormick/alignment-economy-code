@@ -38,6 +38,8 @@ import { runSavepoint } from '../../db/connection.js';
 import { logger } from '../../node/logger.js';
 import { applyAccountRegistration, type AccountRegistration } from '../account-registration.js';
 import { applyValidatorChange, type ValidatorChange } from './validator-change.js';
+import { applyValidatorLiveness } from './validator-liveness.js';
+import type { CommitCertificate } from './commit-certificate.js';
 import { applyVouchOperation, type VouchOperation } from '../../verification/vouch-operation.js';
 import { applyMinerOperation, type MinerOperation } from '../../mining/miner-operation.js';
 import { applyPanelOperation, type PanelOperation } from '../../verification/panel-operation.js';
@@ -53,7 +55,8 @@ export type OperationLane =
   | 'vouch'
   | 'miner'
   | 'panel'
-  | 'tagging';
+  | 'tagging'
+  | 'validator_liveness';
 
 /**
  * Run one operation's apply inside a savepoint. Returns true if it applied
@@ -106,6 +109,12 @@ export interface BlockOperations {
   minerOperations?: MinerOperation[];
   panelOperations?: PanelOperation[];
   taggingOperations?: TaggingOperation[];
+  /**
+   * The parent block's commit certificate, as sealed into this block's hash.
+   * Read last, to record which validators signed and remove any that have
+   * been offline too long (validator-liveness.ts).
+   */
+  parentCertificate?: CommitCertificate | null;
 }
 
 /**
@@ -120,6 +129,9 @@ export interface BlockOperations {
  *   4. verification panels
  *   5. tags, in canonical order (matches the sorted hash, so a proposer cannot
  *      fork followers by shipping two orderings that hash the same)
+ *   6. validator liveness: who signed the parent block, and removal of any
+ *      validator silent for a full day (after the block's own validator
+ *      changes, so a validator that deregistered here is not also removed)
  */
 export function applyBlockOperations(
   db: DatabaseSync,
@@ -143,5 +155,11 @@ export function applyBlockOperations(
   }
   for (const op of orderTaggingOperationsForApply(ops.taggingOperations ?? [])) {
     applyOrSkip(db, 'tagging', shortRef(op), height, () => applyTaggingOperation(db, op, blockTimestampSec));
+  }
+  if (ops.parentCertificate) {
+    const cert = ops.parentCertificate;
+    applyOrSkip(db, 'validator_liveness', `parent cert ${cert.height}`, height, () =>
+      applyValidatorLiveness(db, cert, height, blockTimestampSec),
+    );
   }
 }

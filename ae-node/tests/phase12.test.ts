@@ -5,7 +5,7 @@ import { initializeSchema } from '../src/db/schema.js';
 import { seedParams } from '../src/config/params.js';
 import { createAccount, getAccount, updateBalance, countActiveParticipants } from '../src/core/account.js';
 import { processTransaction } from '../src/core/transaction.js';
-import { signPayload } from '../src/core/crypto.js';
+import { signTransactionPayload } from '../src/core/crypto.js';
 import { createGenesisBlock, createBlock, getLatestBlock, validateChain } from '../src/core/block.js';
 import { runDayCycle, getCycleState } from '../src/core/day-cycle.js';
 import { registerMiner } from '../src/mining/registration.js';
@@ -66,7 +66,7 @@ describe('Phase 12: Integration Tests', () => {
           recipientIsHuman: false,
           memo: `day ${day}`,
         };
-        const signature = signPayload(payload, timestamp, sender.privateKey);
+        const signature = signTransactionPayload(payload, timestamp, sender.privateKey);
 
         processTransaction(db, {
           from: sender.account.id,

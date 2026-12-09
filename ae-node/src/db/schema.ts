@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 
-const SCHEMA_VERSION = 22;
+const SCHEMA_VERSION = 23;
 
 // Notes a miner sends an applicant about a live verification call, usually a
 // meeting link made on the miner's own call tool. Node-local like
@@ -564,6 +564,25 @@ ${PANEL_CALL_MESSAGES}
   -- store as JSON because the shape varies by change.type (register
   -- has nodePublicKey/vrfPublicKey/stake; deregister doesn't).
   -- created_at gives the proposer a deterministic FIFO order to drain.
+  -- When each validator last signed a block, as recorded on-chain.
+  --
+  -- Every block carries the commit certificate of the block before it (the
+  -- signatures that finalized it), and that certificate is sealed into the
+  -- block's hash. At commit, every node marks each signer here with the
+  -- parent's height and this block's timestamp. A validator absent from every
+  -- certificate for a full day is taken out of the active set (see
+  -- core/consensus/validator-liveness.ts), so a machine that went offline for
+  -- good stops counting toward the signatures the chain needs.
+  --
+  -- Written only while applying committed blocks, from data inside those
+  -- blocks, so every node holds the same rows. No row means "not observed
+  -- yet": the next block sets the starting point instead of removing anyone.
+  CREATE TABLE IF NOT EXISTS validator_liveness (
+    account_id TEXT PRIMARY KEY,
+    last_signed_height INTEGER NOT NULL,
+    last_signed_at INTEGER NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS pending_validator_changes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     account_id TEXT NOT NULL,
@@ -1057,5 +1076,10 @@ function runMigrations(db: DatabaseSync, from: number, _to: number): void {
     if (!cols.some((c) => c.name === 'offers')) {
       db.exec('ALTER TABLE court_arguments ADD COLUMN offers TEXT');
     }
+  }
+  if (from < 23) {
+    // validator_liveness: when each validator last signed a block (offline
+    // validator removal). CREATE IF NOT EXISTS, so re-running TABLES adds it.
+    db.exec(TABLES);
   }
 }

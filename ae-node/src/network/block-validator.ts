@@ -42,7 +42,7 @@
 
 import { DatabaseSync } from 'node:sqlite';
 import type { Block } from '../core/types.js';
-import { getLatestBlock, computeBlockHash, computeMerkleRoot } from '../core/block.js';
+import { getLatestBlock, computeBlockHash, computeMerkleRoot, blockStore } from '../core/block.js';
 import type { IConsensusEngine } from '../core/consensus/IConsensusEngine.js';
 import type { IValidatorSet, ValidatorInfo } from '../core/consensus/IValidatorSet.js';
 import { SnapshotValidatorSet } from '../core/consensus/SnapshotValidatorSet.js';
@@ -171,6 +171,15 @@ export interface IncomingBlockPayload {
    *   - verifyCommitCertificate succeeds against the supplied validator set
    */
   parentCertificate?: CommitCertificate;
+  /**
+   * Catch-up sync only: the commit certificate for THIS block, so the receiver
+   * can confirm the validators finalized it before applying it. Without it the
+   * newest block in a sync reply has nothing vouching for it (its proof only
+   * arrives with the next block), and a dishonest peer could hand over a block
+   * that was never committed. Not part of the block hash; checked against the
+   * receiver's own validator set.
+   */
+  commitCertificate?: CommitCertificate;
   /**
    * Snapshot of the validator set as it was at block N-1 (when the
    * parentCertificate was signed). When present, validateIncomingBlock
@@ -355,141 +364,12 @@ export function validateIncomingBlock(
     }
   }
 
-  // 4. Hash integrity. prevCommitCertHash (Session 39, cert-in-block-hash
-  // promotion) folds the parent commit cert into the block hash. For
-  // back-compat with Authority/legacy blocks the field is treated as null
-  // when missing — empty-string concatenation produces the same hash as
-  // the legacy form. Cert/hash cross-check happens in step 8 below.
-  //
-  // validatorChangesHash (Session 52) folds THIS block's validator
-  // changes into the hash. We re-derive it from payload.validatorChanges
-  // so the producer can't lie about which changes were committed —
-  // any swap, drop, or reorder breaks the hash and rejects the block.
-  //
-  // accountRegistrationsHash does the same for the accounts joining in this
-  // block. Re-derived from the payload for the same reason: without it a
-  // producer could drop a registration from the list it ships while keeping
-  // the hash, and receivers would commit a block whose transactions later
-  // reference an account they were never told about.
-  const claimedCertHash = payload.prevCommitCertHash ?? null;
-  const validatorChangesHash =
-    payload.validatorChanges && payload.validatorChanges.length > 0
-      ? computeValidatorChangesHash(payload.validatorChanges)
-      : null;
-  const accountRegistrationsHash =
-    payload.accountRegistrations && payload.accountRegistrations.length > 0
-      ? computeAccountRegistrationsHash(payload.accountRegistrations)
-      : null;
-  // Same re-derivation for vouch operations: a producer that swaps, drops or
-  // reorders them breaks the hash and the block is rejected.
-  const vouchOperationsHash =
-    payload.vouchOperations && payload.vouchOperations.length > 0
-      ? computeVouchOperationsHash(payload.vouchOperations)
-      : null;
-  const minerOperationsHash =
-    payload.minerOperations && payload.minerOperations.length > 0
-      ? computeMinerOperationsHash(payload.minerOperations)
-      : null;
-  const panelOperationsHash =
-    payload.panelOperations && payload.panelOperations.length > 0
-      ? computePanelOperationsHash(payload.panelOperations)
-      : null;
-  const taggingOperationsHash =
-    payload.taggingOperations && payload.taggingOperations.length > 0
-      ? computeTaggingOperationsHash(payload.taggingOperations)
-      : null;
-  const expectedHash = computeBlockHash(
-    payload.number,
-    payload.previousHash,
-    payload.timestamp,
-    payload.merkleRoot,
-    payload.day,
-    claimedCertHash,
-    validatorChangesHash,
-    accountRegistrationsHash,
-    vouchOperationsHash,
-    minerOperationsHash,
-    panelOperationsHash,
-    taggingOperationsHash,
-  );
-  if (payload.hash !== expectedHash) {
-    return {
-      valid: false,
-      error: `Block hash mismatch: expected ${expectedHash.slice(0, 12)}, got ${(payload.hash ?? '').slice(0, 12)}`,
-    };
-  }
-
-  // 5 & 6. Merkle integrity + transaction count consistency
-  if (payload.txIds === undefined) {
-    if (!opts.allowMissingTxIds) {
-      return { valid: false, error: 'Block payload missing txIds (cannot verify merkleRoot)' };
-    }
-    // back-compat path: trust merkleRoot since we can't re-derive
-  } else {
-    if (!Array.isArray(payload.txIds)) {
-      return { valid: false, error: 'Block payload txIds is not an array' };
-    }
-    if (payload.txIds.length !== payload.transactionCount) {
-      return {
-        valid: false,
-        error: `Transaction count mismatch: txIds.length=${payload.txIds.length}, transactionCount=${payload.transactionCount}`,
-      };
-    }
-    const expectedMerkle = computeMerkleRoot(payload.txIds);
-    if (expectedMerkle !== payload.merkleRoot) {
-      return {
-        valid: false,
-        error: `Merkle root mismatch: expected ${expectedMerkle.slice(0, 12)}, got ${payload.merkleRoot.slice(0, 12)}`,
-      };
-    }
-  }
-
-  // 7. Transaction-data consistency. When the payload ships full transactions
-  //    for replay, every id in txIds must have exactly one matching entry.
-  //    A producer claiming "block contains tx X" but shipping different tx
-  //    bodies is rejected.
-  if (payload.transactions === undefined) {
-    if (!opts.allowMissingTransactions && payload.transactionCount > 0) {
-      return {
-        valid: false,
-        error: 'Block payload missing transactions (cannot replay state)',
-      };
-    }
-  } else {
-    if (!Array.isArray(payload.transactions)) {
-      return { valid: false, error: 'Block payload transactions is not an array' };
-    }
-    if (payload.transactions.length !== payload.transactionCount) {
-      return {
-        valid: false,
-        error: `transactions.length=${payload.transactions.length} != transactionCount=${payload.transactionCount}`,
-      };
-    }
-    if (payload.txIds !== undefined) {
-      const txIdSet = new Set(payload.txIds);
-      const dataIdSet = new Set<string>();
-      for (const t of payload.transactions) {
-        if (typeof t?.id !== 'string') {
-          return { valid: false, error: 'transaction entry missing id' };
-        }
-        if (dataIdSet.has(t.id)) {
-          return { valid: false, error: `duplicate transaction id ${t.id} in payload` };
-        }
-        dataIdSet.add(t.id);
-        if (!txIdSet.has(t.id)) {
-          return {
-            valid: false,
-            error: `transaction id ${t.id} not in txIds list`,
-          };
-        }
-      }
-      for (const id of txIdSet) {
-        if (!dataIdSet.has(id)) {
-          return { valid: false, error: `txId ${id} has no transaction data` };
-        }
-      }
-    }
-  }
+  // 4-7. The block's contents must be the ones its hash commits to.
+  const integrity = checkBlockContentIntegrity(payload, {
+    allowMissingTxIds: opts.allowMissingTxIds,
+    allowMissingTransactions: opts.allowMissingTransactions,
+  });
+  if (!integrity.valid) return integrity;
 
   // 8. BFT commit-certificate verification (Session 22).
   //    Skipped entirely when bftValidatorSet is not supplied — that's the
@@ -538,19 +418,24 @@ export function validateIncomingBlock(
           error: `prevCommitCertHash mismatch: header committed ${claimedCertHash.slice(0, 12)}…, parentCertificate hashes to ${actualCertHash.slice(0, 12)}…`,
         };
       }
-      // Prefer the per-height snapshot when it's shipped with the
-      // payload — it represents the validator set that signed the cert,
-      // which may differ from the current set after slashing or
-      // deregistration. Fall back to the live bftValidatorSet only
-      // when no snapshot is available.
+      // Verify against OUR OWN record of who the validators were at the
+      // parent's height, never against a list the sender supplies.
+      //
+      // This used to prefer payload.parentValidatorSnapshot, the sender's
+      // claim about who the validators were. A peer answering a sync request
+      // could invent a validator set of keys it controls, sign a certificate
+      // with them, and the receiver checked those signatures against the
+      // invented set and accepted a chain nobody had committed. Our own
+      // snapshot is built while applying earlier blocks, which this node
+      // already verified, so it cannot be steered by the sender.
+      //
+      // The live set is the fallback only when no snapshot was ever recorded
+      // (a chain that predates snapshots); at the parent's height it is the
+      // same set unless a validator change applied since.
+      const localSnapshot = blockStore(db).findValidatorSnapshot(payload.number - 1);
       const certVerifierSet =
-        payload.parentValidatorSnapshot && payload.parentValidatorSnapshot.length > 0
-          ? new SnapshotValidatorSet(
-              payload.parentValidatorSnapshot.map((v) => ({
-                ...v,
-                stake: typeof v.stake === 'string' ? BigInt(v.stake) : v.stake,
-              })),
-            )
+        localSnapshot && localSnapshot.length > 0
+          ? new SnapshotValidatorSet(localSnapshot)
           : opts.bftValidatorSet;
       const certResult = verifyCommitCertificate(cert, certVerifierSet, {
         skipTimestampWindow: opts.skipCertTimestampWindow,
@@ -760,4 +645,198 @@ export function payloadToBlock(payload: IncomingBlockPayload): Block {
         ? payload.taggingOperations
         : null,
   };
+}
+
+/**
+ * Check that a block's contents are exactly what its hash commits to: the
+ * hash re-derives from the header fields and every operation list, the merkle
+ * root re-derives from the transaction ids, and the shipped transactions are
+ * exactly those ids, once each.
+ *
+ * The hash is what validators sign. If the contents are not pinned to it, a
+ * proposer can send different transactions or operations to different
+ * validators under the same hash, every one of them votes for "the same"
+ * block, and each then applies something different at commit. So this runs on
+ * every path that takes a block from a peer: live consensus (before a block is
+ * stashed and again before voting for it), gossip and catch-up sync.
+ *
+ * No local state is read, so it can run before anything else is known about
+ * the sender.
+ */
+export function checkBlockContentIntegrity(
+  payload: IncomingBlockPayload,
+  opts: { allowMissingTxIds?: boolean; allowMissingTransactions?: boolean } = {},
+): ValidationResult {
+  // 4. Hash integrity. prevCommitCertHash (Session 39, cert-in-block-hash
+  // promotion) folds the parent commit cert into the block hash. For
+  // back-compat with Authority/legacy blocks the field is treated as null
+  // when missing — empty-string concatenation produces the same hash as
+  // the legacy form. Cert/hash cross-check happens in step 8 below.
+  //
+  // validatorChangesHash (Session 52) folds THIS block's validator
+  // changes into the hash. We re-derive it from payload.validatorChanges
+  // so the producer can't lie about which changes were committed —
+  // any swap, drop, or reorder breaks the hash and rejects the block.
+  //
+  // accountRegistrationsHash does the same for the accounts joining in this
+  // block. Re-derived from the payload for the same reason: without it a
+  // producer could drop a registration from the list it ships while keeping
+  // the hash, and receivers would commit a block whose transactions later
+  // reference an account they were never told about.
+  const claimedCertHash = payload.prevCommitCertHash ?? null;
+  const validatorChangesHash =
+    payload.validatorChanges && payload.validatorChanges.length > 0
+      ? computeValidatorChangesHash(payload.validatorChanges)
+      : null;
+  const accountRegistrationsHash =
+    payload.accountRegistrations && payload.accountRegistrations.length > 0
+      ? computeAccountRegistrationsHash(payload.accountRegistrations)
+      : null;
+  // Same re-derivation for vouch operations: a producer that swaps, drops or
+  // reorders them breaks the hash and the block is rejected.
+  const vouchOperationsHash =
+    payload.vouchOperations && payload.vouchOperations.length > 0
+      ? computeVouchOperationsHash(payload.vouchOperations)
+      : null;
+  const minerOperationsHash =
+    payload.minerOperations && payload.minerOperations.length > 0
+      ? computeMinerOperationsHash(payload.minerOperations)
+      : null;
+  const panelOperationsHash =
+    payload.panelOperations && payload.panelOperations.length > 0
+      ? computePanelOperationsHash(payload.panelOperations)
+      : null;
+  const taggingOperationsHash =
+    payload.taggingOperations && payload.taggingOperations.length > 0
+      ? computeTaggingOperationsHash(payload.taggingOperations)
+      : null;
+  const expectedHash = computeBlockHash(
+    payload.number,
+    payload.previousHash,
+    payload.timestamp,
+    payload.merkleRoot,
+    payload.day,
+    claimedCertHash,
+    validatorChangesHash,
+    accountRegistrationsHash,
+    vouchOperationsHash,
+    minerOperationsHash,
+    panelOperationsHash,
+    taggingOperationsHash,
+  );
+  if (payload.hash !== expectedHash) {
+    return {
+      valid: false,
+      error: `Block hash mismatch: expected ${expectedHash.slice(0, 12)}, got ${(payload.hash ?? '').slice(0, 12)}`,
+    };
+  }
+
+  // 5 & 6. Merkle integrity + transaction count consistency
+  if (payload.txIds === undefined) {
+    if (!opts.allowMissingTxIds) {
+      return { valid: false, error: 'Block payload missing txIds (cannot verify merkleRoot)' };
+    }
+    // back-compat path: trust merkleRoot since we can't re-derive
+  } else {
+    if (!Array.isArray(payload.txIds)) {
+      return { valid: false, error: 'Block payload txIds is not an array' };
+    }
+    if (payload.txIds.length !== payload.transactionCount) {
+      return {
+        valid: false,
+        error: `Transaction count mismatch: txIds.length=${payload.txIds.length}, transactionCount=${payload.transactionCount}`,
+      };
+    }
+    const expectedMerkle = computeMerkleRoot(payload.txIds);
+    if (expectedMerkle !== payload.merkleRoot) {
+      return {
+        valid: false,
+        error: `Merkle root mismatch: expected ${expectedMerkle.slice(0, 12)}, got ${payload.merkleRoot.slice(0, 12)}`,
+      };
+    }
+  }
+
+  // 7. Transaction-data consistency. When the payload ships full transactions
+  //    for replay, every id in txIds must have exactly one matching entry.
+  //    A producer claiming "block contains tx X" but shipping different tx
+  //    bodies is rejected.
+  if (payload.transactions === undefined) {
+    if (!opts.allowMissingTransactions && payload.transactionCount > 0) {
+      return {
+        valid: false,
+        error: 'Block payload missing transactions (cannot replay state)',
+      };
+    }
+  } else {
+    if (!Array.isArray(payload.transactions)) {
+      return { valid: false, error: 'Block payload transactions is not an array' };
+    }
+    if (payload.transactions.length !== payload.transactionCount) {
+      return {
+        valid: false,
+        error: `transactions.length=${payload.transactions.length} != transactionCount=${payload.transactionCount}`,
+      };
+    }
+    if (payload.txIds !== undefined) {
+      const txIdSet = new Set(payload.txIds);
+      const dataIdSet = new Set<string>();
+      for (const t of payload.transactions) {
+        if (typeof t?.id !== 'string') {
+          return { valid: false, error: 'transaction entry missing id' };
+        }
+        if (dataIdSet.has(t.id)) {
+          return { valid: false, error: `duplicate transaction id ${t.id} in payload` };
+        }
+        dataIdSet.add(t.id);
+        if (!txIdSet.has(t.id)) {
+          return {
+            valid: false,
+            error: `transaction id ${t.id} not in txIds list`,
+          };
+        }
+      }
+      for (const id of txIdSet) {
+        if (!dataIdSet.has(id)) {
+          return { valid: false, error: `txId ${id} has no transaction data` };
+        }
+      }
+    }
+  }
+
+  return { valid: true };
+}
+
+/**
+ * The parent commit certificate a block ships must be the one sealed into its
+ * hash (prevCommitCertHash). A block that seals no certificate must ship none.
+ * Liveness tracking reads who signed from this certificate, so every node has
+ * to be reading the same one.
+ */
+export function checkParentCertificateSeal(payload: IncomingBlockPayload): ValidationResult {
+  const sealed = payload.prevCommitCertHash ?? null;
+  const cert = payload.parentCertificate;
+  if (cert === undefined || cert === null) {
+    return sealed === null
+      ? { valid: true }
+      : { valid: false, error: `Block ${payload.number} seals a parent certificate but does not ship it` };
+  }
+  if (sealed === null) {
+    return { valid: false, error: `Block ${payload.number} ships a parent certificate it does not seal` };
+  }
+  let actual: string;
+  try {
+    actual = computeCertHash(cert);
+  } catch {
+    return { valid: false, error: `Block ${payload.number} ships a malformed parent certificate` };
+  }
+  if (actual !== sealed) {
+    return {
+      valid: false,
+      error: `prevCommitCertHash mismatch: header committed ${sealed.slice(0, 12)}…, parentCertificate hashes to ${actual.slice(0, 12)}…`,
+    };
+  }
+  if (cert.height !== payload.number - 1 || cert.blockHash !== payload.previousHash) {
+    return { valid: false, error: `Block ${payload.number} parent certificate is for a different block` };
+  }
+  return { valid: true };
 }

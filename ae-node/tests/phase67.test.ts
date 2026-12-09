@@ -29,7 +29,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { initializeSchema } from '../src/db/schema.js';
 import { seedParams } from '../src/config/params.js';
-import { generateKeyPair, signPayload } from '../src/core/crypto.js';
+import { generateKeyPair, signTransactionPayload } from '../src/core/crypto.js';
 import { createAccount, getAccount, updateBalance } from '../src/core/account.js';
 import { processTransaction } from '../src/core/transaction.js';
 import { transactionStore } from '../src/core/transaction.js';
@@ -92,7 +92,7 @@ describe('Phase 67: in-person transactions require receiver countersignature', (
     const recipient = makeParty(db, 0, 100);
     const ts = Math.floor(Date.now() / 1000);
     const payload = buildPayload({ from: sender.accountId, to: recipient.accountId, amount: pts(50), pointType: 'earned', isInPerson: true });
-    const sig = signPayload(payload, ts, sender.privateKey);
+    const sig = signTransactionPayload(payload, ts, sender.privateKey);
 
     assert.throws(
       () => processTransaction(db, {
@@ -118,8 +118,8 @@ describe('Phase 67: in-person transactions require receiver countersignature', (
     const recipient = makeParty(db, 0, 100);
     const ts = Math.floor(Date.now() / 1000);
     const payload = buildPayload({ from: sender.accountId, to: recipient.accountId, amount: pts(50), pointType: 'earned', isInPerson: true });
-    const sig = signPayload(payload, ts, sender.privateKey);
-    const forgedCounter = signPayload(payload, ts, sender.privateKey); // same key, not recipient's
+    const sig = signTransactionPayload(payload, ts, sender.privateKey);
+    const forgedCounter = signTransactionPayload(payload, ts, sender.privateKey); // same key, not recipient's
 
     assert.throws(
       () => processTransaction(db, {
@@ -146,8 +146,8 @@ describe('Phase 67: in-person transactions require receiver countersignature', (
     const recipient = makeParty(db, 0, 100);
     const ts = Math.floor(Date.now() / 1000);
     const payload = buildPayload({ from: sender.accountId, to: recipient.accountId, amount: pts(50), pointType: 'earned', isInPerson: true });
-    const sig = signPayload(payload, ts, sender.privateKey);
-    const counter = signPayload(payload, ts, recipient.privateKey);
+    const sig = signTransactionPayload(payload, ts, sender.privateKey);
+    const counter = signTransactionPayload(payload, ts, recipient.privateKey);
 
     const result = processTransaction(db, {
       from: sender.accountId,
@@ -187,7 +187,7 @@ describe('Phase 67: in-person transactions require receiver countersignature', (
     const recipient = makeParty(db, 0, 100);
     const ts = Math.floor(Date.now() / 1000);
     const payload = buildPayload({ from: sender.accountId, to: recipient.accountId, amount: pts(25), pointType: 'earned', isInPerson: false });
-    const sig = signPayload(payload, ts, sender.privateKey);
+    const sig = signTransactionPayload(payload, ts, sender.privateKey);
 
     const result = processTransaction(db, {
       from: sender.accountId,
@@ -219,8 +219,8 @@ describe('Phase 67: in-person transactions require receiver countersignature', (
     const eve = makeParty(db, 0, 100); // attacker holding her own key
     const ts = Math.floor(Date.now() / 1000);
     const payload = buildPayload({ from: sender.accountId, to: recipient.accountId, amount: pts(10), pointType: 'earned', isInPerson: true });
-    const sig = signPayload(payload, ts, sender.privateKey);
-    const eveCounter = signPayload(payload, ts, eve.privateKey);
+    const sig = signTransactionPayload(payload, ts, sender.privateKey);
+    const eveCounter = signTransactionPayload(payload, ts, eve.privateKey);
 
     assert.throws(
       () => processTransaction(db, {

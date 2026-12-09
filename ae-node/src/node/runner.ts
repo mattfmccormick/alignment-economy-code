@@ -411,13 +411,11 @@ export class AENodeRunner {
           const payload = blockData as unknown as IncomingBlockPayload;
           const block = payloadToBlock(payload);
           const txs = payload.transactions ?? [];
-          // Block N ships parentCertificate = cert for block N-1, and
-          // parentValidatorSnapshot = the set that signed it. Persist
-          // both so this node can serve them onward in its own sync
-          // replies — the cert + snapshot pair is what makes
-          // historical-cert verification work after slashing.
+          // Block N ships parentCertificate = cert for block N-1 (already
+          // checked against the seal in this block's hash and against our own
+          // validator snapshot). Persist it so this node can serve it onward
+          // in its own sync replies.
           const parentCert = payload.parentCertificate;
-          const parentSnapshot = payload.parentValidatorSnapshot;
           // Session 51: validatorChanges that rode this block. The
           // sync source ships them as part of the block payload (via
           // serializeBlock spreading the persisted Block fields).
@@ -461,19 +459,23 @@ export class AENodeRunner {
             // SqliteBlockStore so this node can serve the changes
             // onward when it later acts as a sync source.
             store.insert(block, /* isGenesis */ false);
+            // This block's own certificate, which sync already checked
+            // against our validator set. Keeping it means this node can build
+            // the next block (which must seal it) and serve the block onward.
+            // The next block's sealed copy replaces it when that block applies.
+            if (payload.commitCertificate) {
+              store.saveCommitCertificate(block.number, payload.commitCertificate);
+            }
             if (parentCert) {
               // The cert is for the PARENT block (height = block.number - 1).
               store.saveCommitCertificate(block.number - 1, parentCert);
             }
-            if (parentSnapshot && parentSnapshot.length > 0) {
-              store.saveValidatorSnapshot(
-                block.number - 1,
-                parentSnapshot.map((v) => ({
-                  ...v,
-                  stake: typeof v.stake === 'string' ? BigInt(v.stake) : v.stake,
-                })),
-              );
-            }
+            // The peer's parentValidatorSnapshot is deliberately NOT saved.
+            // It is the sender's claim about who the validators were, and
+            // writing it over our own record let a dishonest sync peer pick
+            // the validator set every later certificate is checked against.
+            // Our snapshot for the parent's height was written when we applied
+            // the parent (just below, one block ago), from our own state.
             // Snapshot the validator set as it stands right now —
             // BEFORE applying this block's changes. This becomes the
             // snapshot for cert(N), which was signed by validators
@@ -501,6 +503,7 @@ export class AENodeRunner {
                 minerOperations: payload.minerOperations ?? [],
                 panelOperations: payload.panelOperations ?? [],
                 taggingOperations: payload.taggingOperations ?? [],
+                parentCertificate: parentCert ?? null,
               },
               block.timestamp,
               block.number,

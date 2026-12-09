@@ -23,7 +23,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { initializeSchema } from '../src/db/schema.js';
 import { seedParams } from '../src/config/params.js';
 import { createAccount, getAccount, updateBalance } from '../src/core/account.js';
-import { generateKeyPair, deriveAccountId, signPayload } from '../src/core/crypto.js';
+import { generateKeyPair, deriveAccountId, signTransactionPayload } from '../src/core/crypto.js';
 import {
   replayTransaction,
   acceptPendingTransaction,
@@ -62,7 +62,7 @@ function wireTx(signer: Party, from: string, to: string, amount: bigint, id?: st
     recipientIsHuman: false,
     memo: '',
   };
-  const signature = signPayload(payload, TS, signer.priv);
+  const signature = signTransactionPayload(payload, TS, signer.priv);
   return {
     id: id ?? deriveTxId(signature),
     from,

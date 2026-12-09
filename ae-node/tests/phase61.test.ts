@@ -20,7 +20,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { initializeSchema } from '../src/db/schema.js';
 import { seedParams } from '../src/config/params.js';
-import { signPayload } from '../src/core/crypto.js';
+import { signTransactionPayload } from '../src/core/crypto.js';
 import {
   createAccount,
   getAccount,
@@ -65,7 +65,7 @@ function signTx(
     from: fromId, to: toId, amount: amount.toString(),
     pointType, isInPerson: false, recipientIsHuman: false, memo: '',
   };
-  return { timestamp, signature: signPayload(payload, timestamp, privateKey) };
+  return { timestamp, signature: signTransactionPayload(payload, timestamp, privateKey) };
 }
 
 describe('Phase 61: percentHuman as spend multiplier (Option B)', () => {

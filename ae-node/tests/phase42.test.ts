@@ -196,7 +196,7 @@ describe('Phase 42: Per-height validator-set snapshotting', () => {
 
   // ── validateIncomingBlock: snapshot beats current set ────────────────
 
-  it('cert signed by a NOW-SLASHED validator verifies via snapshot but fails via current set', () => {
+  it('cert signed by a NOW-SLASHED validator verifies via our own snapshot, never a peer-supplied one', () => {
     // Three validators sign a cert at "block 1". Then validator 0 gets
     // slashed (markInactive). The current set says validator 0 is
     // inactive — verifyCommitCertificate against the current set fails
@@ -223,9 +223,8 @@ describe('Phase 42: Per-height validator-set snapshotting', () => {
     }
     const cert = buildCommitCertificate(voteSet)!;
 
-    // Capture the snapshot BEFORE slashing
+    // Capture the snapshot BEFORE slashing (saved locally further down)
     const historicalSnapshot = env.set.listAll();
-    blockStore(env.db).saveValidatorSnapshot(1, historicalSnapshot);
 
     // Now slash validator 0 (mark inactive)
     env.set.markInactive(env.validators[0].accountId, Math.floor(Date.now() / 1000));
@@ -271,11 +270,26 @@ describe('Phase 42: Per-height validator-set snapshotting', () => {
     assert.equal(withoutSnap.valid, false, 'cert should fail against current set after slash');
     assert.match(withoutSnap.error ?? '', /inactive|verification failed/);
 
-    // ── WITH snapshot: verification succeeds (snapshot has v0 active)
-    const withSnap = validateIncomingBlock(
+    // ── A snapshot the SENDER ships is ignored: it is only their claim about
+    //    who the validators were, and trusting it let a sync peer invent a
+    //    validator set. Still fails against the live set.
+    const peerSnap = validateIncomingBlock(
       env.db,
       consensus,
       { ...payload, parentValidatorSnapshot: historicalSnapshot },
+      env.validators[1].accountId,
+      env.validators[1].identity.publicKey,
+      { bftValidatorSet: env.set, skipCertTimestampWindow: true },
+    );
+    assert.equal(peerSnap.valid, false, 'a peer-supplied snapshot must not be trusted');
+
+    // ── With OUR OWN snapshot for block 1 (written when we applied it):
+    //    verification succeeds, since v0 was active then.
+    blockStore(env.db).saveValidatorSnapshot(1, historicalSnapshot);
+    const withSnap = validateIncomingBlock(
+      env.db,
+      consensus,
+      payload,
       env.validators[1].accountId,
       env.validators[1].identity.publicKey,
       { bftValidatorSet: env.set, skipCertTimestampWindow: true },

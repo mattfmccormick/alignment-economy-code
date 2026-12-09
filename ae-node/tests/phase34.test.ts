@@ -23,7 +23,7 @@ import { seedParams } from '../src/config/params.js';
 import { createApp } from '../src/api/server.js';
 import { createAccount, updateBalance } from '../src/core/account.js';
 import { PRECISION, DAILY_ACTIVE_POINTS } from '../src/core/constants.js';
-import { signPayload } from '../src/core/crypto.js';
+import { signTransactionPayload } from '../src/core/crypto.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
 import type { WireTransaction } from '../src/network/block-validator.js';
 
@@ -102,7 +102,7 @@ function buildSignedTx(db: DatabaseSync): TxSubmission {
     memo: '',
   };
   const timestamp = Math.floor(Date.now() / 1000);
-  const signature = signPayload(internalPayload, timestamp, sender.privateKey);
+  const signature = signTransactionPayload(internalPayload, timestamp, sender.privateKey);
 
   return {
     apiBody: {

@@ -204,7 +204,7 @@ describe('GET /status — node identity', () => {
       accountId,
       nodePublicKey: 'a'.repeat(64),
       vrfPublicKey: 'b'.repeat(64),
-      stake: 1_000_000n,
+      stake: 100n * 100_000_000n, // the 100-point minimum
     });
 
     const after = (await (await fetch(`${ibase}/status`)).json()) as any;
