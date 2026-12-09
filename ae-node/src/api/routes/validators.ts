@@ -16,7 +16,7 @@
 // points). The protocol layer wants fixed-precision bigint (200 *
 // PRECISION). Same convention as the transactions API.
 
-import { Router } from 'express';
+import { Router, type Request, type Response, type NextFunction } from 'express';
 import { DatabaseSync } from 'node:sqlite';
 import { authMiddleware } from '../middleware/auth.js';
 import {
@@ -29,6 +29,7 @@ import type { ValidatorInfo } from '../../core/consensus/IValidatorSet.js';
 import {
   enqueueValidatorChange,
   verifyValidatorChange,
+  validateValidatorChangeApplicable,
   type ValidatorChange,
   type ValidatorChangeRegister,
   type ValidatorChangeDeregister,
@@ -59,9 +60,39 @@ function serialize(v: ValidatorInfo): Record<string, unknown> {
   };
 }
 
-export function validatorRoutes(db: DatabaseSync): Router {
+export interface ValidatorRouteOptions {
+  /**
+   * Whether the legacy POST /register and /deregister routes may write this
+   * node's validator table directly. Those writes never ride a block, so on a
+   * BFT network they change ONE node's validator set: its quorum size jumps
+   * while its peers' does not, and it precommits NIL forever (a silent halt).
+   * The runner turns them off whenever the node runs BFT; they stay on for
+   * hand-built test apps and the legacy single-authority mode.
+   */
+  allowDirectWrites?: boolean;
+}
+
+const DIRECT_WRITES_DISABLED = {
+  code: 'USE_PROPOSE_ROUTE',
+  message:
+    'This node runs on-chain consensus, so validator changes must ride a block. ' +
+    'Sign a ValidatorChange and POST it to /api/v1/validators/propose-register ' +
+    '(or /propose-deregister).',
+};
+
+export function validatorRoutes(db: DatabaseSync, opts: ValidatorRouteOptions = {}): Router {
   const router = Router();
   const auth = authMiddleware(db);
+  const allowDirectWrites = opts.allowDirectWrites ?? true;
+  // Runs before auth so the caller learns which route to use even before
+  // getting a signature right.
+  const directWriteGuard = (_req: Request, res: Response, next: NextFunction): void => {
+    if (!allowDirectWrites) {
+      res.status(410).json({ success: false, error: DIRECT_WRITES_DISABLED });
+      return;
+    }
+    next();
+  };
 
   // ── POST /register ───────────────────────────────────────────────────
   //
@@ -71,7 +102,7 @@ export function validatorRoutes(db: DatabaseSync): Router {
   // checks stake >= MIN_VALIDATOR_STAKE; we do a friendly client-facing
   // check too so the error message names DISPLAY units, not the raw
   // 10^8-scaled bigint.
-  router.post('/register', auth, (req, res, next) => {
+  router.post('/register', directWriteGuard, auth, (req, res, next) => {
     try {
       const accountId = req.accountId!;
       const { stake, nodePublicKey, vrfPublicKey } = req.body.payload ?? {};
@@ -150,7 +181,7 @@ export function validatorRoutes(db: DatabaseSync): Router {
   // signature over (payload, timestamp), which is enough to prove the
   // account holder authorized the deregistration. No additional fields
   // are needed.
-  router.post('/deregister', auth, (req, res, next) => {
+  router.post('/deregister', directWriteGuard, auth, (req, res, next) => {
     try {
       const accountId = req.accountId!;
       try {
@@ -249,6 +280,18 @@ export function validatorRoutes(db: DatabaseSync): Router {
         });
         return;
       }
+      // Reject now anything the chain would only skip later (no balance,
+      // already a validator, keys taken, the last validator leaving). Before
+      // this, a zero-balance account could queue a registration that rolled
+      // back every block that carried it.
+      const notApplicable = validateValidatorChangeApplicable(db, change as ValidatorChange);
+      if (notApplicable) {
+        res.status(400).json({
+          success: false,
+          error: { code: 'CHANGE_NOT_APPLICABLE', message: notApplicable },
+        });
+        return;
+      }
       const id = enqueueValidatorChange(db, change as ValidatorChange);
       res.json({
         success: true,
@@ -296,6 +339,18 @@ export function validatorRoutes(db: DatabaseSync): Router {
         return;
       }
       void (change as ValidatorChangeDeregister); // narrowing for IDE; no extra fields to validate
+      // Reject now anything the chain would only skip later (no balance,
+      // already a validator, keys taken, the last validator leaving). Before
+      // this, a zero-balance account could queue a registration that rolled
+      // back every block that carried it.
+      const notApplicable = validateValidatorChangeApplicable(db, change as ValidatorChange);
+      if (notApplicable) {
+        res.status(400).json({
+          success: false,
+          error: { code: 'CHANGE_NOT_APPLICABLE', message: notApplicable },
+        });
+        return;
+      }
       const id = enqueueValidatorChange(db, change as ValidatorChange);
       res.json({
         success: true,

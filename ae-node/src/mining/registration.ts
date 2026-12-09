@@ -17,21 +17,25 @@ export function miningStore(db: DatabaseSync): IMiningStore {
   return new SqliteMiningStore(db);
 }
 
-export function registerMiner(
-  db: DatabaseSync,
-  accountId: string,
-  // Deterministic overrides for the chain-ordered path (audit #5/#6/#7): when a
-  // registration rides a block, every node must store the miner with the SAME id
-  // and timestamp, or the miners table (and every fee split and panel assignment
-  // after it) diverges. The block supplies both. Omitted on the legacy direct
-  // path (tests, seeding), which keeps uuid()/Date.now().
-  opts?: { id?: string; now?: number },
-): Miner {
+/**
+ * Every reason this account cannot become a miner right now, or null.
+ *
+ * Shared by registerMiner (throws with it), the on-chain miner lane (skips with
+ * it) and the API (rejects with it before queueing). Before this, the lane only
+ * checked "already a miner", so a sign-up below the percent-human floor, or a
+ * former miner signing up again (the miners table allows one row per account),
+ * threw at commit and halted the chain on every node.
+ */
+export function checkMinerRegistration(db: DatabaseSync, accountId: string): { code: string; message: string } | null {
   const acct = getAccount(db, accountId);
-  if (!acct) throw new NotFoundError(`Account not found: ${accountId}`);
-  if (acct.type !== 'individual') throw new ValidationError('Only individual accounts can become miners', 'NOT_INDIVIDUAL');
+  if (!acct) return { code: 'NOT_FOUND', message: `Account not found: ${accountId}` };
+  if (acct.type !== 'individual') return { code: 'NOT_INDIVIDUAL', message: 'Only individual accounts can become miners' };
+  if (!acct.isActive) return { code: 'ACCOUNT_INACTIVE', message: 'This account is deactivated and cannot become a miner' };
 
   const store = miningStore(db);
+  if (store.findMinerByAccountId(accountId)) {
+    return { code: 'MINER_EXISTS', message: 'Account already has an active miner' };
+  }
 
   // Bootstrap window: the first `mining.bootstrap_miner_count` miners bypass
   // the percentHuman floor.
@@ -47,22 +51,44 @@ export function registerMiner(
   // run its first genuine panel, after which the floor applies normally. The
   // count is a governed parameter so an operator can tighten it.
   const bootstrapCount = getParam<number>(db, 'mining.bootstrap_miner_count');
-  if (store.countActiveMiners() >= bootstrapCount && acct.percentHuman < 50) {
-    throw new ValidationError(
-      `percentHuman ${acct.percentHuman} is below the minimum of 50. ` +
-        `This network already has ${store.countActiveMiners()} miner(s), so the ` +
+  const active = store.countActiveMiners();
+  if (active >= bootstrapCount && acct.percentHuman < 50) {
+    return {
+      code: 'PERCENT_HUMAN_TOO_LOW',
+      message:
+        `percentHuman ${acct.percentHuman} is below the minimum of 50. ` +
+        `This network already has ${active} miner(s), so the ` +
         `bootstrap exemption no longer applies. Request a verification panel and ` +
         `get reviewed before registering as a miner.`,
-      'PERCENT_HUMAN_TOO_LOW',
-    );
+    };
   }
+  return null;
+}
 
-  // Check not already registered
-  if (store.findMinerByAccountId(accountId)) {
-    throw new ConflictError('Account already has an active miner', 'MINER_EXISTS');
+export function registerMiner(
+  db: DatabaseSync,
+  accountId: string,
+  // Deterministic overrides for the chain-ordered path (audit #5/#6/#7): when a
+  // registration rides a block, every node must store the miner with the SAME id
+  // and timestamp, or the miners table (and every fee split and panel assignment
+  // after it) diverges. The block supplies both. Omitted on the legacy direct
+  // path (tests, seeding), which keeps uuid()/Date.now().
+  opts?: { id?: string; now?: number },
+): Miner {
+  const problem = checkMinerRegistration(db, accountId);
+  if (problem) {
+    if (problem.code === 'NOT_FOUND') throw new NotFoundError(problem.message);
+    if (problem.code === 'MINER_EXISTS') throw new ConflictError(problem.message, problem.code);
+    throw new ValidationError(problem.message, problem.code);
   }
+  const acct = getAccount(db, accountId)!;
+  const store = miningStore(db);
 
-  const id = opts?.id ?? uuid();
+  // A former miner coming back keeps its original row and id: account_id is
+  // UNIQUE, and accuracy history and past panel assignments point at that id.
+  const prior = store.findAnyMinerByAccountId(accountId);
+
+  const id = prior?.id ?? opts?.id ?? uuid();
   const now = opts?.now ?? Math.floor(Date.now() / 1000);
 
   // Record WHETHER the exemption was actually used, not merely that it existed.
@@ -72,7 +98,8 @@ export function registerMiner(
   // impossible, so it is written down here.
   const bootstrapAdmitted = acct.percentHuman < 50;
 
-  store.insertMiner({ id, accountId, tier: 1, registeredAt: now, bootstrapAdmitted });
+  if (prior) store.reactivateMiner(prior.id, now, bootstrapAdmitted);
+  else store.insertMiner({ id, accountId, tier: 1, registeredAt: now, bootstrapAdmitted });
 
   return {
     id,

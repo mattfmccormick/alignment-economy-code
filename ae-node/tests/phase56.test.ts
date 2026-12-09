@@ -58,6 +58,7 @@ import {
 import { generateKeyPair, signPayload } from '../src/core/crypto.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
 import { PRECISION } from '../src/core/constants.js';
+import { registerValidator } from '../src/core/consensus/registration.js';
 
 function freshDb(): DatabaseSync {
   const db = new DatabaseSync(':memory:');
@@ -285,6 +286,23 @@ describe('Phase 56: Chain-driven validator API endpoints', () => {
 
   it('POST /propose-deregister: enqueues + returns pending status', async () => {
     const env = setupAccount();
+    // The route now refuses a deregistration the chain could not apply, so the
+    // account must actually be a validator, and not the last one.
+    registerValidator(env.db, {
+      accountId: env.accountId,
+      nodePublicKey: env.nodeIdentity.publicKey,
+      vrfPublicKey: env.vrfPublicKey,
+      stake: pts(200),
+    });
+    const otherKp = generateKeyPair();
+    const other = createAccount(env.db, 'individual', 1, 100, otherKp.publicKey);
+    env.db.prepare('UPDATE accounts SET earned_balance = ? WHERE id = ?').run(pts(500).toString(), other.account.id);
+    registerValidator(env.db, {
+      accountId: other.account.id,
+      nodePublicKey: generateNodeIdentity().publicKey,
+      vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
+      stake: pts(200),
+    });
     const change = buildDeregisterChange(env);
 
     const { status, data } = await request(env.app, 'POST', '/api/v1/validators/propose-deregister', {

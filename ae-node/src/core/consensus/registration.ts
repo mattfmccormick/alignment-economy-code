@@ -23,32 +23,24 @@
 // instead of insert).
 
 import { DatabaseSync } from 'node:sqlite';
-import { v4 as uuid } from 'uuid';
 import { runTransaction } from '../../db/connection.js';
 import { getAccount, updateBalance } from '../account.js';
 import { recordLog } from '../transaction.js';
 import { SqliteValidatorSet } from './SqliteValidatorSet.js';
-import type { IValidatorSet, ValidatorInfo } from './IValidatorSet.js';
+import type { ValidatorInfo } from './IValidatorSet.js';
+import { PRECISION } from '../constants.js';
 
-// WRONG SCALE, KNOWN, NOT SILENTLY CHANGED. See CLAUDE.md "Known Issues".
+// Minimum stake to become a validator: 100 points.
 //
-// This is written as `100_00n` on the assumption of 2-decimal fixed point
-// ("100.00 points"), but PRECISION is 10^8. Every caller converts display units
-// with PRECISION and then compares against this, so the minimum a validator
-// actually has to stake is 10000 / 10^8 = 0.0001 points, not 100.
-//
-// That is four orders of magnitude below the intent, and it is the parameter
-// that is supposed to make the validator set expensive to flood. Anyone with a
-// fraction of a point currently clears it.
-//
-// Left as-is deliberately: raising it to 100n * PRECISION is a consensus
-// parameter change. Every genesis spec, every registered validator and a
-// dozen tests are written against 10000n, so changing it needs a coordinated
-// restart of every node rather than a quiet edit. Raise it before the network
-// has validators worth attacking; the comment stays until it moves.
-export const MIN_VALIDATOR_STAKE: bigint = 100_00n; // = 0.0001 points at PRECISION 10^8
+// This used to be written `100_00n` on the assumption of 2-decimal fixed
+// point, but PRECISION is 10^8, so the real floor was 0.0001 points and anyone
+// with a fraction of a point could join the validator set. This is the
+// parameter that makes flooding the set expensive, so it now says what it
+// meant. It is a consensus parameter: every node must agree on it, and a
+// chain started under the old value needs a fresh genesis.
+export const MIN_VALIDATOR_STAKE: bigint = 100n * PRECISION;
 
-function isHex32(s: string): boolean {
+function isHex32(s: unknown): boolean {
   return typeof s === 'string' && /^[0-9a-fA-F]{64}$/.test(s);
 }
 
@@ -66,42 +58,64 @@ export interface RegisterValidatorInput {
 }
 
 /**
+ * Every reason a validator registration cannot apply, or null when it can.
+ *
+ * Reads only chain state (balances, the validator table), so every node gives
+ * the same answer for the same block. Used three ways: registerValidator
+ * throws with it, the on-chain lane skips with it, and the propose-register
+ * route rejects with it before queueing, so an operation that would only be
+ * skipped never reaches a block in the first place.
+ */
+export function checkValidatorRegistration(
+  db: DatabaseSync,
+  input: Omit<RegisterValidatorInput, 'now'>,
+): string | null {
+  if (!isHex32(input.nodePublicKey)) return 'nodePublicKey must be 32 bytes (64 hex chars)';
+  if (!isHex32(input.vrfPublicKey)) return 'vrfPublicKey must be 32 bytes (64 hex chars)';
+  if (typeof input.stake !== 'bigint' || input.stake < MIN_VALIDATOR_STAKE) {
+    return `Validator stake ${input.stake} below minimum ${MIN_VALIDATOR_STAKE}`;
+  }
+
+  const account = getAccount(db, input.accountId);
+  if (!account) return `Account not found: ${input.accountId}`;
+  if (!account.isActive) return `Account is inactive: ${input.accountId}`;
+  if (account.earnedBalance < input.stake) {
+    return `Insufficient earned balance to stake: has ${account.earnedBalance}, needs ${input.stake}`;
+  }
+
+  const validatorSet = new SqliteValidatorSet(db);
+  const existing = validatorSet.findByAccountId(input.accountId);
+  if (existing?.isActive) return `Account ${input.accountId} is already a registered validator`;
+  // A deregistered validator may come back (its row is reused). Its own old
+  // keys are fine to reuse; another account's are not (both columns are UNIQUE).
+  const nodeKeyOwner = validatorSet.findByNodePublicKey(input.nodePublicKey);
+  if (nodeKeyOwner && nodeKeyOwner.accountId !== input.accountId) {
+    return 'nodePublicKey already used by another validator';
+  }
+  const vrfKeyOwner = db
+    .prepare('SELECT account_id FROM validators WHERE vrf_public_key = ?')
+    .get(input.vrfPublicKey) as { account_id: string } | undefined;
+  if (vrfKeyOwner && vrfKeyOwner.account_id !== input.accountId) {
+    return 'vrfPublicKey already used by another validator';
+  }
+  return null;
+}
+
+/**
  * Register an account as a validator. Returns the freshly-created
- * ValidatorInfo. Throws if any precondition fails — caller decides how to
+ * ValidatorInfo. Throws if any precondition fails; caller decides how to
  * surface the error to the user.
  */
 export function registerValidator(
   db: DatabaseSync,
   input: RegisterValidatorInput,
 ): ValidatorInfo {
-  if (!isHex32(input.nodePublicKey)) {
-    throw new Error('nodePublicKey must be 32 bytes (64 hex chars)');
-  }
-  if (!isHex32(input.vrfPublicKey)) {
-    throw new Error('vrfPublicKey must be 32 bytes (64 hex chars)');
-  }
-  if (input.stake < MIN_VALIDATOR_STAKE) {
-    throw new Error(
-      `Validator stake ${input.stake} below minimum ${MIN_VALIDATOR_STAKE}`,
-    );
-  }
+  const problem = checkValidatorRegistration(db, input);
+  if (problem) throw new Error(problem);
 
-  const account = getAccount(db, input.accountId);
-  if (!account) throw new Error(`Account not found: ${input.accountId}`);
-  if (!account.isActive) throw new Error(`Account is inactive: ${input.accountId}`);
-  if (account.earnedBalance < input.stake) {
-    throw new Error(
-      `Insufficient earned balance to stake: has ${account.earnedBalance}, needs ${input.stake}`,
-    );
-  }
-
-  const validatorSet: IValidatorSet = new SqliteValidatorSet(db);
-  if (validatorSet.findByAccountId(input.accountId)) {
-    throw new Error(`Account ${input.accountId} is already a registered validator`);
-  }
-  if (validatorSet.findByNodePublicKey(input.nodePublicKey)) {
-    throw new Error(`nodePublicKey already used by another validator`);
-  }
+  const account = getAccount(db, input.accountId)!;
+  const validatorSet = new SqliteValidatorSet(db);
+  const returning = validatorSet.findByAccountId(input.accountId) !== null;
 
   const now = input.now ?? Math.floor(Date.now() / 1000);
   const newEarned = account.earnedBalance - input.stake;
@@ -110,17 +124,19 @@ export function registerValidator(
   runTransaction(db, () => {
     updateBalance(db, input.accountId, 'earned_balance', newEarned);
     updateBalance(db, input.accountId, 'locked_balance', newLocked);
-    validatorSet.insert({
+    const row = {
       accountId: input.accountId,
       nodePublicKey: input.nodePublicKey,
       vrfPublicKey: input.vrfPublicKey,
       stake: input.stake,
       registeredAt: now,
-    });
-    // Audit-log the stake lock. We re-use 'vouch_lock' change-type because
-    // the audit-log vocabulary already covers "earned points being locked
-    // by a protocol-level action." A dedicated change-type can be added
-    // once the audit-log surface is reviewed for clarity.
+    };
+    if (returning) validatorSet.reactivate(row);
+    else validatorSet.insert(row);
+    // Audit-log the stake lock. Re-uses the 'vouch_lock' change type, which
+    // already means "earned points locked by a protocol action". The reference
+    // is built from the account and timestamp (not a random id) so the log is
+    // identical on every node that applies this registration.
     recordLog(
       db,
       input.accountId,
@@ -129,7 +145,7 @@ export function registerValidator(
       input.stake,
       account.earnedBalance,
       newEarned,
-      `validator-register:${uuid()}`,
+      `validator-register:${input.accountId}:${now}`,
       now,
     );
   });
@@ -146,6 +162,30 @@ export interface DeregisterValidatorInput {
 }
 
 /**
+ * Every reason a deregistration cannot apply, or null when it can. Chain state
+ * only, same three uses as checkValidatorRegistration.
+ *
+ * The last active validator cannot leave. With no validators, nobody can sign
+ * a block, so nobody can ever sign the block that would add one back: the
+ * chain would stop for good. Better to refuse the one operation.
+ */
+export function checkValidatorDeregistration(db: DatabaseSync, accountId: string): string | null {
+  const validatorSet = new SqliteValidatorSet(db);
+  const validator = validatorSet.findByAccountId(accountId);
+  if (!validator) return `Account is not a validator: ${accountId}`;
+  if (!validator.isActive) return `Validator is already deregistered: ${accountId}`;
+  if (validatorSet.activeCount() <= 1) {
+    return 'The last active validator cannot deregister; the chain would have nobody to sign blocks';
+  }
+  const account = getAccount(db, accountId);
+  if (!account) return `Account vanished: ${accountId}`;
+  if (account.lockedBalance < validator.stake) {
+    return `Locked balance underflow during deregister (stake=${validator.stake}, locked=${account.lockedBalance})`;
+  }
+  return null;
+}
+
+/**
  * Deregister a validator. Unlocks their stake back to earnedBalance and
  * marks the validator row inactive. Throws if the account isn't a
  * currently-active validator.
@@ -154,23 +194,16 @@ export function deregisterValidator(
   db: DatabaseSync,
   input: DeregisterValidatorInput,
 ): void {
-  const validatorSet: IValidatorSet = new SqliteValidatorSet(db);
-  const validator = validatorSet.findByAccountId(input.accountId);
-  if (!validator) throw new Error(`Account is not a validator: ${input.accountId}`);
-  if (!validator.isActive) throw new Error(`Validator is already deregistered: ${input.accountId}`);
+  const problem = checkValidatorDeregistration(db, input.accountId);
+  if (problem) throw new Error(problem);
 
-  const account = getAccount(db, input.accountId);
-  if (!account) throw new Error(`Account vanished: ${input.accountId}`);
+  const validatorSet = new SqliteValidatorSet(db);
+  const validator = validatorSet.findByAccountId(input.accountId)!;
+  const account = getAccount(db, input.accountId)!;
 
   const now = input.now ?? Math.floor(Date.now() / 1000);
   const newEarned = account.earnedBalance + validator.stake;
   const newLocked = account.lockedBalance - validator.stake;
-
-  if (newLocked < 0n) {
-    throw new Error(
-      `Locked balance underflow during deregister (stake=${validator.stake}, locked=${account.lockedBalance})`,
-    );
-  }
 
   runTransaction(db, () => {
     updateBalance(db, input.accountId, 'earned_balance', newEarned);
@@ -184,7 +217,7 @@ export function deregisterValidator(
       validator.stake,
       account.earnedBalance,
       newEarned,
-      `validator-deregister:${uuid()}`,
+      `validator-deregister:${input.accountId}:${now}`,
       now,
     );
   });

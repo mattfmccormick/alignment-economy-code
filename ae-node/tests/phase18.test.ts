@@ -373,8 +373,24 @@ describe('Phase 18: Validator set + registration', () => {
 
   // ── Deregister flow ──────────────────────────────────────────────────
 
+  // A second validator stays behind in the deregister tests: the last active
+  // validator may not leave, because a chain with no validators can never sign
+  // another block (see checkValidatorDeregistration).
+  function seatAnotherValidator(db: DatabaseSync): void {
+    const other = createAccount(db, 'individual', 1, 100);
+    fundAccount(db, other.account.id, pts(500));
+    const k = makeValidatorKeys();
+    registerValidator(db, {
+      accountId: other.account.id,
+      nodePublicKey: k.nodeKey.publicKey,
+      vrfPublicKey: k.vrfKey.publicKey,
+      stake: pts(200),
+    });
+  }
+
   it('deregister unlocks stake back to earned + marks row inactive', () => {
     const db = freshDb();
+    seatAnotherValidator(db);
     const acct = createAccount(db, 'individual', 1, 100);
     fundAccount(db, acct.account.id, pts(500));
     const { nodeKey, vrfKey } = makeValidatorKeys();
@@ -401,8 +417,8 @@ describe('Phase 18: Validator set + registration', () => {
     assert.equal(v!.isActive, false);
     assert.notEqual(v!.deregisteredAt, null);
 
-    assert.equal(set.listActive().length, 0);
-    assert.equal(set.listAll().length, 1);
+    assert.equal(set.listActive().length, 1); // only the one that stayed
+    assert.equal(set.listAll().length, 2);
 
     const unlockLogs = transactionStore(db).findLogsByAccount(acct.account.id, 'vouch_unlock');
     assert.equal(unlockLogs.length, 1);
@@ -416,6 +432,7 @@ describe('Phase 18: Validator set + registration', () => {
       /Account is not a validator/,
     );
 
+    seatAnotherValidator(db);
     const acct = createAccount(db, 'individual', 1, 100);
     fundAccount(db, acct.account.id, pts(1000));
     const { nodeKey, vrfKey } = makeValidatorKeys();

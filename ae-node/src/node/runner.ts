@@ -17,6 +17,7 @@ import {
   applyChainDayCycle,
 } from '../core/day-cycle.js';
 import { startServer } from '../api/server.js';
+import { setNetworkId } from '../core/network-id.js';
 import { AENode } from '../network/node.js';
 import { loadOrCreateNodeIdentity, type NodeIdentity } from '../network/node-identity.js';
 import { payloadToBlock, type IncomingBlockPayload, type WireTransaction } from '../network/block-validator.js';
@@ -34,32 +35,24 @@ import {
 import {
   drainAccountRegistrations,
   removeAppliedAccountRegistrations,
-  applyAccountRegistration,
 } from '../core/account-registration.js';
-import {
-  applyValidatorChange,
-} from '../core/consensus/validator-change.js';
+import { applyBlockAccountRegistrations, applyBlockOperations } from '../core/consensus/apply-operations.js';
 import type { IValidatorSet } from '../core/consensus/IValidatorSet.js';
 import { eventBus } from '../api/websocket.js';
 import { recordStateRoot } from '../core/state-root.js';
 import {
-  applyVouchOperation,
   drainVouchOperations,
   removeAppliedVouchOperations,
 } from '../verification/vouch-operation.js';
 import {
-  applyMinerOperation,
   drainMinerOperations,
   removeAppliedMinerOperations,
 } from '../mining/miner-operation.js';
 import {
-  applyPanelOperation,
   drainPanelOperations,
   removeAppliedPanelOperations,
 } from '../verification/panel-operation.js';
 import {
-  applyTaggingOperation,
-  orderTaggingOperationsForApply,
   drainTaggingOperations,
   removeAppliedTaggingOperations,
 } from '../tagging/tagging-operation.js';
@@ -254,6 +247,11 @@ export class AENodeRunner {
       }
     }
 
+    // Every signature this node verifies (transactions, signed requests) is
+    // bound to this network id, so a signature made for one network is not
+    // valid on another. Clients read it from GET /api/v1/status.
+    setNetworkId(this.db, this.networkId);
+
     const latest = getLatestBlock(this.db)!;
     logger.info('db', `Database initialized at block ${latest.number}`);
   }
@@ -311,6 +309,9 @@ export class AENodeRunner {
       txBroadcaster,
       accountBroadcaster,
       executionMode: this.config.executionMode,
+      // On a BFT chain, validator changes must ride a block. The legacy
+      // direct-write routes would change only this node's validator set.
+      validatorDirectWrites: this.config.consensusMode !== 'bft',
       nodeIdentity: {
         accountId: this.config.bftLocalAccountId ?? null,
         consensusMode: this.config.consensusMode ?? 'authority',
@@ -433,9 +434,7 @@ export class AENodeRunner {
             // Before the transactions, for the same reason as on the live
             // commit path: a newly registered account can be paid inside the
             // block that creates it, and the credit needs somewhere to land.
-            for (const reg of accountRegistrations) {
-              applyAccountRegistration(this.db, reg, block.timestamp);
-            }
+            applyBlockAccountRegistrations(this.db, accountRegistrations, block.timestamp, block.number);
             for (const wireTx of txs) {
               replayTransaction(
                 this.db,
@@ -490,30 +489,22 @@ export class AENodeRunner {
             // every honest node arrives at the same set after applying
             // because the inputs (chain state + signed change) are
             // identical.
-            for (const change of validatorChanges) {
-              applyValidatorChange(this.db, change, block.timestamp);
-            }
-
-            // Vouch operations in the fixed block order (audit #4/#16), matching
-            // the live commit path so a syncing node reaches identical state.
-            for (const op of payload.vouchOperations ?? []) {
-              applyVouchOperation(this.db, op, block.timestamp);
-            }
-            for (const op of payload.minerOperations ?? []) {
-              applyMinerOperation(this.db, op, block.timestamp);
-            }
-            // Panel operations last, after the miner set is settled (panel
-            // completion reads it). Matches the live commit path so a syncing
-            // node reaches the same percentHuman.
-            for (const op of payload.panelOperations ?? []) {
-              applyPanelOperation(this.db, op, block.timestamp);
-            }
-            // Tagging operations (audit #16), in block-array order, before the
-            // day cycle below reads the rows. Matches the live commit path so a
-            // syncing node reaches the same products/spaces/tags and finalize.
-            for (const op of orderTaggingOperationsForApply(payload.taggingOperations ?? [])) {
-              applyTaggingOperation(this.db, op, block.timestamp);
-            }
+            //
+            // Then vouches, miners, panels and tags, in the same fixed order
+            // and through the same helper as the live commit path, so a
+            // syncing node skips exactly the operations the live nodes skipped.
+            applyBlockOperations(
+              this.db,
+              {
+                validatorChanges,
+                vouchOperations: payload.vouchOperations ?? [],
+                minerOperations: payload.minerOperations ?? [],
+                panelOperations: payload.panelOperations ?? [],
+                taggingOperations: payload.taggingOperations ?? [],
+              },
+              block.timestamp,
+              block.number,
+            );
 
             // Distribute fees per WP economics. Idempotent — matches the
             // distribution the original proposer ran on its side.

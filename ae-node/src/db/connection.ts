@@ -74,3 +74,34 @@ export function runTransaction<T>(database: DatabaseSync, fn: () => T): T {
     throw e;
   }
 }
+
+// Run fn so that a throw undoes ONLY fn's writes, not the caller's.
+//
+// runTransaction nests by simply running the inner function, so a throw inside
+// it unwinds all the way out and rolls back everything, including work the
+// outer transaction had already done. That is right for "one block applies or
+// none of it does", and wrong for "skip this one operation and keep the rest of
+// the block". A SAVEPOINT gives the second behaviour: on a throw the database
+// goes back to exactly where it was when fn started, then the error is
+// re-thrown for the caller to handle. Outside any transaction this is just
+// runTransaction.
+let savepointSeq = 0;
+export function runSavepoint<T>(database: DatabaseSync, fn: () => T): T {
+  const depth = txDepth.get(database) ?? 0;
+  if (depth === 0) return runTransaction(database, fn);
+
+  const name = `ae_sp_${++savepointSeq}`;
+  database.exec(`SAVEPOINT ${name}`);
+  txDepth.set(database, depth + 1);
+  try {
+    const result = fn();
+    txDepth.set(database, depth);
+    database.exec(`RELEASE ${name}`);
+    return result;
+  } catch (e) {
+    txDepth.set(database, depth);
+    database.exec(`ROLLBACK TO ${name}`);
+    database.exec(`RELEASE ${name}`);
+    throw e;
+  }
+}

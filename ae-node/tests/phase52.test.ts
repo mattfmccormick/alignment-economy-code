@@ -39,6 +39,7 @@ import { generateNodeIdentity } from '../src/network/node-identity.js';
 import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
 import { PRECISION } from '../src/core/constants.js';
+import { registerValidator } from '../src/core/consensus/registration.js';
 
 function freshDb(): DatabaseSync {
   const db = new DatabaseSync(':memory:');
@@ -291,7 +292,7 @@ describe('Phase 52: Validator API surface', () => {
     const newNode = generateNodeIdentity();
     const newVrf = Ed25519VrfProvider.generateKeyPair().publicKey;
     const payload2 = {
-      stake: 50,
+      stake: 150, // above the 100-point minimum, so the "already registered" check is what fires
       nodePublicKey: newNode.publicKey,
       vrfPublicKey: newVrf,
     };
@@ -310,8 +311,23 @@ describe('Phase 52: Validator API surface', () => {
 
   // ── Deregister ──────────────────────────────────────────────────────
 
+  // The last active validator may not leave (a chain with no validators can
+  // never sign another block), so deregister tests seat a second one first.
+  function seatOtherValidator(db: DatabaseSync): void {
+    const kp = generateKeyPair();
+    const other = createAccount(db, 'individual', 1, 100, kp.publicKey);
+    db.prepare('UPDATE accounts SET earned_balance = ? WHERE id = ?').run(pts(500).toString(), other.account.id);
+    registerValidator(db, {
+      accountId: other.account.id,
+      nodePublicKey: generateNodeIdentity().publicKey,
+      vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
+      stake: pts(200),
+    });
+  }
+
   it('POST /deregister: unlocks stake and marks validator inactive', async () => {
     const env = setupAccount(500);
+    seatOtherValidator(env.db);
 
     // Register first
     const regPayload = {
@@ -398,6 +414,9 @@ describe('Phase 52: Validator API surface', () => {
     assert.equal(listed.data.data.length, 1);
     assert.equal(listed.data.data[0].accountId, env.accountId);
 
+    // A second validator, so this one is allowed to leave (not the last).
+    seatOtherValidator(env.db);
+
     // After deregister, list is empty (listActive filters)
     const deregPayload = {};
     const deregTs = ts + 1;
@@ -409,7 +428,11 @@ describe('Phase 52: Validator API surface', () => {
       payload: deregPayload,
     });
     const afterDereg = await request(env.app, 'GET', '/api/v1/validators');
-    assert.equal(afterDereg.data.data.length, 0, 'deregistered validator not in active list');
+    assert.ok(
+      !afterDereg.data.data.some((v: { accountId: string }) => v.accountId === env.accountId),
+      'deregistered validator not in active list',
+    );
+    assert.equal(afterDereg.data.data.length, 1, 'only the validator that stayed');
   });
 
   it('GET /:accountId: returns single validator or 404', async () => {

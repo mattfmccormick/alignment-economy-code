@@ -26,7 +26,7 @@
 
 import { DatabaseSync } from 'node:sqlite';
 import { sha256, sign, verify } from '../core/crypto.js';
-import { registerMiner, deactivateMiner, getMinerByAccount } from './registration.js';
+import { registerMiner, deactivateMiner, getMinerByAccount, checkMinerRegistration } from './registration.js';
 import { getAccount } from '../core/account.js';
 
 export interface MinerOpRegister {
@@ -112,7 +112,11 @@ export function applyMinerOperation(
   blockTimestampSec: number,
 ): void {
   if (op.type === 'miner_register') {
-    if (getMinerByAccount(db, op.accountId)) return; // already a miner
+    // Skip, never throw: already a miner, below the percent-human floor, not
+    // an individual, deactivated account. Same checks registerMiner throws on,
+    // so a sign-up that cannot apply is dropped identically on every node
+    // instead of rolling back the block and halting the chain.
+    if (checkMinerRegistration(db, op.accountId) !== null) return;
     registerMiner(db, op.accountId, { id: deriveMinerId(op), now: blockTimestampSec });
   } else {
     const miner = getMinerByAccount(db, op.accountId);
@@ -130,8 +134,8 @@ export function validateMinerOperationApplicable(db: DatabaseSync, op: MinerOper
   const acct = getAccount(db, op.accountId);
   if (!acct) return `account not found: ${op.accountId}`;
   if (op.type === 'miner_register') {
-    if (acct.type !== 'individual') return 'only individual accounts can be miners';
-    if (getMinerByAccount(db, op.accountId)) return 'already an active miner';
+    const problem = checkMinerRegistration(db, op.accountId);
+    if (problem) return problem.message;
   } else if (!getMinerByAccount(db, op.accountId)) {
     return 'not an active miner';
   }

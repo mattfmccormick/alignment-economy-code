@@ -57,6 +57,28 @@ export class SqliteValidatorSet implements IValidatorSet {
       .run(accountId);
   }
 
+  /**
+   * Bring a deregistered validator back with fresh keys and stake. The row is
+   * kept (not deleted) on deregister for audit history, so a returning
+   * validator updates it in place; an INSERT would hit the UNIQUE account_id.
+   */
+  reactivate(info: ValidatorRegistration): void {
+    this.db
+      .prepare(
+        `UPDATE validators
+            SET node_public_key = ?, vrf_public_key = ?, stake = ?, is_active = 1,
+                registered_at = ?, deregistered_at = NULL
+          WHERE account_id = ? AND is_active = 0`,
+      )
+      .run(
+        info.nodePublicKey,
+        info.vrfPublicKey,
+        info.stake.toString(),
+        info.registeredAt,
+        info.accountId,
+      );
+  }
+
   findByAccountId(accountId: string): ValidatorInfo | null {
     const row = this.db
       .prepare(`SELECT * FROM validators WHERE account_id = ?`)
@@ -113,11 +135,15 @@ export class SqliteValidatorSet implements IValidatorSet {
     return total;
   }
 
-  quorumCount(): number {
+  activeCount(): number {
     const row = this.db
       .prepare(`SELECT COUNT(*) as cnt FROM validators WHERE is_active = 1`)
       .get() as { cnt: number };
-    const n = row.cnt;
+    return row.cnt;
+  }
+
+  quorumCount(): number {
+    const n = this.activeCount();
     if (n === 0) return 0;
     // floor(2N/3) + 1 — matches Tendermint-style 2/3+ majority.
     return Math.floor((2 * n) / 3) + 1;

@@ -44,29 +44,23 @@ import { runTransaction } from '../../db/connection.js';
 import { logger } from '../../node/logger.js';
 import { computeStateRoot, recordStateRoot } from '../state-root.js';
 import {
-  applyAccountRegistration,
   computeAccountRegistrationsHash,
   type AccountRegistration,
 } from '../account-registration.js';
 import {
   computeVouchOperationsHash,
-  applyVouchOperation,
   type VouchOperation,
 } from '../../verification/vouch-operation.js';
 import {
   computeMinerOperationsHash,
-  applyMinerOperation,
   type MinerOperation,
 } from '../../mining/miner-operation.js';
 import {
   computePanelOperationsHash,
-  applyPanelOperation,
   type PanelOperation,
 } from '../../verification/panel-operation.js';
 import {
   computeTaggingOperationsHash,
-  applyTaggingOperation,
-  orderTaggingOperationsForApply,
   type TaggingOperation,
 } from '../../tagging/tagging-operation.js';
 
@@ -221,8 +215,8 @@ import type { IValidatorSet } from './IValidatorSet.js';
 import type { LocalValidator, TimeoutConfig } from './round-controller.js';
 import type { CommitCertificate } from './commit-certificate.js';
 import { computeCertHash } from './commit-certificate.js';
+import { applyBlockAccountRegistrations, applyBlockOperations } from './apply-operations.js';
 import {
-  applyValidatorChange,
   computeValidatorChangesHash,
   type ValidatorChange,
 } from './validator-change.js';
@@ -891,9 +885,7 @@ export class BftBlockProducer {
         // requires its row to exist before the transaction replays. Applying
         // these after the transactions would make a block that legitimately
         // onboards someone and pays them in one go fail on every node.
-        for (const reg of accountRegistrations) {
-          applyAccountRegistration(this.db, reg, block.timestamp);
-        }
+        applyBlockAccountRegistrations(this.db, accountRegistrations, block.timestamp, height);
         for (const wireTx of txs) {
           replayTransaction(
             this.db,
@@ -937,44 +929,18 @@ export class BftBlockProducer {
         // actually signed it. Then apply, mutating the set for height
         // N+1 onward. block.timestamp as `now` keeps timestamps
         // byte-identical across nodes.
-        for (const change of validatorChanges) {
-          applyValidatorChange(this.db, change, block.timestamp);
-        }
-
-        // Apply vouch operations in the fixed block order, after transactions
-        // and validator changes so the voucher's balance is settled. Each is
-        // idempotent (a re-delivered create/withdraw is a no-op) and uses the
-        // block timestamp, so every node reaches identical state.
-        for (const op of vouchOperations) {
-          applyVouchOperation(this.db, op, block.timestamp);
-        }
-
-        // Miner operations in the fixed block order, after vouches. Idempotent,
-        // block timestamp, so every node's miner set matches.
-        for (const op of minerOperations) {
-          applyMinerOperation(this.db, op, block.timestamp);
-        }
-
-        // Panel operations LAST among the ops, so the miner set (which panel
-        // completion's target snapshot and score-signer checks read) is settled
-        // first. Idempotent, block timestamp; panel completion writes
-        // percentHuman identically on every node.
-        for (const op of panelOperations) {
-          applyPanelOperation(this.db, op, block.timestamp);
-        }
-
-        // Tagging operations (audit #16): product/space registrations and
-        // supportive/ambient tag submits. Applied in the block's array order,
-        // idempotent, block timestamp. Runs inside this transaction so the rows
-        // are committed before applyChainDayCycle (below, after this block) reads
-        // them at a day boundary — a submit in the same block as the boundary is
-        // finalized this cycle, identically on every node.
-        // Canonical order (matches the sorted hash), NOT payload order, so a
-        // Byzantine proposer cannot fork followers by shipping two orderings
-        // that hash identically. See orderTaggingOperationsForApply.
-        for (const op of orderTaggingOperationsForApply(taggingOperations)) {
-          applyTaggingOperation(this.db, op, block.timestamp);
-        }
+        //
+        // Then every other operation lane, in the fixed protocol order
+        // (validator changes, vouches, miners, panels, tags). Each operation
+        // runs in its own savepoint: one that cannot apply is skipped the same
+        // way on every node instead of rolling back this whole committed block
+        // and halting the chain. See apply-operations.ts.
+        applyBlockOperations(
+          this.db,
+          { validatorChanges, vouchOperations, minerOperations, panelOperations, taggingOperations },
+          block.timestamp,
+          height,
+        );
 
         // Distribute the block's fees per WP economics. Idempotent — every
         // node (proposer + followers replaying via this same path) reaches

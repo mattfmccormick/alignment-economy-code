@@ -224,6 +224,14 @@ describe('Phase 54: On-chain validator changes', () => {
 
   it('applyValidatorChange deregister: unlocks stake and marks validator inactive', () => {
     const db = freshDb();
+    // A second validator stays, because the last active one may not leave.
+    const stays = createFundedAccount(db, 500);
+    registerValidator(db, {
+      accountId: stays.accountId,
+      nodePublicKey: generateNodeIdentity().publicKey,
+      vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
+      stake: pts(200),
+    });
     const acct = createFundedAccount(db, 500);
     const node = generateNodeIdentity();
     const vrf = Ed25519VrfProvider.generateKeyPair();

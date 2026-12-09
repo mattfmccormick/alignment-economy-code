@@ -65,6 +65,23 @@ export class SqliteMiningStore implements IMiningStore {
     return rows.map(rowToMiner);
   }
 
+  findAnyMinerByAccountId(accountId: string): Miner | null {
+    const row = this.db
+      .prepare('SELECT * FROM miners WHERE account_id = ?')
+      .get(accountId) as Record<string, unknown> | undefined;
+    return row ? rowToMiner(row) : null;
+  }
+
+  reactivateMiner(minerId: string, registeredAt: number, bootstrapAdmitted: boolean): void {
+    this.db
+      .prepare(
+        `UPDATE miners
+            SET is_active = 1, tier = 1, registered_at = ?, deactivated_at = NULL, bootstrap_admitted = ?
+          WHERE id = ? AND is_active = 0`,
+      )
+      .run(registeredAt, bootstrapAdmitted ? 1 : 0, minerId);
+  }
+
   insertMiner(input: MinerInsert): void {
     this.db
       .prepare(

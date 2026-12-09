@@ -34,6 +34,8 @@ import { sign, verify, sha256 } from '../crypto.js';
 import {
   registerValidator,
   deregisterValidator,
+  checkValidatorRegistration,
+  checkValidatorDeregistration,
 } from './registration.js';
 
 /**
@@ -195,6 +197,11 @@ export function applyValidatorChange(
   change: ValidatorChange,
   blockTimestampSec: number,
 ): void {
+  // Skip, never throw, on a change that cannot apply (no balance, already a
+  // validator, keys taken, the last validator leaving). A throw here used to
+  // roll back the whole committed block on every node and halt the chain.
+  // The check reads chain state only, so every node skips the same changes.
+  if (validateValidatorChangeApplicable(db, change) !== null) return;
   if (change.type === 'register') {
     registerValidator(db, {
       accountId: change.accountId,
@@ -209,6 +216,33 @@ export function applyValidatorChange(
       now: blockTimestampSec,
     });
   }
+}
+
+/**
+ * Can this change apply against current chain state? Returns the reason it
+ * cannot, or null. Used by applyValidatorChange (skip) and by the
+ * propose-register / propose-deregister routes (reject before queueing).
+ */
+export function validateValidatorChangeApplicable(
+  db: DatabaseSync,
+  change: ValidatorChange,
+): string | null {
+  if (change.type === 'register') {
+    let stake: bigint;
+    try {
+      stake = BigInt(change.stake);
+    } catch {
+      return 'stake must be a base-10 integer string';
+    }
+    return checkValidatorRegistration(db, {
+      accountId: change.accountId,
+      nodePublicKey: change.nodePublicKey,
+      vrfPublicKey: change.vrfPublicKey,
+      stake,
+    });
+  }
+  if (change.type === 'deregister') return checkValidatorDeregistration(db, change.accountId);
+  return 'unknown validator change type';
 }
 
 // ─── Persisted queue (Session 49) ──────────────────────────────────────
@@ -231,10 +265,8 @@ export function applyValidatorChange(
  *
  * Idempotent semantics not enforced: duplicate inserts of the same
  * (accountId, type, timestamp) tuple will produce duplicate queue
- * entries. The proposer drains all of them; the apply step throws on
- * the second one (already-registered) and the runTransaction wrapping
- * the commit rolls back. Callers who need idempotency should check
- * before enqueueing.
+ * entries. The proposer drains all of them; the apply step skips the
+ * second one (already registered), so duplicates are harmless.
  */
 export function enqueueValidatorChange(
   db: DatabaseSync,

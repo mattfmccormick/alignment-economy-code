@@ -1,0 +1,147 @@
+// Apply the signed operations a committed block carries, one at a time, and
+// skip any that cannot apply instead of halting the chain.
+//
+// Why this exists
+// ---------------
+// A block's operations (account registrations, validator changes, vouches,
+// miner sign-ups, verification panels, tags) are checked for a valid
+// signature before validators vote, but nobody checks before the vote that
+// each one can actually APPLY. So a validly signed operation that fails at
+// apply (a validator registration from an account with no balance, a miner
+// sign-up below the percent-human floor, a former miner signing up again and
+// hitting a UNIQUE constraint) used to throw inside the block's database
+// transaction. That rolled the whole committed block back on every node, left
+// the operation in the proposer's queue, and repeated on every retry: the
+// chain stopped for good, and one of the triggers needed no login at all.
+//
+// Each lane's apply function now checks its own preconditions and skips
+// (that is the designed path). This module is the backstop for anything those
+// checks miss: every operation runs inside its own SAVEPOINT, so a throw undoes
+// only that operation's writes and the rest of the block applies normally.
+//
+// Why a skip is safe for consensus
+// --------------------------------
+// Every honest node applies the same block to the same prior state, so an
+// operation that throws on one node throws on all of them, and they all skip
+// it. The state root recorded after each block is the cross-check if that ever
+// stops being true. Skipped operations still leave the proposer's queue,
+// because the "applied" callbacks drain by what the block carried, so a bad
+// operation is tried exactly once instead of forever.
+//
+// Transactions are NOT routed through here. They have their own pre-vote dry
+// run (dryRunBlockTransactions), so a transaction that fails at commit means
+// this node's balances disagree with the network's, and halting is the honest
+// response to that.
+
+import type { DatabaseSync } from 'node:sqlite';
+import { runSavepoint } from '../../db/connection.js';
+import { logger } from '../../node/logger.js';
+import { applyAccountRegistration, type AccountRegistration } from '../account-registration.js';
+import { applyValidatorChange, type ValidatorChange } from './validator-change.js';
+import { applyVouchOperation, type VouchOperation } from '../../verification/vouch-operation.js';
+import { applyMinerOperation, type MinerOperation } from '../../mining/miner-operation.js';
+import { applyPanelOperation, type PanelOperation } from '../../verification/panel-operation.js';
+import {
+  applyTaggingOperation,
+  orderTaggingOperationsForApply,
+  type TaggingOperation,
+} from '../../tagging/tagging-operation.js';
+
+export type OperationLane =
+  | 'account_registration'
+  | 'validator_change'
+  | 'vouch'
+  | 'miner'
+  | 'panel'
+  | 'tagging';
+
+/**
+ * Run one operation's apply inside a savepoint. Returns true if it applied
+ * (or was a deliberate no-op), false if it threw and was rolled back.
+ */
+export function applyOrSkip(
+  db: DatabaseSync,
+  lane: OperationLane,
+  ref: string,
+  height: number,
+  fn: () => unknown,
+): boolean {
+  try {
+    runSavepoint(db, fn);
+    return true;
+  } catch (err) {
+    logger.warn(
+      'bft',
+      `Skipped a ${lane} operation (${ref}) in block ${height}: ` +
+        `${err instanceof Error ? err.message : String(err)}. ` +
+        `Every node skips it the same way; the rest of the block applied.`,
+    );
+    return false;
+  }
+}
+
+function shortRef(o: { signature?: string; accountId?: string; voucherId?: string; type?: string }): string {
+  const who = o.accountId ?? o.voucherId ?? '?';
+  const sig = typeof o.signature === 'string' ? o.signature.slice(0, 12) : '?';
+  return `${o.type ?? 'op'} by ${who.slice(0, 12)} sig ${sig}`;
+}
+
+/** Account registrations go first in a block (a new account can be paid in it). */
+export function applyBlockAccountRegistrations(
+  db: DatabaseSync,
+  regs: AccountRegistration[],
+  blockTimestampSec: number,
+  height: number,
+): void {
+  for (const reg of regs) {
+    applyOrSkip(db, 'account_registration', `account ${reg.accountId.slice(0, 12)}`, height, () =>
+      applyAccountRegistration(db, reg, blockTimestampSec),
+    );
+  }
+}
+
+export interface BlockOperations {
+  validatorChanges?: ValidatorChange[];
+  vouchOperations?: VouchOperation[];
+  minerOperations?: MinerOperation[];
+  panelOperations?: PanelOperation[];
+  taggingOperations?: TaggingOperation[];
+}
+
+/**
+ * Apply every non-transaction operation lane in the fixed protocol order.
+ * Called by the live commit path (BftBlockProducer) and the catch-up sync path
+ * (runner) so the two can never drift apart again.
+ *
+ * Order matters and is the same on every node:
+ *   1. validator changes (after transactions, so stakes see settled balances)
+ *   2. vouches
+ *   3. miner sign-ups (before panels, which read the miner set)
+ *   4. verification panels
+ *   5. tags, in canonical order (matches the sorted hash, so a proposer cannot
+ *      fork followers by shipping two orderings that hash the same)
+ */
+export function applyBlockOperations(
+  db: DatabaseSync,
+  ops: BlockOperations,
+  blockTimestampSec: number,
+  height: number,
+): void {
+  for (const change of ops.validatorChanges ?? []) {
+    applyOrSkip(db, 'validator_change', shortRef(change), height, () =>
+      applyValidatorChange(db, change, blockTimestampSec),
+    );
+  }
+  for (const op of ops.vouchOperations ?? []) {
+    applyOrSkip(db, 'vouch', shortRef(op), height, () => applyVouchOperation(db, op, blockTimestampSec));
+  }
+  for (const op of ops.minerOperations ?? []) {
+    applyOrSkip(db, 'miner', shortRef(op), height, () => applyMinerOperation(db, op, blockTimestampSec));
+  }
+  for (const op of ops.panelOperations ?? []) {
+    applyOrSkip(db, 'panel', shortRef(op), height, () => applyPanelOperation(db, op, blockTimestampSec));
+  }
+  for (const op of orderTaggingOperationsForApply(ops.taggingOperations ?? [])) {
+    applyOrSkip(db, 'tagging', shortRef(op), height, () => applyTaggingOperation(db, op, blockTimestampSec));
+  }
+}

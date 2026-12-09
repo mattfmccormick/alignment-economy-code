@@ -68,8 +68,20 @@ export interface IMiningStore {
   /** Active miners, optionally filtered by tier. */
   findActiveMiners(tier?: 1 | 2): Miner[];
 
+  /**
+   * The miner row for an account whether active or not. account_id is UNIQUE,
+   * so there is at most one; a deactivated miner keeps its row for history.
+   */
+  findAnyMinerByAccountId(accountId: string): Miner | null;
+
   /** Persist a new miner. */
   insertMiner(input: MinerInsert): void;
+
+  /**
+   * Bring a deactivated miner back as an active tier-1 miner, keeping its id
+   * (accuracy history and past assignments refer to it).
+   */
+  reactivateMiner(minerId: string, registeredAt: number, bootstrapAdmitted: boolean): void;
 
   /** Mark a miner inactive at the given timestamp. */
   deactivateMiner(minerId: string, deactivatedAt: number): void;

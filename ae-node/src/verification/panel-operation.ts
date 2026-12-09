@@ -203,6 +203,9 @@ export function applyPanelOperation(
   const panel = verif.findPanelById(op.panelId);
   if (!panel) return; // create not yet applied on this node, or unknown panel
   if (panel.status === 'complete') return; // a finished panel is finished
+  // Nobody scores their own panel. The API refuses this, but a block can carry
+  // an op that never went through this node's API, so apply checks it too.
+  if (panel.accountId === op.accountId) return;
 
   const miner = getMinerByAccount(db, op.accountId);
   if (!miner) return; // signer is not an active miner

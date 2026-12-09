@@ -76,6 +76,12 @@ export interface CreateAppOptions {
   panelOpBroadcaster?: (op: unknown) => void;
   /** Gossip a signed tagging operation to peers (audit #16). */
   taggingOpBroadcaster?: (op: unknown) => void;
+  /**
+   * Allow the legacy POST /validators/register and /deregister routes to write
+   * this node's validator table directly. The runner sets false on BFT chains
+   * (see ValidatorRouteOptions). Defaults to true for hand-built test apps.
+   */
+  validatorDirectWrites?: boolean;
 }
 
 export function createApp(db: DatabaseSync, opts: CreateAppOptions = {}) {
@@ -110,7 +116,7 @@ export function createApp(db: DatabaseSync, opts: CreateAppOptions = {}) {
   app.use('/api/v1/recurring', recurringRoutes(db));
   app.use('/api/v1/verification', verificationRoutes(db, opts.panelOpBroadcaster));
   app.use('/api/v1/court', courtRoutes(db));
-  app.use('/api/v1/validators', validatorRoutes(db));
+  app.use('/api/v1/validators', validatorRoutes(db, { allowDirectWrites: opts.validatorDirectWrites }));
   app.use('/api/v1/tags', tagRoutes(db, opts.taggingOpBroadcaster));
   app.use('/api/v1/founder', founderRoutes());
 
