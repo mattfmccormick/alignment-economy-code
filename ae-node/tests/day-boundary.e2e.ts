@@ -15,12 +15,15 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import http from 'node:http';
 
 import { AENodeRunner } from '../src/node/runner.js';
 import { buildGenesisSet, writeGenesisSet } from '../src/node/genesis-init.js';
 import { getLatestBlock } from '../src/core/block.js';
 import { getCycleState, nextCycleAtUtc } from '../src/core/day-cycle.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
+import { signTransactionPayload } from '../src/core/crypto.js';
+import { PRECISION } from '../src/core/constants.js';
 import type { AENodeConfig } from '../src/node/config.js';
 
 const realDateNow = Date.now;
@@ -66,6 +69,43 @@ function economicState(db: DatabaseSync) {
       .all(),
     rebases: db.prepare('SELECT day, participant_count, pre_rebase_total, target_total FROM rebase_events ORDER BY day').all(),
   };
+}
+
+function postJson(port: number, path: string, body: unknown): Promise<{ status: number; data: any }> {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      `http://127.0.0.1:${port}${path}`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' } },
+      (res) => {
+        let data = '';
+        res.on('data', (chunk) => (data += chunk));
+        res.on('end', () => {
+          try { resolve({ status: res.statusCode!, data: JSON.parse(data) }); }
+          catch { resolve({ status: res.statusCode!, data }); }
+        });
+      },
+    );
+    req.on('error', reject);
+    req.write(JSON.stringify(body));
+    req.end();
+  });
+}
+
+/** A signed earned-points payment, the way the wallet sends one. */
+async function pay(
+  apiPort: number,
+  from: { accountId: string; privateKey: string },
+  to: string,
+  amountDisplay: number,
+  memo: string,
+): Promise<string> {
+  const amount = (BigInt(amountDisplay) * PRECISION).toString();
+  const timestamp = Math.floor(Date.now() / 1000);
+  const payload = { to, amount, pointType: 'earned' as const, isInPerson: false, recipientIsHuman: false, memo };
+  const signature = signTransactionPayload({ from: from.accountId, ...payload }, timestamp, from.privateKey, 'ae-test');
+  const resp = await postJson(apiPort, '/api/v1/transactions', { accountId: from.accountId, timestamp, signature, payload });
+  assert.equal(resp.status, 200, `payment refused: ${JSON.stringify(resp.data)}`);
+  return resp.data.data.transaction.id as string;
 }
 
 async function waitFor(cond: () => boolean, ms: number, what: string): Promise<void> {
@@ -138,6 +178,15 @@ describe('Day boundary on a running multi-node chain', () => {
     const b = runnerB.getDb();
     const startDay = getCycleState(a).currentDay;
 
+    // A payment just before the boundary (it lands in or next to the block
+    // that runs expire and rebase) and one in the blackout minute, when earned
+    // points still move.
+    const payer = { accountId: ksA.accountId, privateKey: ksA.account.privateKey };
+    while (Date.now() < boundarySec * 1000 - 3000) await wait(100);
+    const txAtBoundary = await pay(runnerA.getApiPort(), payer, ksB.accountId, 100, 'at the boundary');
+    await waitFor(() => getCycleState(a).cyclePhase === 'between_cycles', 60_000, 'the blackout minute');
+    const txInBlackout = await pay(runnerA.getApiPort(), payer, ksB.accountId, 50, 'in the blackout minute');
+
     // Both validators pass the boundary and the mint a minute later.
     await waitFor(
       () =>
@@ -180,22 +229,35 @@ describe('Day boundary on a running multi-node chain', () => {
     const c = runnerC.getDb();
     await waitFor(() => (getLatestBlock(c)?.number ?? 0) >= h, 90_000, `the observer to sync to block ${h}`);
 
-    // Freeze everyone, then compare the economic state at the same height.
-    runnerA.stop();
-    runnerB.stop();
-    runnerC.stop();
-    runners = [];
-    await wait(200);
-    const top = Math.min(getLatestBlock(a)!.number, getLatestBlock(b)!.number, getLatestBlock(c)!.number);
-    assert.ok(top >= crossing, 'all three hold the boundary block');
-    if (getLatestBlock(a)!.number === top && getLatestBlock(b)!.number === top && getLatestBlock(c)!.number === top) {
-      assert.deepEqual(economicState(b), economicState(a), 'validators agree after the boundary');
-      assert.deepEqual(economicState(c), economicState(a), 'the syncing node reached the same state');
-    } else {
-      // Heights differ by a block: compare what is fixed by the boundary.
-      assert.deepEqual(economicState(b).rebases, economicState(a).rebases);
-      assert.deepEqual(economicState(c).rebases, economicState(a).rebases);
-      assert.equal(getCycleState(c).currentDay, getCycleState(a).currentDay);
+    // Compare the economic state of all three at one height. The runners
+    // live in this process, so a synchronous read of all three databases
+    // cannot be interleaved with a block commit: wait until the heights match,
+    // then read everything without yielding.
+    let compared = false;
+    const deadline = realDateNow() + 60_000;
+    while (!compared && realDateNow() < deadline) {
+      const ha = getLatestBlock(a)!.number;
+      const hb = getLatestBlock(b)!.number;
+      const hc = getLatestBlock(c)!.number;
+      if (ha === hb && hb === hc) {
+        assert.ok(ha >= crossing, 'all three hold the boundary block');
+        const sa = economicState(a);
+        const sb = economicState(b);
+        const sc = economicState(c);
+        assert.deepEqual(sb, sa, `validators agree at block ${ha}, after the boundary`);
+        assert.deepEqual(sc, sa, `the syncing node reached the same state at block ${ha}`);
+        assert.ok(sa.rebases.length >= 1, 'the rebase ran');
+        for (const [name, db] of [['validator-1', a], ['validator-2', b], ['observer', c]] as const) {
+          for (const txId of [txAtBoundary, txInBlackout]) {
+            const row = db.prepare('SELECT id FROM transactions WHERE id = ?').get(txId);
+            assert.ok(row, `${name} holds payment ${txId}`);
+          }
+        }
+        compared = true;
+      } else {
+        await wait(50);
+      }
     }
+    assert.ok(compared, 'the three nodes reached the same height to compare');
   });
 });

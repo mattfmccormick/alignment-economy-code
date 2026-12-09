@@ -32,7 +32,10 @@ jobs:
       - run: npm ci
       - run: npm run build
       # Blocking gate: the deterministic suite (money, court, verification,
-      # mining, crypto, rebase, tagging, API). This must always pass.
+      # mining, crypto, rebase, tagging, API), then two real multi-node chains
+      # over WebSockets: a three-block commit (smoke-multiblock) and the daily
+      # 08:59 UTC boundary crossed by two validators and replayed by a node
+      # that syncs afterwards (day-boundary). This must always pass.
       - run: npm test
       # Non-blocking: the multi-runner BFT/consensus/sync E2E tests. They pass
       # locally but are timing-flaky on shared CI runners (fixed wait() delays).
