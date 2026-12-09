@@ -65,7 +65,14 @@ export interface IMiningStore {
   findMinerByAccountId(accountId: string): Miner | null;
 
   /** Active miners, optionally filtered by tier. */
+  /**
+   * Active miners whose account is also active, ordered by account id. A miner
+   * row outliving its account (deactivated by a verdict) is not returned.
+   */
   findActiveMiners(tier?: 1 | 2): Miner[];
+
+  /** Ids of active miner rows whose account has been deactivated, by account id. */
+  findActiveMinerIdsWithInactiveAccounts(): string[];
 
   /**
    * The miner row for an account whether active or not. account_id is UNIQUE,

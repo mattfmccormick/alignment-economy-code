@@ -55,14 +55,30 @@ export class SqliteMiningStore implements IMiningStore {
         // ORDER BY account_id for a deterministic order (audit #5/#7): fee
         // distribution and the tier-2 lottery iterate this list, and an
         // unspecified SQLite row order could differ between nodes.
-        .prepare('SELECT * FROM miners WHERE is_active = 1 AND tier = ? ORDER BY account_id ASC')
+        .prepare(
+          `SELECT m.* FROM miners m JOIN accounts a ON a.id = m.account_id
+           WHERE m.is_active = 1 AND a.is_active = 1 AND m.tier = ? ORDER BY m.account_id ASC`,
+        )
         .all(tier) as Array<Record<string, unknown>>;
     } else {
       rows = this.db
-        .prepare('SELECT * FROM miners WHERE is_active = 1 ORDER BY account_id ASC')
+        .prepare(
+          `SELECT m.* FROM miners m JOIN accounts a ON a.id = m.account_id
+           WHERE m.is_active = 1 AND a.is_active = 1 ORDER BY m.account_id ASC`,
+        )
         .all() as Array<Record<string, unknown>>;
     }
     return rows.map(rowToMiner);
+  }
+
+  findActiveMinerIdsWithInactiveAccounts(): string[] {
+    const rows = this.db
+      .prepare(
+        `SELECT m.id FROM miners m JOIN accounts a ON a.id = m.account_id
+         WHERE m.is_active = 1 AND a.is_active = 0 ORDER BY m.account_id ASC`,
+      )
+      .all() as Array<{ id: string }>;
+    return rows.map((r) => r.id);
   }
 
   findAnyMinerByAccountId(accountId: string): Miner | null {

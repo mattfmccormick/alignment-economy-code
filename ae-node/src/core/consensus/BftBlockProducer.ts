@@ -1068,6 +1068,18 @@ export class BftBlockProducer {
         // rows are node-local (not part of the state root), so this changes
         // nothing that nodes have to agree on.
         dropExpiredPendingTransactions(this.db, block.timestamp);
+
+        // Chain-driven day cycle: expire, rebase and mint when this block's
+        // timestamp crosses 08:59 UTC. Inside the block's transaction on
+        // purpose. It used to run after the commit with errors only logged,
+        // so a local failure (a busy or full disk) or a crash mid-cycle left
+        // the cycle to the NEXT block, which re-ran it with a different
+        // timestamp and after that block's operations: state no other node
+        // had. Now a failure rolls the block back and halts this node at this
+        // height, and a restart re-applies the block with the same timestamp.
+        // A deterministic failure halts every node alike rather than letting
+        // them drift apart. The sync path does the same (runner.ts).
+        applyChainDayCycle(this.db, block.timestamp);
       });
     } catch (err) {
       logger.error(
@@ -1162,32 +1174,8 @@ export class BftBlockProducer {
       if (typeof p.number !== 'number' || p.number <= height) this.stash.delete(h);
     }
 
-    // Chain-driven day cycle (Session 40). Every node applies the cycle
-    // deterministically post-commit using the block's timestamp as the
-    // canonical "now." Identical inputs across all validators → identical
-    // state. This and the sync replay path are the ONLY places the cycle
-    // fires; there is no wall-clock timer.
-    //
-    // Errors from the cycle are caught + logged so a failed expire/mint
-    // doesn't blow up the consensus loop. (A failed cycle still leaves
-    // the cycle state in a recoverable shape — runMintAndAdvance is
-    // idempotent on its day refId, runExpireAndRebase phases through
-    // setPhase, so the next block's call retries.)
-    try {
-      applyChainDayCycle(this.db, block.timestamp);
-    } catch (err) {
-      // Consensus continues: the block itself is already committed and the
-      // cycle is a separate state machine. But say so, loudly. This used to
-      // be `void err`, so a node whose daily cycle was failing every block
-      // (no expiry, no rebase, no mint) gave no sign of it anywhere.
-      logger.error(
-        'cycle',
-        `Day cycle FAILED at block ${block.number}; this node did not expire/rebase/mint. ` +
-          (err instanceof Error ? (err.stack ?? err.message) : String(err)),
-      );
-    }
-
-    // Fingerprint the resulting state. Deliberately AFTER the day cycle: a
+    // Fingerprint the resulting state. Deliberately AFTER the day cycle (which
+    // ran inside the block's transaction above): a
     // block that crosses 08:59 UTC expires, rebases and mints, and a root
     // taken before that describes state no node ever settles on. Every node
     // records at this same point from the same inputs, so honest nodes agree.

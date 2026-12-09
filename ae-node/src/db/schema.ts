@@ -1098,8 +1098,12 @@ function runMigrations(db: DatabaseSync, from: number, _to: number): void {
   }
   if (from < 24) {
     // request_nonces: signed-request nonces kept on disk across restarts.
-    // The heartbeat and smart-contract tables are no longer created; an old
-    // database keeps them, empty and unread.
+    // TABLES (all CREATE IF NOT EXISTS) is re-run too: signed_op_sequence and
+    // chain_meta were added to it while the version stayed at 23, so a v23
+    // database made in that window lacks them. The heartbeat and
+    // smart-contract tables are no longer created; an old database keeps
+    // them, empty and unread.
+    db.exec(TABLES);
     db.exec(REQUEST_NONCES_TABLE);
   }
 }

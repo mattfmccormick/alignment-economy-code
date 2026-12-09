@@ -46,7 +46,11 @@ export function resetDb(): void {
 // Supports nesting: if already in a transaction, just run the function directly
 const txDepth = new WeakMap<DatabaseSync, number>();
 
-export function runTransaction<T>(database: DatabaseSync, fn: () => T): T {
+export function runTransaction<T>(
+  database: DatabaseSync,
+  fn: () => T,
+  onRollbackFailure?: (rollbackError: unknown) => never,
+): T {
   const depth = txDepth.get(database) ?? 0;
   if (depth > 0) {
     // Already in a transaction, just run the function
@@ -62,16 +66,33 @@ export function runTransaction<T>(database: DatabaseSync, fn: () => T): T {
   }
 
   txDepth.set(database, 1);
-  database.exec('BEGIN');
   try {
+    database.exec('BEGIN');
     const result = fn();
     database.exec('COMMIT');
-    txDepth.set(database, 0);
     return result;
   } catch (e) {
-    database.exec('ROLLBACK');
-    txDepth.set(database, 0);
+    try {
+      database.exec('ROLLBACK');
+    } catch (rollbackError) {
+      // SQLite has already rolled the whole transaction back itself (disk
+      // full, I/O error, out of memory), or never began one (BEGIN failed on
+      // a busy database). Either way this is the machine, not the data. The
+      // ROLLBACK's own error ("no transaction is active", a generic code)
+      // used to replace the real one, so a disk-full error looked like a
+      // data error and the caller skipped the item on this node only.
+      if (onRollbackFailure) onRollbackFailure(rollbackError);
+      throw new LocalDatabaseFailure(
+        `Transaction failed and could not be rolled back: ${e instanceof Error ? e.message : String(e)}`,
+        { cause: e },
+      );
+    }
     throw e;
+  } finally {
+    // In a finally, so no failure path can leave the depth stuck at 1. A stuck
+    // depth made every later runTransaction in the process skip BEGIN, so
+    // blocks would have applied with no atomicity at all.
+    txDepth.set(database, 0);
   }
 }
 
@@ -92,7 +113,7 @@ export function runSavepoint<T>(
   onRollbackFailure?: (rollbackError: unknown) => never,
 ): T {
   const depth = txDepth.get(database) ?? 0;
-  if (depth === 0) return runTransaction(database, fn);
+  if (depth === 0) return runTransaction(database, fn, onRollbackFailure);
 
   const name = `ae_sp_${++savepointSeq}`;
   database.exec(`SAVEPOINT ${name}`);
@@ -144,6 +165,10 @@ export function isLocalDatabaseFailure(err: unknown): boolean {
   if (err instanceof LocalDatabaseFailure) return true;
   const code = (err as { errcode?: unknown } | null)?.errcode;
   if (typeof code === 'number' && LOCAL_SQLITE_CODES.has(code & 0xff)) return true;
+  // The message fallback applies to SQLite's own errors only: an application
+  // error whose message happens to quote one of these phrases (from an
+  // operation's fields, say) must not be mistaken for a local failure.
+  if ((err as { code?: unknown } | null)?.code !== 'ERR_SQLITE_ERROR') return false;
   const msg = err instanceof Error ? err.message : String(err);
   return LOCAL_SQLITE_MESSAGES.test(msg);
 }

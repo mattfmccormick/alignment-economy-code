@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import { randomBytes } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { resolve as resolvePath } from 'node:path';
 import { loadConfig } from './config.js';
 import { applySoloNetworkDefaults } from './solo-network.js';
 import { AENodeRunner } from './runner.js';
@@ -25,6 +27,14 @@ const args = process.argv.slice(2);
 const configPath = args.find((a) => a.startsWith('--config='))?.split('=')[1];
 
 try {
+  // A config file the operator named (--config= or AE_CONFIG_FILE) must
+  // exist. loadConfig treats a missing file as "no file", which is right for
+  // its callers, but here a typo in the path quietly started a private solo
+  // chain instead of the network the operator meant.
+  const namedConfig = configPath ?? process.env.AE_CONFIG_FILE;
+  if (namedConfig && !existsSync(namedConfig)) {
+    throw new Error(`Config file not found: ${resolvePath(namedConfig)}`);
+  }
   const config = loadConfig(configPath);
 
   // No genesis file: run a private one-validator chain of our own, made on

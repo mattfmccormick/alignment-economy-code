@@ -131,6 +131,19 @@ function latestBlockHash(db: DatabaseSync): string {
  * only one copy of the truth, so the court is safe to use there until it moves
  * onto the chain. Cases already open finish normally.
  */
+/**
+ * Does the node-local court run here at all? Only on a single-validator
+ * network. Beyond filing, this also gates the day cycle's deadline sweep and
+ * the court-written inputs to miner tiers: a case opened while the network
+ * had one validator must not keep settling, on that node alone, after more
+ * validators join. (Followers of a one-validator network still never see the
+ * court's writes; that ends when the court moves on chain.)
+ */
+export function courtRunsOnThisNetwork(db: DatabaseSync): boolean {
+  const row = db.prepare('SELECT COUNT(*) AS cnt FROM validators WHERE is_active = 1').get() as { cnt: number };
+  return Number(row.cnt) <= 1;
+}
+
 export function assertCourtRunsOnThisNetwork(db: DatabaseSync): void {
   const row = db.prepare('SELECT COUNT(*) AS cnt FROM validators WHERE is_active = 1').get() as { cnt: number };
   if (Number(row.cnt) > 1) {

@@ -18,6 +18,7 @@
 // The network id is random per network ("ae-solo-<8 hex>"), so a signature
 // made for one person's solo chain is never valid on another's.
 
+import { DatabaseSync } from 'node:sqlite';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -104,6 +105,34 @@ export function ensureSoloNetwork(dir: string): SoloNetwork {
 }
 
 /**
+ * The network id bound to an existing database, '' if it holds a chain whose
+ * id was never recorded, or null if there is no database or no chain in it.
+ * Opened read-only; never creates or changes anything.
+ */
+function existingChainNetworkId(dbPath: string): string | null {
+  if (!existsSync(dbPath)) return null;
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const hasBlocks = db
+      .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'blocks'")
+      .get();
+    if (!hasBlocks) return null;
+    const genesis = db.prepare('SELECT 1 AS ok FROM blocks WHERE number = 0').get();
+    if (!genesis) return null;
+    const hasMeta = db
+      .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'chain_meta'")
+      .get();
+    if (!hasMeta) return '';
+    const row = db.prepare("SELECT value FROM chain_meta WHERE key = 'network_id'").get() as
+      | { value: string }
+      | undefined;
+    return row?.value ?? '';
+  } finally {
+    db.close();
+  }
+}
+
+/**
  * Fill in a node config that names no network, so it runs the private solo
  * chain. Leaves a config with a genesis file untouched and returns null.
  *
@@ -118,6 +147,21 @@ export function applySoloNetworkDefaults(config: AENodeConfig): SoloNetwork | nu
     config.dbPath === ':memory:'
       ? join(tmpdir(), `ae-solo-${randomBytes(6).toString('hex')}`)
       : join(dirname(resolve(config.dbPath)), 'solo-network');
+  // A database that already holds a chain, with no solo-network folder beside
+  // it, belongs to some other network: the operator most likely forgot the
+  // genesis file. Making a solo network here would only lead to "genesis
+  // mismatch, delete the database", which is the wrong advice.
+  if (config.dbPath !== ':memory:' && !existsSync(dir)) {
+    const existing = existingChainNetworkId(config.dbPath);
+    if (existing !== null) {
+      throw new Error(
+        `The database at ${config.dbPath} already holds a chain` +
+          (existing ? ` (network "${existing}")` : '') +
+          ', but no genesis file was given. Set AE_GENESIS_CONFIG_PATH (or genesisConfigPath in the ' +
+          "config file) to that network's genesis.json. Nothing was changed.",
+      );
+    }
+  }
   const solo = ensureSoloNetwork(dir);
   config.genesisConfigPath = solo.genesisPath;
   config.nodeKeyPath = solo.keystorePath;

@@ -6,7 +6,7 @@ import { seedParams } from '../config/params.js';
 import { getLatestBlock, getBlock, computeBlockHash } from '../core/block.js';
 import { sha256 } from '../core/crypto.js';
 import { loadGenesisSpec, applyGenesisSpec, genesisSpecHash } from './genesis-config.js';
-import { resumeCycle, getCycleState, applyChainDayCycle } from '../core/day-cycle.js';
+import { resumeCycle, getCycleState, applyChainDayCycle, isInterruptedCyclePhase } from '../core/day-cycle.js';
 import { startServer } from '../api/server.js';
 import { bindNetworkId, readStoredNetworkId } from '../core/network-id.js';
 import { AENode } from '../network/node.js';
@@ -251,9 +251,13 @@ export class AENodeRunner {
 
   private resumeIfNeeded(): void {
     const state = getCycleState(this.db);
-    if (state.cyclePhase !== 'idle') {
+    // 'active', 'idle' and the blackout minute ('between_cycles') are resting
+    // states; the next block carries the cycle on (see resumeCycle).
+    if (isInterruptedCyclePhase(state.cyclePhase)) {
       logger.warn('cycle', `Resuming interrupted cycle from phase: ${state.cyclePhase}`);
-      resumeCycle(this.db, getLatestBlock(this.db)?.timestamp);
+      runTransaction(this.db, () => {
+        resumeCycle(this.db, getLatestBlock(this.db)?.timestamp);
+      });
       logger.info('cycle', 'Cycle resumed successfully');
     }
   }
@@ -452,11 +456,16 @@ export class AENodeRunner {
             // Distribute fees per WP economics. Idempotent — matches the
             // distribution the original proposer ran on its side.
             commitBlockSideEffects(this.db, block.number, block.hash, block.timestamp);
+
+            // Run the day cycle for this block exactly as the live commit
+            // path does (BftBlockProducer.onCommit): same position, same
+            // input, and inside the same transaction, so a failure leaves
+            // this block unapplied and sync retries it with the same
+            // timestamp rather than letting a later block run the cycle.
+            applyChainDayCycle(this.db, block.timestamp);
           });
 
-          // Run the day cycle for this block, exactly as the live commit path
-          // does (BftBlockProducer.onCommit) — same position, same input, same
-          // error handling.
+          // Why the cycle runs on the sync path at all:
           //
           // Without this, catch-up sync could never replay a chain that had
           // seen a day boundary. The cycle is what mints daily allocations, and
@@ -470,18 +479,6 @@ export class AENodeRunner {
           // Deterministic because it keys off block.timestamp, so a node
           // replaying history at full speed derives the same mints, expiries
           // and rebases the original validators did in real time.
-          try {
-            applyChainDayCycle(this.db, block.timestamp);
-          } catch (err) {
-            // Matching the commit path: the block itself is applied and the
-            // cycle is a separate, resumable state machine. Logged, because a
-            // silent failure here is a node that quietly stops minting.
-            logger.error(
-              'cycle',
-              `Day cycle FAILED while syncing block ${block.number}; this node did not expire/rebase/mint. ` +
-                (err instanceof Error ? (err.stack ?? err.message) : String(err)),
-            );
-          }
 
           // Same point in the sequence as the live commit path, which is the
           // whole point: a node that catches up by sync must end each height

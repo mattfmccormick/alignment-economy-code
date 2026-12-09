@@ -59,6 +59,7 @@ import { getParam } from '../config/params.js';
 import { getAccount } from '../core/account.js';
 import { NotFoundError } from '../core/errors.js';
 import { runSavepoint, isLocalDatabaseFailure, LocalDatabaseFailure } from '../db/connection.js';
+import { courtRunsOnThisNetwork } from '../court/court.js';
 import { getMiner, setMinerTier, deactivateMiner, getActiveMiners, miningStore } from './registration.js';
 import { getCompositeAccuracy, getJuryAttendanceRate, getCompletedAssignments } from './accuracy.js';
 import { logger } from '../node/logger.js';
@@ -134,11 +135,14 @@ export function evaluateMinerTier(
   const tier2AccuracyThreshold = getParam<number>(db, 'mining.tier2_accuracy_threshold') * 100;
   const juryAttendanceRequired = getParam<number>(db, 'mining.tier2_jury_attendance_required');
 
-  // Court-written inputs: see the header. Consistent across nodes only while
-  // COURT_NOT_ON_CHAIN keeps the court closed on multi-validator networks.
-  const compositeAccuracy = getCompositeAccuracy(db, minerId);
-  const juryAttendance = getJuryAttendanceRate(db, minerId);
-  const assignments = getCompletedAssignments(db, minerId);
+  // Court-written inputs: see the header. The court tables are node-local, so
+  // on a network with more than one validator they are ignored (read as "no
+  // record yet") rather than letting one node's leftover single-validator
+  // cases change tiers, and with them the fee split, on that node alone.
+  const courtInputsTrusted = courtRunsOnThisNetwork(db);
+  const compositeAccuracy = courtInputsTrusted ? getCompositeAccuracy(db, minerId) : 100;
+  const juryAttendance = courtInputsTrusted ? getJuryAttendanceRate(db, minerId) : 1;
+  const assignments = courtInputsTrusted ? getCompletedAssignments(db, minerId) : { completed: 0, total: 0 };
   const allAssignmentsComplete = assignments.total === 0 || assignments.completed === assignments.total;
 
   const metrics = {
@@ -202,6 +206,15 @@ export function runMinerTierEvaluation(
   const changed: TierEvaluation[] = [];
   let evaluated = 0;
   let failed = 0;
+
+  // A miner whose account was deactivated (a final guilty verdict, say) loses
+  // its seat here, at the boundary, with the block's timestamp. Until now its
+  // miner row stayed active: still drawn for panels and juries, still paid
+  // fees into a closed account. getActiveMiners already hides such miners from
+  // every reader in the meantime.
+  for (const minerId of miningStore(db).findActiveMinerIdsWithInactiveAccounts()) {
+    deactivateMiner(db, minerId, 'account deactivated', blockTimestampSec);
+  }
 
   for (const miner of getActiveMiners(db)) {
     try {

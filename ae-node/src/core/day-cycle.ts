@@ -16,7 +16,7 @@ import { recordLog, transactionStore } from './transaction.js';
 import { cycleStateStore } from './stores/SqliteCycleStateStore.js';
 import { runTransaction } from '../db/connection.js';
 import { rebalanceVouchLocks, rebaseVouchStakes } from '../verification/vouching.js';
-import { rebaseCourtStakes, expireCourtDeadlines } from '../court/court.js';
+import { rebaseCourtStakes, expireCourtDeadlines, courtRunsOnThisNetwork } from '../court/court.js';
 import { rebaseValidatorStakes } from './consensus/registration.js';
 import { expireOverdueAssignments } from '../mining/fifo-queue.js';
 import { runMinerTierEvaluation } from '../mining/tiers.js';
@@ -32,8 +32,11 @@ export function getCycleState(db: DatabaseSync): { currentDay: number; cyclePhas
   return cycleStateStore(db).getState();
 }
 
-function setPhase(db: DatabaseSync, phase: CyclePhase): void {
-  cycleStateStore(db).setPhase(phase, Math.floor(Date.now() / 1000));
+// `nowSec` is the block's timestamp when the chain drives the cycle, so the
+// phase time (like every ledger row the cycle writes) is the same on every
+// node. The wall-clock default is for tests and the admin day-advance only.
+function setPhase(db: DatabaseSync, phase: CyclePhase, nowSec: number = Math.floor(Date.now() / 1000)): void {
+  cycleStateStore(db).setPhase(phase, nowSec);
 }
 
 function advanceDay(db: DatabaseSync): void {
@@ -142,9 +145,9 @@ export function finalizeDailyTags(
   return { accounts: rows.length, transferred, burned, fees, failed };
 }
 
-export function expireDaily(db: DatabaseSync): void {
-  setPhase(db, 'expiring');
-  const now = Math.floor(Date.now() / 1000);
+export function expireDaily(db: DatabaseSync, nowSec: number = Math.floor(Date.now() / 1000)): void {
+  setPhase(db, 'expiring', nowSec);
+  const now = nowSec;
   const refId = `expire-day-${getCycleState(db).currentDay}`;
 
   // Pull only accounts with at least one non-zero daily balance. This skips
@@ -191,9 +194,9 @@ export function expireDaily(db: DatabaseSync): void {
 // guarantee that prevents double-allocation, which would otherwise debase
 // every account in the network.
 
-export function mintDaily(db: DatabaseSync): void {
-  setPhase(db, 'minting');
-  const now = Math.floor(Date.now() / 1000);
+export function mintDaily(db: DatabaseSync, nowSec: number = Math.floor(Date.now() / 1000)): void {
+  setPhase(db, 'minting', nowSec);
+  const now = nowSec;
   const eligible = getActiveIndividuals(db);
   const state = getCycleState(db);
   const refId = `mint-day-${state.currentDay}`;
@@ -230,7 +233,7 @@ export function mintDaily(db: DatabaseSync): void {
     }
   });
 
-  setPhase(db, 'active');
+  setPhase(db, 'active', nowSec);
 }
 
 // --------------- STEP 4: Rebase ---------------
@@ -255,10 +258,10 @@ export function mintDaily(db: DatabaseSync): void {
 // All updates plus the rebase_events row commit in ONE transaction so either
 // the whole rebase lands or none of it does.
 
-export function rebase(db: DatabaseSync): RebaseEvent | null {
-  setPhase(db, 'rebasing');
+export function rebase(db: DatabaseSync, nowSec: number = Math.floor(Date.now() / 1000)): RebaseEvent | null {
+  setPhase(db, 'rebasing', nowSec);
   const state = getCycleState(db);
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSec;
   const refId = `rebase-day-${state.currentDay}`;
 
   // Did we already start rebasing this day? If so, reuse the stored snapshot.
@@ -286,7 +289,7 @@ export function rebase(db: DatabaseSync): RebaseEvent | null {
     const postRebaseTotal = getTotalEarnedPool(db);
     db.prepare(`UPDATE rebase_events SET post_rebase_total = ? WHERE day = ?`)
       .run(postRebaseTotal.toString(), state.currentDay);
-    setPhase(db, 'idle');
+    setPhase(db, 'idle', nowSec);
     return {
       day: state.currentDay,
       participantCount: existing.participant_count,
@@ -301,7 +304,7 @@ export function rebase(db: DatabaseSync): RebaseEvent | null {
     participantCount = countActiveParticipants(db);
 
     if (preRebaseTotal === 0n || participantCount === 0) {
-      setPhase(db, 'idle');
+      setPhase(db, 'idle', nowSec);
       return null;
     }
 
@@ -424,7 +427,7 @@ export function rebase(db: DatabaseSync): RebaseEvent | null {
     postRebaseTotal,
   };
 
-  setPhase(db, 'idle');
+  setPhase(db, 'idle', nowSec);
   return event;
 }
 
@@ -461,7 +464,7 @@ export function runExpireAndRebase(db: DatabaseSync, blockTimestampSec?: number)
   // guilty verdict moves balances and can deactivate an account). The wall
   // clock is only the fallback for the legacy timer path, which has no block.
   const nowSec = blockTimestampSec ?? Math.floor(Date.now() / 1000);
-  expireCourtDeadlines(db, nowSec);
+  if (courtRunsOnThisNetwork(db)) expireCourtDeadlines(db, nowSec);
   // Same for verification panels: mining.verification_deadline_hours was
   // stamped on every assignment and never read, so one miner who ignored their
   // queue held an applicant at their existing percentHuman indefinitely â€” zero
@@ -472,16 +475,16 @@ export function runExpireAndRebase(db: DatabaseSync, blockTimestampSec?: number)
   // state and the block's timestamp only, so every node (and a node replaying
   // this boundary days later) reaches the same tiers. See mining/tiers.ts.
   runMinerTierEvaluation(db, nowSec);
-  expireDaily(db);                  // phase: expiring
-  const event = rebase(db);         // phase: rebasing
-  rebalanceVouchLocks(db);          // WP v2: percentage-based locks scale with balance
-  setPhase(db, 'between_cycles');   // blackout: daily-point txs blocked
+  expireDaily(db, nowSec);                  // phase: expiring
+  const event = rebase(db, nowSec);         // phase: rebasing
+  rebalanceVouchLocks(db);                  // WP v2: percentage-based locks scale with balance
+  setPhase(db, 'between_cycles', nowSec);   // blackout: daily-point txs blocked
   return event;
 }
 
-export function runMintAndAdvance(db: DatabaseSync): void {
+export function runMintAndAdvance(db: DatabaseSync, nowSec: number = Math.floor(Date.now() / 1000)): void {
   advanceDay(db);                   // currentDay++ inside same intent group
-  mintDaily(db);                    // phase: minting â†’ active
+  mintDaily(db, nowSec);            // phase: minting, then active
 }
 
 // Combined: run the full cycle in one shot. Used by tests and by the
@@ -493,50 +496,58 @@ export function runDayCycle(db: DatabaseSync): RebaseEvent | null {
   return event;
 }
 
-// Resume from crash: every step is idempotent on its refId, so we can re-run
-// from the last incomplete phase without double-allocating or double-rebasing.
+// Resume after a crash. The chain drives the cycle (applyChainDayCycle), and
+// it now runs inside the committing block's transaction, so a crash rolls the
+// whole block back and the cycle can only rest in 'active', 'idle' or
+// 'between_cycles'. 'between_cycles' is the ordinary blackout minute, not a
+// crash state: the next block past the boundary mints. Resume must therefore
+// do nothing for it. It used to mint at once, and since only
+// applyChainDayCycle advances the schedule, the next block then expired,
+// rebased and minted a second time: a node restarted during the blackout
+// minute ran an extra day and split from the network.
 //
-// `blockTimestampSec` is the timestamp of the newest committed block, the
-// chain's clock. The cycle step that was interrupted belongs to that block's
-// commit, so stamping its writes with it keeps them identical to what every
-// other node wrote; this machine's own clock would not.
+// The mid-step phases can only come from a database written before the cycle
+// joined the block transaction. For those, finish just the interrupted step,
+// stamped with the newest block's timestamp, and leave scheduling to the next
+// block, except after a mint, whose schedule advance belongs to the same step.
 export function resumeCycle(db: DatabaseSync, blockTimestampSec?: number): RebaseEvent | null {
   const state = getCycleState(db);
+  const nowSec = blockTimestampSec ?? Math.floor(Date.now() / 1000);
 
   switch (state.cyclePhase) {
     case 'idle':
     case 'active':
-      return null; // cycle previously completed cleanly
+    case 'between_cycles':
+      return null;
 
-    case 'expiring': {
-      const e = runExpireAndRebase(db, blockTimestampSec);
-      runMintAndAdvance(db);
-      return e;
-    }
+    case 'expiring':
+      // Every step before the rebase is idempotent on its day refId.
+      return runExpireAndRebase(db, nowSec);
 
     case 'rebasing': {
-      // Rebase is idempotent (uses stored multiplier on resume); safe to call.
-      const e = rebase(db);
-      setPhase(db, 'between_cycles');
-      runMintAndAdvance(db);
+      // Rebase reuses the stored multiplier on resume.
+      const e = rebase(db, nowSec);
+      rebalanceVouchLocks(db);
+      setPhase(db, 'between_cycles', nowSec);
       return e;
-    }
-
-    case 'between_cycles': {
-      // Expire + rebase committed; mint pending.
-      runMintAndAdvance(db);
-      return null;
     }
 
     case 'minting': {
-      // Day was already advanced; mintDaily skips already-credited accounts.
-      mintDaily(db);
+      // The day was already advanced; mintDaily skips accounts already credited.
+      mintDaily(db, nowSec);
+      const nextAt = getNextCycleAt(db);
+      if (nextAt !== null && nowSec >= nextAt + 60) setNextCycleAt(db, nextAt + 86400, nowSec);
       return null;
     }
 
     default:
       return null;
   }
+}
+
+/** Phases that mean a cycle step was interrupted (see resumeCycle). */
+export function isInterruptedCyclePhase(phase: CyclePhase): boolean {
+  return phase === 'expiring' || phase === 'rebasing' || phase === 'minting';
 }
 
 // --------------- UTC scheduling helpers ---------------
@@ -568,8 +579,8 @@ export function getNextCycleAt(db: DatabaseSync): number | null {
   return row ? parseInt(row.value, 10) : null;
 }
 
-export function setNextCycleAt(db: DatabaseSync, ts: number): void {
-  const now = Math.floor(Date.now() / 1000);
+export function setNextCycleAt(db: DatabaseSync, ts: number, nowSec: number = Math.floor(Date.now() / 1000)): void {
+  const now = nowSec;
   db.prepare(
     `INSERT INTO protocol_params (key, value, updated_at, updated_by, signature)
      VALUES (?, ?, ?, NULL, NULL)
@@ -663,7 +674,7 @@ export function applyChainDayCycle(
   // First-block bootstrap: anchor the schedule on the very first chain
   // tick rather than running the cycle immediately.
   if (initialNextAt === null) {
-    setNextCycleAt(db, nextCycleAtUtc(blockTimestampSec * 1000));
+    setNextCycleAt(db, nextCycleAtUtc(blockTimestampSec * 1000), blockTimestampSec);
     return { expirePhasesRan: 0, mintPhasesRan: 0 };
   }
 
@@ -686,10 +697,10 @@ export function applyChainDayCycle(
     }
 
     if (shouldTriggerMintAndAdvance(blockTimestampSec, cycleState.cyclePhase, nextAt)) {
-      runMintAndAdvance(db);
+      runMintAndAdvance(db, blockTimestampSec);
       // Advance the schedule by 24h so the predicate fires correctly for
       // the next day.
-      setNextCycleAt(db, nextAt + 86400);
+      setNextCycleAt(db, nextAt + 86400, blockTimestampSec);
       mintPhasesRan++;
       continue;
     }
