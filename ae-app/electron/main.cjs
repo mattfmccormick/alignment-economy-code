@@ -16,6 +16,7 @@ const { spawn } = require('node:child_process');
 const path = require('node:path');
 const fs = require('node:fs');
 const http = require('node:http');
+const crypto = require('node:crypto');
 
 // Auto-update via electron-updater. Loaded lazily so plain dev runs without
 // a published GitHub release just no-op the update check; the require()
@@ -31,6 +32,15 @@ try {
 const isDev = process.env.ELECTRON_DEV === '1';
 const NODE_PORT = 3000;
 const HEALTH_URL = `http://localhost:${NODE_PORT}/api/v1/health`;
+
+// A fresh random secret for every launch. The packaged app's pages load from
+// file://, so their requests reach the node as Origin "null". Sandboxed iframes
+// on any web page send "null" too, so the node accepts that origin only when
+// the request carries this token (ae-node/src/api/origin-policy.ts). The node
+// learns it from AE_DESKTOP_ORIGIN_TOKEN at spawn; our own window sends it as
+// the X-AE-Desktop-Token header (attachDesktopToken below). No web page ever
+// sees it.
+const DESKTOP_ORIGIN_TOKEN = crypto.randomBytes(32).toString('hex');
 
 // Network config layout. When the user finishes the Start-new or Join-existing
 // onboarding flow, the renderer pushes the spec + keystore + chosen mode here
@@ -125,13 +135,11 @@ function startAeNode() {
     AE_P2P_PORT: '9000',
     AE_DB_PATH: path.join(dataDir, 'ae-node.db'),
     AE_LOG_LEVEL: 'info',
-    // The packaged app loads its pages from file://, which Chromium sends as
-    // Origin "null" (older Electron sent "file://"). The node refuses browser
-    // origins that are not on its allow-list, so name both here. This is the
-    // node this app spawned for itself, listening on 127.0.0.1 only. Note
-    // that sandboxed iframes on any web page also send "null"; they still
-    // cannot sign requests, so they can read only what is public anyway.
-    AE_CORS_ORIGINS: process.env.AE_CORS_ORIGINS ?? 'null,file://',
+    // Our window's Origin is "null" (file://). The node accepts it only with
+    // this launch's token, which attachDesktopToken() adds to our requests.
+    // Listing "null" in AE_CORS_ORIGINS, as this app used to, no longer opens
+    // it: that let any web page's sandboxed iframe read from this node.
+    AE_DESKTOP_ORIGIN_TOKEN: DESKTOP_ORIGIN_TOKEN,
   };
   if (cfg && cfg.mode === 'bft' && cfg.accountId) {
     Object.assign(env, {
@@ -266,6 +274,27 @@ function stopPlatformServer() {
   }
 }
 
+// Add this launch's token (DESKTOP_ORIGIN_TOKEN) to the requests our own
+// windows make to the node we spawned: HTTP and the WebSocket upgrade, nothing
+// else. The URL filter names only the node's address, and a request from any
+// other web contents passes through untouched.
+const ownWebContentsIds = new Set();
+let desktopTokenHookInstalled = false;
+function attachDesktopToken(win) {
+  const id = win.webContents.id;
+  ownWebContentsIds.add(id);
+  win.on('closed', () => ownWebContentsIds.delete(id));
+  if (desktopTokenHookInstalled) return;
+  desktopTokenHookInstalled = true;
+  const urls = ['http', 'ws'].flatMap((scheme) =>
+    ['localhost', '127.0.0.1'].map((host) => `${scheme}://${host}:${NODE_PORT}/*`),
+  );
+  win.webContents.session.webRequest.onBeforeSendHeaders({ urls }, (details, callback) => {
+    if (!ownWebContentsIds.has(details.webContentsId)) return callback({});
+    callback({ requestHeaders: { ...details.requestHeaders, 'X-AE-Desktop-Token': DESKTOP_ORIGIN_TOKEN } });
+  });
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 420,
@@ -285,6 +314,7 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.cjs'),
     },
   });
+  attachDesktopToken(mainWindow);
 
   if (isDev) {
     mainWindow.loadURL('http://localhost:5173');

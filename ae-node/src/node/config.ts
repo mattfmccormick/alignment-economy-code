@@ -60,8 +60,16 @@ export interface AENodeConfig {
    * DEFAULT_CORS_ORIGINS below. Env AE_CORS_ORIGINS takes a comma-separated
    * list and REPLACES the default. '*' allows every origin (only sensible for a
    * public read-only node, since signed requests still need the user's key).
+   * "null" and "file://" are never allowed by this list; see api/origin-policy.ts.
    */
   corsOrigins: string[];
+  /**
+   * The path a reverse proxy serves the API under, in front of /api/v1 (for
+   * example "/ae" for https://example.org/ae/api/v1). Signed requests may then
+   * cover the public path as well as the one this node sees. Env
+   * AE_API_PUBLIC_PATH_PREFIX. Unset when there is no such proxy.
+   */
+  apiPublicPathPrefix?: string;
 
   // Database
   dbPath: string;
@@ -161,8 +169,8 @@ export interface AENodeConfig {
  * report as the origin "null". That is deliberately NOT a default, because a
  * sandboxed iframe on any web page also reports "null", and allowing it
  * everywhere would let any site the user visits drive their local node. The
- * desktop apps instead pass AE_CORS_ORIGINS to the node they start themselves
- * (see ae-app/electron/main.cjs and ae-miner/electron/main.cjs).
+ * desktop apps instead pass a per-launch token (AE_DESKTOP_ORIGIN_TOKEN) to the
+ * node they start and send it from their own window (api/origin-policy.ts).
  */
 export const DEFAULT_CORS_ORIGINS: readonly string[] = [
   'http://localhost:5173',
@@ -236,6 +244,7 @@ export function loadConfig(configPath?: string): AENodeConfig {
     corsOrigins: process.env.AE_CORS_ORIGINS !== undefined
       ? parseCorsOrigins(process.env.AE_CORS_ORIGINS)
       : (Array.isArray(fileConfig.corsOrigins) ? fileConfig.corsOrigins : DEFAULT_CONFIG.corsOrigins),
+    apiPublicPathPrefix: process.env.AE_API_PUBLIC_PATH_PREFIX ?? fileConfig.apiPublicPathPrefix,
     dbPath: process.env.AE_DB_PATH ?? fileConfig.dbPath ?? DEFAULT_CONFIG.dbPath,
     nodeKeyPath: process.env.AE_NODE_KEY_PATH ?? fileConfig.nodeKeyPath,
     genesisConfigPath: process.env.AE_GENESIS_CONFIG_PATH ?? fileConfig.genesisConfigPath,
