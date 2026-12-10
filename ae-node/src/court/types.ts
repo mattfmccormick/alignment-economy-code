@@ -60,7 +60,7 @@ export interface JuryAssignment {
 }
 
 /**
- * A single juror seat row from the court_jury table. Identical shape to
+ * A single juror seat row from the legacy_court_jury table. Identical shape to
  * JuryAssignment plus an `id` (the row primary key). The store deals in this
  * type; consumers like resolveVerdict can use either.
  */

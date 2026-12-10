@@ -236,7 +236,7 @@ export function fileChallenge(
   const cooldownDays = getParam<number>(db, 'court.refile_cooldown_days');
   const lastWithdrawal = db
     .prepare(
-      `SELECT resolved_at FROM court_cases
+      `SELECT resolved_at FROM legacy_court_cases
         WHERE challenger_id = ? AND defendant_id = ? AND status = 'withdrawn' AND resolved_at IS NOT NULL
         ORDER BY resolved_at DESC LIMIT 1`,
     )
@@ -411,7 +411,7 @@ const ARGUMENT_OFFERS: ReadonlySet<ArgumentOffer> = new Set(['call', 'in_person'
 
 function insertArgument(db: DatabaseSync, arg: CaseArgument): void {
   db.prepare(
-    `INSERT INTO court_arguments (id, case_id, submitter_id, role, text, attachment_hash, attachments, offers, created_at)
+    `INSERT INTO legacy_court_arguments (id, case_id, submitter_id, role, text, attachment_hash, attachments, offers, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     arg.id, arg.caseId, arg.submitterId, arg.role, arg.text,
@@ -510,7 +510,7 @@ export function submitArgument(
 export function getArgumentsForCase(db: DatabaseSync, caseId: string): CaseArgument[] {
   const rows = db.prepare(
     `SELECT id, case_id, submitter_id, role, text, attachment_hash, attachments, offers, created_at
-     FROM court_arguments WHERE case_id = ? ORDER BY created_at ASC, rowid ASC`,
+     FROM legacy_court_arguments WHERE case_id = ? ORDER BY created_at ASC, rowid ASC`,
   ).all(caseId) as Array<Record<string, unknown>>;
   return rows.map((r) => ({
     id: r.id as string,
@@ -593,21 +593,21 @@ export function rebaseCourtStakes(
     ((BigInt(raw) * targetTotal) / preRebaseTotal).toString();
 
   const cases = db
-    .prepare(`SELECT id, challenger_stake FROM court_cases WHERE status IN (${placeholders})`)
+    .prepare(`SELECT id, challenger_stake FROM legacy_court_cases WHERE status IN (${placeholders})`)
     .all(...OPEN_CASE_STATUSES) as Array<{ id: string; challenger_stake: string }>;
-  const setCase = db.prepare('UPDATE court_cases SET challenger_stake = ? WHERE id = ?');
+  const setCase = db.prepare('UPDATE legacy_court_cases SET challenger_stake = ? WHERE id = ?');
   for (const row of cases) {
     setCase.run(scale(row.challenger_stake), row.id);
   }
 
   const jurors = db
     .prepare(
-      `SELECT j.id, j.stake_amount FROM court_jury j
-         JOIN court_cases c ON c.id = j.case_id
+      `SELECT j.id, j.stake_amount FROM legacy_court_jury j
+         JOIN legacy_court_cases c ON c.id = j.case_id
         WHERE c.status IN (${placeholders})`,
     )
     .all(...OPEN_CASE_STATUSES) as Array<{ id: string; stake_amount: string }>;
-  const setJuror = db.prepare('UPDATE court_jury SET stake_amount = ? WHERE id = ?');
+  const setJuror = db.prepare('UPDATE legacy_court_jury SET stake_amount = ? WHERE id = ?');
   for (const row of jurors) {
     setJuror.run(scale(row.stake_amount), row.id);
   }
@@ -622,7 +622,7 @@ export function rebaseCourtStakes(
 class JurySeatingFailed extends Error {}
 
 function countJurors(db: DatabaseSync, caseId: string): number {
-  const row = db.prepare('SELECT COUNT(*) AS cnt FROM court_jury WHERE case_id = ?').get(caseId) as { cnt: number };
+  const row = db.prepare('SELECT COUNT(*) AS cnt FROM legacy_court_jury WHERE case_id = ?').get(caseId) as { cnt: number };
   return Number(row.cnt);
 }
 
@@ -665,8 +665,8 @@ function suspendedMinerIds(db: DatabaseSync, nowSec: number): Set<string> {
   const days = getParam<number>(db, 'court.no_show_suspension_days');
   const rows = db
     .prepare(
-      `SELECT DISTINCT j.miner_id FROM court_jury j
-         JOIN court_cases c ON c.id = j.case_id
+      `SELECT DISTINCT j.miner_id FROM legacy_court_jury j
+         JOIN legacy_court_cases c ON c.id = j.case_id
         WHERE j.vote IS NULL
           AND c.resolved_at IS NOT NULL
           AND c.resolved_at >= ?
@@ -951,7 +951,7 @@ export function expireCourtDeadlines(
 
   const rows = db
     .prepare(
-      `SELECT id FROM court_cases
+      `SELECT id FROM legacy_court_cases
         WHERE status IN ('arbitration_open', 'arbitration_response', 'court_open', 'court_waiting_jury',
                          'appeal_open', 'court_voting', 'verdict_pending')
         ORDER BY created_at ASC, id ASC`,

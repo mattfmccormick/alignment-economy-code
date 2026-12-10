@@ -70,6 +70,8 @@ export const PARAM_GOVERNANCE: Record<string, ParamSpec> = {
 
   'court.arbitration_response_days':       { class: 'bounded', low: 3, high: 30, description: 'Arbitration response window (days)' },
   'court.court_voting_days':               { class: 'bounded', low: 3, high: 30, description: 'Court voting window (days)' },
+  'court.vote_reveal_days':                { class: 'bounded', low: 1, high: 7, description: 'Days jurors have to reveal a sealed vote after voting closes' },
+  'court.min_juror_stake_points':          { class: 'bounded', low: 0, high: 14400, description: 'Minimum juror stake (points), whatever percentage applies' },
   'court.jury_size':                       { class: 'bounded', low: 7, high: 25, description: 'Jury size (odd)' },
   'court.juror_stake_percent':             { class: 'bounded', low: 1, high: 15, description: 'Juror stake (% of earned)' },
   'court.juror_min_percent_human':         { class: 'bounded', low: 50, high: 100, description: 'Minimum percent-human score to sit on a jury' },

@@ -1,0 +1,54 @@
+// The court freeze: ONE rule, in one place.
+//
+// From the block that files a case against an account until that case closes,
+// the account is frozen: none of its savings (earned points, and anything it
+// could turn into a new lock) may leave it. Every lane that could move savings
+// out asks this module, and nothing else:
+//
+//   - payments          core/transaction.ts (accept, replay, process): earned
+//                       payments from a frozen sender do not apply, so a
+//                       proposer leaves them out and a block carrying one fails
+//                       the dry run every validator runs before voting
+//   - same block        network/block-validator.ts: a block may not carry both a
+//                       filing against an account and an earned payment from it
+//                       (payments apply before court operations in a block)
+//   - validator stake   core/consensus/registration.ts (route and chain lane)
+//   - vouches           verification/vouch-operation.ts and vouching.ts
+//   - court stakes      court/case-apply.ts: a frozen account cannot file, post
+//                       an appeal stake or sit on a jury
+//   - inheritance       core/inheritance.ts
+//
+// What stays allowed, because the value stays in the account: deregistering as
+// a validator and pulling back vouches the account itself gave (both unlock
+// into earned, which is frozen). Points the account RECEIVES are never blocked.
+//
+// The rule reads chain tables only (court_cases), so every node gives the same
+// answer for the same block.
+
+import type { DatabaseSync } from 'node:sqlite';
+
+/** Case statuses that hold the defendant frozen. */
+export const OPEN_CASE_STATUSES = ['arbitration', 'jury_pending', 'voting', 'revealing', 'verdict_pending'] as const;
+
+const OPEN_LIST = OPEN_CASE_STATUSES.map((s) => `'${s}'`).join(', ');
+
+/** The open case filed against this account, if any (at most one: one open case per defendant). */
+export function openCaseAgainst(db: DatabaseSync, accountId: string): string | null {
+  const row = db
+    .prepare(`SELECT id FROM court_cases WHERE defendant_id = ? AND status IN (${OPEN_LIST}) ORDER BY filed_height, id LIMIT 1`)
+    .get(accountId) as { id: string } | undefined;
+  return row?.id ?? null;
+}
+
+/** Is this account frozen by a court case? */
+export function isFrozen(db: DatabaseSync, accountId: string): boolean {
+  return openCaseAgainst(db, accountId) !== null;
+}
+
+/** The reason an outflow from this account is refused, or null when it is not frozen. */
+export function frozenProblem(db: DatabaseSync, accountId: string): string | null {
+  const caseId = openCaseAgainst(db, accountId);
+  return caseId === null
+    ? null
+    : `account ${accountId} is frozen by court case ${caseId}: its savings cannot leave until the case closes`;
+}

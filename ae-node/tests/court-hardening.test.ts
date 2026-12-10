@@ -406,7 +406,7 @@ describe('court hardening: nothing is taken before the appeal window closes', ()
   it('an appeal filed after the window is refused', () => {
     const { c } = decidedCase('not_human');
     // Age the verdict past the 7-day window.
-    db.prepare('UPDATE court_cases SET resolved_at = ? WHERE id = ?').run(NOW - 8 * DAY, c.id);
+    db.prepare('UPDATE legacy_court_cases SET resolved_at = ? WHERE id = ?').run(NOW - 8 * DAY, c.id);
 
     assert.throws(() => fileAppeal(db, c.id), /appeal window has closed/);
     assert.equal(courtStore(db).countAppealsOf(c.id), 0);
@@ -503,7 +503,7 @@ describe('court hardening: one bad case does not stop the sweep', () => {
     const a = fileChallenge(db, challenger.accountId, defendantA, 'not_human', 10);
     escalateToFull(db, a.id);
     for (const j of selectJury(db, a.id, 'a')) submitVote(db, a.id, j, 'not_human');
-    db.prepare("UPDATE court_cases SET challenger_stake = 'corrupt', created_at = created_at - 10 WHERE id = ?").run(a.id);
+    db.prepare("UPDATE legacy_court_cases SET challenger_stake = 'corrupt', created_at = created_at - 10 WHERE id = ?").run(a.id);
 
     // Case B: nothing wrong with it, filed later, still in arbitration.
     const defendantB = person(db, 10_000);
@@ -513,7 +513,7 @@ describe('court hardening: one bad case does not stop the sweep', () => {
 
     assert.deepEqual(out.failed, [a.id], 'the broken case is reported, not swallowed');
     assert.deepEqual(out.escalated, [b.id], 'and the case behind it was still handled');
-    const rowA = db.prepare('SELECT verdict FROM court_cases WHERE id = ?').get(a.id) as { verdict: string | null };
+    const rowA = db.prepare('SELECT verdict FROM legacy_court_cases WHERE id = ?').get(a.id) as { verdict: string | null };
     assert.equal(rowA.verdict, null, 'nothing was half-applied to the broken case');
     assert.equal(getAccount(db, defendantA)!.isActive, true);
   });

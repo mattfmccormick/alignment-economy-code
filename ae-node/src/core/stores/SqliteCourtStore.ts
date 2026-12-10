@@ -1,6 +1,6 @@
 // SQLite implementation of ICourtStore.
 //
-// Owns every SQL query against `court_cases` and `court_jury`. All other
+// Owns every SQL query against `legacy_court_cases` and `legacy_court_jury`. All other
 // court business logic (account balance changes, day-cycle reads, etc.)
 // lives in src/court/court.ts and uses other stores / helpers for those.
 
@@ -48,12 +48,12 @@ const ACTIVE_CASE_STATUS_FILTER =
 export class SqliteCourtStore implements ICourtStore {
   constructor(private readonly db: DatabaseSync) {}
 
-  // ── court_cases ────────────────────────────────────────────────
+  // ── legacy_court_cases ────────────────────────────────────────────────
 
   insertCase(input: CourtCaseInsert): void {
     this.db
       .prepare(
-        `INSERT INTO court_cases (id, type, level, challenger_id, defendant_id, challenger_stake,
+        `INSERT INTO legacy_court_cases (id, type, level, challenger_id, defendant_id, challenger_stake,
          challenger_stake_percent, status, arbitration_deadline, voting_deadline, verdict, appeal_of,
          counterpart_id, created_at, resolved_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, NULL)`,
@@ -77,14 +77,14 @@ export class SqliteCourtStore implements ICourtStore {
 
   findCaseById(id: string): CourtCase | null {
     const row = this.db
-      .prepare('SELECT * FROM court_cases WHERE id = ?')
+      .prepare('SELECT * FROM legacy_court_cases WHERE id = ?')
       .get(id) as Record<string, unknown> | undefined;
     return row ? rowToCase(row) : null;
   }
 
   findActiveCases(): CourtCase[] {
     const rows = this.db
-      .prepare(`SELECT * FROM court_cases WHERE ${ACTIVE_CASE_STATUS_FILTER}`)
+      .prepare(`SELECT * FROM legacy_court_cases WHERE ${ACTIVE_CASE_STATUS_FILTER}`)
       .all() as Array<Record<string, unknown>>;
     return rows.map(rowToCase);
   }
@@ -92,7 +92,7 @@ export class SqliteCourtStore implements ICourtStore {
   findCasesByAccount(accountId: string): CourtCase[] {
     const rows = this.db
       .prepare(
-        'SELECT * FROM court_cases WHERE defendant_id = ? OR challenger_id = ? ORDER BY created_at DESC',
+        'SELECT * FROM legacy_court_cases WHERE defendant_id = ? OR challenger_id = ? ORDER BY created_at DESC',
       )
       .all(accountId, accountId) as Array<Record<string, unknown>>;
     return rows.map(rowToCase);
@@ -101,7 +101,7 @@ export class SqliteCourtStore implements ICourtStore {
   findActiveCaseAgainst(defendantId: string): CourtCase | null {
     const row = this.db
       .prepare(
-        `SELECT * FROM court_cases WHERE defendant_id = ? AND ${ACTIVE_CASE_STATUS_FILTER}`,
+        `SELECT * FROM legacy_court_cases WHERE defendant_id = ? AND ${ACTIVE_CASE_STATUS_FILTER}`,
       )
       .get(defendantId) as Record<string, unknown> | undefined;
     return row ? rowToCase(row) : null;
@@ -109,48 +109,48 @@ export class SqliteCourtStore implements ICourtStore {
 
   findAppealsOf(caseId: string): CourtCase[] {
     const rows = this.db
-      .prepare('SELECT * FROM court_cases WHERE appeal_of = ?')
+      .prepare('SELECT * FROM legacy_court_cases WHERE appeal_of = ?')
       .all(caseId) as Array<Record<string, unknown>>;
     return rows.map(rowToCase);
   }
 
   countAppealsOf(caseId: string): number {
     const row = this.db
-      .prepare('SELECT COUNT(*) as cnt FROM court_cases WHERE appeal_of = ?')
+      .prepare('SELECT COUNT(*) as cnt FROM legacy_court_cases WHERE appeal_of = ?')
       .get(caseId) as { cnt: number };
     return row.cnt;
   }
 
   setLevelToCourt(caseId: string, seatByDeadline: number): void {
     this.db
-      .prepare("UPDATE court_cases SET level = 'court', status = 'court_open', voting_deadline = ? WHERE id = ?")
+      .prepare("UPDATE legacy_court_cases SET level = 'court', status = 'court_open', voting_deadline = ? WHERE id = ?")
       .run(seatByDeadline, caseId);
   }
 
   setStatusWaitingJury(caseId: string): void {
     this.db
-      .prepare("UPDATE court_cases SET status = 'court_waiting_jury' WHERE id = ?")
+      .prepare("UPDATE legacy_court_cases SET status = 'court_waiting_jury' WHERE id = ?")
       .run(caseId);
   }
 
   setStatusVoting(caseId: string, votingDeadline: number): void {
     this.db
-      .prepare("UPDATE court_cases SET status = 'court_voting', voting_deadline = ? WHERE id = ?")
+      .prepare("UPDATE legacy_court_cases SET status = 'court_voting', voting_deadline = ? WHERE id = ?")
       .run(votingDeadline, caseId);
   }
 
   setVerdict(caseId: string, verdict: Verdict | null, status: CaseStatus, resolvedAt: number): void {
     this.db
-      .prepare('UPDATE court_cases SET verdict = ?, status = ?, resolved_at = ? WHERE id = ?')
+      .prepare('UPDATE legacy_court_cases SET verdict = ?, status = ?, resolved_at = ? WHERE id = ?')
       .run(verdict, status, resolvedAt, caseId);
   }
 
-  // ── court_jury ─────────────────────────────────────────────────
+  // ── legacy_court_jury ─────────────────────────────────────────────────
 
   insertJuror(input: JurorInsert): void {
     this.db
       .prepare(
-        `INSERT INTO court_jury (id, case_id, miner_id, juror_account_id, stake_amount, vote, voted_at)
+        `INSERT INTO legacy_court_jury (id, case_id, miner_id, juror_account_id, stake_amount, vote, voted_at)
          VALUES (?, ?, ?, ?, ?, NULL, NULL)`,
       )
       .run(input.id, input.caseId, input.minerId, input.jurorAccountId, input.stakeAmount.toString());
@@ -158,34 +158,34 @@ export class SqliteCourtStore implements ICourtStore {
 
   findJurorByMiner(caseId: string, minerId: string): JurorRecord | null {
     const row = this.db
-      .prepare('SELECT * FROM court_jury WHERE case_id = ? AND miner_id = ?')
+      .prepare('SELECT * FROM legacy_court_jury WHERE case_id = ? AND miner_id = ?')
       .get(caseId, minerId) as Record<string, unknown> | undefined;
     return row ? rowToJuror(row) : null;
   }
 
   findJurorsByCase(caseId: string): JurorRecord[] {
     const rows = this.db
-      .prepare('SELECT * FROM court_jury WHERE case_id = ?')
+      .prepare('SELECT * FROM legacy_court_jury WHERE case_id = ?')
       .all(caseId) as Array<Record<string, unknown>>;
     return rows.map(rowToJuror);
   }
 
   findJurorMinerIds(caseId: string): string[] {
     const rows = this.db
-      .prepare('SELECT miner_id FROM court_jury WHERE case_id = ?')
+      .prepare('SELECT miner_id FROM legacy_court_jury WHERE case_id = ?')
       .all(caseId) as Array<{ miner_id: string }>;
     return rows.map((r) => r.miner_id);
   }
 
   recordVote(caseId: string, minerId: string, vote: Vote, votedAt: number): void {
     this.db
-      .prepare('UPDATE court_jury SET vote = ?, voted_at = ? WHERE case_id = ? AND miner_id = ?')
+      .prepare('UPDATE legacy_court_jury SET vote = ?, voted_at = ? WHERE case_id = ? AND miner_id = ?')
       .run(vote, votedAt, caseId, minerId);
   }
 
   countUnvoted(caseId: string): number {
     const row = this.db
-      .prepare('SELECT COUNT(*) as cnt FROM court_jury WHERE case_id = ? AND vote IS NULL')
+      .prepare('SELECT COUNT(*) as cnt FROM legacy_court_jury WHERE case_id = ? AND vote IS NULL')
       .get(caseId) as { cnt: number };
     return row.cnt;
   }

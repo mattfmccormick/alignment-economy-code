@@ -132,7 +132,7 @@ describe('court: stakes survive a rebase mid-case', () => {
     assert.ok(jurors.length >= 3);
 
     const jurorRow = db
-      .prepare('SELECT juror_account_id FROM court_jury WHERE case_id = ? LIMIT 1')
+      .prepare('SELECT juror_account_id FROM legacy_court_jury WHERE case_id = ? LIMIT 1')
       .get(c.id) as { juror_account_id: string };
 
     rebase(db);

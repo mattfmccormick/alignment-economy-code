@@ -5,6 +5,7 @@ import { countActiveParticipants } from '../../core/account.js';
 import { getCycleState } from '../../core/day-cycle.js';
 import { getConnectedClients } from '../websocket.js';
 import { getNetworkId } from '../../core/network-id.js';
+import { chainGenesisHash } from '../../court/court-operation.js';
 import { maxRegistrationsPerBlock, registrationPowBits } from '../../core/account-registration.js';
 
 export interface NodeIdentitySummary {
@@ -61,6 +62,10 @@ export function healthRoutes(
         // read it here before signing. Public by design: it is a label that
         // keeps signatures from crossing networks, not a secret.
         networkId: getNetworkId(db),
+        // The genesis block hash. Court operations sign over it as well as the
+        // network id (court/court-operation.ts), so one signed on another
+        // genesis of the same network cannot be replayed here.
+        genesisHash: chainGenesisHash(db),
         // What a new account registration needs right now: the proof-of-work
         // difficulty (leading zero bits) and how many registrations fit in one
         // block. Wallets read this before computing the proof.

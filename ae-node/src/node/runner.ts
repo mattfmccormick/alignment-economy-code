@@ -59,6 +59,8 @@ import {
   drainTaggingOperations,
   removeAppliedTaggingOperations,
 } from '../tagging/tagging-operation.js';
+import { removeAppliedCourtOperations } from '../court/court-operation.js';
+import { selectCourtOperationsForBlock } from '../court/admission.js';
 import { logger, setLogLevel } from './logger.js';
 import type { AENodeConfig } from './config.js';
 
@@ -465,6 +467,7 @@ export class AENodeRunner {
                 minerOperations: payload.minerOperations ?? [],
                 panelOperations: payload.panelOperations ?? [],
                 taggingOperations: payload.taggingOperations ?? [],
+                courtOperations: payload.courtOperations ?? [],
                 parentCertificate: parentCert ?? null,
               },
               block.timestamp,
@@ -663,6 +666,11 @@ export class AENodeRunner {
         if (removed > 0) {
           logger.info('tags', `${removed} tagging operation(s) committed on-chain and drained`);
         }
+      },
+      pendingCourtOperations: (blockTimestampSec) => selectCourtOperationsForBlock(this.db, blockTimestampSec),
+      onCourtOperationsApplied: (ops) => {
+        const removed = removeAppliedCourtOperations(this.db, ops);
+        if (removed > 0) logger.info('court', `${removed} court operation(s) committed on-chain and drained`);
       },
       pendingEvidence: (height) => drainEvidence(this.db, height),
       onEvidenceApplied: (list) => {

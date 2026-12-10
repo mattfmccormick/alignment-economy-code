@@ -302,8 +302,8 @@ export function courtRoutes(db: DatabaseSync): Router {
       const rows = db.prepare(
         `SELECT j.case_id, j.stake_amount, j.vote, j.voted_at,
                 c.type, c.level, c.status, c.challenger_id, c.defendant_id, c.voting_deadline, c.verdict
-         FROM court_jury j
-         JOIN court_cases c ON c.id = j.case_id
+         FROM legacy_court_jury j
+         JOIN legacy_court_cases c ON c.id = j.case_id
          WHERE j.juror_account_id = ?
          ORDER BY c.created_at DESC`
       ).all(accountId) as Array<Record<string, unknown>>;

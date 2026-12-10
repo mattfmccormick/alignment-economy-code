@@ -176,7 +176,7 @@ function setUpMinerDemo(minerAccountId: string): void {
 
   // 2. Jury duty: seat a real jury, drawn by the court, on a case this miner
   //    has no part in, with one other juror already voted (sealed).
-  const seatedOn = (db.prepare('SELECT case_id FROM court_jury WHERE juror_account_id = ? LIMIT 1').get(minerAccountId) as
+  const seatedOn = (db.prepare('SELECT case_id FROM legacy_court_jury WHERE juror_account_id = ? LIMIT 1').get(minerAccountId) as
     | { case_id: string }
     | undefined)?.case_id;
   if (seatedOn) {
@@ -185,7 +185,7 @@ function setUpMinerDemo(minerAccountId: string): void {
   }
   const target = db
     .prepare(
-      `SELECT id FROM court_cases
+      `SELECT id FROM legacy_court_cases
         WHERE status = 'arbitration_open' AND challenger_id != ? AND defendant_id != ?
         ORDER BY created_at LIMIT 1`,
     )

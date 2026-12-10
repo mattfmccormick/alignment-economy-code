@@ -17,6 +17,8 @@ import {
   enqueuePanelOperation,
   type PanelOperation,
 } from '../verification/panel-operation.js';
+import type { CourtOperation } from '../court/court-operation.js';
+import { admitCourtOperation } from '../court/admission.js';
 import {
   verifyTaggingOperation,
   enqueueTaggingOperation,
@@ -217,6 +219,24 @@ export class AENode {
       }
     });
 
+    this.peerManager.on('court_op:received', (data: unknown, senderId: string) => {
+      // The full check (shape, signature on this network and genesis, freshness
+      // and every chain-state rule) before queueing, and relay only what
+      // passed: court/admission.ts.
+      try {
+        const result = admitCourtOperation(this.db, data);
+        if (!result.ok) {
+          logger.warn('p2p', `Rejected gossiped court op: ${result.error}`);
+          return;
+        }
+        this.peerManager.relayCheckedGossip('new_court_op', data, senderId);
+        const op = data as CourtOperation;
+        logger.info('p2p', `Queued gossiped court op (${op.type}) from ${op.accountId.slice(0, 12)}…`);
+      } catch (err) {
+        logger.warn('p2p', `Rejected gossiped court op: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    });
+
     this.peerManager.on('panel_op:received', (data: unknown) => {
       try {
         const op = data as PanelOperation;
@@ -310,6 +330,11 @@ export class AENode {
   /** Gossip a signed miner operation so every node queues it for the next block. */
   broadcastMinerOp(op: MinerOperation): void {
     this.peerManager.broadcast('new_miner_op', op as unknown as Record<string, unknown>);
+  }
+
+  /** Gossip a signed court operation (already admitted here) so every node queues it for the next block. */
+  broadcastCourtOp(op: CourtOperation): void {
+    this.peerManager.broadcast('new_court_op', op as unknown as Record<string, unknown>);
   }
 
   /** Gossip a signed panel operation so every node queues it for the next block. */

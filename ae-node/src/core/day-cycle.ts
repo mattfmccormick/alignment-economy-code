@@ -17,6 +17,7 @@ import { cycleStateStore } from './stores/SqliteCycleStateStore.js';
 import { runTransaction } from '../db/connection.js';
 import { rebalanceVouchLocks, rebaseVouchStakes } from '../verification/vouching.js';
 import { rebaseCourtStakes, expireCourtDeadlines, courtRunsOnThisNetwork } from '../court/court.js';
+import { rebaseCourtStakes as rebaseChainCourtStakes } from '../court/stakes.js';
 import { rebaseValidatorStakes } from './consensus/registration.js';
 import { expireOverdueAssignments } from '../mining/fifo-queue.js';
 import { runMinerTierEvaluation } from '../mining/tiers.js';
@@ -368,6 +369,8 @@ export function rebase(db: DatabaseSync, nowSec: number = Math.floor(Date.now() 
     // day, in the same transaction as the balance rescale it has to match.
     if (!existing) {
       rebaseCourtStakes(db, targetTotal, preRebaseTotal);
+      // The on-chain court's stakes (court/stakes.ts), same reason.
+      rebaseChainCourtStakes(db, targetTotal, preRebaseTotal);
       // Vouch stakes sit in locked_balance too; same reason, same gate.
       rebaseVouchStakes(db, targetTotal, preRebaseTotal);
       // And validator stakes, or deregistering is refused after the first

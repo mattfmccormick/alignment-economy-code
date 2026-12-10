@@ -112,6 +112,8 @@ export function computeBlockHash(
   evidenceHash: string | null = null,
   // Appended last, '' for empty: approved protocol parameter changes (schema v25).
   paramChangesHash: string | null = null,
+  // Appended last, '' for empty: signed court operations (schema v27).
+  courtOperationsHash: string | null = null,
 ): string {
   const certPart = prevCommitCertHash ?? '';
   const changesPart = validatorChangesHash ?? '';
@@ -122,8 +124,9 @@ export function computeBlockHash(
   const taggingPart = taggingOperationsHash ?? '';
   const evidencePart = evidenceHash ?? '';
   const paramPart = paramChangesHash ?? '';
+  const courtPart = courtOperationsHash ?? '';
   return sha256(
-    `${number}${previousHash}${timestamp}${merkleRoot}${day}${certPart}${changesPart}${registrationsPart}${vouchPart}${minerPart}${panelPart}${taggingPart}${evidencePart}${paramPart}`,
+    `${number}${previousHash}${timestamp}${merkleRoot}${day}${certPart}${changesPart}${registrationsPart}${vouchPart}${minerPart}${panelPart}${taggingPart}${evidencePart}${paramPart}${courtPart}`,
   );
 }
 

@@ -1,7 +1,7 @@
 // Repository interface for court storage.
 //
-// The court tables hold disputes (court_cases) and the juror seats assigned
-// to each (court_jury). Cross-table operations involving account balance
+// The court tables hold disputes (legacy_court_cases) and the juror seats assigned
+// to each (legacy_court_jury). Cross-table operations involving account balance
 // changes (locking stake, paying bounty, burning losers) live in the court
 // business logic and use IAccountStore + ITransactionStore for those side
 // effects. This interface only owns reads/writes against the court tables.
@@ -33,7 +33,7 @@ export interface JurorInsert {
 }
 
 export interface ICourtStore {
-  // ── court_cases ────────────────────────────────────────────────
+  // ── legacy_court_cases ────────────────────────────────────────────────
 
   /** Insert a new case. Throws on id collision. */
   insertCase(input: CourtCaseInsert): void;
@@ -72,7 +72,7 @@ export interface ICourtStore {
   /** Record the final verdict on a case. */
   setVerdict(caseId: string, verdict: CourtCase['verdict'], status: CourtCase['status'], resolvedAt: number): void;
 
-  // ── court_jury ─────────────────────────────────────────────────
+  // ── legacy_court_jury ─────────────────────────────────────────────────
 
   /** Insert a juror seat for a case. */
   insertJuror(input: JurorInsert): void;

@@ -109,6 +109,7 @@ export class PeerManager extends EventEmitter {
   private seenMinerOps = new Set<string>();
   private seenPanelOps = new Set<string>();
   private seenTaggingOps = new Set<string>();
+  private seenCourtOps = new Set<string>();
   private seenParamChanges = new Set<string>();
   private seenEvidence = new Set<string>();
   private seenProposals = new Set<string>();
@@ -490,6 +491,18 @@ export class PeerManager extends EventEmitter {
         this.relayGossip('new_miner_op', msg.data, msg.senderId);
         break;
       }
+      case 'new_court_op': {
+        // Signed court operations go to every node's QUEUE and apply only at
+        // block commit. Unlike the other lanes, not relayed here: the node
+        // relays one only after checking it in full (relayCheckedGossip), so
+        // a peer cannot use this node to spread operations that cannot apply.
+        if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
+        const op = msg.data as { signature?: string };
+        const key = String(op?.signature ?? '');
+        if (!key || !this.markSeenAndAccept(this.seenCourtOps, key, 5000)) return;
+        this.emit('court_op:received', msg.data, msg.senderId);
+        break;
+      }
       case 'new_panel_op': {
         // Signed panel operations (create / score) gossip to every node's QUEUE,
         // same as vouch/miner ops: they apply deterministically at block commit,
@@ -814,6 +827,11 @@ export class PeerManager extends EventEmitter {
     senderId: string,
   ): void {
     this.broadcast(type, data, senderId);
+  }
+
+  /** Relay gossip the node has checked in full (court operations), to every peer but the sender. */
+  relayCheckedGossip(type: NetworkMessage['type'], data: unknown, senderId: string): void {
+    this.relayGossip(type, data, senderId);
   }
 
   sendTo(nodeId: string, type: NetworkMessage['type'], data: unknown): void {

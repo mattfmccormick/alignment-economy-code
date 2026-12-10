@@ -112,4 +112,9 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
 // approved block lane; double-sign evidence rides blocks and slashes, removes
 // and jails the signer; offline removal jails too. Both new lanes are folded
 // into the block hash, and the genesis block now commits to the genesis file.
-export const CHAIN_RULES_VERSION = '2026-12-09.3';
+// 2026-12-09.4: the court runs on chain. Court operations ride a new block lane
+// (folded into the block hash, signed over the network id and the genesis
+// hash), deadlines run from block timestamps, juries are drawn from a later
+// block's hash, votes are sealed then revealed, and one settlement moves every
+// point of a case. A defendant's savings are frozen from the filing block on.
+export const CHAIN_RULES_VERSION = '2026-12-09.4';

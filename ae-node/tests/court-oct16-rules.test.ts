@@ -164,7 +164,7 @@ describe('answer 4: withdrawing pays the floor to the defendant', () => {
     withdrawChallenge(db, second.id, other.accountId);
 
     // 31 days on, the first challenger may refile.
-    db.prepare('UPDATE court_cases SET resolved_at = ? WHERE id = ?').run(NOW - 31 * DAY, c.id);
+    db.prepare('UPDATE legacy_court_cases SET resolved_at = ? WHERE id = ?').run(NOW - 31 * DAY, c.id);
     assert.ok(fileChallenge(db, challenger.accountId, defendant, 'not_human', 10));
   });
 
@@ -382,35 +382,8 @@ describe('a court case cannot be turned into a chain halt or a dodge', () => {
     assert.equal(getAccount(db, defendant)!.lockedBalance, 0n, 'nothing moved into a stake');
   });
 
-  it('vouchers can pull out before a verdict, but not once a jury has found the account not human', () => {
-    const db = freshDb();
-    const challenger = miner(db, 10_000);
-    minerPool(db, 3);
-    const defendant = person(db);
-    const early = person(db, 10_000);
-    const late = person(db, 10_000);
-    const earlyVouch = createVouch(db, early, defendant, 10);
-    const lateVouch = createVouch(db, late, defendant, 10);
-    const withdrawOp = (voucherId: string, vouchId: string): VouchOperation => ({
-      type: 'vouch_withdraw', voucherId, vouchId, timestamp: NOW, signature: 'bb'.repeat(32),
-    });
-
-    const c = fileChallenge(db, challenger.accountId, defendant, 'not_human', 10);
-    // During arbitration a voucher may still change their mind (answer 6).
-    assert.equal(validateVouchOperationApplicable(db, withdrawOp(early, earlyVouch.id)), null);
-    applyVouchOperation(db, withdrawOp(early, earlyVouch.id), NOW);
-    assert.equal(getAccount(db, early)!.earnedBalance, pts(10_000), 'pulled out before any verdict, stake returned');
-
-    escalateToFull(db, c.id);
-    for (const j of selectJury(db, c.id, 'held')) submitVote(db, c.id, j, 'not_human');
-    resolveCase(db, c.id); // guilty, pending the appeal window
-
-    assert.match(validateVouchOperationApplicable(db, withdrawOp(late, lateVouch.id)) ?? '', /held until the case settles/);
-    applyVouchOperation(db, withdrawOp(late, lateVouch.id), NOW);
-    expireCourtDeadlines(db, NOW + 8 * DAY);
-    assert.equal(getAccount(db, late)!.earnedBalance, pts(9_000), 'the stake burned with the verdict');
-    assert.equal(getAccount(db, late)!.lockedBalance, 0n);
-  });
+  // Vouch withdrawal during a case is now the on-chain court's rule (the stake
+  // is held with the case): tests/court-chain-freeze.test.ts.
 
   it('only one appeal runs at a time, even when governance allows two', () => {
     const db = freshDb();

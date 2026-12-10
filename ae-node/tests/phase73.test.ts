@@ -325,7 +325,7 @@ describe('Phase 73: Court escrow (WP v2 §9.3)', () => {
     const appealCase = fileAppeal(db, courtCase.id);
     expireCourtDeadlines(db, nowSec() + 60);
     const appealJurors = db.prepare(
-      'SELECT miner_id FROM court_jury WHERE case_id = ?'
+      'SELECT miner_id FROM legacy_court_jury WHERE case_id = ?'
     ).all(appealCase.id) as Array<{ miner_id: string }>;
     assert.equal(appealJurors.length, jurorIds.length, 'appeal jury forms at the original size');
     assert.equal(getAccount(db, def.account.id)!.isEscrowed, true, 'escrow holds while the appeal runs');

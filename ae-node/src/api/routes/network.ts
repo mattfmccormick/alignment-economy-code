@@ -131,6 +131,7 @@ export function networkRoutes(db: DatabaseSync): Router {
         ...blockOps(row.miner_operations, 'miner'),
         ...blockOps(row.panel_operations, 'verification'),
         ...blockOps(row.validator_changes, 'validator'),
+        ...blockOps(row.court_operations, 'court'),
       ];
       res.json({
         success: true,
@@ -250,7 +251,7 @@ export function networkRoutes(db: DatabaseSync): Router {
 /** One non-transfer operation a block carried, as the block view shows it. */
 interface BlockOperationSummary {
   // No 'tag' kind: tagging ops are reported only as counts (tagActivity).
-  kind: 'account' | 'vouch' | 'miner' | 'verification' | 'validator';
+  kind: 'account' | 'vouch' | 'miner' | 'verification' | 'validator' | 'court';
   /** The op's own type (vouch_create, register, product_register...). */
   type: string;
   /** The account that signed it, when the op names one. */

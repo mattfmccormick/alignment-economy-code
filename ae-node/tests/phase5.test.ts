@@ -273,7 +273,7 @@ describe('Phase 5: Court and Enforcement System', () => {
     assert.equal(appealCase.appealOf, courtCase.id);
     assert.equal(appealCase.status, 'appeal_open');
     const countAppealJurors = () =>
-      (db.prepare('SELECT COUNT(*) AS cnt FROM court_jury WHERE case_id = ?').get(appealCase.id) as { cnt: number }).cnt;
+      (db.prepare('SELECT COUNT(*) AS cnt FROM legacy_court_jury WHERE case_id = ?').get(appealCase.id) as { cnt: number }).cnt;
     assert.equal(Number(countAppealJurors()), 0, 'filing an appeal does not seat a jury');
 
     const sweep = expireCourtDeadlines(db, nowSec() + 60);
@@ -281,7 +281,7 @@ describe('Phase 5: Court and Enforcement System', () => {
     assert.deepEqual(sweep.settled, [], 'the original case waits for its appeal');
 
     // Get appeal jurors: same size as the first jury
-    const appealJurors = db.prepare('SELECT miner_id FROM court_jury WHERE case_id = ?').all(appealCase.id) as Array<{ miner_id: string }>;
+    const appealJurors = db.prepare('SELECT miner_id FROM legacy_court_jury WHERE case_id = ?').all(appealCase.id) as Array<{ miner_id: string }>;
     assert.equal(appealJurors.length, jurorIds1.length, 'appeal jury is the same size as the original');
 
     // Verify no overlap with original jurors

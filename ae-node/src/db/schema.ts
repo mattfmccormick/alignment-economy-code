@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 
-const SCHEMA_VERSION = 26;
+const SCHEMA_VERSION = 27;
 
 // Evidence files an applicant uploaded to THIS node for a verification panel
 // (verification/evidence-files.ts). Node-local and private: never in a block,
@@ -65,6 +65,124 @@ export const REQUEST_NONCES_TABLE = `
     expires_at INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS idx_request_nonces_expiry ON request_nonces(expires_at);
+`;
+
+// The court, on chain (schema v27). Every row here is written only while a
+// committed block applies (court/case-apply.ts, court/jury.ts,
+// court/settlement.ts), from the block's own operations and timestamp, so every
+// node holds the same rows. court/tables.ts lists them for the state root
+// (COURT_CONSENSUS_TABLES). pending_court_operations is the node-local queue a
+// proposer drains into the next block, like the other op lanes. Shared by
+// TABLES and the v27 migration.
+export const COURT_TABLES = `
+  CREATE TABLE IF NOT EXISTS court_cases (
+    id TEXT PRIMARY KEY,
+    type TEXT NOT NULL,
+    challenger_id TEXT NOT NULL,
+    defendant_id TEXT NOT NULL,
+    counterpart_id TEXT,
+    challenger_stake TEXT NOT NULL,
+    challenger_stake_percent REAL NOT NULL,
+    status TEXT NOT NULL,
+    round INTEGER NOT NULL DEFAULT 1,
+    filed_at INTEGER NOT NULL,
+    filed_height INTEGER NOT NULL,
+    arbitration_deadline INTEGER NOT NULL,
+    trial_demanded INTEGER NOT NULL DEFAULT 0,
+    jury_seed_height INTEGER,
+    seated_at INTEGER,
+    commit_deadline INTEGER,
+    reveal_deadline INTEGER,
+    first_verdict TEXT,
+    first_verdict_at INTEGER,
+    appeal_deadline INTEGER,
+    appealed_by TEXT,
+    appeal_stake TEXT NOT NULL DEFAULT '0',
+    appeal_stake_percent REAL NOT NULL DEFAULT 0,
+    final_verdict TEXT,
+    outcome TEXT,
+    outcome_reason TEXT,
+    closed_at INTEGER,
+    closed_height INTEGER
+  );
+  CREATE TABLE IF NOT EXISTS court_case_parties (
+    case_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    account_id TEXT NOT NULL,
+    PRIMARY KEY (case_id, role)
+  );
+  CREATE TABLE IF NOT EXISTS court_jurors (
+    case_id TEXT NOT NULL,
+    round INTEGER NOT NULL,
+    juror_account_id TEXT NOT NULL,
+    miner_id TEXT NOT NULL,
+    seat INTEGER NOT NULL,
+    stake TEXT NOT NULL,
+    seated_at INTEGER NOT NULL,
+    PRIMARY KEY (case_id, round, juror_account_id)
+  );
+  CREATE TABLE IF NOT EXISTS court_votes (
+    case_id TEXT NOT NULL,
+    round INTEGER NOT NULL,
+    juror_account_id TEXT NOT NULL,
+    commitment TEXT NOT NULL,
+    committed_at INTEGER NOT NULL,
+    vote TEXT,
+    salt TEXT,
+    revealed_at INTEGER,
+    PRIMARY KEY (case_id, round, juror_account_id)
+  );
+  CREATE TABLE IF NOT EXISTS court_arguments (
+    id TEXT PRIMARY KEY,
+    case_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    submitter_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    text TEXT NOT NULL,
+    attachments TEXT,
+    offers TEXT,
+    created_at INTEGER NOT NULL,
+    height INTEGER NOT NULL,
+    UNIQUE (case_id, seq)
+  );
+  CREATE TABLE IF NOT EXISTS court_held_stakes (
+    case_id TEXT NOT NULL,
+    vouch_id TEXT NOT NULL,
+    account_id TEXT NOT NULL,
+    amount TEXT NOT NULL,
+    held_at INTEGER NOT NULL,
+    PRIMARY KEY (case_id, vouch_id)
+  );
+  CREATE TABLE IF NOT EXISTS court_juror_duty (
+    case_id TEXT NOT NULL,
+    round INTEGER NOT NULL,
+    juror_account_id TEXT NOT NULL,
+    miner_id TEXT NOT NULL,
+    committed INTEGER NOT NULL,
+    revealed INTEGER NOT NULL,
+    vote TEXT,
+    matched_final INTEGER,
+    no_show INTEGER NOT NULL,
+    stake TEXT NOT NULL,
+    paid TEXT NOT NULL,
+    recorded_at INTEGER NOT NULL,
+    PRIMARY KEY (case_id, round, juror_account_id)
+  );
+  CREATE TABLE IF NOT EXISTS pending_court_operations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id TEXT NOT NULL,
+    signature TEXT NOT NULL UNIQUE,
+    op_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_court_cases_defendant ON court_cases(defendant_id, status);
+  CREATE INDEX IF NOT EXISTS idx_court_cases_status ON court_cases(status);
+  CREATE INDEX IF NOT EXISTS idx_court_parties_account ON court_case_parties(account_id);
+  CREATE INDEX IF NOT EXISTS idx_court_jurors_account ON court_jurors(juror_account_id);
+  CREATE INDEX IF NOT EXISTS idx_court_arguments_case ON court_arguments(case_id, seq);
+  CREATE INDEX IF NOT EXISTS idx_court_held_account ON court_held_stakes(account_id);
+  CREATE INDEX IF NOT EXISTS idx_court_duty_account ON court_juror_duty(juror_account_id, recorded_at);
+  CREATE INDEX IF NOT EXISTS idx_pending_court_ops_created ON pending_court_operations(created_at);
 `;
 
 const TABLES = `
@@ -241,7 +359,11 @@ const TABLES = `
     -- Approved protocol-param changes carried by THIS block (schema v25).
     -- JSON-encoded ParamChange[]. Applied last in the block. NULL when none.
     -- Folded into the block hash like the lanes above.
-    param_changes TEXT
+    param_changes TEXT,
+    -- Signed court operations carried by THIS block (schema v27). JSON-encoded
+    -- CourtOperation[] (court/court-operation.ts). NULL when none. Folded into
+    -- the block hash, appended last.
+    court_operations TEXT
   );
 
   CREATE TABLE IF NOT EXISTS rebase_events (
@@ -457,7 +579,10 @@ const TABLES = `
     FOREIGN KEY (miner_id) REFERENCES miners(id)
   );
 
-  CREATE TABLE IF NOT EXISTS court_cases (
+  -- The node-local court (court/court.ts) until the on-chain court replaces
+  -- it. Renamed in schema v27 so the chain court (COURT_TABLES above) can use
+  -- the court_* names. Nothing here rides a block.
+  CREATE TABLE IF NOT EXISTS legacy_court_cases (
     id TEXT PRIMARY KEY,
     type TEXT NOT NULL,
     level TEXT NOT NULL,
@@ -475,7 +600,7 @@ const TABLES = `
     resolved_at INTEGER
   );
 
-  CREATE TABLE IF NOT EXISTS court_jury (
+  CREATE TABLE IF NOT EXISTS legacy_court_jury (
     id TEXT PRIMARY KEY,
     case_id TEXT NOT NULL,
     miner_id TEXT NOT NULL,
@@ -483,16 +608,10 @@ const TABLES = `
     stake_amount TEXT NOT NULL,
     vote TEXT,
     voted_at INTEGER,
-    FOREIGN KEY (case_id) REFERENCES court_cases(id)
+    FOREIGN KEY (case_id) REFERENCES legacy_court_cases(id)
   );
 
-  -- Append-only log of arguments (text submissions) made by the challenger or
-  -- defendant on a case. Both sides can post until the verdict resolves; jurors
-  -- read these alongside the case header before voting. attachment_hash is the
-  -- legacy single-file slot; attachments is a JSON list of {name, hash} (the
-  -- file stays with its owner, only its name and SHA-256 are shared) and offers
-  -- a JSON list of 'call' | 'in_person' (schema v22).
-  CREATE TABLE IF NOT EXISTS court_arguments (
+  CREATE TABLE IF NOT EXISTS legacy_court_arguments (
     id TEXT PRIMARY KEY,
     case_id TEXT NOT NULL,
     submitter_id TEXT NOT NULL,
@@ -502,7 +621,7 @@ const TABLES = `
     attachments TEXT,
     offers TEXT,
     created_at INTEGER NOT NULL,
-    FOREIGN KEY (case_id) REFERENCES court_cases(id)
+    FOREIGN KEY (case_id) REFERENCES legacy_court_cases(id)
   );
 
   CREATE TABLE IF NOT EXISTS products (
@@ -776,10 +895,10 @@ const INDEXES = `
   CREATE INDEX IF NOT EXISTS idx_miners_active ON miners(is_active);
   CREATE INDEX IF NOT EXISTS idx_miners_tier ON miners(tier);
   CREATE INDEX IF NOT EXISTS idx_miner_assignments ON miner_verification_assignments(miner_id);
-  CREATE INDEX IF NOT EXISTS idx_court_cases_defendant ON court_cases(defendant_id);
-  CREATE INDEX IF NOT EXISTS idx_court_cases_status ON court_cases(status);
-  CREATE INDEX IF NOT EXISTS idx_court_jury_case ON court_jury(case_id);
-  CREATE INDEX IF NOT EXISTS idx_court_arguments_case ON court_arguments(case_id, created_at);
+  CREATE INDEX IF NOT EXISTS idx_legacy_court_cases_defendant ON legacy_court_cases(defendant_id);
+  CREATE INDEX IF NOT EXISTS idx_legacy_court_cases_status ON legacy_court_cases(status);
+  CREATE INDEX IF NOT EXISTS idx_legacy_court_jury_case ON legacy_court_jury(case_id);
+  CREATE INDEX IF NOT EXISTS idx_legacy_court_arguments_case ON legacy_court_arguments(case_id, created_at);
   CREATE INDEX IF NOT EXISTS idx_products_manufacturer ON products(manufacturer_id);
   CREATE INDEX IF NOT EXISTS idx_spaces_parent ON spaces(parent_id);
   CREATE INDEX IF NOT EXISTS idx_supportive_tags_account_day ON supportive_tags(account_id, day);
@@ -844,6 +963,7 @@ export function initializeSchema(db: DatabaseSync): void {
       db.exec(TABLES);
       db.exec(INDEXES);
       db.exec(V26_INDEXES);
+      db.exec(COURT_TABLES);
       // DELETE first so a retry after a partial init cannot leave two rows.
       db.prepare('DELETE FROM schema_version').run();
       db.prepare('INSERT INTO schema_version (version) VALUES (?)').run(SCHEMA_VERSION);
@@ -1016,7 +1136,8 @@ function runMigrations(db: DatabaseSync, from: number, _to: number): void {
     const cols = db
       .prepare("PRAGMA table_info(court_cases)")
       .all() as Array<{ name: string }>;
-    if (!cols.some((c) => c.name === 'counterpart_id')) {
+    // Empty when the table never existed here (the v27 court renamed it).
+    if (cols.length > 0 && !cols.some((c) => c.name === 'counterpart_id')) {
       db.exec('ALTER TABLE court_cases ADD COLUMN counterpart_id TEXT');
     }
   }
@@ -1174,10 +1295,10 @@ function runMigrations(db: DatabaseSync, from: number, _to: number): void {
     // court_arguments.attachments + offers: files (name + SHA-256) and "open to
     // a live call / can meet in person" on a case post. Existing rows get NULL.
     const cols = db.prepare('PRAGMA table_info(court_arguments)').all() as Array<{ name: string }>;
-    if (!cols.some((c) => c.name === 'attachments')) {
+    if (cols.length > 0 && !cols.some((c) => c.name === 'attachments')) {
       db.exec('ALTER TABLE court_arguments ADD COLUMN attachments TEXT');
     }
-    if (!cols.some((c) => c.name === 'offers')) {
+    if (cols.length > 0 && !cols.some((c) => c.name === 'offers')) {
       db.exec('ALTER TABLE court_arguments ADD COLUMN offers TEXT');
     }
   }
@@ -1227,5 +1348,20 @@ function runMigrations(db: DatabaseSync, from: number, _to: number): void {
     }
     db.exec(TABLES);
     db.exec(V26_INDEXES);
+  }
+  if (from < 27) {
+    // The court moves on chain. Its tables take the court_* names, so the old
+    // node-local ones are dropped (a fresh genesis is required: CHAIN_RULES
+    // changed, and old cases are not migrated) and the node-local court keeps
+    // running on legacy_court_* until it is removed. Blocks gain a lane.
+    db.exec('DROP TABLE IF EXISTS court_jury; DROP TABLE IF EXISTS court_arguments; DROP TABLE IF EXISTS court_cases;');
+    db.exec(TABLES);
+    db.exec(INDEXES);
+    db.exec(V26_INDEXES);
+    db.exec(COURT_TABLES);
+    const blockCols = db.prepare('PRAGMA table_info(blocks)').all() as Array<{ name: string }>;
+    if (!blockCols.some((c) => c.name === 'court_operations')) {
+      db.exec('ALTER TABLE blocks ADD COLUMN court_operations TEXT');
+    }
   }
 }
