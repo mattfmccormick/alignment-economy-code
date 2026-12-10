@@ -17,7 +17,7 @@
 import { useEffect, useState, useCallback, useRef, type ChangeEvent, type RefObject } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { loadMinerWallet } from '../lib/keys';
-import { api, getChainBinding, revealVote, sealVote, type CaseHeader, type CaseArgument, type JurorRow } from '../lib/api';
+import { api, getChainDomain, revealVote, sealVote, type CaseHeader, type CaseArgument, type JurorRow } from '../lib/api';
 import { computeVoteCommitment, deriveVoteSalt, type JuryVote } from '../lib/court-ops';
 import { wsClient } from '../lib/websocket';
 import { displayPoints, timeAgo } from '../lib/formatting';
@@ -51,7 +51,7 @@ function refreshSoon(load: () => void): void {
 
 /** Which vote this miner sealed: the one whose seal matches the public commitment. */
 async function sealedVote(wallet: Wallet, caseId: string, round: number, commitment: string): Promise<JuryVote | null> {
-  const binding = await getChainBinding();
+  const binding = await getChainDomain();
   const salt = deriveVoteSalt(wallet.privateKey, binding, caseId, round);
   for (const v of ['human', 'not_human'] as const) {
     if (computeVoteCommitment(binding, caseId, round, wallet.accountId, v, salt) === commitment) return v;

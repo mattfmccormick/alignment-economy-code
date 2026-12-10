@@ -4,15 +4,17 @@
 // appealing and jury votes are each a court operation the person signs here,
 // with their own key, and the node only checks, queues and gossips it. The
 // bytes signed must match ae-node's courtCanonicalBytes exactly
-// (ae-node/src/court/court-operation.ts): they name this network and its
-// genesis block, so an operation signed for a test network or an older chain
-// can never be replayed on this one.
+// (ae-node/src/court/court-operation.ts). Like every other operation they
+// start with the chain domain (crypto.ts chainOpSigningString: this network's
+// id and its genesis block hash, from GET /status), so an operation signed for
+// a test network or an older chain can never be replayed on this one.
 //
 // The same file lives in ae-app and ae-miner; keep the two identical.
 
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { hmac } from '@noble/hashes/hmac.js';
+import { chainOpSigningString, type ChainDomain } from './crypto';
 
 export type CourtCaseType = 'not_human' | 'duplicate_account';
 export type CourtOffer = 'call' | 'in_person';
@@ -24,10 +26,7 @@ export interface CourtAttachmentRef {
 }
 
 /** Which network and which chain an operation is for (GET /status). */
-export interface ChainBinding {
-  networkId: string;
-  genesisHash: string;
-}
+export type ChainBinding = ChainDomain;
 
 export type UnsignedCourtOp =
   | { type: 'court_file'; accountId: string; timestamp: number; defendantId: string; caseType: CourtCaseType; counterpartId: string; stakePercent: number; text: string; attachments: CourtAttachmentRef[] }
@@ -73,7 +72,7 @@ function fieldsFor(op: UnsignedCourtOp): unknown[] {
 
 /** The exact string the signature covers (ae-node courtCanonicalBytes). */
 export function courtCanonicalBytes(op: UnsignedCourtOp, binding: ChainBinding): string {
-  return `ae.court.op.v1\n${binding.networkId}\n${binding.genesisHash}\n${JSON.stringify(fieldsFor(op))}`;
+  return chainOpSigningString(binding, `ae.court.op.v1|${JSON.stringify(fieldsFor(op))}`);
 }
 
 export function signCourtOp(op: UnsignedCourtOp, privateKeyHex: string, binding: ChainBinding): CourtOp {
@@ -81,7 +80,7 @@ export function signCourtOp(op: UnsignedCourtOp, privateKeyHex: string, binding:
   return { ...op, signature: bytesToHex(sig) } as CourtOp;
 }
 
-/** The case id a court_file operation will get (ae-node deriveCaseId). */
+/** The case id a court_file operation will get (ae-node deriveCaseId, seeded like core/chain-domain.ts derivedIdSeed). */
 export function courtCaseIdFor(op: CourtOp, binding: ChainBinding): string {
   return bytesToHex(sha256(utf8(`ae.court.case.v1\n${binding.networkId}\n${binding.genesisHash}\n${op.signature}`))).slice(0, 40);
 }

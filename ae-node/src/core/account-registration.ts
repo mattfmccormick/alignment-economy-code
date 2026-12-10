@@ -20,34 +20,60 @@
 //
 // What a registration proves
 // --------------------------
-// 1. Key possession. An ML-DSA-65 signature by the account's own key over four
+// 1. Key possession. An ML-DSA-65 signature by the account's own key over five
 //    lines joined with "\n" (UTF-8, no trailing newline):
 //
-//      ae-account-register-v1
+//      ae-account-register-v2
 //      <networkId>        from GET /api/v1/status
+//      <genesisHash>      from GET /api/v1/status (block 0's hash)
 //      <accountId>        derived from the public key
 //      <type>             individual | company | government | ai_bot
 //
 //    So nobody can register someone else's public key first (or as a
-//    different account type), and a registration made for a test network does
-//    not work on the real one.
+//    different account type), and a registration made for one chain (a test
+//    network, or an earlier launch under the same name) does not work on
+//    another.
 //
-// 2. Work. sha256 over four lines joined with "\n" (UTF-8):
+// 2. Work. sha256 over five lines joined with "\n" (UTF-8):
 //
-//      ae-account-pow-v1
+//      ae-account-pow-v2
 //      <networkId>
 //      <publicKey>        lowercase hex
+//      <sigHash>          sha256 (lowercase hex) of the signature's raw bytes
 //      <nonce>            base-10 integer, 0 to 2^53-1, no leading zeros
 //
-//    must start with at least `accounts.registration_pow_bits` zero bits
-//    (counted from the first byte, most significant bit first). At the default
-//    of 20 that is about a million hashes, a second or two on a phone: cheap
-//    for one account, expensive for ten thousand. The nonce comes last so a
-//    client hashes the fixed prefix once and only the nonce on each try.
+//    must start with at least requiredRegistrationPowBits zero bits (counted
+//    from the first byte, most significant bit first). The client signs first,
+//    then searches for the nonce. The nonce comes last so a client hashes the
+//    fixed prefix once and only the nonce on each try.
 //
-// Both are checked at the API, on gossip receipt and in block validation (a
+//    The proof covers the signature (December 2026). Before, it covered only
+//    the key, so one proof could be sent with any number of junk signatures,
+//    and each one cost this node a full ML-DSA check (thousands of times the
+//    cost of a hash) before it was refused. Now every signature this node
+//    checks first cost its sender the full proof of work.
+//
+//    How much work. accounts.registration_pow_bits (default 20, about a
+//    million hashes, a second or two on a phone) when sign-ups are calm. When
+//    more than REGISTRATION_POW_TARGET_PER_WINDOW accounts joined in the last
+//    REGISTRATION_POW_WINDOW_SEC (by block time), one more bit each time the
+//    count doubles, at most REGISTRATION_POW_MAX_EXTRA_BITS more. Counted from
+//    the accounts table at the block's own timestamp, so every node asks the
+//    same of every block; GET /status reports the number in force now.
+//
+// Cheapest checks first, everywhere: shape, already on chain, already queued,
+// queue room, the id, the proof of work, and only then the signature. Both
+// proofs are checked at the API, on gossip receipt and in block validation (a
 // block carrying a registration that fails either, or more registrations than
 // the cap, is invalid). The apply lane checks again and skips.
+//
+// The queue (pending_account_registrations) remembers who sent each entry:
+// 'local' for this node's own API, 'peer:<id>' for gossip. One peer may hold
+// at most MAX_PENDING_REGISTRATIONS_PER_PEER entries, gossip stops being
+// accepted when the queue is nine-tenths full (the rest is kept for this
+// node's own users), and this node's blocks take its own users' registrations
+// first, then one from each peer in turn. A flood from one peer can slow that
+// peer's sign-ups, not everyone's.
 //
 // What a registration does NOT carry: a balance, a percentHuman, a join day or
 // a creation time. The row starts empty at percentHuman 0; joinedDay is the
@@ -57,20 +83,28 @@
 // Ordering: registrations apply BEFORE the block's transactions, so a new
 // account can be paid inside the block that creates it.
 
+
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { sha256, sign, verify, deriveAccountId } from './crypto.js';
 import { accountStore, insertRegisteredAccount, VALID_ACCOUNT_TYPES } from './account.js';
 import { UnavailableError, ValidationError } from './errors.js';
-import { getNetworkId } from './network-id.js';
+import { chainDomain, type ChainDomain } from './chain-domain.js';
 import { cycleStateStore } from './stores/SqliteCycleStateStore.js';
 import { getParam } from '../config/params.js';
 import type { AccountType } from './types.js';
 
-export const ACCOUNT_REGISTRATION_SIGNATURE_PREFIX = 'ae-account-register-v1';
-export const ACCOUNT_REGISTRATION_POW_PREFIX = 'ae-account-pow-v1';
+export const ACCOUNT_REGISTRATION_SIGNATURE_PREFIX = 'ae-account-register-v2';
+export const ACCOUNT_REGISTRATION_POW_PREFIX = 'ae-account-pow-v2';
 export const REGISTRATION_POW_BITS_PARAM = 'accounts.registration_pow_bits';
 export const MAX_REGISTRATIONS_PER_BLOCK_PARAM = 'accounts.max_registrations_per_block';
+
+/** How far back (block time) the sign-up count for the proof-of-work difficulty looks. */
+export const REGISTRATION_POW_WINDOW_SEC = 3600;
+/** Sign-ups per window that cost only the base difficulty. Past it, one more bit each time the count doubles. */
+export const REGISTRATION_POW_TARGET_PER_WINDOW = 360;
+/** The most bits a busy hour adds to the base difficulty (8 bits = 256 times the work). */
+export const REGISTRATION_POW_MAX_EXTRA_BITS = 8;
 
 /**
  * Most registrations one node holds waiting for a block. Each one already cost
@@ -78,6 +112,10 @@ export const MAX_REGISTRATIONS_PER_BLOCK_PARAM = 'accounts.max_registrations_per
  * block it drains in a few minutes even when full.
  */
 export const MAX_PENDING_ACCOUNT_REGISTRATIONS = 10_000;
+/** Most queued registrations that came from any one peer. */
+export const MAX_PENDING_REGISTRATIONS_PER_PEER = 1_000;
+/** Past this many queued, gossip is refused; the rest is kept for this node's own users. */
+export const PEER_REGISTRATION_QUEUE_LIMIT = 9_000;
 
 /** ML-DSA-65: 1952-byte public key, 3309-byte signature, as hex. */
 const PUBLIC_KEY_HEX_LENGTH = 3904;
@@ -106,15 +144,23 @@ export interface RegistrationProblem {
 /** The exact text a registration signature covers. */
 export function accountRegistrationSigningString(input: {
   networkId: string;
+  genesisHash: string;
   accountId: string;
   type: string;
 }): string {
-  return [ACCOUNT_REGISTRATION_SIGNATURE_PREFIX, input.networkId, input.accountId, input.type].join('\n');
+  return [ACCOUNT_REGISTRATION_SIGNATURE_PREFIX, input.networkId, input.genesisHash, input.accountId, input.type].join(
+    '\n',
+  );
+}
+
+/** sha256 (lowercase hex) of a hex signature's raw bytes: the line the proof of work binds it by. */
+export function registrationSignatureHash(signatureHex: string): string {
+  return createHash('sha256').update(Buffer.from(signatureHex, 'hex')).digest('hex');
 }
 
 /** Everything the proof-of-work string holds before the nonce, newline included. */
-export function accountRegistrationPowPrefix(networkId: string, publicKey: string): string {
-  return `${ACCOUNT_REGISTRATION_POW_PREFIX}\n${networkId}\n${publicKey}\n`;
+export function accountRegistrationPowPrefix(networkId: string, publicKey: string, signatureHex: string): string {
+  return `${ACCOUNT_REGISTRATION_POW_PREFIX}\n${networkId}\n${publicKey}\n${registrationSignatureHash(signatureHex)}\n`;
 }
 
 /** Number of leading zero bits in a digest, most significant bit of byte 0 first. */
@@ -131,9 +177,14 @@ export function leadingZeroBits(digest: Uint8Array): number {
 }
 
 /** How many leading zero bits this nonce's proof-of-work hash has. */
-export function registrationPowZeroBits(networkId: string, publicKey: string, nonce: number): number {
+export function registrationPowZeroBits(
+  networkId: string,
+  publicKey: string,
+  signatureHex: string,
+  nonce: number,
+): number {
   const digest = createHash('sha256')
-    .update(accountRegistrationPowPrefix(networkId, publicKey) + String(nonce))
+    .update(accountRegistrationPowPrefix(networkId, publicKey, signatureHex) + String(nonce))
     .digest();
   return leadingZeroBits(digest);
 }
@@ -143,8 +194,14 @@ export function registrationPowZeroBits(networkId: string, publicKey: string, no
  * carry their own copies that yield to the UI between batches. Hashes the
  * fixed prefix once and copies that state for each try.
  */
-export function findRegistrationNonce(networkId: string, publicKey: string, bits: number, start = 0): number {
-  const base = createHash('sha256').update(accountRegistrationPowPrefix(networkId, publicKey));
+export function findRegistrationNonce(
+  networkId: string,
+  publicKey: string,
+  signatureHex: string,
+  bits: number,
+  start = 0,
+): number {
+  const base = createHash('sha256').update(accountRegistrationPowPrefix(networkId, publicKey, signatureHex));
   for (let nonce = start; nonce <= Number.MAX_SAFE_INTEGER; nonce++) {
     if (leadingZeroBits(base.copy().update(String(nonce)).digest()) >= bits) return nonce;
   }
@@ -152,11 +209,11 @@ export function findRegistrationNonce(networkId: string, publicKey: string, bits
 }
 
 /**
- * Build a complete registration: proof of work, then the signature. For
- * scripts and tests (the node never holds a user's private key).
+ * Build a complete registration: the signature, then the proof of work over
+ * it. For scripts and tests (the node never holds a user's private key).
  */
 export function signAccountRegistration(input: {
-  networkId: string;
+  domain: ChainDomain;
   publicKey: string;
   privateKey: string;
   type?: AccountType;
@@ -165,11 +222,18 @@ export function signAccountRegistration(input: {
   const publicKey = input.publicKey.toLowerCase();
   const accountId = deriveAccountId(publicKey);
   const type = input.type ?? 'individual';
-  const nonce = findRegistrationNonce(input.networkId, publicKey, input.powBits);
   const signature = sign(
-    new TextEncoder().encode(accountRegistrationSigningString({ networkId: input.networkId, accountId, type })),
+    new TextEncoder().encode(
+      accountRegistrationSigningString({
+        networkId: input.domain.networkId,
+        genesisHash: input.domain.genesisHash,
+        accountId,
+        type,
+      }),
+    ),
     input.privateKey,
   );
+  const nonce = findRegistrationNonce(input.domain.networkId, publicKey, signature, input.powBits);
   return { accountId, publicKey, type, nonce, signature };
 }
 
@@ -205,12 +269,12 @@ export function accountRegistrationShapeProblem(reg: unknown): string | null {
 }
 
 /**
- * Everything that makes a registration acceptable on its own, or the first
- * thing wrong with it: shape, id derived from the key, proof of work, then the
- * signature (cheapest check first). Does not look at whether the account
- * already exists; callers decide what that means.
+ * The cheap half: shape, id derived from the key, proof of work (a few
+ * hashes). No signature check. Every caller runs this before
+ * registrationSignatureProblem, so a signature is only ever checked once its
+ * sender paid the proof of work for that exact signature.
  */
-export function accountRegistrationProblem(
+export function registrationWorkProblem(
   reg: unknown,
   networkId: string,
   powBits: number,
@@ -221,28 +285,83 @@ export function accountRegistrationProblem(
   if (deriveAccountId(r.publicKey) !== r.accountId) {
     return { code: 'ACCOUNT_ID_MISMATCH', message: `accountId ${r.accountId} does not match its public key` };
   }
-  const got = registrationPowZeroBits(networkId, r.publicKey, r.nonce);
+  const got = registrationPowZeroBits(networkId, r.publicKey, r.signature, r.nonce);
   if (got < powBits) {
     return {
       code: 'INVALID_POW',
-      message: `proof of work too weak: this network needs ${powBits} leading zero bits, nonce ${r.nonce} gives ${got}`,
-    };
-  }
-  const signed = new TextEncoder().encode(
-    accountRegistrationSigningString({ networkId, accountId: r.accountId, type: r.type }),
-  );
-  if (!verify(signed, r.signature, r.publicKey)) {
-    return {
-      code: 'INVALID_SIGNATURE',
-      message: `signature does not verify against the account's own key for network ${networkId}`,
+      message: `proof of work too weak: this network needs ${powBits} leading zero bits right now, nonce ${r.nonce} gives ${got}`,
     };
   }
   return null;
 }
 
-/** The proof-of-work difficulty in force on this chain (a protocol param). */
+/** The expensive half: the ML-DSA signature by the account's own key. Assumes the shape passed. */
+export function registrationSignatureProblem(reg: AccountRegistration, domain: ChainDomain): RegistrationProblem | null {
+  const signed = new TextEncoder().encode(
+    accountRegistrationSigningString({
+      networkId: domain.networkId,
+      genesisHash: domain.genesisHash,
+      accountId: reg.accountId,
+      type: reg.type,
+    }),
+  );
+  if (!verify(signed, reg.signature, reg.publicKey)) {
+    return {
+      code: 'INVALID_SIGNATURE',
+      message: `signature does not verify against the account's own key for this chain (network ${domain.networkId})`,
+    };
+  }
+  return null;
+}
+
+/**
+ * Everything that makes a registration acceptable on its own, or the first
+ * thing wrong with it: shape, id, proof of work, then the signature (cheapest
+ * first). Does not look at whether the account already exists; callers decide
+ * what that means.
+ */
+export function accountRegistrationProblem(
+  reg: unknown,
+  domain: ChainDomain,
+  powBits: number,
+): RegistrationProblem | null {
+  return (
+    registrationWorkProblem(reg, domain.networkId, powBits) ??
+    registrationSignatureProblem(reg as AccountRegistration, domain)
+  );
+}
+
+/** The base proof-of-work difficulty (a protocol param): what a calm hour asks. */
 export function registrationPowBits(db: DatabaseSync): number {
   return wholeNumberParam(db, REGISTRATION_POW_BITS_PARAM, 0, 256);
+}
+
+/** How many bits a window with `recent` sign-ups adds to the base. */
+export function extraRegistrationPowBits(recent: number): number {
+  let extra = 0;
+  while (extra < REGISTRATION_POW_MAX_EXTRA_BITS && recent > REGISTRATION_POW_TARGET_PER_WINDOW * 2 ** extra) extra++;
+  return extra;
+}
+
+/** Accounts that joined in the window ending at `atSec` (block time, from the accounts table). */
+export function recentRegistrationCount(db: DatabaseSync, atSec: number): number {
+  const row = db
+    .prepare('SELECT COUNT(*) AS n FROM accounts WHERE created_at > ?')
+    .get(Math.floor(atSec) - REGISTRATION_POW_WINDOW_SEC) as { n: number };
+  return Number(row.n);
+}
+
+/**
+ * The proof-of-work difficulty a registration needs in a block with timestamp
+ * `atSec`: the base, plus a bit each time the last hour's sign-ups doubled past
+ * the target. Reads only chain state (accounts.created_at is the timestamp of
+ * the block that created each account), so every node gets the same number for
+ * the same block. Block validation and apply compute it once per block, before
+ * any of the block's own registrations are written. The API and this node's
+ * queue use the wall clock, which is close enough for admission.
+ */
+export function requiredRegistrationPowBits(db: DatabaseSync, atSec: number = Math.floor(Date.now() / 1000)): number {
+  return Math.min(256, registrationPowBits(db) + extraRegistrationPowBits(recentRegistrationCount(db, atSec)));
 }
 
 /** The most registrations one block may carry (a protocol param). */
@@ -263,22 +382,34 @@ function wholeNumberParam(db: DatabaseSync, key: string, low: number, high: numb
  * Why a block's registration lane is invalid, or null. Run by block
  * validation (catch-up sync and the pre-vote gate), after the pure shape check:
  * more than the per-block cap, the same account twice, or any registration that
- * fails accountRegistrationProblem makes the whole block invalid.
+ * fails accountRegistrationProblem at the difficulty in force for this block's
+ * timestamp makes the whole block invalid. Every registration's proof of work
+ * is checked before any signature.
  */
-export function blockAccountRegistrationsProblem(db: DatabaseSync, regs: unknown): string | null {
+export function blockAccountRegistrationsProblem(
+  db: DatabaseSync,
+  regs: unknown,
+  blockTimestampSec: number,
+): string | null {
   if (regs === undefined || regs === null) return null;
   if (!Array.isArray(regs)) return 'accountRegistrations must be an array';
   const cap = maxRegistrationsPerBlock(db);
   if (regs.length > cap) return `block carries ${regs.length} account registrations; at most ${cap} are allowed`;
-  const networkId = getNetworkId(db);
-  const bits = registrationPowBits(db);
+  if (regs.length === 0) return null;
+  if (!Number.isSafeInteger(blockTimestampSec)) return 'block timestamp must be a whole number';
+  const domain = chainDomain(db);
+  const bits = requiredRegistrationPowBits(db, blockTimestampSec);
   const seen = new Set<string>();
   for (let i = 0; i < regs.length; i++) {
-    const problem = accountRegistrationProblem(regs[i], networkId, bits);
+    const problem = registrationWorkProblem(regs[i], domain.networkId, bits);
     if (problem) return `accountRegistrations[${i}]: ${problem.message}`;
     const id = (regs[i] as AccountRegistration).accountId;
     if (seen.has(id)) return `accountRegistrations[${i}]: account ${id} is registered twice in one block`;
     seen.add(id);
+  }
+  for (let i = 0; i < regs.length; i++) {
+    const problem = registrationSignatureProblem(regs[i] as AccountRegistration, domain);
+    if (problem) return `accountRegistrations[${i}]: ${problem.message}`;
   }
   return null;
 }
@@ -308,18 +439,25 @@ export function computeAccountRegistrationsHash(regs: AccountRegistration[]): st
  *
  * Re-checks the registration (block validation already did; this is the
  * backstop) and throws a ValidationError if it fails, which applyOrSkip turns
- * into the same skip on every node. Deterministic: the network id comes from
- * genesis, the difficulty from protocol params, joinedDay from the chain's day
- * counter and createdAt from the block timestamp. No wall clock.
+ * into the same skip on every node. Deterministic: the network id and genesis
+ * hash come from the chain, the difficulty from protocol params and the
+ * accounts table at the block's timestamp (pass `powBits` computed once per
+ * block, before its first registration is written), joinedDay from the chain's
+ * day counter and createdAt from the block timestamp. No wall clock.
  *
- * Returns false (a no-op) when the account already exists.
+ * Returns false (a no-op) when the account already exists, checked before any
+ * signature work.
  */
 export function applyAccountRegistration(
   db: DatabaseSync,
   reg: AccountRegistration,
   blockTimestampSec: number,
+  powBits: number = requiredRegistrationPowBits(db, blockTimestampSec),
 ): boolean {
-  const problem = accountRegistrationProblem(reg, getNetworkId(db), registrationPowBits(db));
+  const shape = accountRegistrationShapeProblem(reg);
+  if (shape) throw new ValidationError(`Account registration refused: ${shape}`, 'INVALID_REGISTRATION');
+  if (accountStore(db).findById(reg.accountId)) return false;
+  const problem = accountRegistrationProblem(reg, chainDomain(db), powBits);
   if (problem) throw new ValidationError(`Account registration refused: ${problem.message}`, problem.code);
   return insertRegisteredAccount(accountStore(db), {
     id: reg.accountId,
@@ -334,28 +472,72 @@ export function applyAccountRegistration(
 
 export type SubmitOutcome = 'queued' | 'already_queued' | 'exists';
 
+/** Who handed this node a registration: its own API, or a peer by node id. */
+export type RegistrationSource = 'local' | `peer:${string}`;
+
+// Signatures that failed, so the same forged registration sent again (by the
+// API, or by gossip from a peer that does not dedupe) is refused without a
+// second ML-DSA check. Bounded; oldest forgotten first. Keyed by the
+// signature's hash and the chain, so it never refuses a valid registration.
+const REJECTED_SIGNATURE_MEMORY = 4096;
+const rejectedSignatures = new Set<string>();
+
+function rememberRejected(key: string): void {
+  rejectedSignatures.add(key);
+  if (rejectedSignatures.size > REJECTED_SIGNATURE_MEMORY) {
+    const oldest = rejectedSignatures.values().next().value;
+    if (oldest !== undefined) rejectedSignatures.delete(oldest);
+  }
+}
+
 /**
  * Accept a registration from the API or from gossip: validate it and queue it
  * for the next block this node proposes. Never writes an account row.
  *
- * Idempotent: an account that already exists returns 'exists', one already in
- * the queue returns 'already_queued' (the first registration queued for an
- * account wins). Throws a ValidationError for a bad registration and an
- * UnavailableError when the queue is full.
+ * Cheapest checks first: shape, already an account ('exists'), already queued
+ * ('already_queued', the first registration queued for an account wins), room
+ * in the queue for this source, the id and proof of work, and only then the
+ * signature. Throws a ValidationError for a bad registration and an
+ * UnavailableError when the queue (or this peer's share of it) is full.
  */
-export function submitAccountRegistration(db: DatabaseSync, reg: unknown): SubmitOutcome {
-  const problem = accountRegistrationProblem(reg, getNetworkId(db), registrationPowBits(db));
-  if (problem) throw new ValidationError(problem.message, problem.code);
+export function submitAccountRegistration(
+  db: DatabaseSync,
+  reg: unknown,
+  source: RegistrationSource = 'local',
+): SubmitOutcome {
+  const shape = accountRegistrationShapeProblem(reg);
+  if (shape) throw new ValidationError(shape, 'INVALID_REGISTRATION');
   const r = reg as AccountRegistration;
   if (accountStore(db).findById(r.accountId)) return 'exists';
   if (isAccountRegistrationPending(db, r.accountId)) return 'already_queued';
-  if (countPendingAccountRegistrations(db) >= MAX_PENDING_ACCOUNT_REGISTRATIONS) {
+  const queued = countPendingAccountRegistrations(db);
+  if (queued >= MAX_PENDING_ACCOUNT_REGISTRATIONS) {
     throw new UnavailableError(
       'This node has too many new accounts waiting for a block. Try again in a few minutes.',
       'REGISTRATION_QUEUE_FULL',
     );
   }
-  queueAccountRegistration(db, r);
+  if (source !== 'local') {
+    if (queued >= PEER_REGISTRATION_QUEUE_LIMIT) {
+      throw new UnavailableError('registration queue is nearly full; keeping the rest for this node\'s own users', 'REGISTRATION_QUEUE_FULL');
+    }
+    if (countPendingFromSource(db, source) >= MAX_PENDING_REGISTRATIONS_PER_PEER) {
+      throw new UnavailableError(`this peer already has ${MAX_PENDING_REGISTRATIONS_PER_PEER} registrations waiting here`, 'REGISTRATION_QUEUE_FULL');
+    }
+  }
+  const domain = chainDomain(db);
+  const work = registrationWorkProblem(r, domain.networkId, requiredRegistrationPowBits(db));
+  if (work) throw new ValidationError(work.message, work.code);
+  const rejectKey = `${domain.networkId}\n${domain.genesisHash}\n${registrationSignatureHash(r.signature)}\n${r.accountId}\n${r.type}`;
+  if (rejectedSignatures.has(rejectKey)) {
+    throw new ValidationError('this registration was already refused: its signature does not verify', 'INVALID_SIGNATURE');
+  }
+  const bad = registrationSignatureProblem(r, domain);
+  if (bad) {
+    rememberRejected(rejectKey);
+    throw new ValidationError(bad.message, bad.code);
+  }
+  queueAccountRegistration(db, r, source);
   return 'queued';
 }
 
@@ -364,11 +546,15 @@ export function submitAccountRegistration(db: DatabaseSync, reg: unknown): Submi
  * (submitAccountRegistration); drainAccountRegistrations re-checks anyway. A
  * second registration for an account already queued is ignored.
  */
-export function queueAccountRegistration(db: DatabaseSync, reg: AccountRegistration): void {
+export function queueAccountRegistration(
+  db: DatabaseSync,
+  reg: AccountRegistration,
+  source: RegistrationSource = 'local',
+): void {
   db.prepare(
-    `INSERT OR IGNORE INTO pending_account_registrations (account_id, registration_json, created_at)
-     VALUES (?, ?, ?)`,
-  ).run(reg.accountId, JSON.stringify(reg), Math.floor(Date.now() / 1000));
+    `INSERT OR IGNORE INTO pending_account_registrations (account_id, registration_json, created_at, source)
+     VALUES (?, ?, ?, ?)`,
+  ).run(reg.accountId, JSON.stringify(reg), Math.floor(Date.now() / 1000), source);
 }
 
 /** Is a registration for this account waiting in this node's queue? */
@@ -383,36 +569,56 @@ function countPendingAccountRegistrations(db: DatabaseSync): number {
   return Number(row.n);
 }
 
+function countPendingFromSource(db: DatabaseSync, source: string): number {
+  const row = db
+    .prepare('SELECT COUNT(*) AS n FROM pending_account_registrations WHERE source = ?')
+    .get(source) as { n: number };
+  return Number(row.n);
+}
+
 /**
- * Registrations for the next block this node proposes, oldest first, at most
- * `limit` (the per-block cap by default).
+ * Registrations for the next block this node proposes, at most `limit` (the
+ * per-block cap by default): this node's own users' first, oldest first, then
+ * one from each peer in turn (each peer's oldest, then each peer's second, and
+ * so on), so one peer flooding the queue cannot crowd out the others.
  *
- * Re-checks every entry and deletes the ones that can no longer go in a block:
- * accounts that already exist (registered through another node's block, or
- * learned by sync), and entries that no longer pass (a malformed row, or a
- * difficulty raised since they were queued). Without this one bad row would
+ * Re-checks every entry, cheapest first, and deletes the ones that can no
+ * longer go in a block: accounts that already exist (registered through another
+ * node's block, or learned by sync; checked before any signature work), and
+ * entries that no longer pass (a malformed row, or a proof of work below the
+ * difficulty in force now, which a busy hour raises; the wallet sends a fresh
+ * registration when its pending one disappears). Without this one bad row would
  * make every block this node proposes invalid, forever.
  */
 export function drainAccountRegistrations(
   db: DatabaseSync,
   limit: number = maxRegistrationsPerBlock(db),
+  nowSec: number = Math.floor(Date.now() / 1000),
 ): AccountRegistration[] {
-  const networkId = getNetworkId(db);
-  const bits = registrationPowBits(db);
+  const domain = chainDomain(db);
+  const bits = requiredRegistrationPowBits(db, nowSec);
   const store = accountStore(db);
   const picked: AccountRegistration[] = [];
+  const pickedIds: number[] = [];
   const drop = db.prepare('DELETE FROM pending_account_registrations WHERE id = ?');
   const page = db.prepare(
-    `SELECT id, registration_json FROM pending_account_registrations
-     WHERE id > ? ORDER BY id ASC LIMIT ?`,
+    `SELECT id, registration_json FROM (
+       SELECT id, registration_json,
+              CASE WHEN source = 'local' THEN 0 ELSE 1 END AS grp,
+              ROW_NUMBER() OVER (PARTITION BY source ORDER BY id) AS rk
+         FROM pending_account_registrations
+        WHERE id NOT IN (SELECT value FROM json_each(?))
+     )
+     ORDER BY grp ASC, rk ASC, id ASC
+     LIMIT ?`,
   );
-  let afterId = 0;
   while (picked.length < limit) {
-    const rows = page.all(afterId, limit) as Array<{ id: number; registration_json: string }>;
+    const rows = page.all(JSON.stringify(pickedIds), limit - picked.length) as Array<{
+      id: number;
+      registration_json: string;
+    }>;
     if (rows.length === 0) break;
     for (const row of rows) {
-      if (picked.length >= limit) break;
-      afterId = row.id;
       let reg: unknown;
       try {
         reg = JSON.parse(row.registration_json);
@@ -420,10 +626,15 @@ export function drainAccountRegistrations(
         reg = null;
       }
       const usable =
-        accountRegistrationProblem(reg, networkId, bits) === null &&
-        !store.findById((reg as AccountRegistration).accountId);
-      if (usable) picked.push(reg as AccountRegistration);
-      else drop.run(row.id);
+        accountRegistrationShapeProblem(reg) === null &&
+        !store.findById((reg as AccountRegistration).accountId) &&
+        accountRegistrationProblem(reg, domain, bits) === null;
+      if (usable) {
+        picked.push(reg as AccountRegistration);
+        pickedIds.push(row.id);
+      } else {
+        drop.run(row.id);
+      }
     }
   }
   return picked;

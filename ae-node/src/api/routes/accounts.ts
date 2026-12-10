@@ -5,7 +5,7 @@ import { isFrozen } from '../../court/freeze.js';
 import { deriveAccountId } from '../../core/crypto.js';
 import {
   isAccountRegistrationPending,
-  registrationPowBits,
+  requiredRegistrationPowBits,
   submitAccountRegistration,
   type AccountRegistration,
 } from '../../core/account-registration.js';
@@ -65,11 +65,11 @@ export function accountRoutes(db: DatabaseSync, accountBroadcaster?: AccountBroa
   // keypair on the device (from a BIP39 mnemonic in the apps) and sends ONLY
   // the public key, plus two proofs (core/account-registration.ts):
   //   - signature: by the account's own key over
-  //     "ae-account-register-v1\n<networkId>\n<accountId>\n<type>";
-  //   - nonce: proof of work, sha256 of
-  //     "ae-account-pow-v1\n<networkId>\n<publicKey>\n<nonce>" must start
-  //     with `accounts.registration_pow_bits` zero bits (GET /status says how
-  //     many).
+  //     "ae-account-register-v2\n<networkId>\n<genesisHash>\n<accountId>\n<type>";
+  //   - nonce: proof of work over that signature, sha256 of
+  //     "ae-account-pow-v2\n<networkId>\n<publicKey>\n<sha256 of the signature bytes>\n<nonce>"
+  //     must start with the zero bits GET /status accountRegistration.powBits
+  //     reports (the base, plus more in a busy hour).
   //
   // This does NOT create the account. It checks the registration, queues it
   // for the next block, gossips it, and answers 202 { accountId, pending: true }.
@@ -143,7 +143,7 @@ export function accountRoutes(db: DatabaseSync, accountBroadcaster?: AccountBroa
           error: {
             code: 'REGISTRATION_PROOF_REQUIRED',
             message:
-              `A new account needs a proof of work (nonce, ${registrationPowBits(db)} leading zero bits) and a ` +
+              `A new account needs a proof of work (nonce, ${requiredRegistrationPowBits(db)} leading zero bits) and a ` +
               `signature by the account's own key, both for network ${getNetworkId(db)}. ` +
               'Update the wallet, or see core/account-registration.ts for the format.',
           },
@@ -154,7 +154,7 @@ export function accountRoutes(db: DatabaseSync, accountBroadcaster?: AccountBroa
       const reg = { accountId, publicKey, type, nonce, signature };
       // Throws a ValidationError (bad proof) or UnavailableError (queue full);
       // the error handler turns those into 400 / 503 with their codes.
-      submitAccountRegistration(db, reg);
+      submitAccountRegistration(db, reg, 'local');
 
       // Tell the network on every submission, a repeat included: gossip is
       // best effort, and a retry is the client's way of saying it may have

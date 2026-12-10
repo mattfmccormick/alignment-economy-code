@@ -5,8 +5,12 @@ import { countActiveParticipants } from '../../core/account.js';
 import { getCycleState } from '../../core/day-cycle.js';
 import { getConnectedClients } from '../websocket.js';
 import { getNetworkId } from '../../core/network-id.js';
-import { chainGenesisHash } from '../../court/court-operation.js';
-import { maxRegistrationsPerBlock, registrationPowBits } from '../../core/account-registration.js';
+import {
+  maxRegistrationsPerBlock,
+  registrationPowBits,
+  requiredRegistrationPowBits,
+} from '../../core/account-registration.js';
+import { getGenesisHash } from '../../core/chain-domain.js';
 
 export interface NodeIdentitySummary {
   /** The account this node validates as, or null on an observer. */
@@ -62,15 +66,18 @@ export function healthRoutes(
         // read it here before signing. Public by design: it is a label that
         // keeps signatures from crossing networks, not a secret.
         networkId: getNetworkId(db),
-        // The genesis block hash. Court operations sign over it as well as the
-        // network id (court/court-operation.ts), so one signed on another
-        // genesis of the same network cannot be replayed here.
-        genesisHash: chainGenesisHash(db),
+        // This chain's genesis block hash. Every operation and account
+        // registration is signed over the network id AND this hash
+        // (core/chain-domain.ts), so a signature made for one chain is
+        // worthless on another that shares its name. Public, like the id.
+        genesisHash: getGenesisHash(db),
         // What a new account registration needs right now: the proof-of-work
-        // difficulty (leading zero bits) and how many registrations fit in one
-        // block. Wallets read this before computing the proof.
+        // difficulty (leading zero bits; the base, plus more in a busy hour)
+        // and how many registrations fit in one block. Wallets read this
+        // before computing the proof.
         accountRegistration: {
-          powBits: registrationPowBits(db),
+          powBits: requiredRegistrationPowBits(db),
+          basePowBits: registrationPowBits(db),
           maxPerBlock: maxRegistrationsPerBlock(db),
         },
         node: {

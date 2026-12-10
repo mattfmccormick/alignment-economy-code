@@ -22,6 +22,7 @@ import { signedBody } from './helpers/auth.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
 import { verificationStore } from '../src/verification/panel.js';
 import { randomUUID } from 'node:crypto';
+import { chainDomain } from '../src/core/chain-domain.js';
 
 function freshDb(): DatabaseSync {
   const db = new DatabaseSync(':memory:');
@@ -114,7 +115,7 @@ describe('POST /miners/vouches/:id/withdraw', () => {
     const staked = getAccount(db, voucher.accountId)!.lockedBalance;
 
     const ts = Math.floor(Date.now() / 1000);
-    const op = signVouchWithdraw({
+    const op = signVouchWithdraw({ domain: chainDomain(db),
       voucherId: voucher.accountId,
       vouchId: vouch.id,
       timestamp: ts,

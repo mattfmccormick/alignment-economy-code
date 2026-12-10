@@ -25,7 +25,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { sha256, sign, verify } from '../core/crypto.js';
 import { getAccount } from '../core/account.js';
-import { getNetworkId } from '../core/network-id.js';
+import { chainDomain, chainOpSigningString, derivedIdSeed, type ChainDomain } from '../core/chain-domain.js';
 import { SIGNED_OP_MAX_AGE_SEC, SIGNED_OP_MAX_FUTURE_SEC } from '../core/consensus/signed-op-sequence.js';
 
 export type CaseType = 'not_human' | 'duplicate_account';
@@ -135,26 +135,16 @@ const OFFERS: ReadonlySet<string> = new Set(['call', 'in_person']);
 
 // ─── Chain binding ─────────────────────────────────────────────────────────
 
-const genesisCache = new WeakMap<DatabaseSync, string>();
-
-/** This chain's genesis block hash ('' on a database with no genesis block, e.g. bare unit tests). */
-export function chainGenesisHash(db: DatabaseSync): string {
-  const cached = genesisCache.get(db);
-  if (cached !== undefined) return cached;
-  const row = db.prepare('SELECT hash FROM blocks WHERE number = 0').get() as { hash: string } | undefined;
-  if (!row) return '';
-  genesisCache.set(db, row.hash);
-  return row.hash;
-}
+// Court operations bind the chain the way every other lane does
+// (core/chain-domain.ts): the signed bytes start with "ae-chain-op-v1", the
+// network id and the genesis block hash, and every id derived from an
+// operation folds in both.
 
 /** What every court signature and derived id is bound to. */
-export interface ChainBinding {
-  networkId: string;
-  genesisHash: string;
-}
+export type ChainBinding = ChainDomain;
 
 export function chainBinding(db: DatabaseSync): ChainBinding {
-  return { networkId: getNetworkId(db), genesisHash: chainGenesisHash(db) };
+  return chainDomain(db);
 }
 
 // ─── Canonical bytes ───────────────────────────────────────────────────────
@@ -186,13 +176,13 @@ function fieldsFor(op: CourtOperation): unknown[] {
  * apps build the same string (ae-miner/src/lib/court.ts, ae-app/src/lib/court.ts).
  */
 export function courtCanonicalBytes(op: CourtOperation, binding: ChainBinding): string {
-  return `ae.court.op.v1\n${binding.networkId}\n${binding.genesisHash}\n${JSON.stringify(fieldsFor(op))}`;
+  return chainOpSigningString(binding, `ae.court.op.v1|${JSON.stringify(fieldsFor(op))}`);
 }
 
 // ─── Derived ids ───────────────────────────────────────────────────────────
 
 function derive(kind: string, signature: string, binding: ChainBinding): string {
-  return sha256(`ae.court.${kind}.v1\n${binding.networkId}\n${binding.genesisHash}\n${signature}`).slice(0, 40);
+  return sha256(derivedIdSeed(binding, `ae.court.${kind}.v1`, signature)).slice(0, 40);
 }
 
 export function deriveCaseId(op: CourtOpFile, binding: ChainBinding): string {

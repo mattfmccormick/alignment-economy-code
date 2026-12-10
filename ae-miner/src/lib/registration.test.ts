@@ -7,6 +7,7 @@ import {
   deriveAccountId,
   findRegistrationNonce,
   registrationPowZeroBits,
+  registrationSignatureHash,
   registrationSigningString,
   registrationStageText,
   type RegistrationStage,
@@ -24,33 +25,39 @@ const accountId = deriveAccountId(kp.publicKey);
 
 describe('registration proofs', () => {
   it('finds the same nonce ae-node does (shared test vector)', async () => {
-    // From ae-node: findRegistrationNonce('ae-local', 'ab' x 1952, 12) === 1250.
-    const nonce = await findRegistrationNonce('ae-local', 'ab'.repeat(1952), 12);
-    expect(nonce).toBe(1250);
-    expect(registrationPowZeroBits('ae-local', 'ab'.repeat(1952), 1250)).toBeGreaterThanOrEqual(12);
-    expect(registrationPowZeroBits('ae-local', 'ab'.repeat(1952), 0)).toBe(0);
+    // From ae-node, over key 'ab' x 1952 and signature 'cd' x 3309: the proof
+    // of work covers the signature, so the vector names both.
+    const pk = 'ab'.repeat(1952);
+    const sig = 'cd'.repeat(3309);
+    expect(registrationSignatureHash(sig)).toBe('a7caa9d70729411839f52607ae2f7267a01f53d7c84e0872111e162041928a6b');
+    const nonce = await findRegistrationNonce('ae-local', pk, sig, 12);
+    expect(nonce).toBe(366);
+    expect(registrationPowZeroBits('ae-local', pk, sig, 366)).toBeGreaterThanOrEqual(12);
+    expect(registrationPowZeroBits('ae-local', pk, 'ef'.repeat(3309), 366)).toBeLessThan(12);
   });
 
-  it('signs the four-line string with the account key', async () => {
-    const reg = await buildAccountRegistration({ networkId: 'ae-test', publicKey: kp.publicKey, privateKey: kp.privateKey, powBits: 8 });
+  it('signs the five-line string with the account key, then proves work over that signature', async () => {
+    const G = 'f'.repeat(64);
+    const reg = await buildAccountRegistration({ networkId: 'ae-test', genesisHash: G, publicKey: kp.publicKey, privateKey: kp.privateKey, powBits: 8 });
     expect(reg.accountId).toBe(accountId);
     expect(reg.type).toBe('individual');
-    expect(registrationSigningString('ae-test', accountId, 'individual')).toBe(`ae-account-register-v1\nae-test\n${accountId}\nindividual`);
-    const msg = new TextEncoder().encode(registrationSigningString('ae-test', accountId, 'individual'));
+    expect(registrationSigningString('ae-test', G, accountId, 'individual')).toBe(`ae-account-register-v2\nae-test\n${G}\n${accountId}\nindividual`);
+    const msg = new TextEncoder().encode(registrationSigningString('ae-test', G, accountId, 'individual'));
     expect(ml_dsa65.verify(hexToBytes(reg.signature), msg, hexToBytes(kp.publicKey))).toBe(true);
-    expect(registrationPowZeroBits('ae-test', kp.publicKey, reg.nonce)).toBeGreaterThanOrEqual(8);
+    expect(registrationPowZeroBits('ae-test', kp.publicKey, reg.signature, reg.nonce)).toBeGreaterThanOrEqual(8);
   });
 
   it('works in slices, reports progress, and can be cancelled', async () => {
     const seen: number[] = [];
-    const nonce = await findRegistrationNonce('ae-test', kp.publicKey, 16, { sliceMs: 1, onProgress: (p) => seen.push(p.percent) });
-    expect(registrationPowZeroBits('ae-test', kp.publicKey, nonce)).toBeGreaterThanOrEqual(16);
+    const sig = 'cd'.repeat(3309);
+    const nonce = await findRegistrationNonce('ae-test', kp.publicKey, sig, 16, { sliceMs: 1, onProgress: (p) => seen.push(p.percent) });
+    expect(registrationPowZeroBits('ae-test', kp.publicKey, sig, nonce)).toBeGreaterThanOrEqual(16);
     expect(seen.length).toBeGreaterThan(0);
     expect(seen.every((p) => p >= 0 && p <= 99)).toBe(true);
 
     const stop = new AbortController();
     stop.abort();
-    await expect(findRegistrationNonce('ae-test', kp.publicKey, 30, { signal: stop.signal })).rejects.toThrow(/cancelled/);
+    await expect(findRegistrationNonce('ae-test', kp.publicKey, sig, 30, { signal: stop.signal })).rejects.toThrow(/cancelled/);
   });
 
   it('progress text is plain and names the Alignment Economy', () => {
@@ -74,6 +81,9 @@ describe('registerAccount', () => {
   let commitAfterPolls: number;
   let polls: number;
   let postAnswer: (() => Response) | null;
+  let powBits: number;
+  let dropAfterPolls: number;
+  const GENESIS = 'a'.repeat(64);
 
   function json(body: unknown, status = 200): Response {
     return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -86,8 +96,10 @@ describe('registerAccount', () => {
     commitAfterPolls = 1;
     polls = 0;
     postAnswer = null;
+    powBits = 8;
+    dropAfterPolls = Number.POSITIVE_INFINITY;
     vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
-      if (url.endsWith('/status')) return json({ status: 'ok', networkId: 'ae-test', accountRegistration: { powBits: 8, maxPerBlock: 25 } });
+      if (url.endsWith('/status')) return json({ status: 'ok', networkId: 'ae-test', genesisHash: GENESIS, accountRegistration: { powBits, maxPerBlock: 25 } });
       if (url.endsWith('/accounts') && init.method === 'POST') {
         const body = JSON.parse(String(init.body));
         posts.push(body);
@@ -97,6 +109,8 @@ describe('registerAccount', () => {
       }
       if (url.includes(`/accounts/${accountId}`)) {
         if (pendingOnNode && ++polls > commitAfterPolls) exists = true;
+        // The node dropped the registration (a busy hour raised the work).
+        if (pendingOnNode && polls > dropAfterPolls) pendingOnNode = false;
         if (exists) return json({ success: true, data: { id: accountId, publicKey: kp.publicKey } });
         return json({ success: false, error: { code: 'NOT_FOUND', message: 'not found', pending: pendingOnNode } }, 404);
       }
@@ -121,7 +135,9 @@ describe('registerAccount', () => {
     expect(posts).toHaveLength(1);
     expect(Object.keys(posts[0]).sort()).toEqual(['nonce', 'publicKey', 'signature', 'type']);
     expect(JSON.stringify(posts[0])).not.toContain(kp.privateKey);
-    expect(registrationPowZeroBits('ae-test', kp.publicKey, posts[0].nonce as number)).toBeGreaterThanOrEqual(8);
+    expect(registrationPowZeroBits('ae-test', kp.publicKey, posts[0].signature as string, posts[0].nonce as number)).toBeGreaterThanOrEqual(8);
+    const signed = new TextEncoder().encode(registrationSigningString('ae-test', GENESIS, accountId, 'individual'));
+    expect(ml_dsa65.verify(hexToBytes(posts[0].signature as string), signed, hexToBytes(kp.publicKey))).toBe(true);
     expect(stages[0]).toBe('working');
     expect(stages).toContain('sending');
     expect(stages[stages.length - 1]).toBe('waiting');
@@ -141,6 +157,28 @@ describe('registerAccount', () => {
     const retry = await api.registerAccount({ publicKey: kp.publicKey, privateKey: kp.privateKey, pollMs: 1 });
     expect(retry.success).toBe(true);
     expect(posts).toHaveLength(1);
+  });
+
+  it('makes a fresh registration with the new difficulty when the node drops the first one', async () => {
+    commitAfterPolls = Number.POSITIVE_INFINITY;
+    dropAfterPolls = 1;
+    let sent = 0;
+    postAnswer = () => {
+      sent++;
+      pendingOnNode = true;
+      if (sent === 2) {
+        // The second registration lands.
+        commitAfterPolls = polls + 1;
+        dropAfterPolls = Number.POSITIVE_INFINITY;
+      } else {
+        powBits = 10; // what /status says now
+      }
+      return json({ success: true, data: { accountId, pending: true } }, 202);
+    };
+    const res = await api.registerAccount({ publicKey: kp.publicKey, privateKey: kp.privateKey, pollMs: 1 });
+    expect(res.success).toBe(true);
+    expect(posts).toHaveLength(2);
+    expect(registrationPowZeroBits('ae-test', kp.publicKey, posts[1].signature as string, posts[1].nonce as number)).toBeGreaterThanOrEqual(10);
   });
 
   it('returns an existing account without any work', async () => {

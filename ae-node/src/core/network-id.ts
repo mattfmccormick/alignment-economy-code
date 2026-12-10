@@ -119,9 +119,17 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
 // AND by stake of the parent block's validator set; every governable param has
 // bounds or a shape check; validators need consensus.validator_min_percent_human;
 // a genesis file carries and hashes the full param map.
-// 2026-12-09.5: the court runs on chain. Court operations ride a new block lane
-// (folded into the block hash, signed over the network id and the genesis
-// hash), deadlines run from block timestamps, juries are drawn from a later
+// 2026-12-09.5: every vouch, miner, panel and tagging op, and every account
+// registration, is signed over the network id AND the genesis hash
+// (core/chain-domain.ts), and the ids derived from them fold in both. The
+// registration proof of work covers the signature and rises in a busy hour.
+// Panel ops meet the full lane rules at apply (individuals only, one open
+// review, a day's validity, no file from another account's completed review,
+// at most 10 new requests a block), so an older node would apply blocks
+// differently.
+// 2026-12-09.6: the court runs on chain. Court operations ride a new block lane
+// (folded into the block hash, signed over the chain domain of
+// core/chain-domain.ts, with a day's validity), deadlines run from block timestamps, juries are drawn from a later
 // block's hash, votes are sealed then revealed, and one settlement moves every
 // point of a case. A defendant's savings are frozen from the filing block on.
-export const CHAIN_RULES_VERSION = '2026-12-09.5';
+export const CHAIN_RULES_VERSION = '2026-12-09.6';

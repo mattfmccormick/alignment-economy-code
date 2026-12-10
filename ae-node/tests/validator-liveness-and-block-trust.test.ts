@@ -468,8 +468,8 @@ describe('old signed validator and miner changes cannot be replayed', () => {
   it('a miner sign-up replayed after signing off is skipped', () => {
     const db = freshDb();
     const s = signer(db);
-    const reg = signMinerRegister({ accountId: s.id, timestamp: T0, accountPrivateKey: s.priv });
-    const dereg = signMinerDeregister({ accountId: s.id, timestamp: T0 + 10, accountPrivateKey: s.priv });
+    const reg = signMinerRegister({ domain: chainDomain(db), accountId: s.id, timestamp: T0, accountPrivateKey: s.priv });
+    const dereg = signMinerDeregister({ domain: chainDomain(db), accountId: s.id, timestamp: T0 + 10, accountPrivateKey: s.priv });
     commit(db, { minerOperations: [reg] }, T0 + 5);
     assert.ok(getMinerByAccount(db, s.id));
     commit(db, { minerOperations: [dereg] }, T0 + 15);
@@ -498,7 +498,7 @@ describe('block hashes commit to signatures and order', () => {
     lowerRegistrationPow(db);
     const kp = generateKeyPair();
     const id = deriveAccountIdFor(kp.publicKey);
-    const op = signMinerRegister({ accountId: id, timestamp: T0, accountPrivateKey: kp.privateKey });
+    const op = signMinerRegister({ domain: chainDomain(db), accountId: id, timestamp: T0, accountPrivateKey: kp.privateKey });
     const base = { number: 1, day: 1, timestamp: T0, previousHash: 'x', hash: 'y', merkleRoot: 'z', transactionCount: 0, rebaseEvent: null } as unknown as IncomingBlockPayload;
     assert.equal(checkBlockOperationSignatures(db, { ...base, minerOperations: [op] }).valid, false, 'unknown signer');
     const withReg = {
@@ -560,7 +560,7 @@ describe('malformed blocks and operations cannot stop the chain', () => {
     const db = freshDb();
     const voucher = signer(db);
     const vouched = signer(db);
-    const op = signVouchCreate({
+    const op = signVouchCreate({ domain: chainDomain(db),
       voucherId: voucher.id,
       vouchedId: vouched.id,
       stakePercent: 5,
@@ -606,11 +606,11 @@ describe('tag submissions cannot be replayed', () => {
     const db = freshDb();
     const t = signer(db);
     const maker = signer(db);
-    const product = signProductRegister({ accountId: maker.id, name: 'chair', category: 'furniture', timestamp: T0, accountPrivateKey: maker.priv });
+    const product = signProductRegister({ domain: chainDomain(db), accountId: maker.id, name: 'chair', category: 'furniture', timestamp: T0, accountPrivateKey: maker.priv });
     commit(db, { taggingOperations: [product] }, T0 + 1);
-    const productId = deriveProductId(product);
-    const older = signSupportiveSubmit({ accountId: t.id, day: 1, tags: [{ productId, minutesUsed: 60 }], timestamp: T0 + 10, accountPrivateKey: t.priv });
-    const newer = signSupportiveSubmit({ accountId: t.id, day: 1, tags: [{ productId, minutesUsed: 120 }], timestamp: T0 + 20, accountPrivateKey: t.priv });
+    const productId = deriveProductId(product, chainDomain(db));
+    const older = signSupportiveSubmit({ domain: chainDomain(db), accountId: t.id, day: 1, tags: [{ productId, minutesUsed: 60 }], timestamp: T0 + 10, accountPrivateKey: t.priv });
+    const newer = signSupportiveSubmit({ domain: chainDomain(db), accountId: t.id, day: 1, tags: [{ productId, minutesUsed: 120 }], timestamp: T0 + 20, accountPrivateKey: t.priv });
     commit(db, { taggingOperations: [newer] }, T0 + 21);
     commit(db, { taggingOperations: [older] }, T0 + 30);
     const rows = db.prepare('SELECT minutes_used FROM supportive_tags WHERE account_id = ? AND day = 1').all(t.id) as Array<{ minutes_used: number }>;
@@ -643,3 +643,4 @@ import {
   OFFLINE_REMOVAL_MAX_BLOCKS,
 } from '../src/core/consensus/validator-liveness.js';
 import { deriveAccountId as deriveAccountIdFor } from '../src/core/crypto.js';
+import { chainDomain } from '../src/core/chain-domain.js';

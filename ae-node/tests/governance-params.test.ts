@@ -24,7 +24,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import http from 'node:http';
 
-import { initializeSchema } from '../src/db/schema.js';
+import { initializeSchema, SCHEMA_VERSION } from '../src/db/schema.js';
 import { getParam, listParamChanges, listEffectiveParams, setParam } from '../src/config/params.js';
 import {
   fullGenesisParams,
@@ -856,7 +856,7 @@ describe('schema v25 migration', () => {
     for (const t of ['pending_param_changes', 'pending_evidence', 'applied_evidence', 'validator_jail']) {
       assert.ok(cols(t).length > 0, `${t} exists`);
     }
-    assert.equal((db.prepare('SELECT version FROM schema_version').get() as { version: number }).version, 28);
+    assert.equal((db.prepare('SELECT version FROM schema_version').get() as { version: number }).version, SCHEMA_VERSION);
   });
 });
 
@@ -868,6 +868,6 @@ describe('schema v27 migration', () => {
     initializeSchema(db);
     const cols = (db.prepare('PRAGMA table_info(validator_unbonding)').all() as Array<{ name: string }>).map((c) => c.name);
     assert.deepEqual(cols.sort(), ['account_id', 'amount', 'reason', 'started_height']);
-    assert.equal((db.prepare('SELECT version FROM schema_version').get() as { version: number }).version, 28);
+    assert.equal((db.prepare('SELECT version FROM schema_version').get() as { version: number }).version, SCHEMA_VERSION);
   });
 });

@@ -1,27 +1,22 @@
 import { DatabaseSync } from 'node:sqlite';
 
-const SCHEMA_VERSION = 28;
+export const SCHEMA_VERSION = 29;
 
-// Evidence files an applicant uploaded to THIS node for a verification panel
-// (verification/evidence-files.ts). Node-local and private: never in a block,
-// the state root, peer sync or a snapshot export. The chain carries only each
-// file's sha256 (verification_panels.evidence_hashes). Rows are deleted when the
-// panel completes, expires or is withdrawn. Shared by TABLES and the v25
-// migration.
-export const EVIDENCE_FILES_TABLE = `
-  CREATE TABLE IF NOT EXISTS evidence_files (
-    account_id TEXT NOT NULL,
-    hash TEXT NOT NULL,
-    mime_type TEXT NOT NULL,
-    size_bytes INTEGER NOT NULL,
-    data BLOB NOT NULL,
-    panel_id TEXT,
-    created_at INTEGER NOT NULL,
-    attached_at INTEGER,
-    PRIMARY KEY (account_id, hash)
-  );
-  CREATE INDEX IF NOT EXISTS idx_evidence_files_panel ON evidence_files(panel_id);
-  CREATE INDEX IF NOT EXISTS idx_evidence_files_hash ON evidence_files(hash);
+// Evidence files an applicant uploads for a verification panel do NOT live in
+// this database (schema v28). They sit in a separate evidence database next to
+// it (verification/evidence-files.ts), so uploads can never fill the file that
+// holds consensus state. v25 to v27 kept them here in an evidence_files table;
+// the v28 migration drops it.
+
+// Indexes on columns added in v28. Kept out of INDEXES for the same reason as
+// V26_INDEXES: older migrations re-run INDEXES before the v28 columns exist.
+const V28_INDEXES = `
+  CREATE INDEX IF NOT EXISTS idx_pending_account_regs_source ON pending_account_registrations(source, id);
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_pending_panel_ops_key
+    ON pending_panel_operations(op_key) WHERE op_key IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS idx_pending_panel_ops_account ON pending_panel_operations(account_id);
+  CREATE INDEX IF NOT EXISTS idx_pending_panel_ops_panel ON pending_panel_operations(panel_id);
+  CREATE INDEX IF NOT EXISTS idx_accounts_created_at ON accounts(created_at);
 `;
 
 // Indexes on columns added in v26. Kept out of INDEXES because older
@@ -675,7 +670,6 @@ const TABLES = `
   );
 ${PANEL_CALL_MESSAGES}
 ${REQUEST_NONCES_TABLE}
-${EVIDENCE_FILES_TABLE}
   -- WP v2: human-tag credits. When a sender marks recipientIsHuman=true
   -- on a transaction, we snapshot the tagger's percentHuman and compute
   -- the credit (2.5 * tagger_ph / 100). The decay engine sums credits
@@ -787,11 +781,17 @@ ${EVIDENCE_FILES_TABLE}
   -- pending_validator_changes: only the proposer's own queue feeds a block,
   -- but every node applies the result from the block payload, so all nodes
   -- converge without anyone reading anyone else's queue.
+  --
+  -- source (schema v28): 'local' for one sent to this node's API, otherwise
+  -- 'peer:<nodeId>' of the peer that gossiped it. The proposer drains local
+  -- ones first and each peer may hold only a share of the queue, so one
+  -- sender cannot crowd out everyone else's sign-ups.
   CREATE TABLE IF NOT EXISTS pending_account_registrations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     account_id TEXT NOT NULL UNIQUE,
     registration_json TEXT NOT NULL,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    source TEXT NOT NULL DEFAULT 'local'
   );
 
   -- Signed vouch operations (create / withdraw) awaiting inclusion in a block
@@ -826,11 +826,30 @@ ${EVIDENCE_FILES_TABLE}
   -- (the median of the scores), the last percentHuman writer that ran
   -- node-locally, so it must ride the chain or the ledgers fork. See
   -- verification/panel-operation.ts.
+  --
+  -- panel_id (schema v28): the panel the op creates, scores or withdraws, so
+  -- evidence cleanup can tell a request still waiting for a block from one
+  -- that will never land. op_key: sha256 of the signature, so the same op
+  -- gossiped twice is queued once.
   CREATE TABLE IF NOT EXISTS pending_panel_operations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     account_id TEXT NOT NULL,
     op_json TEXT NOT NULL,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    panel_id TEXT,
+    op_key TEXT
+  );
+
+  -- Evidence hashes of every panel that completed with a score above zero
+  -- (schema v28), written by completePanel in the block apply step. The
+  -- duplicate-file rule (a file that verified one person cannot verify
+  -- another) is one indexed lookup here instead of a json scan of every panel.
+  -- Derived from verification_panels, identically on every node.
+  CREATE TABLE IF NOT EXISTS used_evidence_hashes (
+    hash TEXT NOT NULL,
+    panel_id TEXT NOT NULL,
+    account_id TEXT NOT NULL,
+    PRIMARY KEY (hash, panel_id)
   );
 
   -- Signed tagging operations (product/space register, supportive/ambient tag
@@ -926,6 +945,7 @@ export function initializeSchema(db: DatabaseSync): void {
       db.exec(TABLES);
       db.exec(INDEXES);
       db.exec(V26_INDEXES);
+      db.exec(V28_INDEXES);
       db.exec(COURT_TABLES);
       // DELETE first so a retry after a partial init cannot leave two rows.
       db.prepare('DELETE FROM schema_version').run();
@@ -1282,10 +1302,10 @@ function runMigrations(db: DatabaseSync, from: number, _to: number): void {
     db.exec(REQUEST_NONCES_TABLE);
   }
   if (from < 25) {
-    // Evidence files kept on this node (node-local), and the commitment a
-    // panel carries on chain: the files' sha256 list and their host URL.
-    // Existing panel rows get NULL, which reads as "no files shared".
-    db.exec(EVIDENCE_FILES_TABLE);
+    // The commitment a panel carries on chain: the files' sha256 list and
+    // their host URL. Existing panel rows get NULL, which reads as "no files
+    // shared". (v25 also made an evidence_files table here; v28 moved the
+    // files to their own database and drops it.)
     const panelCols = db.prepare('PRAGMA table_info(verification_panels)').all() as Array<{ name: string }>;
     if (!panelCols.some((c) => c.name === 'evidence_hashes')) {
       db.exec('ALTER TABLE verification_panels ADD COLUMN evidence_hashes TEXT');
@@ -1320,6 +1340,35 @@ function runMigrations(db: DatabaseSync, from: number, _to: number): void {
     db.exec(TABLES);
   }
   if (from < 28) {
+    // Registration and panel lanes hardened, evidence files moved out:
+    //   - pending_account_registrations.source (local first, per-peer share);
+    //   - pending_panel_operations.panel_id and op_key (cleanup, dedupe);
+    //   - used_evidence_hashes, backfilled from panels already complete;
+    //   - evidence_files dropped: files live in their own database now, so an
+    //     upload can never fill the file that holds consensus state. Drafts
+    //     on an old database are lost; applicants upload again.
+    const regCols = db.prepare('PRAGMA table_info(pending_account_registrations)').all() as Array<{ name: string }>;
+    if (!regCols.some((c) => c.name === 'source')) {
+      db.exec("ALTER TABLE pending_account_registrations ADD COLUMN source TEXT NOT NULL DEFAULT 'local'");
+    }
+    const panelOpCols = db.prepare('PRAGMA table_info(pending_panel_operations)').all() as Array<{ name: string }>;
+    if (!panelOpCols.some((c) => c.name === 'panel_id')) {
+      db.exec('ALTER TABLE pending_panel_operations ADD COLUMN panel_id TEXT');
+    }
+    if (!panelOpCols.some((c) => c.name === 'op_key')) {
+      db.exec('ALTER TABLE pending_panel_operations ADD COLUMN op_key TEXT');
+    }
+    db.exec(TABLES);
+    db.exec(
+      `INSERT OR IGNORE INTO used_evidence_hashes (hash, panel_id, account_id)
+       SELECT j.value, p.id, p.account_id
+         FROM verification_panels p, json_each(p.evidence_hashes) j
+        WHERE p.status = 'complete' AND p.median_score > 0 AND p.evidence_hashes IS NOT NULL`,
+    );
+    db.exec('DROP TABLE IF EXISTS evidence_files');
+    db.exec(V28_INDEXES);
+  }
+  if (from < 29) {
     // The court moves on chain (court/court-operation.ts). The node-local
     // court's tables are dropped, not migrated: CHAIN_RULES changed, so a fresh
     // genesis is required anyway. Blocks gain a lane.
@@ -1330,6 +1379,7 @@ function runMigrations(db: DatabaseSync, from: number, _to: number): void {
     db.exec(TABLES);
     db.exec(INDEXES);
     db.exec(V26_INDEXES);
+    db.exec(V28_INDEXES);
     db.exec(COURT_TABLES);
     const blockCols = db.prepare('PRAGMA table_info(blocks)').all() as Array<{ name: string }>;
     if (!blockCols.some((c) => c.name === 'court_operations')) {

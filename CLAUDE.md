@@ -54,7 +54,7 @@ payments and never settles them, and never applies miner registration, vouches,
 panels or tags. Retiring it in favour of single-validator BFT is the first item
 on the cleanup list.
 
-**The court runs on chain (December 2026, CHAIN_RULES 2026-12-09.5, schema 28).**
+**The court runs on chain (December 2026, CHAIN_RULES 2026-12-09.6, schema 29).**
 The node-local court (`src/court/court.ts`, `courtRunsOnThisNetwork`,
 `COURT_NOT_ON_CHAIN`) is gone. Court actions are signed court operations
 (`src/court/court-operation.ts`: file, argue, withdraw, demand_trial,

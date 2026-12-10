@@ -65,6 +65,7 @@ import {
   type MinerOperation,
 } from '../mining/miner-operation.js';
 import {
+  blockPanelLaneSizeProblem,
   computePanelOperationsHash,
   panelOperationShapeProblem,
   verifyPanelOperation,
@@ -76,6 +77,7 @@ import {
   verifyTaggingOperation,
   type TaggingOperation,
 } from '../tagging/tagging-operation.js';
+import { chainDomain } from '../core/chain-domain.js';
 import {
   computeAccountRegistrationsHash,
   type AccountRegistration,
@@ -521,9 +523,10 @@ export function checkBlockOperationSignatures(
     const shape = checkOperationListShapes(payload);
     if (!shape.valid) return shape;
     // Account registrations: at most the per-block cap, no account twice, and
-    // each one's proof of work and own-key signature. Any failure makes the
-    // whole block invalid (core/account-registration.ts).
-    const registrations = blockAccountRegistrationsProblem(db, payload.accountRegistrations);
+    // each one's proof of work (at the difficulty in force for this block's
+    // timestamp) and own-key signature. Any failure makes the whole block
+    // invalid (core/account-registration.ts).
+    const registrations = blockAccountRegistrationsProblem(db, payload.accountRegistrations, payload.timestamp);
     if (registrations) return { valid: false, error: registrations };
     return checkBlockOperationSignaturesInner(db, payload);
   } catch (err) {
@@ -551,6 +554,8 @@ function checkBlockOperationSignaturesInner(
   }
   const signerKey = (accountId: string): string | null =>
     aStore.findById(accountId)?.publicKey ?? registeredHere.get(accountId) ?? null;
+  // Every lane below is signed for one chain (network id + genesis hash).
+  const domain = chainDomain(db);
 
   // 9. Validator-change signatures (Session 48). Each change in the
   //    payload is signed by the affected account's ML-DSA key. Verify
@@ -605,7 +610,7 @@ function checkBlockOperationSignaturesInner(
           error: `vouchOperations[${i}].voucherId ${op.voucherId} is not a known account (not registered on this chain or in this block)`,
         };
       }
-      if (!verifyVouchOperation(op, account)) {
+      if (!verifyVouchOperation(op, account, domain)) {
         return {
           valid: false,
           error: `vouchOperations[${i}] signature does not verify against ${op.voucherId}`,
@@ -630,7 +635,7 @@ function checkBlockOperationSignaturesInner(
           error: `minerOperations[${i}].accountId ${op.accountId} is not a known account (not registered on this chain or in this block)`,
         };
       }
-      if (!verifyMinerOperation(op, account)) {
+      if (!verifyMinerOperation(op, account, domain)) {
         return {
           valid: false,
           error: `minerOperations[${i}] signature does not verify against ${op.accountId}`,
@@ -657,7 +662,7 @@ function checkBlockOperationSignaturesInner(
           error: `panelOperations[${i}].accountId ${op.accountId} is not a known account (not registered on this chain or in this block)`,
         };
       }
-      if (!verifyPanelOperation(op, account)) {
+      if (!verifyPanelOperation(op, account, domain)) {
         return {
           valid: false,
           error: `panelOperations[${i}] signature does not verify against ${op.accountId}`,
@@ -684,7 +689,7 @@ function checkBlockOperationSignaturesInner(
           error: `taggingOperations[${i}].accountId ${op.accountId} is not a known account (not registered on this chain or in this block)`,
         };
       }
-      if (!verifyTaggingOperation(op, account)) {
+      if (!verifyTaggingOperation(op, account, domain)) {
         return {
           valid: false,
           error: `taggingOperations[${i}] signature does not verify against ${op.accountId}`,
@@ -845,6 +850,12 @@ function checkOperationListShapes(payload: IncomingBlockPayload): ValidationResu
     const list = p[lane];
     if (list === undefined || list === null) continue;
     if (!Array.isArray(list)) return { valid: false, error: `${lane} must be an array` };
+    // The panel lane is bounded: so many ops in all, and so many new
+    // verification requests (panel-operation.ts MAX_PANEL_CREATES_PER_BLOCK).
+    if (lane === 'panelOperations') {
+      const size = blockPanelLaneSizeProblem(list);
+      if (size) return { valid: false, error: size };
+    }
     for (let i = 0; i < list.length; i++) {
       const op = list[i] as Record<string, unknown> | null;
       if (op === null || typeof op !== 'object' || Array.isArray(op) || typeof op.signature !== 'string') {

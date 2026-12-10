@@ -29,6 +29,7 @@ vi.mock('../lib/crypto', () => ({
 vi.mock('../lib/websocket', () => ({ wsClient: { on: vi.fn(() => () => {}) } }));
 
 vi.mock('../lib/api', () => ({
+  getChainDomain: vi.fn(async () => ({ networkId: 'ae-test', genesisHash: 'g'.repeat(64) })),
   api: {
     getAssignedPanels: vi.fn(),
     getPanel: vi.fn(),

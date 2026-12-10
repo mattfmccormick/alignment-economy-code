@@ -68,6 +68,7 @@
 import { lastAppliedSignedOp, recordSignedOp } from '../core/consensus/signed-op-sequence.js';
 import { DatabaseSync } from 'node:sqlite';
 import { sha256, sign, verify } from '../core/crypto.js';
+import { chainDomain, chainOpSigningBytes, derivedIdSeed, type ChainDomain } from '../core/chain-domain.js';
 import { getAccount } from '../core/account.js';
 import { getProduct, registerProduct } from './products.js';
 import { getSpace, registerSpace } from './spaces.js';
@@ -141,9 +142,11 @@ export type TaggingOperation =
   | TagOpAmbientSubmit;
 
 /**
- * The signed bytes. A JSON positional array, type tag first — see the file
- * header for why this is NOT a pipe-join. This string MUST be byte-identical to
- * the one ae-app/src/lib/crypto.ts builds, or signatures will not verify.
+ * The op's canonical bytes. A JSON positional array, type tag first — see the
+ * file header for why this is NOT a pipe-join. The signature covers this behind
+ * the chain prefix (core/chain-domain.ts: network id and genesis hash), so a tag
+ * signed for one chain is not valid on another. MUST be byte-identical to what
+ * ae-app/src/lib/crypto.ts builds, or signatures will not verify.
  */
 export function canonicalBytesFor(op: TaggingOperation): string {
   switch (op.type) {
@@ -186,17 +189,18 @@ export function canonicalBytesFor(op: TaggingOperation): string {
   }
 }
 
-export function deriveProductId(op: TagOpProductRegister): string {
-  return sha256(`product.id.v1\n${op.signature}`).slice(0, 40);
+// Row ids derive from the chain and the signature (core/chain-domain.ts).
+export function deriveProductId(op: TagOpProductRegister, domain: ChainDomain): string {
+  return sha256(derivedIdSeed(domain, 'product.id.v2', op.signature)).slice(0, 40);
 }
-export function deriveSpaceId(op: TagOpSpaceRegister): string {
-  return sha256(`space.id.v1\n${op.signature}`).slice(0, 40);
+export function deriveSpaceId(op: TagOpSpaceRegister, domain: ChainDomain): string {
+  return sha256(derivedIdSeed(domain, 'space.id.v2', op.signature)).slice(0, 40);
 }
-export function deriveSupportiveRowId(op: TagOpSupportiveSubmit, index: number): string {
-  return sha256(`supportive.tag.v1\n${op.signature}\n${index}`).slice(0, 40);
+export function deriveSupportiveRowId(op: TagOpSupportiveSubmit, index: number, domain: ChainDomain): string {
+  return sha256(derivedIdSeed(domain, 'supportive.tag.v2', op.signature, index)).slice(0, 40);
 }
-export function deriveAmbientRowId(op: TagOpAmbientSubmit, index: number): string {
-  return sha256(`ambient.tag.v1\n${op.signature}\n${index}`).slice(0, 40);
+export function deriveAmbientRowId(op: TagOpAmbientSubmit, index: number, domain: ChainDomain): string {
+  return sha256(derivedIdSeed(domain, 'ambient.tag.v2', op.signature, index)).slice(0, 40);
 }
 
 // ─── Signing (mirrored byte-for-byte by ae-app/src/lib/crypto.ts) ───────────
@@ -208,6 +212,8 @@ export function signProductRegister(input: {
   manufacturerId?: string | null;
   timestamp: number;
   accountPrivateKey: string;
+  /** The chain this op is for: chainDomain(db), or networkId + genesisHash from /status. */
+  domain: ChainDomain;
 }): TagOpProductRegister {
   const unsigned: Omit<TagOpProductRegister, 'signature'> = {
     type: 'product_register',
@@ -217,7 +223,7 @@ export function signProductRegister(input: {
     manufacturerId: input.manufacturerId ?? null,
     timestamp: input.timestamp,
   };
-  const bytes = new TextEncoder().encode(canonicalBytesFor(unsigned as TaggingOperation));
+  const bytes = chainOpSigningBytes(input.domain, canonicalBytesFor(unsigned as TaggingOperation));
   return { ...unsigned, signature: sign(bytes, input.accountPrivateKey) };
 }
 
@@ -230,6 +236,8 @@ export function signSpaceRegister(input: {
   collectionRate: number;
   timestamp: number;
   accountPrivateKey: string;
+  /** The chain this op is for: chainDomain(db), or networkId + genesisHash from /status. */
+  domain: ChainDomain;
 }): TagOpSpaceRegister {
   const unsigned: Omit<TagOpSpaceRegister, 'signature'> = {
     type: 'space_register',
@@ -241,7 +249,7 @@ export function signSpaceRegister(input: {
     collectionRate: input.collectionRate,
     timestamp: input.timestamp,
   };
-  const bytes = new TextEncoder().encode(canonicalBytesFor(unsigned as TaggingOperation));
+  const bytes = chainOpSigningBytes(input.domain, canonicalBytesFor(unsigned as TaggingOperation));
   return { ...unsigned, signature: sign(bytes, input.accountPrivateKey) };
 }
 
@@ -251,6 +259,8 @@ export function signSupportiveSubmit(input: {
   tags: SupportiveTagEntry[];
   timestamp: number;
   accountPrivateKey: string;
+  /** The chain this op is for: chainDomain(db), or networkId + genesisHash from /status. */
+  domain: ChainDomain;
 }): TagOpSupportiveSubmit {
   const unsigned: Omit<TagOpSupportiveSubmit, 'signature'> = {
     type: 'supportive_tag_submit',
@@ -261,7 +271,7 @@ export function signSupportiveSubmit(input: {
     tags: input.tags.map((t) => ({ productId: t.productId, minutesUsed: t.minutesUsed })),
     timestamp: input.timestamp,
   };
-  const bytes = new TextEncoder().encode(canonicalBytesFor(unsigned as TaggingOperation));
+  const bytes = chainOpSigningBytes(input.domain, canonicalBytesFor(unsigned as TaggingOperation));
   return { ...unsigned, signature: sign(bytes, input.accountPrivateKey) };
 }
 
@@ -271,6 +281,8 @@ export function signAmbientSubmit(input: {
   tags: AmbientTagEntry[];
   timestamp: number;
   accountPrivateKey: string;
+  /** The chain this op is for: chainDomain(db), or networkId + genesisHash from /status. */
+  domain: ChainDomain;
 }): TagOpAmbientSubmit {
   const unsigned: Omit<TagOpAmbientSubmit, 'signature'> = {
     type: 'ambient_tag_submit',
@@ -279,7 +291,7 @@ export function signAmbientSubmit(input: {
     tags: input.tags.map((t) => ({ spaceId: t.spaceId, minutesOccupied: t.minutesOccupied })),
     timestamp: input.timestamp,
   };
-  const bytes = new TextEncoder().encode(canonicalBytesFor(unsigned as TaggingOperation));
+  const bytes = chainOpSigningBytes(input.domain, canonicalBytesFor(unsigned as TaggingOperation));
   return { ...unsigned, signature: sign(bytes, input.accountPrivateKey) };
 }
 
@@ -333,11 +345,10 @@ export function taggingOperationShapeProblem(raw: unknown): string | null {
   return null;
 }
 
-export function verifyTaggingOperation(op: TaggingOperation, accountPublicKey: string): boolean {
+export function verifyTaggingOperation(op: TaggingOperation, accountPublicKey: string, domain: ChainDomain): boolean {
   try {
     if (taggingOperationShapeProblem(op) !== null) return false;
-    const bytes = new TextEncoder().encode(canonicalBytesFor(op));
-    return verify(bytes, op.signature, accountPublicKey);
+    return verify(chainOpSigningBytes(domain, canonicalBytesFor(op)), op.signature, accountPublicKey);
   } catch {
     return false;
   }
@@ -379,9 +390,10 @@ export function applyTaggingOperation(
   blockTimestampSec: number,
 ): void {
   if (intrinsicSkip(db, op)) return;
+  const domain = chainDomain(db);
   switch (op.type) {
     case 'product_register': {
-      const id = deriveProductId(op);
+      const id = deriveProductId(op, domain);
       if (getProduct(db, id)) return; // already applied
       // Store the manufacturerId verbatim — no getAccount() gate (see above).
       registerProduct(db, op.name, op.category, op.accountId, op.manufacturerId ?? undefined, {
@@ -391,7 +403,7 @@ export function applyTaggingOperation(
       return;
     }
     case 'space_register': {
-      const id = deriveSpaceId(op);
+      const id = deriveSpaceId(op, domain);
       if (getSpace(db, id)) return; // already applied
       // parentId/entityId stored verbatim; getSpaceAncestors + finalization
       // tolerate a missing parent/entity at the day boundary.
@@ -407,13 +419,13 @@ export function applyTaggingOperation(
       return;
     }
     case 'supportive_tag_submit': {
-      const rowIds = op.tags.map((_, i) => deriveSupportiveRowId(op, i));
+      const rowIds = op.tags.map((_, i) => deriveSupportiveRowId(op, i, domain));
       submitSupportiveTags(db, op.accountId, op.day, op.tags, { rowIds });
       recordSignedOp(db, 'tag_supportive', op.accountId, op.timestamp);
       return;
     }
     case 'ambient_tag_submit': {
-      const rowIds = op.tags.map((_, i) => deriveAmbientRowId(op, i));
+      const rowIds = op.tags.map((_, i) => deriveAmbientRowId(op, i, domain));
       submitAmbientTags(db, op.accountId, op.day, op.tags, { rowIds });
       recordSignedOp(db, 'tag_ambient', op.accountId, op.timestamp);
       return;
@@ -451,7 +463,7 @@ function intrinsicSkip(db: DatabaseSync, op: TaggingOperation): boolean {
       // Only one signed later than the last applied one counts.
       if (isOutOfOrderSubmit(db, 'tag_supportive', op)) return true;
       // Idempotent re-delivery: this op's first derived row already present.
-      if (db.prepare('SELECT 1 FROM supportive_tags WHERE id = ? LIMIT 1').get(deriveSupportiveRowId(op, 0))) {
+      if (db.prepare('SELECT 1 FROM supportive_tags WHERE id = ? LIMIT 1').get(deriveSupportiveRowId(op, 0, chainDomain(db)))) {
         return true;
       }
       let total = 0;
@@ -465,7 +477,7 @@ function intrinsicSkip(db: DatabaseSync, op: TaggingOperation): boolean {
     case 'ambient_tag_submit': {
       if (!Array.isArray(op.tags) || op.tags.length === 0) return true;
       if (isOutOfOrderSubmit(db, 'tag_ambient', op)) return true;
-      if (db.prepare('SELECT 1 FROM ambient_tags WHERE id = ? LIMIT 1').get(deriveAmbientRowId(op, 0))) {
+      if (db.prepare('SELECT 1 FROM ambient_tags WHERE id = ? LIMIT 1').get(deriveAmbientRowId(op, 0, chainDomain(db)))) {
         return true;
       }
       let total = 0;

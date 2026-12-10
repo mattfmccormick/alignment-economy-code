@@ -30,9 +30,9 @@ import type {
   ScoreBreakdownData,
   SharePoint,
 } from './types';
-import { signCourtOp, type ChainBinding, type UnsignedCourtOp } from './court-ops';
+import { signCourtOp, type UnsignedCourtOp } from './court-ops';
 import { randomNonce, signRequest } from './request-signing';
-import { deriveAccountId } from './crypto';
+import { deriveAccountId, type ChainDomain } from './crypto';
 import {
   buildAccountRegistration,
   DEFAULT_REGISTRATION_POW_BITS,
@@ -172,9 +172,34 @@ export function getNetworkId(): Promise<string> {
   return networkIdPromise;
 }
 
-/** Forget the cached network id (the node may have switched networks). */
+/** Forget the cached network id and chain (the node may have switched networks). */
 export function resetNetworkId(): void {
   networkIdPromise = null;
+  chainDomainPromise = null;
+}
+
+// The chain this node is on: its network id and genesis block hash, from GET
+// /status. Every operation that rides a block (vouches, miner sign-up,
+// verification requests, tags) is signed over both (crypto.ts ChainDomain), so
+// an op signed for one chain is worthless on another. Cached like the id.
+let chainDomainPromise: Promise<ChainDomain> | null = null;
+
+export function getChainDomain(): Promise<ChainDomain> {
+  if (!chainDomainPromise) {
+    chainDomainPromise = request<{ networkId?: string; genesisHash?: string }>('GET', '/status').then((res) => {
+      const networkId = res.data?.networkId;
+      const genesisHash = res.data?.genesisHash;
+      if (!res.success || typeof networkId !== 'string' || !networkId || typeof genesisHash !== 'string' || !genesisHash) {
+        chainDomainPromise = null;
+        throw new Error(res.error?.message ?? 'Could not read which chain this node is on.');
+      }
+      return { networkId, genesisHash };
+    }, (err) => {
+      chainDomainPromise = null;
+      throw err;
+    });
+  }
+  return chainDomainPromise;
 }
 
 // The path the node sees: always rooted at /api/v1 (the node's mount point),
@@ -268,17 +293,32 @@ const REGISTRATION_TIMEOUT_MESSAGE =
  */
 async function waitForAccount(
   accountId: string,
-  opts: { timeoutMs?: number; pollMs?: number; onTick?: (secondsWaited: number) => void; signal?: AbortSignal } = {},
+  opts: {
+    timeoutMs?: number;
+    pollMs?: number;
+    onTick?: (secondsWaited: number) => void;
+    signal?: AbortSignal;
+    /** Stop with REGISTRATION_DROPPED when the node says twice in a row it no longer holds the registration. */
+    detectDrop?: boolean;
+  } = {},
 ): Promise<RegisterAccountResult> {
   const started = Date.now();
   const timeoutMs = opts.timeoutMs ?? 90_000;
   const pollMs = opts.pollMs ?? 2_000;
+  let notHeld = 0;
   for (;;) {
     if (opts.signal?.aborted) {
       return { success: false, accountId, code: 'CANCELLED', message: 'Account setup was cancelled.' };
     }
     const res = await request<AccountDetail>('GET', `/accounts/${accountId}`);
     if (res.success && res.data?.id === accountId) return { success: true, accountId, account: res.data };
+    // The node drops a waiting registration whose proof of work fell below
+    // what a busy hour now asks. The caller then makes a fresh one.
+    const held = (res.error as { pending?: boolean } | undefined)?.pending;
+    notHeld = res.error?.code === 'NOT_FOUND' && held === false ? notHeld + 1 : 0;
+    if (opts.detectDrop && notHeld >= 2) {
+      return { success: false, accountId, code: 'REGISTRATION_DROPPED', message: REGISTRATION_TIMEOUT_MESSAGE };
+    }
     const waited = Date.now() - started;
     if (waited >= timeoutMs) {
       return { success: false, accountId, code: 'REGISTRATION_TIMEOUT', message: REGISTRATION_TIMEOUT_MESSAGE };
@@ -312,11 +352,12 @@ async function registerAccount(args: {
   const publicKey = args.publicKey.toLowerCase();
   const accountId = deriveAccountId(publicKey);
   const fail = (code: string, message: string): RegisterAccountResult => ({ success: false, accountId, code, message });
-  const wait = () =>
+  const wait = (detectDrop = false) =>
     waitForAccount(accountId, {
       timeoutMs: args.timeoutMs,
       pollMs: args.pollMs,
       signal: args.signal,
+      detectDrop,
       onTick: (secondsWaited) => args.onStage?.({ stage: 'waiting', secondsWaited }),
     });
 
@@ -329,34 +370,57 @@ async function registerAccount(args: {
     return wait();
   }
 
-  const status = await request<{ networkId?: string; accountRegistration?: { powBits?: number } }>('GET', '/status');
-  const networkId = status.data?.networkId;
-  if (!status.success || typeof networkId !== 'string' || networkId.length === 0) {
-    return fail(status.error?.code ?? 'NO_NETWORK_ID', status.error?.message ?? 'Could not read the network id from the node.');
-  }
-  const powBits = status.data.accountRegistration?.powBits ?? DEFAULT_REGISTRATION_POW_BITS;
-
-  args.onStage?.({ stage: 'working', percent: 0 });
-  let reg: AccountRegistration;
-  try {
-    reg = await buildAccountRegistration({
-      networkId,
-      publicKey,
-      privateKey: args.privateKey,
-      type: args.type,
-      powBits,
-      signal: args.signal,
-      onProgress: (p) => args.onStage?.({ stage: 'working', percent: p.percent }),
-    });
-  } catch (e) {
-    return fail('CANCELLED', e instanceof Error ? e.message : String(e));
+  // Up to three tries: if a busy hour raises the proof of work before the
+  // registration lands, the node drops it, and a fresh one is made with the
+  // number /status gives now.
+  for (let attempt = 1; ; attempt++) {
+    const result = await proveSendAndWait();
+    if (result.success || result.code !== 'REGISTRATION_DROPPED' || attempt >= 3) {
+      return result.success || result.code !== 'REGISTRATION_DROPPED'
+        ? result
+        : fail('REGISTRATION_TIMEOUT', REGISTRATION_TIMEOUT_MESSAGE);
+    }
   }
 
-  args.onStage?.({ stage: 'sending' });
-  const sent = await api.createAccount(reg);
-  if (!sent.success) return fail(sent.error?.code ?? 'UNKNOWN', sent.error?.message ?? 'The node did not accept the new account.');
-  args.onStage?.({ stage: 'waiting', secondsWaited: 0 });
-  return wait();
+  async function proveSendAndWait(): Promise<RegisterAccountResult> {
+    const status = await request<{
+      networkId?: string;
+      genesisHash?: string;
+      accountRegistration?: { powBits?: number };
+    }>('GET', '/status');
+    const networkId = status.data?.networkId;
+    const genesisHash = status.data?.genesisHash;
+    if (!status.success || typeof networkId !== 'string' || networkId.length === 0) {
+      return fail(status.error?.code ?? 'NO_NETWORK_ID', status.error?.message ?? 'Could not read the network id from the node.');
+    }
+    if (typeof genesisHash !== 'string' || genesisHash.length === 0) {
+      return fail('NO_GENESIS_HASH', 'Could not read which chain this node is on. Update the node, then try again.');
+    }
+    const powBits = status.data?.accountRegistration?.powBits ?? DEFAULT_REGISTRATION_POW_BITS;
+
+    args.onStage?.({ stage: 'working', percent: 0 });
+    let reg: AccountRegistration;
+    try {
+      reg = await buildAccountRegistration({
+        networkId,
+        genesisHash,
+        publicKey,
+        privateKey: args.privateKey,
+        type: args.type,
+        powBits,
+        signal: args.signal,
+        onProgress: (p) => args.onStage?.({ stage: 'working', percent: p.percent }),
+      });
+    } catch (e) {
+      return fail('CANCELLED', e instanceof Error ? e.message : String(e));
+    }
+
+    args.onStage?.({ stage: 'sending' });
+    const sent = await api.createAccount(reg);
+    if (!sent.success) return fail(sent.error?.code ?? 'UNKNOWN', sent.error?.message ?? 'The node did not accept the new account.');
+    args.onStage?.({ stage: 'waiting', secondsWaited: 0 });
+    return wait(true);
+  }
 }
 
 /**
@@ -364,34 +428,13 @@ async function registerAccount(args: {
  * JSON. null when the node refuses or cannot be reached; the caller shows a
  * placeholder rather than an error for a preview.
  */
-// The chain every court operation is signed for: this network and its
-// genesis block (GET /status). Cached; a failed read is retried next time.
-let chainBindingPromise: Promise<ChainBinding> | null = null;
-
-export function getChainBinding(): Promise<ChainBinding> {
-  if (!chainBindingPromise) {
-    chainBindingPromise = request<{ networkId?: string; genesisHash?: string }>('GET', '/status').then((res) => {
-      const { networkId, genesisHash } = res.data ?? {};
-      if (!res.success || !networkId || !genesisHash) {
-        chainBindingPromise = null;
-        throw new Error(res.error?.message ?? 'Could not read which network this node is on');
-      }
-      return { networkId, genesisHash };
-    }, (err) => {
-      chainBindingPromise = null;
-      throw err;
-    });
-  }
-  return chainBindingPromise;
-}
-
 type CourtOpFields = UnsignedCourtOp extends infer T ? (T extends unknown ? Omit<T, 'accountId' | 'timestamp'> : never) : never;
 
 /** Sign a court operation here and post it to the court route that takes it. */
 export async function sendCourtOp(signer: Signer, path: string, fields: CourtOpFields): Promise<ApiResponse<CourtOpReceipt>> {
-  let binding: ChainBinding;
+  let binding: ChainDomain;
   try {
-    binding = await getChainBinding();
+    binding = await getChainDomain();
   } catch (err) {
     return { success: false, data: {} as CourtOpReceipt, error: { code: 'NETWORK_ERROR', message: err instanceof Error ? err.message : 'Could not reach the node' } };
   }
@@ -559,9 +602,10 @@ export const api = {
     signedRequest<{ status: string; panelId: string }>('POST', '/verification/panels', signer, payload),
 
   // The applicant takes back their own open review (signed panel_withdraw op).
-  // The node deletes the review's photos and video right away.
+  // The node deletes the review's photos and video once the withdrawal is
+  // recorded in a block; filesToDelete says how many it holds for it.
   withdrawPanel: (panelId: string, signer: Signer, payload: { op: unknown }) =>
-    signedRequest<{ status: string; panelId: string; deletedFiles: number }>(
+    signedRequest<{ status: string; panelId: string; filesToDelete: number }>(
       'POST',
       `/verification/panels/${panelId}/withdraw`,
       signer,

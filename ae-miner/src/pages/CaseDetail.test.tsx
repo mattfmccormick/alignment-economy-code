@@ -31,7 +31,7 @@ vi.mock('../lib/api', () => ({
   },
   sealVote: vi.fn(),
   revealVote: vi.fn(),
-  getChainBinding: vi.fn(async () => ({ networkId: 'ae-local', genesisHash: 'cd'.repeat(32) })),
+  getChainDomain: vi.fn(async () => ({ networkId: 'ae-local', genesisHash: 'cd'.repeat(32) })),
 }));
 
 const mockApi = vi.mocked(api);

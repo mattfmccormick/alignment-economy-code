@@ -164,6 +164,23 @@ async function networkIdFor(apiPort) {
   return networkIds.get(apiPort);
 }
 
+// The chain a node is on: its network id and genesis block hash, from GET
+// /status. Every operation that rides a block is signed over both, so an op
+// signed for one chain is useless on another (ae-node core/chain-domain.ts).
+const chainDomains = new Map();
+async function chainDomainFor(apiPort) {
+  if (!chainDomains.has(apiPort)) {
+    const r = await fetchJson(`http://127.0.0.1:${apiPort}/api/v1/status`);
+    const networkId = r.networkId ?? r.data?.networkId;
+    const genesisHash = r.genesisHash ?? r.data?.genesisHash;
+    if (typeof networkId !== 'string' || typeof genesisHash !== 'string') {
+      throw new Error(`node on port ${apiPort} did not report its network id and genesis hash`);
+    }
+    chainDomains.set(apiPort, { networkId, genesisHash });
+  }
+  return chainDomains.get(apiPort);
+}
+
 // POST to an auth-gated route with an ae-request-v2 signature: network id,
 // method, path, account, time, a single-use nonce and the payload. Uses the
 // node's own compiled signer so the bytes match exactly what the node verifies.
@@ -265,6 +282,7 @@ async function submitVouch(apiPort, voucherKs, vouchedKs, stakePercent) {
   const { signVouchCreate } = await import(opUrl);
   const timestamp = Math.floor(Date.now() / 1000);
   const op = signVouchCreate({
+    domain: await chainDomainFor(apiPort),
     voucherId: voucherKs.accountId,
     vouchedId: vouchedKs.accountId,
     stakePercent,
@@ -282,7 +300,7 @@ async function submitMinerRegister(apiPort, ks) {
   const opUrl = pathToFileURL(join(aeNodeRoot, 'dist', 'mining', 'miner-operation.js')).href;
   const { signMinerRegister } = await import(opUrl);
   const timestamp = Math.floor(Date.now() / 1000);
-  const op = signMinerRegister({ accountId: ks.accountId, timestamp, accountPrivateKey: ks.account.privateKey });
+  const op = signMinerRegister({ domain: await chainDomainFor(apiPort), accountId: ks.accountId, timestamp, accountPrivateKey: ks.account.privateKey });
   const payload = { op };
   const res = await signedPost(apiPort, `/api/v1/miners/register`, ks, payload);
   return { ok: res.ok, status: res.status, body: await res.json().catch(() => null) };
@@ -314,7 +332,7 @@ async function submitPanelCreate(apiPort, applicantKs) {
   const opUrl = pathToFileURL(join(aeNodeRoot, 'dist', 'verification', 'panel-operation.js')).href;
   const { signPanelCreate } = await import(opUrl);
   const timestamp = Math.floor(Date.now() / 1000);
-  const op = signPanelCreate({ accountId: applicantKs.accountId, timestamp, accountPrivateKey: applicantKs.account.privateKey });
+  const op = signPanelCreate({ domain: await chainDomainFor(apiPort), accountId: applicantKs.accountId, timestamp, accountPrivateKey: applicantKs.account.privateKey });
   const payload = { op };
   const res = await signedPost(apiPort, `/api/v1/verification/panels`, applicantKs, payload);
   const body = await res.json().catch(() => null);
@@ -328,7 +346,7 @@ async function submitPanelScore(apiPort, minerKs, panelId, score) {
   const opUrl = pathToFileURL(join(aeNodeRoot, 'dist', 'verification', 'panel-operation.js')).href;
   const { signPanelScore } = await import(opUrl);
   const timestamp = Math.floor(Date.now() / 1000);
-  const op = signPanelScore({ accountId: minerKs.accountId, panelId, score, timestamp, accountPrivateKey: minerKs.account.privateKey });
+  const op = signPanelScore({ domain: await chainDomainFor(apiPort), accountId: minerKs.accountId, panelId, score, timestamp, accountPrivateKey: minerKs.account.privateKey });
   const payload = { op };
   const res = await signedPost(apiPort, `/api/v1/verification/panels/${panelId}/score`, minerKs, payload);
   return { ok: res.ok, status: res.status, body: await res.json().catch(() => null) };
@@ -355,7 +373,7 @@ async function submitProductRegister(apiPort, ks, name, category, manufacturerId
   const opUrl = pathToFileURL(join(aeNodeRoot, 'dist', 'tagging', 'tagging-operation.js')).href;
   const { signProductRegister } = await import(opUrl);
   const timestamp = Math.floor(Date.now() / 1000);
-  const op = signProductRegister({ accountId: ks.accountId, name, category, manufacturerId, timestamp, accountPrivateKey: ks.account.privateKey });
+  const op = signProductRegister({ domain: await chainDomainFor(apiPort), accountId: ks.accountId, name, category, manufacturerId, timestamp, accountPrivateKey: ks.account.privateKey });
   const payload = { op };
   const res = await signedPost(apiPort, `/api/v1/tags/products`, ks, payload);
   const body = await res.json().catch(() => null);
@@ -367,7 +385,7 @@ async function submitSupportiveTag(apiPort, ks, day, productId, minutesUsed) {
   const opUrl = pathToFileURL(join(aeNodeRoot, 'dist', 'tagging', 'tagging-operation.js')).href;
   const { signSupportiveSubmit } = await import(opUrl);
   const timestamp = Math.floor(Date.now() / 1000);
-  const op = signSupportiveSubmit({ accountId: ks.accountId, day, tags: [{ productId, minutesUsed }], timestamp, accountPrivateKey: ks.account.privateKey });
+  const op = signSupportiveSubmit({ domain: await chainDomainFor(apiPort), accountId: ks.accountId, day, tags: [{ productId, minutesUsed }], timestamp, accountPrivateKey: ks.account.privateKey });
   const payload = { op };
   const res = await signedPost(apiPort, `/api/v1/tags/supportive`, ks, payload);
   return { ok: res.ok, status: res.status, body: await res.json().catch(() => null) };

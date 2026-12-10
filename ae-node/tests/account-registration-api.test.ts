@@ -25,6 +25,7 @@ import {
   MAX_PENDING_ACCOUNT_REGISTRATIONS,
   MAX_REGISTRATIONS_PER_BLOCK_PARAM,
   registrationPowZeroBits,
+  findRegistrationNonce,
   type AccountRegistration,
 } from '../src/core/account-registration.js';
 import { DEFAULT_NETWORK_ID } from '../src/core/network-id.js';
@@ -33,7 +34,12 @@ import { PeerManager } from '../src/network/peer.js';
 import { BftBlockProducer } from '../src/core/consensus/BftBlockProducer.js';
 import type { IncomingBlockPayload } from '../src/network/block-validator.js';
 import { freshValidatorDb, makeValidator } from './helpers/bft-chain.js';
-import { commitPendingAccountRegistrations, lowerRegistrationPow, testRegistration } from './helpers/registration.js';
+import {
+  commitPendingAccountRegistrations,
+  lowerRegistrationPow,
+  testRegistration,
+  TEST_POW_BITS,
+} from './helpers/registration.js';
 
 interface Res { status: number; data: any }
 
@@ -152,7 +158,7 @@ describe('POST /accounts queues a registration; a block creates the account', ()
     const app = createApp(db);
     const reg = testRegistration(db);
     let weak = 0;
-    while (registrationPowZeroBits(DEFAULT_NETWORK_ID, reg.publicKey, weak) >= 4) weak++;
+    while (registrationPowZeroBits(DEFAULT_NETWORK_ID, reg.publicKey, reg.signature, weak) >= 4) weak++;
     const r = await call(app, 'POST', '/api/v1/accounts', { ...body(reg), nonce: weak });
     assert.equal(r.status, 400);
     assert.equal(r.data.error.code, 'INVALID_POW');
@@ -164,7 +170,9 @@ describe('POST /accounts queues a registration; a block creates the account', ()
     const app = createApp(db);
     const mine = testRegistration(db);
     const theirs = testRegistration(db);
-    const r = await call(app, 'POST', '/api/v1/accounts', { ...body(mine), signature: theirs.signature });
+    // Fresh work over the swapped signature, so it gets as far as the signature check.
+    const nonce = findRegistrationNonce(DEFAULT_NETWORK_ID, mine.publicKey, theirs.signature, TEST_POW_BITS);
+    const r = await call(app, 'POST', '/api/v1/accounts', { ...body(mine), signature: theirs.signature, nonce });
     assert.equal(r.status, 400);
     assert.equal(r.data.error.code, 'INVALID_SIGNATURE');
     assert.equal(isAccountRegistrationPending(db, mine.accountId), false);
@@ -196,7 +204,8 @@ describe('POST /accounts queues a registration; a block creates the account', ()
     setParam(db, MAX_REGISTRATIONS_PER_BLOCK_PARAM, 9);
     const r = await call(createApp(db), 'GET', '/api/v1/status');
     assert.equal(r.status, 200);
-    assert.deepEqual(r.data.accountRegistration, { powBits: 8, maxPerBlock: 9 });
+    assert.deepEqual(r.data.accountRegistration, { powBits: 8, basePowBits: 8, maxPerBlock: 9 });
+    assert.equal(r.data.genesisHash, 'no-genesis', 'block 0 hash; this test database has none');
   });
 });
 

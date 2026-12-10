@@ -1,5 +1,12 @@
 import { randomNonce, signRequest } from './request-signing';
-import { computeVoteCommitment, deriveVoteSalt, signCourtOp, type ChainBinding, type JuryVote, type UnsignedCourtOp } from './court-ops';
+import type { ChainDomain } from './crypto';
+import { computeVoteCommitment, deriveVoteSalt, signCourtOp, type JuryVote, type UnsignedCourtOp } from './court-ops';
+import {
+  EVIDENCE_FETCH_TIMEOUT_MS,
+  EVIDENCE_MAX_FILE_BYTES,
+  readBodyWithLimit,
+  safeEvidenceHost,
+} from './evidence-host';
 import {
   buildAccountRegistration,
   DEFAULT_REGISTRATION_POW_BITS,
@@ -110,9 +117,35 @@ export function getNetworkId(): Promise<string> {
   return networkIdPromise;
 }
 
-/** Forget the cached network id (the node may have switched networks). */
+/** Forget the cached network id and chain (the node may have switched networks). */
 export function resetNetworkId(): void {
   networkIdPromise = null;
+  chainDomainPromise = null;
+}
+
+// The chain this node is on: its network id and genesis block hash, from GET
+// /status. Every operation that rides a block (miner sign-up, review scores)
+// is signed over both (crypto.ts ChainDomain), so an op signed for one chain
+// is worthless on another. Cached like the id.
+let chainDomainPromise: Promise<ChainDomain> | null = null;
+
+export function getChainDomain(): Promise<ChainDomain> {
+  if (!chainDomainPromise) {
+    chainDomainPromise = request<{ networkId?: string; genesisHash?: string }>('GET', '/status').then((res) => {
+      const data = (res as unknown as { data?: { networkId?: string; genesisHash?: string } }).data;
+      const networkId = data?.networkId;
+      const genesisHash = data?.genesisHash;
+      if (typeof networkId !== 'string' || !networkId || typeof genesisHash !== 'string' || !genesisHash) {
+        chainDomainPromise = null;
+        throw new Error('Could not read which chain this node is on');
+      }
+      return { networkId, genesisHash };
+    }, (err) => {
+      chainDomainPromise = null;
+      throw err;
+    });
+  }
+  return chainDomainPromise;
 }
 
 // The path the node sees: always rooted at /api/v1, normalised the way fetch()
@@ -413,39 +446,18 @@ export interface CourtOpReceipt {
   argumentId?: string;
 }
 
-// The chain every court operation is signed for: this network and its
-// genesis block (GET /status). Cached; a failed read is retried next time.
-let chainBindingPromise: Promise<ChainBinding> | null = null;
-
-export function getChainBinding(): Promise<ChainBinding> {
-  if (!chainBindingPromise) {
-    chainBindingPromise = request<ApiResponse<{ networkId?: string; genesisHash?: string }>>('GET', '/status').then((res) => {
-      const { networkId, genesisHash } = res.data ?? {};
-      if (!networkId || !genesisHash) {
-        chainBindingPromise = null;
-        throw new Error('Could not read which network this node is on');
-      }
-      return { networkId, genesisHash };
-    }, (err) => {
-      chainBindingPromise = null;
-      throw err;
-    });
-  }
-  return chainBindingPromise;
-}
-
 type CourtOpFields = UnsignedCourtOp extends infer T ? (T extends unknown ? Omit<T, 'accountId' | 'timestamp'> : never) : never;
 
 /** Sign a court operation on this device and post it to the court route that takes it. */
 export async function sendCourtOp(signer: Signer, path: string, fields: CourtOpFields): Promise<ApiResponse<CourtOpReceipt>> {
-  const binding = await getChainBinding();
+  const binding = await getChainDomain();
   const op = signCourtOp({ ...fields, accountId: signer.accountId, timestamp: Math.floor(Date.now() / 1000) } as UnsignedCourtOp, signer.privateKey, binding);
   return signedRequest<ApiResponse<CourtOpReceipt>>('POST', path, signer, { op });
 }
 
 /** Seal a vote: the commitment hides it until reveal; the salt comes from this miner's key, so nothing needs storing. */
 export async function sealVote(signer: Signer, caseId: string, round: number, vote: JuryVote): Promise<ApiResponse<CourtOpReceipt>> {
-  const binding = await getChainBinding();
+  const binding = await getChainDomain();
   const salt = deriveVoteSalt(signer.privateKey, binding, caseId, round);
   const commitment = computeVoteCommitment(binding, caseId, round, signer.accountId, vote, salt);
   return sendCourtOp(signer, `/court/cases/${caseId}/vote-commit`, { type: 'court_vote_commit', caseId, round, commitment });
@@ -453,7 +465,7 @@ export async function sealVote(signer: Signer, caseId: string, round: number, vo
 
 /** Reveal a sealed vote. The node checks it matches the seal. */
 export async function revealVote(signer: Signer, caseId: string, round: number, vote: JuryVote): Promise<ApiResponse<CourtOpReceipt>> {
-  const binding = await getChainBinding();
+  const binding = await getChainDomain();
   const salt = deriveVoteSalt(signer.privateKey, binding, caseId, round);
   return sendCourtOp(signer, `/court/cases/${caseId}/vote-reveal`, { type: 'court_vote_reveal', caseId, round, vote, salt });
 }
@@ -462,7 +474,7 @@ export async function revealVote(signer: Signer, caseId: string, round: number, 
 
 export type EvidenceFetchResult =
   | { ok: true; bytes: ArrayBuffer; mimeType: string }
-  | { ok: false; reason: 'unreachable' | 'closed' | 'forbidden' | 'missing' | 'error'; message: string };
+  | { ok: false; reason: 'unreachable' | 'closed' | 'forbidden' | 'missing' | 'too_large' | 'error'; message: string };
 
 /**
  * Fetch one evidence file of a panel from the node holding it, which is
@@ -477,10 +489,18 @@ export async function fetchEvidenceFile(
   panelId: string,
   hash: string,
   signer: Signer,
+  opts: { maxBytes?: number; timeoutMs?: number } = {},
 ): Promise<EvidenceFetchResult> {
-  if (!/^https?:\/\/[^\s?#]+$/.test(host)) {
-    return { ok: false, reason: 'error', message: 'The address of the computer holding these files is not valid.' };
+  const hostUrl = safeEvidenceHost(host);
+  if (!hostUrl) {
+    return {
+      ok: false,
+      reason: 'error',
+      message: 'The address given for these files is not a plain web address, so this app will not open it.',
+    };
   }
+  const base = hostUrl.href.replace(/\/+$/, '');
+  const maxBytes = opts.maxBytes ?? EVIDENCE_MAX_FILE_BYTES;
   let networkId: string;
   try {
     networkId = await getNetworkId();
@@ -494,27 +514,60 @@ export async function fetchEvidenceFile(
     { networkId, method: 'GET', path: signedPathFor(path), accountId: signer.accountId, timestamp, nonce, payload: {} },
     signer.privateKey,
   );
-  let res: Response;
+  // A slow or endless answer must not hang the review: give up after a while.
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), opts.timeoutMs ?? EVIDENCE_FETCH_TIMEOUT_MS);
   try {
-    res = await fetch(`${host}/api/v1${path}`, {
-      credentials: 'omit',
-      headers: {
-        'X-AE-Account': signer.accountId,
-        'X-AE-Timestamp': String(timestamp),
-        'X-AE-Nonce': nonce,
-        'X-AE-Signature': signature,
-      },
-    });
-  } catch {
-    return {
-      ok: false,
-      reason: 'unreachable',
-      message: 'Could not reach the computer holding these files.',
-    };
+    let res: Response;
+    try {
+      res = await fetch(`${base}/api/v1${path}`, {
+        credentials: 'omit',
+        signal: stop.signal,
+        headers: {
+          'X-AE-Account': signer.accountId,
+          'X-AE-Timestamp': String(timestamp),
+          'X-AE-Nonce': nonce,
+          'X-AE-Signature': signature,
+        },
+      });
+    } catch {
+      return {
+        ok: false,
+        reason: 'unreachable',
+        message: stop.signal.aborted
+          ? 'The computer holding these files took too long to answer.'
+          : 'Could not reach the computer holding these files.',
+      };
+    }
+    if (res.ok) {
+      let bytes: ArrayBuffer | null;
+      try {
+        bytes = await readBodyWithLimit(res, maxBytes);
+      } catch {
+        return {
+          ok: false,
+          reason: 'unreachable',
+          message: stop.signal.aborted
+            ? 'The file took too long to arrive, so it was not loaded.'
+            : 'The file stopped arriving part way through.',
+        };
+      }
+      if (!bytes) {
+        return {
+          ok: false,
+          reason: 'too_large',
+          message: 'This file is bigger than the 5 MB any real evidence file can be, so it was not loaded.',
+        };
+      }
+      return { ok: true, bytes, mimeType: res.headers.get('content-type') ?? '' };
+    }
+    return await describeEvidenceFailure(res);
+  } finally {
+    clearTimeout(timer);
   }
-  if (res.ok) {
-    return { ok: true, bytes: await res.arrayBuffer(), mimeType: res.headers.get('content-type') ?? '' };
-  }
+}
+
+async function describeEvidenceFailure(res: Response): Promise<EvidenceFetchResult> {
   let message = `The computer holding these files answered ${res.status}.`;
   try {
     const body = (await res.json()) as { error?: { message?: string } };
@@ -681,15 +734,29 @@ async function lookUpAccount(accountId: string): Promise<Lookup> {
 /** Poll until the account exists (a block carried it) or `timeoutMs` passes. */
 async function waitForAccount(
   accountId: string,
-  opts: { timeoutMs?: number; pollMs?: number; onTick?: (secondsWaited: number) => void; signal?: AbortSignal } = {},
+  opts: {
+    timeoutMs?: number;
+    pollMs?: number;
+    onTick?: (secondsWaited: number) => void;
+    signal?: AbortSignal;
+    /** Stop with REGISTRATION_DROPPED when the node says twice in a row it no longer holds the registration. */
+    detectDrop?: boolean;
+  } = {},
 ): Promise<RegisterAccountResult> {
   const started = Date.now();
   const timeoutMs = opts.timeoutMs ?? 90_000;
   const pollMs = opts.pollMs ?? 2_000;
+  let notHeld = 0;
   for (;;) {
     if (opts.signal?.aborted) return { success: false, accountId, code: 'CANCELLED', message: 'Account setup was cancelled.' };
     const found = await lookUpAccount(accountId);
     if ('found' in found && found.found) return { success: true, accountId, account: found.account };
+    // The node drops a waiting registration whose proof of work fell below
+    // what a busy hour now asks. The caller then makes a fresh one.
+    notHeld = 'found' in found && !found.found && !found.pending ? notHeld + 1 : 0;
+    if (opts.detectDrop && notHeld >= 2) {
+      return { success: false, accountId, code: 'REGISTRATION_DROPPED', message: REGISTRATION_TIMEOUT_MESSAGE };
+    }
     const waited = Date.now() - started;
     if (waited >= timeoutMs) return { success: false, accountId, code: 'REGISTRATION_TIMEOUT', message: REGISTRATION_TIMEOUT_MESSAGE };
     opts.onTick?.(Math.floor(waited / 1000));
@@ -715,11 +782,12 @@ async function registerAccount(args: {
   const publicKey = args.publicKey.toLowerCase();
   const accountId = deriveAccountId(publicKey);
   const fail = (code: string, message: string): RegisterAccountResult => ({ success: false, accountId, code, message });
-  const wait = () =>
+  const wait = (detectDrop = false) =>
     waitForAccount(accountId, {
       timeoutMs: args.timeoutMs,
       pollMs: args.pollMs,
       signal: args.signal,
+      detectDrop,
       onTick: (secondsWaited) => args.onStage?.({ stage: 'waiting', secondsWaited }),
     });
 
@@ -731,40 +799,60 @@ async function registerAccount(args: {
     return wait();
   }
 
-  let networkId: string;
-  let powBits = DEFAULT_REGISTRATION_POW_BITS;
-  try {
-    const status = await request<ApiResponse<{ networkId?: string; accountRegistration?: { powBits?: number } }>>('GET', '/status');
-    networkId = status.data?.networkId ?? '';
-    powBits = status.data?.accountRegistration?.powBits ?? DEFAULT_REGISTRATION_POW_BITS;
-  } catch (err) {
-    return fail('NODE_UNREACHABLE', err instanceof Error ? err.message : String(err));
-  }
-  if (!networkId) return fail('NO_NETWORK_ID', 'Could not read the network id from the node.');
-
-  args.onStage?.({ stage: 'working', percent: 0 });
-  let reg: AccountRegistration;
-  try {
-    reg = await buildAccountRegistration({
-      networkId,
-      publicKey,
-      privateKey: args.privateKey,
-      type: args.type,
-      powBits,
-      signal: args.signal,
-      onProgress: (p) => args.onStage?.({ stage: 'working', percent: p.percent }),
-    });
-  } catch (err) {
-    return fail('CANCELLED', err instanceof Error ? err.message : String(err));
+  // Up to three tries: if a busy hour raises the proof of work before the
+  // registration lands, the node drops it, and a fresh one is made with the
+  // number /status gives now.
+  for (let attempt = 1; ; attempt++) {
+    const result = await proveSendAndWait();
+    if (result.success || result.code !== 'REGISTRATION_DROPPED' || attempt >= 3) {
+      return result.success || result.code !== 'REGISTRATION_DROPPED'
+        ? result
+        : fail('REGISTRATION_TIMEOUT', REGISTRATION_TIMEOUT_MESSAGE);
+    }
   }
 
-  args.onStage?.({ stage: 'sending' });
-  try {
-    await api.createAccount(reg);
-  } catch (err) {
-    const nodeMessage = err instanceof ApiError && typeof err.error?.message === 'string' ? err.error.message : undefined;
-    return fail(err instanceof ApiError ? err.code ?? 'UNKNOWN' : 'NODE_UNREACHABLE', nodeMessage ?? (err instanceof Error ? err.message : String(err)));
+  async function proveSendAndWait(): Promise<RegisterAccountResult> {
+    let networkId: string;
+    let genesisHash: string;
+    let powBits = DEFAULT_REGISTRATION_POW_BITS;
+    try {
+      const status = await request<
+        ApiResponse<{ networkId?: string; genesisHash?: string; accountRegistration?: { powBits?: number } }>
+      >('GET', '/status');
+      networkId = status.data?.networkId ?? '';
+      genesisHash = status.data?.genesisHash ?? '';
+      powBits = status.data?.accountRegistration?.powBits ?? DEFAULT_REGISTRATION_POW_BITS;
+    } catch (err) {
+      return fail('NODE_UNREACHABLE', err instanceof Error ? err.message : String(err));
+    }
+    if (!networkId) return fail('NO_NETWORK_ID', 'Could not read the network id from the node.');
+    if (!genesisHash) return fail('NO_GENESIS_HASH', 'Could not read which chain this node is on. Update the node, then try again.');
+
+    args.onStage?.({ stage: 'working', percent: 0 });
+    let reg: AccountRegistration;
+    try {
+      reg = await buildAccountRegistration({
+        networkId,
+        genesisHash,
+        publicKey,
+        privateKey: args.privateKey,
+        type: args.type,
+        powBits,
+        signal: args.signal,
+        onProgress: (p) => args.onStage?.({ stage: 'working', percent: p.percent }),
+      });
+    } catch (err) {
+      return fail('CANCELLED', err instanceof Error ? err.message : String(err));
+    }
+
+    args.onStage?.({ stage: 'sending' });
+    try {
+      await api.createAccount(reg);
+    } catch (err) {
+      const nodeMessage = err instanceof ApiError && typeof err.error?.message === 'string' ? err.error.message : undefined;
+      return fail(err instanceof ApiError ? err.code ?? 'UNKNOWN' : 'NODE_UNREACHABLE', nodeMessage ?? (err instanceof Error ? err.message : String(err)));
+    }
+    args.onStage?.({ stage: 'waiting', secondsWaited: 0 });
+    return wait(true);
   }
-  args.onStage?.({ stage: 'waiting', secondsWaited: 0 });
-  return wait();
 }

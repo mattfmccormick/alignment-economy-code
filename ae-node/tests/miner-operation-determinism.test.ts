@@ -23,6 +23,11 @@ import {
   computeMinerOperationsHash,
   deriveMinerId,
 } from '../src/mining/miner-operation.js';
+import { chainDomain } from '../src/core/chain-domain.js';
+
+// What chainDomain() reads on a fresh test database (no genesis block), for
+// signing and hashing that never touches one.
+const PURE_DOMAIN = { networkId: 'ae-local', genesisHash: 'no-genesis' };
 
 interface Party {
   id: string;
@@ -57,7 +62,7 @@ describe('miner operation determinism across nodes', () => {
     const b = node(alice);
     assert.deepEqual(minerAccounts(a), []);
 
-    const op = signMinerRegister({ accountId: alice.id, timestamp: 1_700_000_100, accountPrivateKey: alice.priv });
+    const op = signMinerRegister({ domain: PURE_DOMAIN, accountId: alice.id, timestamp: 1_700_000_100, accountPrivateKey: alice.priv });
     applyMinerOperation(a, op, 1_700_000_100);
     applyMinerOperation(b, op, 1_700_000_100);
 
@@ -65,7 +70,7 @@ describe('miner operation determinism across nodes', () => {
     assert.deepEqual(minerAccounts(a), minerAccounts(b));
     // The miner id is deterministic too, so the rows match, not just the set.
     assert.equal(getMinerByAccount(a, alice.id)!.id, getMinerByAccount(b, alice.id)!.id);
-    assert.equal(getMinerByAccount(a, alice.id)!.id, deriveMinerId(op));
+    assert.equal(getMinerByAccount(a, alice.id)!.id, deriveMinerId(op, PURE_DOMAIN));
     a.close();
     b.close();
   });
@@ -74,12 +79,12 @@ describe('miner operation determinism across nodes', () => {
     const alice = party();
     const a = node(alice);
     const b = node(alice);
-    const reg = signMinerRegister({ accountId: alice.id, timestamp: 1_700_000_200, accountPrivateKey: alice.priv });
+    const reg = signMinerRegister({ domain: PURE_DOMAIN, accountId: alice.id, timestamp: 1_700_000_200, accountPrivateKey: alice.priv });
     applyMinerOperation(a, reg, 1_700_000_200);
     applyMinerOperation(b, reg, 1_700_000_200);
     assert.deepEqual(minerAccounts(a), [alice.id]);
 
-    const dereg = signMinerDeregister({ accountId: alice.id, timestamp: 1_700_000_300, accountPrivateKey: alice.priv });
+    const dereg = signMinerDeregister({ domain: PURE_DOMAIN, accountId: alice.id, timestamp: 1_700_000_300, accountPrivateKey: alice.priv });
     applyMinerOperation(a, dereg, 1_700_000_300);
     applyMinerOperation(b, dereg, 1_700_000_300);
     assert.deepEqual(minerAccounts(a), []);
@@ -91,7 +96,7 @@ describe('miner operation determinism across nodes', () => {
   it('a re-delivered register is a no-op (idempotent)', () => {
     const alice = party();
     const db = node(alice);
-    const op = signMinerRegister({ accountId: alice.id, timestamp: 1_700_000_400, accountPrivateKey: alice.priv });
+    const op = signMinerRegister({ domain: chainDomain(db), accountId: alice.id, timestamp: 1_700_000_400, accountPrivateKey: alice.priv });
     applyMinerOperation(db, op, 1_700_000_400);
     const setOnce = minerAccounts(db);
     applyMinerOperation(db, op, 1_700_000_400); // re-delivery
@@ -104,10 +109,10 @@ describe('miner operation determinism across nodes', () => {
   it('the operations hash commits to order and the signature verifies', () => {
     const alice = party();
     const bob = party();
-    const opA = signMinerRegister({ accountId: alice.id, timestamp: 1_700_000_500, accountPrivateKey: alice.priv });
-    const opB = signMinerRegister({ accountId: bob.id, timestamp: 1_700_000_501, accountPrivateKey: bob.priv });
+    const opA = signMinerRegister({ domain: PURE_DOMAIN, accountId: alice.id, timestamp: 1_700_000_500, accountPrivateKey: alice.priv });
+    const opB = signMinerRegister({ domain: PURE_DOMAIN, accountId: bob.id, timestamp: 1_700_000_501, accountPrivateKey: bob.priv });
     assert.notEqual(computeMinerOperationsHash([opA, opB]), computeMinerOperationsHash([opB, opA]));
-    assert.equal(verifyMinerOperation(opA, alice.pub), true);
-    assert.equal(verifyMinerOperation(opA, bob.pub), false);
+    assert.equal(verifyMinerOperation(opA, alice.pub, PURE_DOMAIN), true);
+    assert.equal(verifyMinerOperation(opA, bob.pub, PURE_DOMAIN), false);
   });
 });
