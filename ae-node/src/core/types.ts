@@ -45,7 +45,6 @@ export interface Account {
    * still includes this account until it's manually deactivated).
    */
   inheritance: AccountInheritance | null;
-  isEscrowed: boolean;
 }
 
 export interface AccountInheritance {

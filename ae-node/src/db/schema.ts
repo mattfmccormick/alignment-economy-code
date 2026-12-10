@@ -579,51 +579,6 @@ const TABLES = `
     FOREIGN KEY (miner_id) REFERENCES miners(id)
   );
 
-  -- The node-local court (court/court.ts) until the on-chain court replaces
-  -- it. Renamed in schema v27 so the chain court (COURT_TABLES above) can use
-  -- the court_* names. Nothing here rides a block.
-  CREATE TABLE IF NOT EXISTS legacy_court_cases (
-    id TEXT PRIMARY KEY,
-    type TEXT NOT NULL,
-    level TEXT NOT NULL,
-    challenger_id TEXT NOT NULL,
-    defendant_id TEXT NOT NULL,
-    challenger_stake TEXT NOT NULL,
-    challenger_stake_percent REAL NOT NULL,
-    status TEXT NOT NULL,
-    arbitration_deadline INTEGER,
-    voting_deadline INTEGER,
-    verdict TEXT,
-    appeal_of TEXT,
-    counterpart_id TEXT,
-    created_at INTEGER NOT NULL,
-    resolved_at INTEGER
-  );
-
-  CREATE TABLE IF NOT EXISTS legacy_court_jury (
-    id TEXT PRIMARY KEY,
-    case_id TEXT NOT NULL,
-    miner_id TEXT NOT NULL,
-    juror_account_id TEXT NOT NULL,
-    stake_amount TEXT NOT NULL,
-    vote TEXT,
-    voted_at INTEGER,
-    FOREIGN KEY (case_id) REFERENCES legacy_court_cases(id)
-  );
-
-  CREATE TABLE IF NOT EXISTS legacy_court_arguments (
-    id TEXT PRIMARY KEY,
-    case_id TEXT NOT NULL,
-    submitter_id TEXT NOT NULL,
-    role TEXT NOT NULL,                -- 'challenger' | 'defendant'
-    text TEXT NOT NULL,
-    attachment_hash TEXT,
-    attachments TEXT,
-    offers TEXT,
-    created_at INTEGER NOT NULL,
-    FOREIGN KEY (case_id) REFERENCES legacy_court_cases(id)
-  );
-
   CREATE TABLE IF NOT EXISTS products (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -895,10 +850,6 @@ const INDEXES = `
   CREATE INDEX IF NOT EXISTS idx_miners_active ON miners(is_active);
   CREATE INDEX IF NOT EXISTS idx_miners_tier ON miners(tier);
   CREATE INDEX IF NOT EXISTS idx_miner_assignments ON miner_verification_assignments(miner_id);
-  CREATE INDEX IF NOT EXISTS idx_legacy_court_cases_defendant ON legacy_court_cases(defendant_id);
-  CREATE INDEX IF NOT EXISTS idx_legacy_court_cases_status ON legacy_court_cases(status);
-  CREATE INDEX IF NOT EXISTS idx_legacy_court_jury_case ON legacy_court_jury(case_id);
-  CREATE INDEX IF NOT EXISTS idx_legacy_court_arguments_case ON legacy_court_arguments(case_id, created_at);
   CREATE INDEX IF NOT EXISTS idx_products_manufacturer ON products(manufacturer_id);
   CREATE INDEX IF NOT EXISTS idx_spaces_parent ON spaces(parent_id);
   CREATE INDEX IF NOT EXISTS idx_supportive_tags_account_day ON supportive_tags(account_id, day);
@@ -1350,11 +1301,13 @@ function runMigrations(db: DatabaseSync, from: number, _to: number): void {
     db.exec(V26_INDEXES);
   }
   if (from < 27) {
-    // The court moves on chain. Its tables take the court_* names, so the old
-    // node-local ones are dropped (a fresh genesis is required: CHAIN_RULES
-    // changed, and old cases are not migrated) and the node-local court keeps
-    // running on legacy_court_* until it is removed. Blocks gain a lane.
-    db.exec('DROP TABLE IF EXISTS court_jury; DROP TABLE IF EXISTS court_arguments; DROP TABLE IF EXISTS court_cases;');
+    // The court moves on chain (court/court-operation.ts). The node-local
+    // court's tables are dropped, not migrated: CHAIN_RULES changed, so a fresh
+    // genesis is required anyway. Blocks gain a lane.
+    db.exec(`
+      DROP TABLE IF EXISTS court_jury; DROP TABLE IF EXISTS court_arguments; DROP TABLE IF EXISTS court_cases;
+      DROP TABLE IF EXISTS legacy_court_jury; DROP TABLE IF EXISTS legacy_court_arguments; DROP TABLE IF EXISTS legacy_court_cases;
+    `);
     db.exec(TABLES);
     db.exec(INDEXES);
     db.exec(V26_INDEXES);

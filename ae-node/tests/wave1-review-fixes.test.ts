@@ -37,7 +37,6 @@ import {
 import { runTransaction, isLocalDatabaseFailure, LocalDatabaseFailure } from '../src/db/connection.js';
 import { registerMiner, getActiveMiners, getMiner } from '../src/mining/registration.js';
 import { runMinerTierEvaluation } from '../src/mining/tiers.js';
-import { courtRunsOnThisNetwork } from '../src/court/court.js';
 import { applySoloNetworkDefaults } from '../src/node/solo-network.js';
 import type { AENodeConfig } from '../src/node/config.js';
 
@@ -181,26 +180,6 @@ describe('a deactivated account loses its miner seat', () => {
     runMinerTierEvaluation(db, BOUNDARY);
     assert.equal(getMiner(db, 'miner-d')?.isActive, true);
     assert.ok(getAccount(db, acct)?.isActive);
-  });
-});
-
-describe('the node-local court only runs on a single-validator network', () => {
-  function addValidator(db: DatabaseSync, accountId: string): void {
-    db.prepare(
-      `INSERT INTO validators (account_id, node_public_key, vrf_public_key, stake, registered_at, is_active)
-       VALUES (?, ?, ?, '0', 0, 1)`,
-    ).run(accountId, accountId.slice(0, 2).repeat(32), accountId.slice(2, 4).repeat(32));
-  }
-
-  it('runs with one validator and stops with two', () => {
-    const db = freshDb();
-    addValidator(db, account(db, 'e'.repeat(40)));
-    assert.equal(courtRunsOnThisNetwork(db), true);
-    addValidator(db, account(db, 'f'.repeat(40)));
-    assert.equal(courtRunsOnThisNetwork(db), false);
-    // The day cycle still completes with the court sweep skipped.
-    runExpireAndRebase(db, BOUNDARY);
-    assert.equal(getCycleState(db).cyclePhase, 'between_cycles');
   });
 });
 

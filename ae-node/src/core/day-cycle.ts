@@ -16,8 +16,7 @@ import { recordLog, transactionStore } from './transaction.js';
 import { cycleStateStore } from './stores/SqliteCycleStateStore.js';
 import { runTransaction } from '../db/connection.js';
 import { rebalanceVouchLocks, rebaseVouchStakes } from '../verification/vouching.js';
-import { rebaseCourtStakes, expireCourtDeadlines, courtRunsOnThisNetwork } from '../court/court.js';
-import { rebaseCourtStakes as rebaseChainCourtStakes } from '../court/stakes.js';
+import { rebaseCourtStakes } from '../court/stakes.js';
 import { rebaseValidatorStakes } from './consensus/registration.js';
 import { expireOverdueAssignments } from '../mining/fifo-queue.js';
 import { runMinerTierEvaluation } from '../mining/tiers.js';
@@ -369,8 +368,6 @@ export function rebase(db: DatabaseSync, nowSec: number = Math.floor(Date.now() 
     // day, in the same transaction as the balance rescale it has to match.
     if (!existing) {
       rebaseCourtStakes(db, targetTotal, preRebaseTotal);
-      // The on-chain court's stakes (court/stakes.ts), same reason.
-      rebaseChainCourtStakes(db, targetTotal, preRebaseTotal);
       // Vouch stakes sit in locked_balance too; same reason, same gate.
       rebaseVouchStakes(db, targetTotal, preRebaseTotal);
       // And validator stakes, or deregistering is refused after the first
@@ -455,20 +452,14 @@ export function rebase(db: DatabaseSync, nowSec: number = Math.floor(Date.now() 
 // the cycle (applyChainDayCycle). Tag payouts stamp their ledger rows with it.
 export function runExpireAndRebase(db: DatabaseSync, blockTimestampSec?: number): RebaseEvent | null {
   finalizeDailyTags(db, blockTimestampSec); // pay supportive/ambient BEFORE expiry zeroes them
-  // Close out court cases whose deadlines have passed, BEFORE the rebase, so a
-  // case that is already over settles against the balances it was decided on
-  // rather than against rescaled ones. Until this existed nothing ever read
-  // arbitration_deadline or voting_deadline, so a single juror who never voted
-  // froze the defendant's escrowed balance and every juror's stake forever.
+  // Court deadlines are not here: the on-chain court steps every block from
+  // the block timestamp (court/sweep.ts, run by applyBlockOperations).
   //
   // The block's timestamp, not this computer's clock: a node replaying this
-  // day boundary during catch-up sync, days later, must expire exactly the
-  // cases the live nodes expired, or the two settle cases differently (and a
-  // guilty verdict moves balances and can deactivate an account). The wall
-  // clock is only the fallback for the legacy timer path, which has no block.
+  // day boundary during catch-up sync must expire exactly what the live nodes
+  // expired. The wall clock is only the fallback for the legacy timer path.
   const nowSec = blockTimestampSec ?? Math.floor(Date.now() / 1000);
-  if (courtRunsOnThisNetwork(db)) expireCourtDeadlines(db, nowSec);
-  // Same for verification panels: mining.verification_deadline_hours was
+  // Verification panels: mining.verification_deadline_hours was
   // stamped on every assignment and never read, so one miner who ignored their
   // queue held an applicant at their existing percentHuman indefinitely â€” zero
   // for a new joiner, which means every spend burns.

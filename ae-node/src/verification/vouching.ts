@@ -51,7 +51,7 @@ export function createVouch(
   if (!vouched) throw new NotFoundError(`Vouched account not found: ${vouchedId}`);
 
   if (voucherId === vouchedId) throw new ValidationError('Cannot vouch for yourself', 'SELF_VOUCH');
-  if (voucher.isEscrowed || isFrozen(db, voucherId)) {
+  if (isFrozen(db, voucherId)) {
     throw new ValidationError('Cannot create vouches while the account is escrowed (frozen by a court case)', 'ACCOUNT_ESCROWED');
   }
 
@@ -208,13 +208,6 @@ export function burnVouch(db: DatabaseSync, vouchId: string): void {
     // the voucher something the network does not hand straight back.
     verif.markVouchInactive(vouchId, now);
   });
-}
-
-export function burnAllVouchesOnAccount(db: DatabaseSync, accountId: string): void {
-  const vouches = getActiveVouchesForAccount(db, accountId);
-  for (const vouch of vouches) {
-    burnVouch(db, vouch.id);
-  }
 }
 
 /**

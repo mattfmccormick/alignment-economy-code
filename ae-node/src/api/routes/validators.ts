@@ -35,6 +35,7 @@ import {
   type ValidatorChangeDeregister,
 } from '../../core/consensus/validator-change.js';
 import { getAccount } from '../../core/account.js';
+import { isFrozen } from '../../court/freeze.js';
 import { PRECISION } from '../../core/constants.js';
 
 // An account under court challenge has its savings frozen. Registering as a
@@ -107,7 +108,7 @@ export function validatorRoutes(db: DatabaseSync, opts: ValidatorRouteOptions = 
       const accountId = req.accountId!;
       const { stake, nodePublicKey, vrfPublicKey } = req.body.payload ?? {};
 
-      if (getAccount(db, accountId)?.isEscrowed) {
+      if (isFrozen(db, accountId)) {
         res.status(403).json({ success: false, error: FROZEN_ACCOUNT_ERROR });
         return;
       }
@@ -251,7 +252,7 @@ export function validatorRoutes(db: DatabaseSync, opts: ValidatorRouteOptions = 
         });
         return;
       }
-      if (account.isEscrowed) {
+      if (isFrozen(db, account.id)) {
         res.status(403).json({ success: false, error: FROZEN_ACCOUNT_ERROR });
         return;
       }

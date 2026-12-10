@@ -42,3 +42,40 @@ export function selectCourtOperationsForBlock(db: DatabaseSync, blockTimestampSe
   }
   return out;
 }
+
+/** Who to tell, live, about court operations a block just committed (WebSocket events, node-local). */
+export interface CourtNotice {
+  event: 'court:filed-against' | 'court:argument' | 'court:withdrawn' | 'court:trial-demanded' | 'court:appeal' | 'court:verdict';
+  accountId: string;
+  caseId: string;
+}
+
+export function courtNotices(db: DatabaseSync, ops: CourtOperation[]): CourtNotice[] {
+  const out: CourtNotice[] = [];
+  for (const op of ops) {
+    if (op.type === 'court_file') {
+      const row = db.prepare('SELECT id FROM court_cases WHERE challenger_id = ? AND defendant_id = ? ORDER BY filed_height DESC LIMIT 1').get(op.accountId, op.defendantId) as
+        | { id: string }
+        | undefined;
+      if (row) out.push({ event: 'court:filed-against', accountId: op.defendantId, caseId: row.id });
+      continue;
+    }
+    const c = db.prepare('SELECT challenger_id, defendant_id FROM court_cases WHERE id = ?').get(op.caseId) as
+      | { challenger_id: string; defendant_id: string }
+      | undefined;
+    if (!c) continue;
+    const other = op.accountId === c.challenger_id ? c.defendant_id : c.challenger_id;
+    const event =
+      op.type === 'court_argue'
+        ? 'court:argument'
+        : op.type === 'court_withdraw'
+          ? 'court:withdrawn'
+          : op.type === 'court_demand_trial'
+            ? 'court:trial-demanded'
+            : op.type === 'court_appeal'
+              ? 'court:appeal'
+              : null;
+    if (event) out.push({ event, accountId: other, caseId: op.caseId });
+  }
+  return out;
+}

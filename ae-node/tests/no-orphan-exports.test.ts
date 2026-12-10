@@ -36,9 +36,9 @@ const SRC = join(dirname(fileURLToPath(import.meta.url)), '..', 'src');
 const KNOWN_ORPHANS: Record<string, string> = {
   // â”€â”€ Genuine external surface: called from outside src/ â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   createApp: 'server entry, started by cli.ts / tests',
+  burnVouch: 'UNWIRED: the on-chain court burns voucher stakes itself (court/settlement.ts); kept for its vouch tests',
   signCourtOperation: 'court ops are signed by the miner and wallet apps; kept so tests and scripts sign the exact bytes the node checks',
   deriveVoteSalt: 'the miner app derives the salt in its own code; kept so tests and scripts seal votes the way the app does',
-  listCourtArguments: 'read by the court routes (cutover stage of the on-chain court)',
   pendingCourtOperationCount: 'queue size for tests and operators',
   buildOpenApiSpec: 'served at /api/v1/openapi.json',
   signPayload: 'client-side signing; ae-node only ever verifies',

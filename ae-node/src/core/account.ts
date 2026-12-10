@@ -30,7 +30,7 @@ export function accountStore(db: DatabaseSync): IAccountStore {
  * the only writer of new rows. A row made here is invisible to every other
  * node, so never call this from an API route, a gossip handler or anything a
  * node runs on its own. It stays because unit tests and the single-database
- * dev scripts (seed-test, dev-court-case) need accounts without a chain.
+ * dev scripts (seed-test) need accounts without a chain.
  *
  * Two key-custody modes: pass a publicKey, or omit it and a keypair is made
  * here and its privateKey returned once.
@@ -180,10 +180,6 @@ export function updateBalance(
 
 export function updatePercentHuman(db: DatabaseSync, accountId: string, percentHuman: number): void {
   accountStore(db).updatePercentHuman(accountId, percentHuman);
-}
-
-export function setEscrowed(db: DatabaseSync, accountId: string, escrowed: boolean): void {
-  accountStore(db).setEscrowed(accountId, escrowed);
 }
 
 export function deactivateAccount(db: DatabaseSync, accountId: string): void {

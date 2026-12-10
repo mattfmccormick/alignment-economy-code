@@ -589,7 +589,7 @@ export function processTransaction(
 
   // WP v2 §9.3: escrowed accounts cannot send earned points. Daily
   // allocations (active/supportive/ambient) remain spendable.
-  if ((sender.isEscrowed || isFrozen(db, sender.id)) && input.pointType === 'earned') {
+  if (isFrozen(db, sender.id) && input.pointType === 'earned') {
     throw new ForbiddenError('Account is escrowed: earned-point transfers are frozen during court proceedings', 'ACCOUNT_ESCROWED');
   }
 

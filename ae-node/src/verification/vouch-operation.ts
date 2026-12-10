@@ -221,7 +221,6 @@ export function validateVouchOperationApplicable(db: DatabaseSync, op: VouchOper
     if (!voucher.isActive) return 'voucher account is inactive';
     const frozen = frozenProblem(db, op.voucherId);
     if (frozen) return frozen;
-    if (voucher.isEscrowed) return 'cannot create vouches while the account is frozen by a court case';
     if (op.voucherId === op.vouchedId) return 'cannot vouch for yourself';
     if (!getAccount(db, op.vouchedId)) return `vouched account not found: ${op.vouchedId}`;
     if (op.stakePercent <= 0 || op.stakePercent > 100) return 'stakePercent out of range';

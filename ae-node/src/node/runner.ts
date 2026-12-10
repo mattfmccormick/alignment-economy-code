@@ -60,7 +60,7 @@ import {
   removeAppliedTaggingOperations,
 } from '../tagging/tagging-operation.js';
 import { removeAppliedCourtOperations } from '../court/court-operation.js';
-import { selectCourtOperationsForBlock } from '../court/admission.js';
+import { courtNotices, selectCourtOperationsForBlock } from '../court/admission.js';
 import { logger, setLogLevel } from './logger.js';
 import type { AENodeConfig } from './config.js';
 
@@ -328,6 +328,7 @@ export class AENodeRunner {
       minerOpBroadcaster: (op) => this.p2pNode?.broadcastMinerOp(op as never),
       panelOpBroadcaster: (op) => this.p2pNode?.broadcastPanelOp(op as never),
       taggingOpBroadcaster: (op) => this.p2pNode?.broadcastTaggingOp(op as never),
+      courtOpBroadcaster: (op) => this.p2pNode?.broadcastCourtOp(op),
       paramChangeBroadcaster: (change) => this.p2pNode?.broadcastParamChange(change),
     });
     logger.info('api', `API server listening on ${this.config.apiHost}:${this.config.apiPort}`);
@@ -671,6 +672,11 @@ export class AENodeRunner {
       onCourtOperationsApplied: (ops) => {
         const removed = removeAppliedCourtOperations(this.db, ops);
         if (removed > 0) logger.info('court', `${removed} court operation(s) committed on-chain and drained`);
+        try {
+          for (const n of courtNotices(this.db, ops)) eventBus.emit(n.event, { accountId: n.accountId, caseId: n.caseId });
+        } catch (err) {
+          void err;
+        }
       },
       pendingEvidence: (height) => drainEvidence(this.db, height),
       onEvidenceApplied: (list) => {
