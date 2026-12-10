@@ -51,7 +51,11 @@ export function readStoredNetworkId(db: DatabaseSync): string | null {
  *     payment signatures named their network, and its history was built under
  *     older consensus rules (block hashes, validator rules) that this version
  *     would replay differently. The only fix is a fresh database (and, for a
- *     multi-computer network, a fresh genesis).
+ *     multi-computer network, a fresh genesis); or
+ *   - it holds only block 0, but an older version set it up (it stamped
+ *     older rules, or a network id with no rules). That version wrote the
+ *     genesis state its own way, and the first block would split it from the
+ *     network. Fix: a fresh database from the same genesis file.
  * Refusing at boot, with a plain message, beats a node that starts and then
  * fails on the first old block it has to check.
  */
@@ -78,6 +82,24 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
           'this version would replay them differently. This chain cannot be synced or continued. ' +
           'Stop the node, delete the database file (and its -wal/-shm files) and start fresh. ' +
           'For a multi-computer network, every node needs a fresh database and a new genesis.',
+      );
+    }
+    // Only block 0, but set up by an older version: one that booted on it
+    // stamped its own rules (or, before rules were stamped, the network id).
+    // Its genesis state was written by that version's code (before December
+    // 2026, object-valued settings were stored as uncanonical JSON), so its
+    // state fingerprint would differ from every up-to-date node's at block 1
+    // and it would split from them. Stamping it as current hid that. A genesis
+    // this version has just written has neither stamp yet.
+    const genesisOnly = db.prepare('SELECT 1 AS x FROM blocks WHERE number = 0').get();
+    if (genesisOnly && (storedRules !== undefined || stored !== null)) {
+      throw new Error(
+        `This database was set up by an older version of the node (chain rules ${storedRules ?? 'unrecorded'}; ` +
+          `this version uses ${CHAIN_RULES_VERSION}). Its starting state was written the old way, so its first ` +
+          'block would not match the rest of the network. It has no blocks yet, so nothing is lost: stop the node, ' +
+          'delete the database file (and its -wal/-shm files) and start again from your network\'s genesis file. ' +
+          'Every node of the network needs this version; if this version refuses the genesis file, the network ' +
+          'needs a fresh genesis.',
       );
     }
     db.prepare(
