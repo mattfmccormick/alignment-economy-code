@@ -147,23 +147,25 @@ export interface IncomingBlockPayload {
    */
   transactions?: WireTransaction[];
   /**
-   * Proposer's fingerprint of account state as of the END of the PARENT block,
-   * i.e. before this block's transactions apply. See core/state-root.ts.
+   * State root as of the END of the PARENT block (its day cycle included),
+   * i.e. before this block applies. See core/state-root.ts. Folded into the
+   * block hash. The parent's state rather than this block's, because every
+   * receiver already holds it: no prediction of post-apply effects needed.
    *
-   * A receiver compares this against its own computeStateRoot() before voting.
-   * A mismatch means the two nodes disagree about balances or percentHuman,
-   * which nothing else in the protocol can detect: block hashes commit to
-   * transactions but never to the state those transactions produce, so balance
-   * drift only ever surfaced as an incidental replay throw, and percentHuman
-   * drift surfaced not at all.
-   *
-   * The parent's state rather than this block's, because every receiver
-   * already holds it — no prediction of post-apply side effects needed.
-   *
-   * Optional, and absence is treated as "no claim made" rather than a failure,
-   * so payloads from older nodes and hand-built test fixtures still validate.
+   * Enforced where state is at hand: the vote gate votes NIL, the commit path
+   * stops the node, and catch-up sync refuses the block when it is missing or
+   * differs from this node's own root. The checks here (shape and hash only)
+   * accept a block without one, so hand-built fixtures still pass them.
    */
-  parentStateRoot?: string;
+  parentStateRoot?: string | null;
+  /**
+   * The per-table digests behind parentStateRoot (core/state-root.ts
+   * computeStateTableDigests). NOT in the block hash: a receiver uses them only
+   * after checking they hash to parentStateRoot, and only to name the first
+   * table that differs from its own state. Not persisted, so sync replies lack
+   * them.
+   */
+  parentStateTables?: Record<string, string>;
   /**
    * Accounts joining the ledger in this block, the only way an account comes
    * to exist. Folded into the block hash via computeAccountRegistrationsHash
@@ -730,6 +732,7 @@ export function payloadToBlock(payload: IncomingBlockPayload): Block {
         : null,
     evidence: payload.evidence && payload.evidence.length > 0 ? payload.evidence : null,
     paramChanges: payload.paramChanges && payload.paramChanges.length > 0 ? payload.paramChanges : null,
+    parentStateRoot: typeof payload.parentStateRoot === 'string' ? payload.parentStateRoot : null,
   };
 }
 
@@ -896,6 +899,14 @@ function checkBlockContentIntegrityInner(
     payload.evidence && payload.evidence.length > 0 ? computeEvidenceListHash(payload.evidence) : null;
   const paramChangesHash =
     payload.paramChanges && payload.paramChanges.length > 0 ? computeParamChangesHash(payload.paramChanges) : null;
+  // The parent state root is a hash input, so it must be exactly a root's
+  // shape: 64 lowercase hex characters (or absent). Whether it is the RIGHT
+  // root needs local state and is checked by the vote gate, the commit path
+  // and catch-up sync (core/state-root.ts checkParentStateRoot).
+  const parentStateRoot = payload.parentStateRoot ?? null;
+  if (parentStateRoot !== null && (typeof parentStateRoot !== 'string' || !/^[0-9a-f]{64}$/.test(parentStateRoot))) {
+    return { valid: false, error: 'parentStateRoot is not a 64-character lowercase hex digest' };
+  }
   const expectedHash = computeBlockHash(
     payload.number,
     payload.previousHash,
@@ -911,6 +922,7 @@ function checkBlockContentIntegrityInner(
     taggingOperationsHash,
     evidenceListHash,
     paramChangesHash,
+    parentStateRoot,
   );
   if (payload.hash !== expectedHash) {
     return {

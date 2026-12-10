@@ -1,0 +1,328 @@
+// End to end, over real P2P: recovering a chain that stopped for good.
+//
+//   1. Three validators run real nodes. A payment, a vouch, a miner
+//      registration and a parameter change go through the API and commit.
+//   2. One validator goes away for good. With three equal stakes every block
+//      needs all three, so the chain stops: neither survivor can commit.
+//   3. `npm run chain:export` (the real script, run as a separate process) on
+//      a survivor's database writes a continuation genesis, dropping the
+//      validator that left. `--check` verifies the file.
+//   4. The two survivors start fresh databases from that file. The new chain
+//      advances, and balances, the vouch, the miner, the parameter and the
+//      validators carry over (the dropped validator's stake is returned).
+//
+// Same multi-runner timing caveats as phase59/governance: usually 20-60s.
+
+import { describe, it, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import http from 'node:http';
+
+import { AENodeRunner } from '../src/node/runner.js';
+import { buildGenesisSet, type ValidatorKeystore } from '../src/node/genesis-init.js';
+import { validateGenesisSpec } from '../src/node/genesis-config.js';
+import { SMALL_NETWORK_PARAMS } from '../src/node/solo-network.js';
+import { getParam } from '../src/config/params.js';
+import { getAccount } from '../src/core/account.js';
+import { getLatestBlock } from '../src/core/block.js';
+import { readStoredNetworkId } from '../src/core/network-id.js';
+import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
+import { generateKeyPair, deriveAccountId, signTransactionPayload } from '../src/core/crypto.js';
+import { PRECISION } from '../src/core/constants.js';
+import { signVouchCreate } from '../src/verification/vouch-operation.js';
+import { signMinerRegister } from '../src/mining/miner-operation.js';
+import { newProposalId, signParamApproval, type ParamChange } from '../src/core/consensus/param-change.js';
+import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
+import type { AENodeConfig } from '../src/node/config.js';
+import { signedBody } from './helpers/auth.js';
+
+const NETWORK = 'ae-test-recover';
+const AE_NODE_DIR = resolve(import.meta.dirname, '..');
+
+function wait(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+async function waitFor(what: string, cond: () => boolean, timeoutMs = 150_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (cond()) return;
+    await wait(100);
+  }
+  throw new Error(`timed out waiting for: ${what}`);
+}
+
+function postJson(port: number, path: string, body: unknown): Promise<{ status: number; data: any }> {
+  return new Promise((resolvePost, reject) => {
+    const req = http.request(
+      `http://127.0.0.1:${port}${path}`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' } },
+      (res) => {
+        let data = '';
+        res.on('data', (c) => (data += c));
+        res.on('end', () => resolvePost({ status: res.statusCode!, data: JSON.parse(data) }));
+      },
+    );
+    req.on('error', reject);
+    req.write(JSON.stringify(body));
+    req.end();
+  });
+}
+
+/** Run `npm run chain:export -- <args>` the way an operator would (as its own process). */
+function chainExport(args: string[]): { status: number | null; out: string } {
+  const r = spawnSync(process.execPath, ['--import', 'tsx', 'src/scripts/chain-export.ts', ...args], {
+    cwd: AE_NODE_DIR,
+    encoding: 'utf8',
+    timeout: 120_000,
+  });
+  return { status: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
+}
+
+const head = (r: AENodeRunner) => getLatestBlock(r.getDb())?.number ?? 0;
+const count = (r: AENodeRunner, table: string) =>
+  (r.getDb().prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
+
+describe('recovering a stopped chain from a continuation genesis', () => {
+  const tempDirs: string[] = [];
+  let runners: AENodeRunner[] = [];
+  const dbPaths = new Map<AENodeRunner, string>();
+
+  afterEach(async () => {
+    for (const r of runners) {
+      try {
+        r.stop();
+      } catch {
+        /* already stopped */
+      }
+    }
+    runners = [];
+    await wait(50);
+    for (const d of tempDirs) {
+      try {
+        rmSync(d, { recursive: true, force: true });
+      } catch {
+        /* best effort */
+      }
+    }
+    tempDirs.length = 0;
+  });
+
+  function tempDir(prefix: string): string {
+    const d = mkdtempSync(join(tmpdir(), prefix));
+    tempDirs.push(d);
+    return d;
+  }
+
+  async function startRunner(ks: ValidatorKeystore, genesisConfigPath: string, seedPort?: number): Promise<AENodeRunner> {
+    const dir = tempDir('recover-e2e-node-');
+    const keyPath = join(dir, 'node-key.json');
+    writeFileSync(keyPath, JSON.stringify(ks), { mode: 0o600 });
+    const config: AENodeConfig = {
+      nodeId: ks.accountId,
+      apiPort: 0,
+      p2pPort: 0,
+      apiHost: '127.0.0.1',
+      p2pHost: '127.0.0.1',
+      dbPath: join(dir, 'node.db'),
+      nodeKeyPath: keyPath,
+      genesisConfigPath,
+      bftLocalAccountId: ks.accountId,
+      seedNodes: seedPort ? [{ host: '127.0.0.1', port: seedPort }] : [],
+      maxPeers: 5,
+      blockIntervalMs: 1_000,
+      logLevel: 'warn',
+    };
+    const r = new AENodeRunner(config);
+    runners.push(r);
+    dbPaths.set(r, config.dbPath);
+    r.start();
+    await r.waitForReady();
+    return r;
+  }
+
+  it('three validators, one gone for good: export from a survivor, restart with two, state carried', async () => {
+    resetRateLimits();
+
+    // ── 1. The original chain: three validators and alice. ──────────────
+    const set = buildGenesisSet({
+      networkId: NETWORK,
+      validatorCount: 3,
+      names: ['validator-1', 'validator-2', 'validator-3'],
+      initialEarnedDisplay: 5000,
+      stakeDisplay: 200,
+      protocolParams: { ...SMALL_NETWORK_PARAMS },
+    });
+    const kp = generateKeyPair();
+    const alice = { id: deriveAccountId(kp.publicKey), priv: kp.privateKey };
+    const rawSpec = JSON.parse(JSON.stringify(set.spec)) as { accounts: unknown[] };
+    rawSpec.accounts.push({ publicKey: kp.publicKey, type: 'individual', percentHuman: 100, earnedBalance: (1000n * PRECISION).toString() });
+    const spec = validateGenesisSpec(rawSpec);
+    const genesisDir = tempDir('recover-e2e-genesis-');
+    const specPath = join(genesisDir, 'genesis.json');
+    writeFileSync(specPath, JSON.stringify(spec, null, 2));
+
+    const [v1, v2, v3] = set.keystores;
+    const r1 = await startRunner(v1, specPath);
+    const r2 = await startRunner(v2, specPath, r1.getP2PPort());
+    const r3 = await startRunner(v3, specPath, r1.getP2PPort());
+    await waitFor('peers to connect', () => r1.getP2PNode().peerManager.getPeerCount() >= 2, 15_000);
+    await waitFor('block 1 everywhere', () => [r1, r2, r3].every((r) => head(r) >= 1));
+
+    // A payment, a vouch, a miner registration and a parameter change.
+    const now = () => Math.floor(Date.now() / 1000);
+    const ts = now();
+    const payload = {
+      to: alice.id,
+      amount: (50n * PRECISION).toString(),
+      pointType: 'earned' as const,
+      isInPerson: false,
+      recipientIsHuman: false,
+      memo: 'before the stop',
+    };
+    const txSig = signTransactionPayload({ from: v1.accountId, ...payload }, ts, v1.account.privateKey, NETWORK);
+    const tx = await postJson(r1.getApiPort(), '/api/v1/transactions', { accountId: v1.accountId, timestamp: ts, signature: txSig, payload });
+    assert.equal(tx.status, 200, JSON.stringify(tx.data));
+
+    const vouch = signVouchCreate({ voucherId: v1.accountId, vouchedId: alice.id, stakePercent: 5, timestamp: now(), voucherPrivateKey: v1.account.privateKey });
+    const vouchRes = await postJson(
+      r1.getApiPort(),
+      '/api/v1/miners/vouches',
+      signedBody('POST', '/api/v1/miners/vouches', v1.accountId, v1.account.privateKey, { op: vouch }, { networkId: NETWORK }),
+    );
+    assert.equal(vouchRes.status, 200, JSON.stringify(vouchRes.data));
+
+    const minerOp = signMinerRegister({ accountId: v2.accountId, timestamp: now(), accountPrivateKey: v2.account.privateKey });
+    const minerRes = await postJson(
+      r2.getApiPort(),
+      '/api/v1/miners/register',
+      signedBody('POST', '/api/v1/miners/register', v2.accountId, v2.account.privateKey, { op: minerOp }, { networkId: NETWORK }),
+    );
+    assert.equal(minerRes.status, 200, JSON.stringify(minerRes.data));
+
+    const proposalId = newProposalId();
+    const change: ParamChange = {
+      proposalId,
+      key: 'mining.panel_size',
+      value: 5,
+      approvals: set.keystores.map((ks) => ({
+        validatorAccountId: ks.accountId,
+        signature: signParamApproval({ networkId: NETWORK, proposalId, key: 'mining.panel_size', value: 5 }, ks.account.privateKey),
+      })),
+    };
+    const paramRes = await postJson(r1.getApiPort(), '/api/v1/governance/param-changes', { change });
+    assert.equal(paramRes.status, 200, JSON.stringify(paramRes.data));
+
+    await waitFor('everything to commit on all three nodes', () =>
+      [r1, r2, r3].every(
+        (r) =>
+          getAccount(r.getDb(), alice.id)!.earnedBalance > 1000n * PRECISION &&
+          count(r, 'vouches') === 1 &&
+          count(r, 'miners') === 1 &&
+          getParam(r.getDb(), 'mining.panel_size') === 5,
+      ),
+    );
+
+    // ── 2. validator-3 goes away for good: the chain stops. ─────────────
+    r3.stop();
+    runners = runners.filter((r) => r !== r3);
+    // Wait until neither survivor has committed anything for 8 seconds
+    // (blocks come every second while all three are up).
+    let last = [head(r1), head(r2)].join('/');
+    let quietSince = Date.now();
+    await waitFor(
+      'the chain to stop',
+      () => {
+        const now2 = [head(r1), head(r2)].join('/');
+        if (now2 !== last) {
+          last = now2;
+          quietSince = Date.now();
+        }
+        return Date.now() - quietSince >= 8_000;
+      },
+      60_000,
+    );
+    const stoppedAt = Math.max(head(r1), head(r2));
+    await wait(4_000);
+    assert.equal(Math.max(head(r1), head(r2)), stoppedAt, 'two of three equal validators cannot commit a block');
+
+    // What must survive, read from the survivor that will export.
+    const exporter = head(r1) >= head(r2) ? r1 : r2;
+    const exporterDb = exporter.getDb();
+    const dayOf = (db: ReturnType<AENodeRunner['getDb']>) =>
+      (db.prepare('SELECT current_day FROM day_cycle_state WHERE id = 1').get() as { current_day: number }).current_day;
+    const before = {
+      day: dayOf(exporterDb),
+      alice: getAccount(exporterDb, alice.id)!,
+      v1: getAccount(exporterDb, v1.accountId)!,
+      v3: getAccount(exporterDb, v3.accountId)!,
+      vouches: exporterDb.prepare('SELECT id, voucher_id, vouched_id, stake_amount FROM vouches').all(),
+      miners: exporterDb.prepare('SELECT id, account_id, tier FROM miners').all(),
+      panelSize: getParam(exporterDb, 'mining.panel_size'),
+    };
+    const exporterDbPath = dbPaths.get(exporter)!;
+
+    // Operators stop the survivors before exporting (simplest; read-only open
+    // works on a running node too).
+    r1.stop();
+    r2.stop();
+    runners = [];
+
+    // ── 3. Export a continuation genesis from the survivor. ────────────
+    const outDir = tempDir('recover-e2e-out-');
+    const continuationPath = join(outDir, 'genesis.json');
+    const exported = chainExport([
+      '--db', exporterDbPath,
+      '--height', String(stoppedAt),
+      '--drop', v3.accountId,
+      '--out', continuationPath,
+    ]);
+    assert.equal(exported.status, 0, exported.out);
+    assert.match(exported.out, /Continuation genesis written/);
+    assert.match(exported.out, new RegExp(`${NETWORK}-r2`));
+    const checked = chainExport(['--check', continuationPath]);
+    assert.equal(checked.status, 0, checked.out);
+    assert.match(checked.out, /Continuation file checks out/);
+    const hashOf = (out: string) => /Spec hash:\s+([0-9a-f]{64})/.exec(out)?.[1];
+    assert.ok(hashOf(exported.out));
+    assert.equal(hashOf(checked.out), hashOf(exported.out), 'every operator sees the same spec hash');
+
+    // A wrong height is refused with a plain message.
+    const wrong = chainExport(['--db', exporterDbPath, '--height', String(stoppedAt - 1), '--out', join(outDir, 'x.json')]);
+    assert.notEqual(wrong.status, 0);
+    assert.match(wrong.out, /newest block is/);
+
+    // ── 4. The two survivors restart from the continuation. ────────────
+    const n1 = await startRunner(v1, continuationPath);
+    const n2 = await startRunner(v2, continuationPath, n1.getP2PPort());
+    await waitFor('peers to connect on the new chain', () => n1.getP2PNode().peerManager.getPeerCount() >= 1, 15_000);
+    await waitFor('the new chain to advance', () => [n1, n2].every((r) => head(r) >= 3));
+
+    for (const r of [n1, n2]) {
+      const db = r.getDb();
+      assert.equal(readStoredNetworkId(db), `${NETWORK}-r2`);
+      // Balances move only at a day boundary (rebase); unless the new chain
+      // crossed one, they are exactly what the old chain left.
+      const sameDay = dayOf(db) === before.day;
+      if (sameDay) assert.equal(getAccount(db, alice.id)!.earnedBalance, before.alice.earnedBalance);
+      assert.equal(getAccount(db, alice.id)!.lockedBalance, before.alice.lockedBalance);
+      assert.equal(getAccount(db, alice.id)!.percentHuman, before.alice.percentHuman);
+      assert.deepEqual(db.prepare('SELECT id, voucher_id, vouched_id, stake_amount FROM vouches').all(), before.vouches);
+      assert.deepEqual(db.prepare('SELECT id, account_id, tier FROM miners').all(), before.miners);
+      assert.equal(getParam(db, 'mining.panel_size'), before.panelSize);
+      assert.equal(getAccount(db, v1.accountId)!.lockedBalance, before.v1.lockedBalance, 'validator and vouch stakes still locked');
+      const active = new SqliteValidatorSet(db).listActive().map((v) => v.accountId).sort();
+      assert.deepEqual(active, [v1.accountId, v2.accountId].sort());
+      const gone = getAccount(db, v3.accountId)!;
+      assert.equal(gone.lockedBalance, 0n);
+      if (sameDay) assert.equal(gone.earnedBalance, before.v3.earnedBalance + before.v3.lockedBalance, 'stake returned, no penalty');
+    }
+    // The two new nodes agree block by block.
+    const hashAt = (r: AENodeRunner, n: number) =>
+      (r.getDb().prepare('SELECT hash FROM blocks WHERE number = ?').get(n) as { hash: string }).hash;
+    for (let n = 0; n <= 3; n++) assert.equal(hashAt(n1, n), hashAt(n2, n));
+  });
+});

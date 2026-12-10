@@ -198,7 +198,17 @@ describe('Phase 45: Cert-in-block-hash promotion', () => {
     const fiveArg = computeBlockHash(block1.number, block1.previousHash, block1.timestamp, block1.merkleRoot, block1.day);
     const sixArgNull = computeBlockHash(block1.number, block1.previousHash, block1.timestamp, block1.merkleRoot, block1.day, null);
     assert.equal(fiveArg, sixArgNull);
-    assert.equal(block1.hash, fiveArg);
+    // Since chain rules 2026-12-09.4 every block, this one included, also
+    // carries the parent state root (core/state-root.ts) as a trailing lane.
+    // Every lane in between is empty, so the hash is the legacy form plus it.
+    assert.ok(block1.parentStateRoot, 'createBlock carries the parent state root');
+    assert.equal(
+      block1.hash,
+      computeBlockHash(
+        block1.number, block1.previousHash, block1.timestamp, block1.merkleRoot, block1.day, null,
+        null, null, null, null, null, null, null, null, block1.parentStateRoot,
+      ),
+    );
   });
 
   // ── Storage round-trip ──────────────────────────────────────────────

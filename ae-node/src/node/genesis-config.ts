@@ -38,6 +38,13 @@ import { registerValidator, MIN_VALIDATOR_STAKE } from '../core/consensus/regist
 import type { Block, AccountType } from '../core/types.js';
 import { applyGenesisParams } from '../config/params.js';
 import { canonicalParamJson, genesisParamProblem } from '../config/governance.js';
+import { runTransaction } from '../db/connection.js';
+import {
+  continuationDigest,
+  importContinuationState,
+  validateContinuation,
+  type ContinuationSpec,
+} from './continuation.js';
 
 export interface GenesisAccountSpec {
   /** ML-DSA-65 account signing key, hex-encoded. */
@@ -104,6 +111,13 @@ export interface GenesisSpec {
    * never go below the floor. Absent or empty means "all defaults".
    */
   protocolParams?: Record<string, unknown>;
+  /**
+   * Present on a continuation genesis (node/continuation.ts): the full state of
+   * a stopped chain at its last height, which this chain starts from. With it,
+   * `accounts` is empty and `protocolParams` absent, because accounts and
+   * params come from the carried state. Folded into the spec hash.
+   */
+  continuation?: ContinuationSpec;
 }
 
 /** Canonical regex for valid networkId values. */
@@ -147,6 +161,9 @@ export function genesisSpecHash(spec: GenesisSpec): string {
     ...(spec.protocolParams && Object.keys(spec.protocolParams).length > 0
       ? { protocolParams: canonicalParamJson(spec.protocolParams) }
       : {}),
+    // Same pattern: only a continuation genesis carries this, and the digest
+    // covers its anchor, validator list and every carried row.
+    ...(spec.continuation ? { continuation: continuationDigest(spec.continuation) } : {}),
   };
   return sha256(JSON.stringify(canonical));
 }
@@ -226,6 +243,25 @@ export function validateGenesisSpec(parsed: unknown): GenesisSpec {
   }
   if (typeof s.genesisDay !== 'number' || !Number.isInteger(s.genesisDay) || s.genesisDay < 0) {
     throw new Error('genesisDay must be a non-negative integer');
+  }
+  // A continuation genesis carries its accounts and params inside the
+  // continued state, so its own lists stay empty.
+  if (s.continuation !== undefined && s.continuation !== null) {
+    const continuation = validateContinuation(s.continuation, s.networkId);
+    if (!Array.isArray(s.accounts) || s.accounts.length !== 0) {
+      throw new Error('A continuation genesis must have an empty accounts list; accounts come from the continued state');
+    }
+    if (s.protocolParams !== undefined && s.protocolParams !== null) {
+      throw new Error('A continuation genesis must not set protocolParams; params come from the continued state');
+    }
+    return {
+      version: 2,
+      networkId: s.networkId,
+      genesisTimestamp: s.genesisTimestamp,
+      genesisDay: s.genesisDay,
+      accounts: [],
+      continuation,
+    };
   }
   if (!Array.isArray(s.accounts) || s.accounts.length === 0) {
     throw new Error('accounts must be a non-empty array');
@@ -346,8 +382,9 @@ export function validateGenesisSpec(parsed: unknown): GenesisSpec {
  *      passing now=genesisTimestamp so the audit log + registered_at
  *      column also stay deterministic.
  *
- * The schema's `day_cycle_state` row is left at its default (current_day=1,
- * cycle_phase='idle') â€” initializeSchema already inserts that. Operators
+ * The schema's `day_cycle_state` row keeps its default day and phase
+ * (current_day=1, cycle_phase='idle'), with phase_started_at set to the
+ * genesis timestamp so it is identical on every node. Operators
  * who want a different starting day should call `setNextCycleAt` after
  * apply, which is a separate concern from genesis.
  */
@@ -391,7 +428,26 @@ export function applyGenesisSpec(db: DatabaseSync, spec: GenesisSpec): Block {
     genesis.day,
     genesis.prevCommitCertHash,
   );
+
+  // A continuation genesis starts from a stopped chain's state instead of an
+  // account list: write the carried rows, verify they hash to the state root
+  // the old chain recorded (refusing to start otherwise), and drop the
+  // validators the operators removed. All or nothing (node/continuation.ts).
+  if (spec.continuation) {
+    const continuation = spec.continuation;
+    runTransaction(db, () => {
+      blockStore(db).insert(genesis, /* isGenesis */ true);
+      importContinuationState(db, continuation, spec.genesisTimestamp);
+    });
+    return genesis;
+  }
+
   blockStore(db).insert(genesis, /* isGenesis */ true);
+
+  // 1a. The cycle phase stamp is consensus state (it is in the state root).
+  // initializeSchema leaves it at 0; every node starts from the genesis
+  // timestamp, so the first day cycle stamps the same value everywhere.
+  db.prepare('UPDATE day_cycle_state SET phase_started_at = ? WHERE id = 1').run(spec.genesisTimestamp);
 
   // 1b. Starting protocol params: defaults overridden by the spec, stamped
   // with the genesis timestamp so every node writes identical rows.

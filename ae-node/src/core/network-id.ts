@@ -112,4 +112,9 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
 // approved block lane; double-sign evidence rides blocks and slashes, removes
 // and jails the signer; offline removal jails too. Both new lanes are folded
 // into the block hash, and the genesis block now commits to the genesis file.
-export const CHAIN_RULES_VERSION = '2026-12-09.3';
+// 2026-12-09.4: the state root is enforced. Each block carries the root of the
+// state after its parent (new block-hash bytes), covering every consensus table
+// (core/state-root.ts v3); validators vote NIL and syncing nodes refuse a block
+// whose root differs from their own. Genesis stamps the cycle phase with the
+// genesis timestamp instead of the local clock.
+export const CHAIN_RULES_VERSION = '2026-12-09.4';

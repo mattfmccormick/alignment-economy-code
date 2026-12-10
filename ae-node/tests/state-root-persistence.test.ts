@@ -143,11 +143,11 @@ describe('state root persistence', () => {
     assert.equal(second, computeStateRoot(db));
   });
 
-  it('does not throw when the block row is missing', () => {
-    // recordStateRoot sits on the commit path. A diagnostic write must never be
-    // able to take down consensus, so the failure mode is a missing row, not an
-    // exception reaching the caller.
-    assert.doesNotThrow(() => recordStateRoot(db, 4242));
+  it('throws when the block row is missing', () => {
+    // recordStateRoot runs inside the block's own apply transaction. The next
+    // block must carry this root, so a block stored without one is a bug, and
+    // throwing rolls the block back instead of hiding it.
+    assert.throws(() => recordStateRoot(db, 4242), /block 4242 is not in this database/);
     assert.equal(blockStore(db).findStateRoot(4242), null);
   });
 
