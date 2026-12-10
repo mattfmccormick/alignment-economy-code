@@ -661,8 +661,7 @@ function replayPreviousBlock(
     rmSync(dir, { recursive: true, force: true });
   };
   try {
-    // A consistent copy, read through the read-only handle; `old` is not written.
-    old.exec(`VACUUM INTO '${path.replace(/'/g, "''")}'`);
+    copyDatabase(old, path, oldLabel);
     copy = new DatabaseSync(path);
     // Block H is applied by this software's rules. Only a database those same
     // rules built can be trusted to come out as the stopped chain did.
@@ -730,6 +729,37 @@ function replayPreviousBlock(
   } catch (err) {
     discard();
     throw err;
+  }
+}
+
+/**
+ * A consistent copy of `old` at `path` (VACUUM INTO); `old` is not written.
+ * SQLite refuses VACUUM inside a transaction, and `chain:export --check`
+ * holds a read transaction on `old` while it checks, so then the copy is made
+ * through a second read-only connection to the same file. Everything after
+ * the replay is checked against the copy alone, so it does not matter that
+ * this connection sees the file as it is now. A failure says what to do, not
+ * just what SQLite said.
+ */
+function copyDatabase(old: DatabaseSync, path: string, oldLabel: string): void {
+  let second: DatabaseSync | null = null;
+  try {
+    let source = old;
+    if (old.isTransaction) {
+      const file = old.location();
+      if (!file) throw new Error('it is open inside a transaction and has no file a second connection could read');
+      second = new DatabaseSync(file, { readOnly: true });
+      source = second;
+    }
+    source.exec(`VACUUM INTO '${path.replace(/'/g, "''")}'`);
+  } catch (err) {
+    throw new Error(
+      `Could not copy ${oldLabel} to replay the stopped chain's last block on the copy ` +
+        `(${err instanceof Error ? err.message : String(err)}). Check that the database file is readable and ` +
+        `that ${tmpdir()} has room for a copy of it.`,
+    );
+  } finally {
+    second?.close();
   }
 }
 

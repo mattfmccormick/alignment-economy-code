@@ -11,9 +11,13 @@
 // own validators), and checks the file against the result. Its database is
 // never written.
 
-import { describe, it, before } from 'node:test';
+import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DatabaseSync } from 'node:sqlite';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
 
 import { getLatestBlock, blockStore } from '../src/core/block.js';
 import { computeStateRoot } from '../src/core/state-root.js';
@@ -208,5 +212,50 @@ describe('a continuation file for a database one block short', () => {
       r.continuation.previousBlock.number = H + 1;
     });
     assert.throws(() => openStateChainNode(spec, anchoredTo(behind)), /never got blocks/);
+  });
+});
+
+// The operator's own check, `npm run chain:export -- --check`, run as its own
+// process. It holds a read transaction on the old database while it checks,
+// and the replay used to copy that database with VACUUM INTO on the same
+// connection, which SQLite refuses inside a transaction ("cannot VACUUM from
+// within a transaction"): the boot path accepted the file, the checker did not.
+describe('chain:export --check on a database one block short (wave 5 leftovers 2, item B)', () => {
+  const AE_NODE_DIR = resolve(import.meta.dirname, '..');
+  let dir: string;
+  before(() => {
+    dir = mkdtempSync(join(tmpdir(), 'ae-check-one-short-'));
+  });
+  after(() => rmSync(dir, { recursive: true, force: true }));
+
+  function check(file: string, dbPath: string): { status: number | null; out: string } {
+    const r = spawnSync(process.execPath, ['--import', 'tsx', 'src/scripts/chain-export.ts', '--check', file, '--db', dbPath], {
+      cwd: AE_NODE_DIR,
+      encoding: 'utf8',
+      timeout: 120_000,
+    });
+    return { status: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
+  }
+
+  it('checks out, as it does for the node at boot', () => {
+    const file = join(dir, 'continuation.json');
+    writeFileSync(file, formatContinuationSpec(exportFrom()));
+    const dbPath = join(dir, 'behind.db');
+    behind.exec(`VACUUM INTO '${dbPath.replace(/'/g, "''")}'`);
+    const r = check(file, dbPath);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /Continuation file checks out/);
+    assert.match(r.out, new RegExp(`Continues: +${OLD} at block ${H}`));
+  });
+
+  it('a file that is not a node database: a plain message, not a raw SQL error', () => {
+    const file = join(dir, 'continuation.json');
+    writeFileSync(file, formatContinuationSpec(exportFrom()));
+    const dbPath = join(dir, 'not-a-database.db');
+    writeFileSync(dbPath, 'this is not a database'.repeat(100));
+    const r = check(file, dbPath);
+    assert.notEqual(r.status, 0);
+    assert.match(r.out, /Could not read .*not-a-database.db/);
+    assert.match(r.out, /Pass --db the database file of the stopped chain/);
   });
 });
