@@ -61,6 +61,7 @@ import {
 } from '../mining/miner-operation.js';
 import {
   drainPanelOperations,
+  maintainPanelOperationQueue,
   removeAppliedPanelOperations,
 } from '../verification/panel-operation.js';
 import {
@@ -121,7 +122,7 @@ export class AENodeRunner {
    * never cleared at runtime: sync stops trying until the node is rebuilt.
    */
   private syncStoppedForStateRoot = false;
-  /** The once-a-minute re-check of the account registration queue (checkRegistrationQueue). */
+  /** The once-a-minute re-check of the registration and panel queues (checkLocalQueues). */
   private registrationQueueTimer: ReturnType<typeof setInterval> | null = null;
 
   /**
@@ -173,9 +174,10 @@ export class AENodeRunner {
     // 6. Start the BFT consensus loop
     this.startBftBlockProducer();
 
-    // 7. Re-check the account registration queue once a minute, so nothing
-    // waits in it forever (a node that never proposes never drains it).
-    this.registrationQueueTimer = setInterval(() => this.checkRegistrationQueue(), REGISTRATION_QUEUE_CHECK_MS);
+    // 7. Re-check the account registration and panel queues once a minute, so
+    // nothing waits in them forever (a node that never proposes never drains
+    // them) and what validators missed is offered again (checkLocalQueues).
+    this.registrationQueueTimer = setInterval(() => this.checkLocalQueues(), REGISTRATION_QUEUE_CHECK_MS);
     this.registrationQueueTimer.unref?.();
 
     // The day cycle needs no timer: it runs when a committed block crosses
@@ -837,6 +839,28 @@ export class AENodeRunner {
       if (dropped > 0) logger.info('accounts', `${dropped} waiting account registration(s) dropped from the queue`);
     } catch (err) {
       logger.warn('accounts', `Account registration queue check failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  /** The once-a-minute timer's work: both queues this node re-offers to peers. */
+  private checkLocalQueues(): void {
+    this.checkRegistrationQueue();
+    this.checkPanelOperationQueue();
+  }
+
+  /**
+   * Drop review operations that can no longer apply, and send the
+   * longest-quiet survivors to peers again (a validator may have refused
+   * them while a relay's share was full; maintainPanelOperationQueue). This
+   * node's queue only; never chain state.
+   */
+  private checkPanelOperationQueue(): void {
+    try {
+      const { dropped, resend } = maintainPanelOperationQueue(this.db);
+      for (const op of resend) this.p2pNode?.broadcastPanelOp(op);
+      if (dropped > 0) logger.info('verification', `${dropped} waiting review operation(s) dropped from the queue`);
+    } catch (err) {
+      logger.warn('verification', `Review operation queue check failed: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 

@@ -98,7 +98,10 @@
 // drains this node's own users first, then one from each peer in turn. Every
 // account holds at most MAX_PENDING_PANEL_OPERATIONS_PER_ACCOUNT ops, one
 // waiting request, and one waiting score or withdrawal per panel. The queue
-// dedupes on the signature.
+// dedupes on the signature. A once-a-minute re-check drops ops that can no
+// longer apply and offers the quiet ones to peers again, so requests a
+// validator refused while a relay's share was full are taken once room frees
+// (maintainPanelOperationQueue).
 //
 // Which chain: every op is signed behind the chain prefix (network id and
 // genesis hash, core/chain-domain.ts), and the panel and review ids derive
@@ -192,6 +195,10 @@ export const PEER_PANEL_CREATE_QUEUE_LIMIT = 1_500;
 export const MAX_PENDING_PANEL_CREATES_PER_PEER = 200;
 /** Most panel ops one account may hold (a busy miner scores many panels). */
 export const MAX_PENDING_PANEL_OPERATIONS_PER_ACCOUNT = 50;
+/** The queue re-check sends a waiting panel op to peers again once it has been quiet this long. */
+export const PANEL_REGOSSIP_EVERY_SEC = 60;
+/** Most panel ops one re-check sends again (this node's own users' first). */
+export const PANEL_REGOSSIP_PER_CHECK = 50;
 /**
  * After a withdrawal lands, the same account waits this long (block time)
  * before a new request applies. Slows an account that opens and withdraws
@@ -718,7 +725,14 @@ function countQueued(db: DatabaseSync, where: string, ...params: Array<string | 
  *     scores and applicants' withdrawals;
  *   - a gossiped request counts against its peer's share, and is refused
  *     once PEER_PANEL_CREATE_QUEUE_LIMIT requests wait (the rest is for this
- *     node's own users);
+ *     node's own users). The share is keyed on the neighbour that handed it
+ *     over (the key its connection authenticated), not on the signer or the
+ *     node it started at: a share per signer is the one-request-per-account
+ *     rule below, which anyone with many accounts gets round, and the node a
+ *     request started at is not in the op, so any relay could claim any. The
+ *     neighbour is the only thing a flood cannot spread itself across. An
+ *     honest relay's requests past its share are offered again by the queue
+ *     re-check (maintainPanelOperationQueue) and taken as room frees;
  *   - an account holds at most MAX_PENDING_PANEL_OPERATIONS_PER_ACCOUNT ops,
  *     one waiting request (a second could never apply while the first is
  *     open), and one waiting score or withdrawal per panel.
@@ -790,6 +804,92 @@ export function enqueuePanelOperation(db: DatabaseSync, op: PanelOperation, sour
       source,
     );
   return Number(result.changes) > 0 ? Number(result.lastInsertRowid) : 0;
+}
+
+/**
+ * When this node last sent each waiting op to its peers, by op key, per
+ * database. In memory only: after a restart an op counts as last sent when it
+ * was queued (it was sent then), so the oldest go out again first.
+ */
+const panelGossipedAt = new WeakMap<DatabaseSync, Map<string, number>>();
+
+/**
+ * The once-a-minute re-check of this node's panel queue (the runner's timer,
+ * beside the registration queue's):
+ *
+ *   1. every waiting op is checked again against the lane rules at `nowSec`
+ *      (validatePanelOperationApplicable, the rules block apply uses), and
+ *      the ones that can no longer apply go: signed more than a day ago, the
+ *      review closed, the applicant opened another one, the miner already
+ *      scored;
+ *   2. up to `resendLimit` survivors quiet for PANEL_REGOSSIP_EVERY_SEC are
+ *      returned to send to peers again, this node's own users' first, then the
+ *      longest quiet.
+ *
+ * Why 2: a validator takes at most MAX_PENDING_PANEL_CREATES_PER_PEER
+ * requests from any one neighbour, so a busy honest relay's requests past
+ * that were refused there, and (a refusal is not remembered as seen) nothing
+ * ever offered them again. Now the relay, and the node the request started
+ * at, offer them again once a minute, and the validator takes them as its
+ * queue drains into blocks. The share stays keyed on the neighbour: it is the
+ * only bound that ties a flood to one connection (panelQueueProblem says why
+ * not the signer or the node a request started at).
+ *
+ * This node's queue only; never chain state.
+ */
+export function maintainPanelOperationQueue(
+  db: DatabaseSync,
+  nowSec: number = Math.floor(Date.now() / 1000),
+  resendLimit: number = PANEL_REGOSSIP_PER_CHECK,
+): { dropped: number; resend: PanelOperation[] } {
+  let sent = panelGossipedAt.get(db);
+  if (!sent) {
+    sent = new Map();
+    panelGossipedAt.set(db, sent);
+  }
+  const drop = db.prepare('DELETE FROM pending_panel_operations WHERE id = ?');
+  const page = db.prepare(
+    'SELECT id, op_json, op_key, created_at, source FROM pending_panel_operations WHERE id > ? ORDER BY id ASC LIMIT 500',
+  );
+  const live = new Set<string>();
+  const quiet: Array<{ key: string; local: boolean; since: number; id: number; op: PanelOperation }> = [];
+  let dropped = 0;
+  let afterId = 0;
+  for (;;) {
+    const rows = page.all(afterId) as Array<{
+      id: number;
+      op_json: string;
+      op_key: string | null;
+      created_at: number;
+      source: string;
+    }>;
+    if (rows.length === 0) break;
+    for (const row of rows) {
+      afterId = row.id;
+      let op: PanelOperation | null;
+      try {
+        op = JSON.parse(row.op_json) as PanelOperation;
+      } catch {
+        op = null;
+      }
+      if (!op || typeof op !== 'object' || validatePanelOperationApplicable(db, op, nowSec) !== null) {
+        drop.run(row.id);
+        dropped++;
+        continue;
+      }
+      const key = row.op_key ?? `row:${row.id}`;
+      live.add(key);
+      const since = sent.get(key) ?? Number(row.created_at);
+      if (since <= nowSec - PANEL_REGOSSIP_EVERY_SEC) {
+        quiet.push({ key, local: row.source === 'local', since, id: row.id, op });
+      }
+    }
+  }
+  for (const key of sent.keys()) if (!live.has(key)) sent.delete(key);
+  quiet.sort((a, b) => Number(b.local) - Number(a.local) || a.since - b.since || a.id - b.id);
+  const resend = quiet.slice(0, Math.max(0, resendLimit));
+  for (const q of resend) sent.set(q.key, nowSec);
+  return { dropped, resend: resend.map((q) => q.op) };
 }
 
 /**
