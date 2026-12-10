@@ -123,7 +123,7 @@ export interface AENodeConfig {
    * RoundController's drop-on-round-mismatch leaves the validators
    * permanently out of sync.
    *
-   * Default 3000ms (runner.ts) — generous enough for local and LAN
+   * Default 3000ms (runner.ts), generous enough for local and LAN
    * deployments; a WAN network may want longer. Set 0 if peers are
    * guaranteed to be connected before BFT starts (rare).
    */

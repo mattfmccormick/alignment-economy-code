@@ -110,7 +110,7 @@ export function syncBlockEntry(
     timestamp: t.timestamp,
   }));
   // Block N's parentCertificate proves block N-1 was finalized.
-  // Block 1's parent is genesis (no cert) — left undefined so
+  // Block 1's parent is genesis (no cert), left undefined so
   // validateIncomingBlock skips the parent-cert check.
   const parentCertificate =
     block.number >= 2 ? (bStore.findCommitCertificate(block.number - 1) ?? undefined) : undefined;
