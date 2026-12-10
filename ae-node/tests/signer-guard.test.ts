@@ -293,6 +293,7 @@ describe('buffered proposals', () => {
     const proposer2 = selectProposer(env.set.listActive(), 2, SEED, 0)!;
     const p2 = proposer2.accountId === env.local.accountId ? env.local : env.remote;
     transport.deliverProposal(proposalFrom(p2, 2, 0, Y));
+    assert.equal(observer.getPinnedHashes().has(Y), true, 'its block is pinned meanwhile');
     for (const v of [env.local, env.remote]) transport.deliverVote(voteFrom(v, 'prevote', 2, 0, Y));
     for (const v of [env.local, env.remote]) transport.deliverVote(voteFrom(v, 'precommit', 2, 0, Y));
     assert.deepEqual(commits, []);

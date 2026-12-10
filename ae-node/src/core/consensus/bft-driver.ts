@@ -666,7 +666,7 @@ export class BftDriver {
       // sync, just after the validators moved on) used to drop the next
       // height's proposal and votes because they came during its stale round,
       // so it never committed live and stayed a block behind for good.
-      this.bufferForLaterHeight(p, this.preStartupProposals);
+      if (this.bufferForLaterHeight(p, this.preStartupProposals)) this.pinBufferedProposal(p);
       return;
     }
     if (p.height !== this.currentHeight || p.round !== this.currentRound) return;
@@ -690,9 +690,10 @@ export class BftDriver {
   }
 
   /** Buffer a message for a later height (at most two out, capped like the startup buffer). */
-  private bufferForLaterHeight<T extends { height: number }>(msg: T, buffer: T[]): void {
-    if (!this.isBufferable(msg.height) || buffer.length >= BftDriver.MAX_PRESTARTUP_BUFFER) return;
+  private bufferForLaterHeight<T extends { height: number }>(msg: T, buffer: T[]): boolean {
+    if (!this.isBufferable(msg.height) || buffer.length >= BftDriver.MAX_PRESTARTUP_BUFFER) return false;
     buffer.push(msg);
+    return true;
   }
 
   /**
