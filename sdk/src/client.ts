@@ -36,6 +36,9 @@ import type {
   ApiResponse,
   Block,
   CourtCase,
+  CourtCaseDetail,
+  JuryAssignment,
+  MyCourtCase,
   MinerStatus,
   NetworkStatus,
   Product,
@@ -461,46 +464,31 @@ export class AlignmentEconomyClient {
   }
 
   // ─── Court (read-only) ──────────────────────────────────────────────
+  //
+  // The node answers with plain lists; these keep the SDK's named shapes
+  // ({ cases }, { assignments }) so callers can grow without a breaking change.
 
-  /** All currently-active cases (arbitration + voting). */
+  /** Up to 200 cases, open ones first, newest first. */
   async getCases(): Promise<{ cases: CourtCase[] }> {
-    return this.request('GET', '/court/cases');
+    const cases = await this.request<CourtCase[]>('GET', '/court/cases');
+    return { cases };
   }
 
-  /** Single case detail including jury panel + cumulative argument log. */
-  async getCase(id: string): Promise<{
-    case: CourtCase;
-    jury: Array<{ accountId: string; vote: string | null }>;
-    arguments: Array<{ id: string; caseId: string; authorId: string; role: string; content: string; createdAt: number }>;
-  }> {
+  /** One case: the case, its posts, every round's jury, held voucher stakes and juror results. */
+  async getCase(id: string): Promise<CourtCaseDetail> {
     return this.request('GET', `/court/cases/${encodeURIComponent(id)}`);
   }
 
-  /**
-   * Cases this miner has been selected to judge. Each assignment carries
-   * the case basics + this juror's stake and (if cast) their own vote.
-   */
-  async getJuryDuty(accountId: string): Promise<{
-    assignments: Array<{
-      caseId: string;
-      caseType: string;
-      caseLevel: string;
-      caseStatus: string;
-      challengerId: string;
-      defendantId: string;
-      votingDeadline: number;
-      verdict: string | null;
-      stakeAmount: string;
-      myVote: string | null;
-      votedAt: number | null;
-    }>;
-  }> {
-    return this.request('GET', `/court/jury-duty/${encodeURIComponent(accountId)}`);
+  /** Seats this account holds on open cases, with whether its vote is sealed and revealed. */
+  async getJuryDuty(accountId: string): Promise<{ assignments: JuryAssignment[] }> {
+    const assignments = await this.request<JuryAssignment[]>('GET', `/court/jury-duty/${encodeURIComponent(accountId)}`);
+    return { assignments };
   }
 
-  /** Cases this account is a party in (challenger or defendant). */
-  async getMyCases(accountId: string): Promise<{ cases: CourtCase[] }> {
-    return this.request('GET', `/court/my-cases/${encodeURIComponent(accountId)}`);
+  /** Cases this account is a party to (challenger, defendant, or the other account of a duplicate case). */
+  async getMyCases(accountId: string): Promise<{ cases: MyCourtCase[] }> {
+    const cases = await this.request<MyCourtCase[]>('GET', `/court/my-cases/${encodeURIComponent(accountId)}`);
+    return { cases };
   }
 
   // ─── Miners / Vouches (read-only) ───────────────────────────────────
