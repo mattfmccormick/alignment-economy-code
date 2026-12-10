@@ -165,8 +165,9 @@ describe('a signing record ahead of the database', () => {
     assert.equal(signerRecordAheadOfChain({ lastHeight: 7, headHeight: 7, onlyValidator: true, recordFiles: files }), null);
   });
 
-  it('refuses to start the only validator, naming the files to delete', () => {
-    const r = signerRecordAheadOfChain({ lastHeight: 9, headHeight: 7, onlyValidator: true, recordFiles: files });
+  it('refuses to start the only validator of a private chain, naming the files to delete', () => {
+    // signer-record-advice.test.ts covers a chain not declared private.
+    const r = signerRecordAheadOfChain({ lastHeight: 9, headHeight: 7, onlyValidator: true, soloNetwork: true, recordFiles: files });
     assert.equal(r?.refuse, true);
     assert.match(r!.message, /only validator/);
     assert.match(r!.message, /key\.last-signed and key\.last-signed\.b/);
@@ -175,6 +176,6 @@ describe('a signing record ahead of the database', () => {
   it('only warns on a network with other validators (it syncs past the record)', () => {
     const r = signerRecordAheadOfChain({ lastHeight: 9, headHeight: 0, onlyValidator: false, recordFiles: files });
     assert.equal(r?.refuse, false);
-    assert.match(r!.message, /synced up to height 9/);
+    assert.match(r!.message, /synced past height 9/);
   });
 });

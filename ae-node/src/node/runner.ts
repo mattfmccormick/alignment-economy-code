@@ -21,7 +21,12 @@ import { runTransaction } from '../db/connection.js';
 import { SqliteValidatorSet } from '../core/consensus/SqliteValidatorSet.js';
 import { BftBlockProducer } from '../core/consensus/BftBlockProducer.js';
 import { chainDomainFor } from '../core/consensus/chain-domain.js';
-import { FileSignerStateStore, SignerGuard, signerRecordAheadOfChain } from '../core/consensus/signer-state.js';
+import {
+  FileSignerStateStore,
+  SignerGuard,
+  signerRecordAheadOfChain,
+  signingHoldAfterRecovery,
+} from '../core/consensus/signer-state.js';
 import {
   drainValidatorChanges,
   removeAppliedValidatorChanges,
@@ -379,28 +384,49 @@ export class AENodeRunner {
    * must not end in .json: tools scan key folders for *.json key files.
    *
    * A record ahead of this database (it was deleted or replaced, the record
-   * kept) stops a one-validator chain for good, so that refuses to start; on a
-   * network the node syncs past it and signs again (signerRecordAheadOfChain).
+   * kept) stops a private one-validator chain for good, so that refuses to
+   * start; anywhere else the node syncs past it and signs again
+   * (signerRecordAheadOfChain). A record that fell back from a damaged copy
+   * holds signing back for a height or two (signingHoldAfterRecovery).
    */
   private openSignerGuard(): SignerGuard | undefined {
     const localAccountId = this.config.bftLocalAccountId;
     if (!localAccountId) return undefined;
     const recordPath = `${this.nodeKeyPath}.last-signed`;
-    const guard = new SignerGuard(
-      new FileSignerStateStore(recordPath, {
-        chainDomain: chainDomainFor(this.db),
-        publicKey: this.nodeIdentity.publicKey,
-      }),
-    );
+    const store = new FileSignerStateStore(recordPath, {
+      chainDomain: chainDomainFor(this.db),
+      publicKey: this.nodeIdentity.publicKey,
+    });
+    const guard = new SignerGuard(store);
+    const headHeight = getLatestBlock(this.db)?.number ?? 0;
+    // Private by the operator's word and with nobody to dial: only then may
+    // the node call deleting its record safe.
+    const soloNetwork = this.config.soloNetwork === true && (this.config.seedNodes?.length ?? 0) === 0;
     const active = new SqliteValidatorSet(this.db).listActive();
     const ahead = signerRecordAheadOfChain({
       lastHeight: guard.lastSignedHeight(),
-      headHeight: getLatestBlock(this.db)?.number ?? 0,
+      headHeight,
       onlyValidator: active.length === 1 && active[0].accountId === localAccountId,
+      soloNetwork,
       recordFiles: FileSignerStateStore.filesFor(recordPath),
     });
     if (ahead?.refuse) throw new Error(ahead.message);
     if (ahead) logger.warn('bft', ahead.message);
+    const hold = signingHoldAfterRecovery({
+      recovery: store.recovery(),
+      headHeight,
+      lastHeight: guard.lastSignedHeight(),
+      soloNetwork,
+    });
+    if (hold !== null) {
+      guard.holdThrough(hold);
+      logger.error(
+        'bft',
+        `This validator signs nothing through height ${hold}: a copy of its signing record was damaged and may ` +
+          'have held a newer vote than the copy it is using. The other validators carry the chain past that ' +
+          'height (a block or two), then it signs as usual. Nothing to do unless it happens again.',
+      );
+    }
     return guard;
   }
 

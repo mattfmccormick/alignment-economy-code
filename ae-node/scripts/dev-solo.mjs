@@ -93,6 +93,8 @@ if (!existsSync(configPath)) {
     p2pPort: 9100,
     dbPath: './data/solo-dev.db',
     seedNodes: [],
+    // No other computer runs this chain (config.ts soloNetwork).
+    soloNetwork: true,
     blockIntervalMs: 10000,
     bftStartupDelayMs: 2000,
     logLevel: 'info',
@@ -107,6 +109,12 @@ const args = process.argv.slice(2);
 const reset = args.includes('--reset');
 {
   const solo = JSON.parse(readFileSync(configPath, 'utf8'));
+  // A config written before soloNetwork existed: this chain is private, say so.
+  if (solo.soloNetwork === undefined) {
+    solo.soloNetwork = true;
+    writeFileSync(configPath, JSON.stringify(solo, null, 2) + '\n');
+    console.log(`[dev:solo] Marked ${configPath} as a private chain (soloNetwork: true)`);
+  }
   const dbFile = resolve(root, solo.dbPath ?? './data/solo-dev.db');
   const recordFiles = solo.nodeKeyPath
     ? [`${resolve(root, solo.nodeKeyPath)}.last-signed`, `${resolve(root, solo.nodeKeyPath)}.last-signed.b`]
