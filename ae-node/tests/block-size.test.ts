@@ -11,7 +11,7 @@
 //   - one message limit, MAX_MESSAGE_BYTES (16 MiB), on inbound and outbound
 //     sockets, and nothing larger is sent;
 //   - a block limit, MAX_BLOCK_BYTES (8 MiB), checked in block validation
-//     before anyone votes (a consensus rule: CHAIN_RULES_VERSION 2026-12-09.9);
+//     before anyone votes (a consensus rule: CHAIN_RULES_VERSION 2026-12-09.10);
 //   - proposers fill blocks to BLOCK_BUILD_BUDGET_BYTES (6 MiB), lane by
 //     lane, and leave the rest queued;
 //   - sync replies stop at SYNC_REPLY_MAX_BYTES (always at least one block),

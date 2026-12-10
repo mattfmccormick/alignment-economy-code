@@ -142,9 +142,21 @@ export const STATE_TABLES: readonly StateTableSpec[] = [
   },
   {
     table: 'validators',
-    columns: ['account_id', 'node_public_key', 'vrf_public_key', 'stake', 'is_active', 'registered_at', 'deregistered_at'],
+    columns: [
+      'account_id',
+      'node_public_key',
+      'vrf_public_key',
+      'stake',
+      'is_active',
+      'registered_at',
+      'deregistered_at',
+      'bonded_height',
+      'double_sign_slashed',
+    ],
     orderBy: ['account_id'],
-    why: 'Who signs blocks, with what keys and stake.',
+    why:
+      'Who signs blocks, with what keys and stake. bonded_height (the block that seated the validator) and ' +
+      'double_sign_slashed (this seat was already slashed) decide what a double-sign slash takes.',
   },
   {
     table: 'validator_liveness',
@@ -241,11 +253,11 @@ export const STATE_TABLES: readonly StateTableSpec[] = [
   },
   {
     table: 'validator_unbonding',
-    columns: ['account_id', 'amount', 'started_height', 'reason'],
+    columns: ['account_id', 'amount', 'started_height', 'reason', 'bonded_height'],
     orderBy: ['account_id', 'started_height', 'reason'],
     why:
       'Stake of validators that left the set, still locked and slashable for the evidence window. Written and ' +
-      'released only by block apply.',
+      'released only by block apply. The seat signed blocks bonded_height+1 through started_height.',
   },
   {
     table: 'used_evidence_hashes',

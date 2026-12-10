@@ -77,6 +77,10 @@ export type ChangeType =
   | 'vouch_burn'
   | 'bounty'
   | 'court_burn'
+  // A double-sign slash: stake moved from the validator's locked balance into
+  // the fee pool (slashing.ts). Not a burn: the points stay in supply and go
+  // to miners, so it is kept apart from court_burn for supply audits.
+  | 'slash_to_fee_pool'
   | 'court_compensation'
   | 'jury_reward'
   | 'fee_distribution';

@@ -39,8 +39,11 @@ export interface VerificationPanel {
   /**
    * pending and in_progress are open. complete has a median. withdrawn: the
    * applicant took the request back. expired: the deadline passed first.
+   * refused: the scores came in, but one of its files had already verified
+   * another account (a completed review scored above zero), so it closed
+   * without changing percentHuman. Its median is kept for the record.
    */
-  status: 'pending' | 'in_progress' | 'complete' | 'withdrawn' | 'expired';
+  status: 'pending' | 'in_progress' | 'complete' | 'withdrawn' | 'expired' | 'refused';
   createdAt: number;
   completedAt: number | null;
   medianScore: number | null;

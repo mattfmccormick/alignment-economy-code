@@ -228,7 +228,23 @@ describe('registration: nothing expensive before the cheap checks (finding 1)', 
       (e: unknown) => e instanceof ValidationError && e.code === 'INVALID_SIGNATURE',
     );
     assert.equal(submitAccountRegistration(db, reg), 'queued');
-    assert.equal(submitAccountRegistration(db, forged), 'already_queued', 'no signature check for an account already queued');
+    assert.equal(submitAccountRegistration(db, reg), 'already_queued', 'the same registration again: no signature check');
+    // A different one for an account already queued may take the old one's
+    // place (a fresh registration from the wallet), so it is checked like a
+    // new one: its own proof of work first, and only then the signature.
+    assert.throws(
+      () => submitAccountRegistration(db, exactWork(forged, 0)),
+      (e: unknown) => e instanceof ValidationError && e.code === 'INVALID_POW',
+    );
+    assert.throws(
+      () => submitAccountRegistration(db, forged),
+      (e: unknown) => e instanceof ValidationError && e.code === 'INVALID_SIGNATURE',
+    );
+    assert.equal(
+      JSON.parse((db.prepare('SELECT registration_json FROM pending_account_registrations WHERE account_id = ?').get(reg.accountId) as { registration_json: string }).registration_json).signature,
+      reg.signature,
+      'the good registration is still the one waiting',
+    );
     runTransaction(db, () => applyBlockAccountRegistrations(db, drainAccountRegistrations(db), T0, 1));
     assert.ok(getAccount(db, reg.accountId));
     assert.equal(submitAccountRegistration(db, forged), 'exists', 'no signature check for an existing account');

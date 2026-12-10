@@ -20,7 +20,16 @@
 //     plain message once the evidence database is full;
 //   - each account holds at most 10 drafts and 20 MB, and only while it has a
 //     reason to (an individual, below 100 percent human, with no review open);
-//   - drafts nobody turned into a review are deleted after a day;
+//   - drafts nobody turned into a review are deleted after two hours;
+//   - accounts cost little to make, so the quota is also shared out by where
+//     the uploads come from (second pass, December 2026): files sent from one
+//     internet address (one IPv6 /64) may hold at most
+//     EVIDENCE_MAX_BYTES_PER_SOURCE, and once the evidence database is past
+//     EVIDENCE_HIGH_WATER_PERCENT of its quota an account that already holds
+//     a file cannot add another (one with none still can, so a new person is
+//     never shut out by a crowd of throwaway accounts). The address is the
+//     one Express reports (req.ip, which honours the node's trustProxy
+//     setting behind a reverse proxy);
 //   - nothing here can halt block apply: a failure in the evidence database is
 //     logged and retried, never treated as a failure of the chain database.
 // The operator can put the evidence file on another disk (AE_EVIDENCE_DB_PATH).
@@ -37,7 +46,7 @@
 //      queues the withdrawal, and the files stay until it is on chain.
 //      Cleanup is driven by the panels THIS block closed, never a scan of
 //      every panel, and skipped outright while the evidence database is empty.
-//   4. Orphans: a draft never attached is deleted after a day. Files attached
+//   4. Orphans: a draft never attached is deleted after two hours. Files attached
 //      to a request that never reached the chain are deleted once that request
 //      can no longer land: it is no longer waiting in this node's queue, or it
 //      is older than a panel operation may be (PANEL_OP_MAX_AGE_SEC).
@@ -56,8 +65,16 @@ export const EVIDENCE_MAX_APPLICATION_BYTES = 20 * 1024 * 1024;
 export const EVIDENCE_MAX_FILES = 10;
 /** Default node-wide cap on stored evidence (config evidenceQuotaMb / AE_EVIDENCE_QUOTA_MB). */
 export const EVIDENCE_DEFAULT_QUOTA_BYTES = 2 * 1024 * 1024 * 1024;
-/** A draft nobody turned into a review is deleted after this long. */
-export const EVIDENCE_DRAFT_RETENTION_SEC = 24 * 3600;
+/**
+ * A draft nobody turned into a review is deleted after this long. Was a day;
+ * two hours is plenty to upload and send a request, and a shorter hold means
+ * throwaway accounts must keep re-uploading to keep the evidence disk full.
+ */
+export const EVIDENCE_DRAFT_RETENTION_SEC = 2 * 3600;
+/** Most bytes the files sent from one internet address (an IPv6 /64) may hold on this node. */
+export const EVIDENCE_MAX_BYTES_PER_SOURCE = 200 * 1024 * 1024;
+/** Past this share of the quota, an account that already holds a file cannot add another. */
+export const EVIDENCE_HIGH_WATER_PERCENT = 80;
 /**
  * The oldest a signed panel operation may be when its block applies (and the
  * most it may be ahead of the block's clock). Past it the op can never land,
@@ -154,6 +171,9 @@ const EVIDENCE_SCHEMA = `
     -- Once a block is past it by PANEL_OP_MAX_AGE_SEC the request can never
     -- land, so the files of one that never reached the chain can go.
     panel_signed_at INTEGER,
+    -- Where the upload came from (evidenceSourceKey: an IPv4 address or an
+    -- IPv6 /64), for the per-address share of the quota. NULL when unknown.
+    source_ip TEXT,
     PRIMARY KEY (account_id, hash)
   );
   CREATE INDEX IF NOT EXISTS idx_evidence_files_panel ON evidence_files(panel_id);
@@ -176,6 +196,10 @@ export class EvidenceStore {
     readonly quotaBytes: number = EVIDENCE_DEFAULT_QUOTA_BYTES,
   ) {
     db.exec(EVIDENCE_SCHEMA);
+    // Evidence databases made before source_ip existed.
+    const cols = db.prepare('PRAGMA table_info(evidence_files)').all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === 'source_ip')) db.exec('ALTER TABLE evidence_files ADD COLUMN source_ip TEXT');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_evidence_files_source ON evidence_files(source_ip) WHERE source_ip IS NOT NULL');
   }
 
   /** Open (or create) the evidence database file at `path`. */
@@ -250,6 +274,42 @@ export function existingEvidenceStore(nodeDb: DatabaseSync): EvidenceStore | und
 
 // ── Files ──────────────────────────────────────────────────────────────
 
+/** The eight 16-bit groups of an IPv6 address, as lower-case hex without leading zeros. */
+function ipv6Groups(address: string): string[] | null {
+  let s = address;
+  const v4 = /(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(s);
+  if (v4) {
+    const [a, b, c, d] = v4.slice(1).map(Number);
+    s = `${s.slice(0, v4.index)}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+  }
+  const halves = s.split('::');
+  if (halves.length > 2) return null;
+  const head = halves[0] ? halves[0].split(':') : [];
+  const tail = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const fill = halves.length === 2 ? 8 - head.length - tail.length : 0;
+  const groups = [...head, ...Array<string>(Math.max(0, fill)).fill('0'), ...tail];
+  if (groups.length !== 8 || groups.some((g) => !/^[0-9a-f]{1,4}$/.test(g))) return null;
+  return groups.map((g) => parseInt(g, 16).toString(16));
+}
+
+/**
+ * Where an upload came from, for the per-address share of the quota: an IPv4
+ * address as is, an IPv6 address cut to its /64 (one home or phone usually
+ * gets a whole /64, so counting single addresses would let one person use
+ * millions), or null when there is none to read.
+ */
+function evidenceSourceKey(ip: string | null | undefined): string | null {
+  if (typeof ip !== 'string' || ip.length === 0) return null;
+  let a = ip.trim().toLowerCase();
+  const zone = a.indexOf('%');
+  if (zone >= 0) a = a.slice(0, zone);
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(a);
+  if (mapped) a = mapped[1];
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(a)) return a;
+  const groups = ipv6Groups(a);
+  return groups ? `${groups.slice(0, 4).join(':')}::/64` : null;
+}
+
 /**
  * Check and store one uploaded file as a draft. Idempotent for the same bytes
  * from the same account (returns the existing row). Throws EvidenceRejected
@@ -257,10 +317,18 @@ export function existingEvidenceStore(nodeDb: DatabaseSync): EvidenceStore | und
  */
 export function storeEvidenceDraft(
   store: EvidenceStore,
-  input: { accountId: string; declaredType: unknown; bytes: Uint8Array; nowSec: number },
+  input: {
+    accountId: string;
+    declaredType: unknown;
+    bytes: Uint8Array;
+    nowSec: number;
+    /** The uploader's address (req.ip). Files from one address share EVIDENCE_MAX_BYTES_PER_SOURCE. */
+    sourceIp?: string | null;
+  },
 ): EvidenceFileMeta {
   const db = store.db;
   const { accountId, declaredType, bytes, nowSec } = input;
+  const source = evidenceSourceKey(input.sourceIp);
   if (!isEvidenceMediaType(declaredType)) {
     throw new EvidenceRejected(
       'EVIDENCE_TYPE_NOT_ALLOWED',
@@ -305,18 +373,38 @@ export function storeEvidenceDraft(
   if (Number(drafts.total) + bytes.length > EVIDENCE_MAX_APPLICATION_BYTES) {
     throw new EvidenceRejected('EVIDENCE_APPLICATION_TOO_LARGE', 'All files together can be at most 20 MB.', 413);
   }
-  if (store.usedBytes() + bytes.length > store.quotaBytes) {
+  const used = store.usedBytes();
+  if (used + bytes.length > store.quotaBytes) {
     throw new EvidenceRejected(
       'EVIDENCE_STORAGE_FULL',
       'This node has no room for more files right now. Try again later, or ask the person who runs this node to make room.',
       507,
     );
   }
+  if (source !== null) {
+    const fromHere = db
+      .prepare('SELECT COALESCE(SUM(size_bytes), 0) AS total FROM evidence_files WHERE source_ip = ?')
+      .get(source) as { total: number };
+    if (Number(fromHere.total) + bytes.length > EVIDENCE_MAX_BYTES_PER_SOURCE) {
+      throw new EvidenceRejected(
+        'EVIDENCE_SOURCE_LIMIT',
+        'Too many files have been shared from your internet connection on this node. Try again in a few hours, or send your request with the files you already added.',
+        429,
+      );
+    }
+  }
+  if (Number(drafts.c) > 0 && used + bytes.length > Math.floor((store.quotaBytes * EVIDENCE_HIGH_WATER_PERCENT) / 100)) {
+    throw new EvidenceRejected(
+      'EVIDENCE_STORAGE_NEARLY_FULL',
+      'This node is nearly out of room for files, so for now each person can add one file here. Send your request with the file you already added, or try again later.',
+      507,
+    );
+  }
 
   db.prepare(
-    `INSERT INTO evidence_files (account_id, hash, mime_type, size_bytes, data, panel_id, created_at, attached_at)
-     VALUES (?, ?, ?, ?, ?, NULL, ?, NULL)`,
-  ).run(accountId, hash, declaredType, bytes.length, bytes, nowSec);
+    `INSERT INTO evidence_files (account_id, hash, mime_type, size_bytes, data, panel_id, created_at, attached_at, source_ip)
+     VALUES (?, ?, ?, ?, ?, NULL, ?, NULL, ?)`,
+  ).run(accountId, hash, declaredType, bytes.length, bytes, nowSec, source);
   return { hash, mimeType: declaredType, sizeBytes: bytes.length, panelId: null, createdAt: nowSec };
 }
 

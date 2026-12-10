@@ -41,6 +41,7 @@ import { signValidatorChangeRegister, computeValidatorChangesHash } from '../src
 import { createAccount, updateBalance } from '../src/core/account.js';
 import { generateKeyPair } from '../src/core/crypto.js';
 import { PRECISION } from '../src/core/constants.js';
+import { REGISTRATION_REGOSSIP_EVERY_SEC } from '../src/core/account-registration.js';
 import type { IncomingBlockPayload } from '../src/network/block-validator.js';
 import { makeValidator, freshValidatorDb, type TestValidator } from './helpers/bft-chain.js';
 import {
@@ -256,6 +257,30 @@ describe('gossip is marked seen only once accepted', () => {
     peers.sender.deliver('new_transaction', tx2);
     assert.equal(offered, 4);
     assert.equal(sentOf(peers.other.ws, 'new_transaction').length, 2);
+  });
+
+  it('a registration a peer refused gets through when it is re-sent a minute later', () => {
+    // Every node re-sends the registrations still in its queue once a minute
+    // (maintainAccountRegistrationQueue). A refusal must have expired by then,
+    // or a passing refusal (a busy hour's proof-of-work difficulty, a node
+    // still syncing) would keep that registration from ever reaching this node
+    // through that peer.
+    assert.ok(PeerManager.REFUSED_TTL_MS < REGISTRATION_REGOSSIP_EVERY_SEC * 1000);
+    let t = 5_000_000;
+    const { pm, peers } = net({ now: () => t });
+    let accept = false;
+    let offered = 0;
+    pm.on('account:received', (_d: unknown, _s: string, _k: string, relay: () => void) => {
+      offered++;
+      if (accept) relay();
+    });
+    const reg = { accountId: 'alice', publicKey: 'ab'.repeat(32), signature: 'cd'.repeat(32) };
+    peers.sender.deliver('new_account', reg);
+    accept = true;
+    t += REGISTRATION_REGOSSIP_EVERY_SEC * 1000;
+    peers.sender.deliver('new_account', reg); // the re-send
+    assert.equal(offered, 2);
+    assert.equal(sentOf(peers.other.ws, 'new_account').length, 1, 'accepted and passed on');
   });
 
   it('a candidate block nobody accepted is offered again when it comes back', () => {

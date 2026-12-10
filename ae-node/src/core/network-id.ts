@@ -144,7 +144,17 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
 // are sealed then revealed, and one settlement moves every point of a case. A
 // defendant's savings are frozen from the filing block on. The court tables
 // join the state root (core/state-root.ts).
-// 2026-12-09.9: blocks have a size limit. Validators vote NIL on a block over
+// 2026-12-09.9 (lanes, second pass): a validator seat records the height it was
+// bonded at (validators.bonded_height, carried into validator_unbonding), and
+// double-sign evidence slashes only stake whose seat covered the offense height,
+// so stake bonded after the offense is safe; a seat slashed once (the last
+// validator, who keeps its seat) is never slashed again, and its stake unbonds
+// as 'slashed'. Both columns join the state root. A panel whose scores reach a
+// median above zero but names a file another account's completed panel already
+// used closes as 'refused' and leaves percentHuman alone. A panel_create from
+// an account that withdrew a review in the last hour (block time) is skipped.
+// Slash records log as 'slash_to_fee_pool' instead of 'court_burn'.
+// 2026-12-09.10: blocks have a size limit. Validators vote NIL on a block over
 // MAX_BLOCK_BYTES (core/block-size.ts), so every block fits in one message on
 // every socket; proposers fill blocks to a smaller budget, lane by lane.
-export const CHAIN_RULES_VERSION = '2026-12-09.9';
+export const CHAIN_RULES_VERSION = '2026-12-09.10';
