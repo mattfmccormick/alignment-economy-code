@@ -227,8 +227,8 @@ export interface Block {
 
   /**
    * Protocol parameter changes carried by this block (schema v25), each with
-   * approvals from validators holding more than 2/3 of active stake
-   * (param-change.ts). Applied as the block's last lane. Optional and
+   * approvals from more than two thirds of the active validators, by count
+   * AND by stake (param-change.ts). Applied as the block's last lane. Optional and
    * null/absent when none.
    */
   paramChanges?: ParamChange[] | null;

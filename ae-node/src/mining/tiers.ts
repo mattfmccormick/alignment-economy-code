@@ -39,9 +39,11 @@
 //     in production calls it since panels moved on chain
 //     (verification/panel-operation.ts), and the day cycle's deadline sweep
 //     (expireOverdueAssignments) only marks rows already there.
-//   thresholds: protocol_params. Every node seeds the same defaults; a node
-//     whose operator edits a param by hand computes different tiers (params
-//     have no on-chain governance yet).
+//   thresholds: protocol_params, chain state. They come from the genesis file
+//     and change only through approved on-chain parameter changes
+//     (core/consensus/param-change.ts), so every node reads the same values.
+//     A node whose operator edits a param by hand computes different tiers,
+//     and its state fingerprint (core/state-root.ts) no longer matches.
 //
 // Time: the caller passes the block timestamp of the day boundary, and every
 // write here (deactivation time, tier change time, the tier change log row and

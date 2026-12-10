@@ -69,8 +69,8 @@ export interface ValidatorRouteOptions {
    * node's validator table directly. Those writes never ride a block, so on a
    * BFT network they change ONE node's validator set: its quorum size jumps
    * while its peers' does not, and it precommits NIL forever (a silent halt).
-   * The runner turns them off whenever the node runs BFT; they stay on for
-   * hand-built test apps and the legacy single-authority mode.
+   * The runner turns them off (every node runs BFT); they stay on only for
+   * hand-built test apps. The single-authority mode they served is gone.
    */
   allowDirectWrites?: boolean;
 }
