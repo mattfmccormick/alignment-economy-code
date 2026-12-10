@@ -2,15 +2,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { getLatestBlock, getBlock, blockStore } from '../core/block.js';
 import { serializeBlock } from './messages.js';
 import { SqliteTransactionStore } from '../core/stores/SqliteTransactionStore.js';
-import {
-  validateIncomingBlock,
-  checkBlockContentIntegrity,
-  checkParentCertificateSeal,
-  validateBlockTimestamp,
-  DEFAULT_MAX_TIMESTAMP_DRIFT_SEC,
-  type IncomingBlockPayload,
-  type ValidationResult,
-} from './block-validator.js';
+import { validateIncomingBlock, type IncomingBlockPayload } from './block-validator.js';
+import { jsonBytes, MAX_MESSAGE_BYTES } from '../core/block-size.js';
 import type { WebSocket } from 'ws';
 import type { PeerManager } from './peer.js';
 import type { IConsensusEngine } from '../core/consensus/IConsensusEngine.js';
@@ -60,6 +53,15 @@ function isLocalKnowledgeGap(error?: string): boolean {
 }
 
 const BATCH_SIZE = 100;
+
+/**
+ * Most bytes of blocks in one sync reply. A reply stops before the block that
+ * would pass this (but always carries at least one), so it fits in a message
+ * (MAX_MESSAGE_BYTES) however large the blocks are: 100 blocks per reply with
+ * no byte bound could pass the peers' message limit, the reply was dropped,
+ * and a new or restarted node could never catch up.
+ */
+export const SYNC_REPLY_MAX_BYTES = 12 * 1024 * 1024;
 
 export interface SyncState {
   isSyncing: boolean;
@@ -118,13 +120,7 @@ export class ChainSync {
   private readonly peerCooldownMs: number;
   private readonly maxPeerCooldownMs: number;
   private readonly random: () => number;
-
-  /**
-   * Verdicts on live candidates for our next height, by
-   * `headHash:blockHash`, so a block relayed again under another round tag
-   * (or by another peer) is not re-verified. Scoped to the head by the key.
-   */
-  private readonly liveVerdicts = new Map<string, ValidationResult>();
+  private readonly maxReplyBytes: number;
 
   constructor(
     db: DatabaseSync,
@@ -140,6 +136,8 @@ export class ChainSync {
       maxPeerCooldownMs?: number;
       /** Random source for peer selection (tests). */
       random?: () => number;
+      /** Most bytes of blocks per sync reply this node serves. Default SYNC_REPLY_MAX_BYTES. */
+      maxReplyBytes?: number;
     },
   ) {
     this.db = db;
@@ -151,6 +149,7 @@ export class ChainSync {
     this.peerCooldownMs = options?.peerCooldownMs ?? 30_000;
     this.maxPeerCooldownMs = options?.maxPeerCooldownMs ?? 300_000;
     this.random = options?.random ?? Math.random;
+    this.maxReplyBytes = Math.min(options?.maxReplyBytes ?? SYNC_REPLY_MAX_BYTES, SYNC_REPLY_MAX_BYTES);
     this.setupListeners();
   }
 
@@ -350,6 +349,9 @@ export class ChainSync {
               // (Session 44): historical blocks have legitimately old
               // timestamps. Live gossip below leaves this enforced.
               skipBlockTimestampWindow: true,
+              // A final block is applied whatever its size; the size limit
+              // binds before anyone votes (checkBlockContentIntegrity).
+              skipSizeLimit: true,
             },
           );
           if (!result.valid) {
@@ -456,15 +458,13 @@ export class ChainSync {
           this.finishSync();
           return;
         }
-        const lastSent = blocks[blocks.length - 1]?.number;
-        const askedTo = Math.min(expectedFrom + BATCH_SIZE - 1, this.state.targetHeight);
-        if (typeof lastSent === 'number' && lastSent < askedTo) {
-          // A short reply: the peer has less than it claimed. Believe what it
-          // showed us, and let the next startSync choose again.
-          this.peerManager.resetPeerHeight(senderId, senderPublicKey, Math.max(lastSent, this.state.currentHeight));
-          this.finishSync();
-          return;
-        }
+        // A reply shorter than asked for is normal: replies are capped by
+        // bytes (SYNC_REPLY_MAX_BYTES), so large blocks come a few at a time.
+        // Ask for the rest. A peer that has less than it claimed answers the
+        // next request with nothing, and is cooled down for it (above). This
+        // used to end the sync on any short reply and lower the peer's
+        // height, so a chain of large blocks could only be fetched a reply
+        // per sync tick, and the peer chosen again had to be rediscovered.
         this.requestNextBatch();
       },
     );
@@ -483,6 +483,7 @@ export class ChainSync {
 
       const from = Math.max(0, req.fromHeight);
       const to = Math.min(req.toHeight, from + BATCH_SIZE - 1);
+      let bytes = 0;
 
       for (let i = from; i <= to; i++) {
         const block = getBlock(this.db, i);
@@ -539,95 +540,49 @@ export class ChainSync {
               stake: v.stake.toString() as unknown as bigint,
             }))
           : undefined;
-        blocks.push({
+        const entry = {
           ...serialized,
           txIds,
           transactions,
           parentCertificate,
           parentValidatorSnapshot,
           commitCertificate,
-        });
+        };
+        // Stop at the byte budget, but always send at least one block: the
+        // largest valid block, with its certificates, fits in one message.
+        const size = jsonBytes(entry) + 1;
+        if (blocks.length > 0 && bytes + size > this.maxReplyBytes) break;
+        if (size > MAX_MESSAGE_BYTES) {
+          logger.warn('sync', `block ${i} is ${size} bytes with its certificates: too large for one message`);
+          break;
+        }
+        bytes += size;
+        blocks.push(entry);
       }
 
       // ws is the raw WebSocket passed through from peer.ts
       this.peerManager.sendToWs(ws as WebSocket, 'blocks', blocks);
     });
 
-    // ── Live gossip: a candidate for our next height. Nothing here applies
-    //    it (BftBlockProducer applies a block only with a commit certificate
-    //    for its hash); this checks it fully, so a valid one can be relayed
-    //    onward, and learns how far the sender has got.
-    this.peerManager.on(
-      'block:received',
-      (data: unknown, senderId: string, senderPublicKey: string, relay?: () => void) => {
-        const blockData = data as IncomingBlockPayload;
-        if (typeof blockData?.number !== 'number' || !Number.isSafeInteger(blockData.number)) return;
-
-        // A gossiped block is a CANDIDATE: its sender has not committed it.
-        // What it does show is that the sender holds the block before it,
-        // which is what catch-up sync needs to know. Recording the candidate's
-        // own height (as this used to) made every node that saw a candidate
-        // for the next height believe its sender was a block ahead, and start
-        // a sync for a block that did not exist yet.
-        this.peerManager.recordPeerHeight(senderId, senderPublicKey, blockData.number - 1);
-        if (this.state.isSyncing) return; // ignore gossip during sync
-
-        // Only a block at exactly our next height is checked here. One further
-        // ahead means WE are behind (the periodic catch-up sync pulls the
-        // gap); an older one is already decided.
-        const head = getLatestBlock(this.db);
-        const localHeight = head?.number ?? 0;
-        if (blockData.number !== localHeight + 1) return;
-
-        // The clock check depends on the time, so it runs every time and is
-        // never cached.
-        if (typeof blockData.timestamp !== 'number') return;
-        const ts = validateBlockTimestamp(
-          blockData.timestamp,
-          Math.floor(Date.now() / 1000),
-          DEFAULT_MAX_TIMESTAMP_DRIFT_SEC,
-        );
-        if (!ts.valid) return;
-
-        // Per copy: the contents must be the ones the hash commits to, and
-        // the parent certificate the one it seals. Then the expensive part
-        // (certificate signatures, operation signatures), which depends only
-        // on what the hash commits to, once per hash at this head.
-        const integrity = checkBlockContentIntegrity(blockData);
-        const seal = integrity.valid ? checkParentCertificateSeal(blockData) : integrity;
-        if (!seal.valid) return;
-        const key = `${head?.hash ?? ''}:${blockData.hash}`;
-        let verdict = this.liveVerdicts.get(key);
-        if (!verdict) {
-          verdict = validateIncomingBlock(this.db, this.consensus, blockData, senderId, senderPublicKey, {
-            bftValidatorSet: this.validatorSet,
-            // The envelope sender is whoever relayed this copy: peer.ts
-            // re-wraps every relayed block under the relayer's own key, and
-            // the payload does not name its producer. Who sent it proves
-            // nothing either way; finality does.
-            skipProducerCheck: true,
-            // The parent certificate's precommits were signed when the parent
-            // was decided, which can be longer ago than the per-vote replay
-            // window after a slow round. Its signatures and quorum still count.
-            skipCertTimestampWindow: true,
-            // Checked just above.
-            skipBlockTimestampWindow: true,
-          });
-          if (this.liveVerdicts.size >= 256) this.liveVerdicts.clear();
-          this.liveVerdicts.set(key, verdict);
-        }
-        if (!verdict.valid) {
-          // Never a ban on this path. The block may have been relayed by an
-          // honest node (bans here once cut honest validators off each other
-          // over one bad block, and on a network of three or fewer that alone
-          // stops the chain), and refusing it already stops it here: it is
-          // not relayed.
-          logger.debug('sync', `not relaying gossiped block ${blockData.number}: ${verdict.error ?? 'invalid'}`);
-          return;
-        }
-        relay?.();
-      },
-    );
+    // ── Live gossip: a candidate for our next height. All this path learns
+    //    from it is how far the sender has got. It neither applies the block
+    //    (BftBlockProducer applies a block only with a commit certificate for
+    //    its hash) nor passes it on: the producer does that once a proposal
+    //    names the block. This path used to relay every candidate that passed
+    //    its checks, and anyone can build one that does (a block carries no
+    //    producer signature), so honest nodes spread junk under their own
+    //    names.
+    this.peerManager.on('block:received', (data: unknown, senderId: string, senderPublicKey: string) => {
+      const blockData = data as IncomingBlockPayload;
+      if (typeof blockData?.number !== 'number' || !Number.isSafeInteger(blockData.number)) return;
+      // A gossiped block is a CANDIDATE: its sender has not committed it.
+      // What it does show is that the sender holds the block before it,
+      // which is what catch-up sync needs to know. Recording the candidate's
+      // own height (as this used to) made every node that saw a candidate
+      // for the next height believe its sender was a block ahead, and start
+      // a sync for a block that did not exist yet.
+      this.peerManager.recordPeerHeight(senderId, senderPublicKey, blockData.number - 1);
+    });
   }
 
   private finishSync(): void {

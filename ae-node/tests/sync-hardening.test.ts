@@ -3,7 +3,9 @@
 //
 //   6. Live gossip: the expensive checks on a candidate (certificate and
 //      operation signatures) run once per block hash at the current head, not
-//      once per relayed copy.
+//      once per relayed copy. (Wave 4: ChainSync no longer checks or relays
+//      live candidates at all; the block producer does, once a proposal
+//      names one, with its own per-hash verdict cache.)
 //   7. Sync peer pinning: a peer that claimed to be ahead and then sent
 //      nothing (an empty reply, no reply, a short reply) was picked again on
 //      every tick, forever, while honest peers sat idle. Now its recorded
@@ -171,31 +173,21 @@ describe('live gossip', () => {
     assert.equal(p.blockHeight, 0, 'not 1: nobody has committed block 1 yet');
   });
 
-  it('checks the signatures of a candidate once per hash, however many copies arrive', () => {
+  it('neither checks nor passes on a candidate: the block producer does, once a proposal names it', () => {
     const v = makeValidator('validator-1');
     const chain = freshValidatorDb(v);
-    appendCertifiedBlock(chain, v); // block 2 seals cert(1): signatures to check
+    appendCertifiedBlock(chain, v);
     const pm = new FakePeerManager();
     const consensus = new BFTConsensus({ validatorSet: chain.set, localNodePublicKey: '00'.repeat(32) });
-    const sync = new ChainSync(chain.db, pm as unknown as PeerManager, consensus, chain.set);
-    const verdicts = (sync as unknown as { liveVerdicts: Map<string, { valid: boolean; error?: string }> }).liveVerdicts;
+    void new ChainSync(chain.db, pm as unknown as PeerManager, consensus, chain.set);
 
-    const block2 = nextBlockOn(chain.db);
+    // Anyone can mint a candidate that passes the checks (a block carries no
+    // producer signature); this path used to pass every such one on.
     let relayed = 0;
-    pm.emit('block:received', block2, 'relay-a', 'aa'.repeat(32), () => relayed++);
-    assert.equal(relayed, 1, 'a valid candidate is passed on');
-    assert.equal(verdicts.size, 1, 'and its verdict kept for this head');
-    for (let i = 0; i < 20; i++) {
-      pm.emit('block:received', { ...block2 }, `relay-${i}`, i.toString(16).padStart(64, '0'), () => relayed++);
+    for (let day = 1; day <= 5; day++) {
+      pm.emit('block:received', nextBlockOn(chain.db, day), 'relay-a', 'aa'.repeat(32), () => relayed++);
     }
-    assert.equal(verdicts.size, 1, 'one verdict per hash, not per copy');
-    assert.equal(relayed, 21, 'each listener call relays its own copy (peer.ts dedupes the actual sends)');
-
-    // Proof that later copies use the kept verdict and do not re-run the checks.
-    const [key] = [...verdicts.keys()];
-    verdicts.set(key, { valid: false, error: 'marker' });
-    pm.emit('block:received', { ...block2 }, 'relay-z', 'bb'.repeat(32), () => relayed++);
-    assert.equal(relayed, 21);
+    assert.equal(relayed, 0);
     assert.deepEqual(pm.bans, []);
   });
 });

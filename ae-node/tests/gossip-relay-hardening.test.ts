@@ -15,12 +15,17 @@
 //   - candidate blocks are tracked per (hash, round, content) with caps, so a
 //     flood of variants under one hash cannot grow memory without bound;
 //   - each peer has a token bucket per message type, and a peer over its rate
-//     has messages dropped, never a ban.
+//     has messages dropped, never a ban;
+//   - an item is marked seen only once a listener accepted it, so a copy from
+//     another peer is considered afresh after a passing local refusal;
+//   - proposals and votes pass the consensus gate before they are handed on
+//     or passed on (gossip-admission.test.ts covers the gate in depth).
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { PeerManager, type GossipRate } from '../src/network/peer.js';
+import { ConsensusGossipGate } from '../src/core/consensus/gossip-gate.js';
 import { createMessage, parseMessage } from '../src/network/messages.js';
 import type { NetworkMessage } from '../src/network/types.js';
 import { generateNodeIdentity, type NodeIdentity } from '../src/network/node-identity.js';
@@ -53,8 +58,9 @@ interface Wired {
 }
 
 /** A PeerManager with two handshaken peers: `sender` delivers, `other` should get relays. */
-function wired(gossipRates?: Partial<Record<NetworkMessage['type'], GossipRate>>): Wired {
+function wired(gossipRates?: Partial<Record<NetworkMessage['type'], GossipRate>>, gate?: ConsensusGossipGate): Wired {
   const pm = new PeerManager(generateNodeIdentity(), 'self-node', 'gossip-genesis', 'ae-test', 20, { gossipRates });
+  if (gate) pm.setConsensusAdmission(gate);
   const peers = (pm as unknown as { peers: Map<string, { info: unknown; ws: FakeSocket }> }).peers;
   const join = (id: string) => {
     const identity = generateNodeIdentity();
@@ -166,8 +172,12 @@ describe('gossip is deduplicated on its whole content', () => {
   it('a junk copy of a candidate block under the real hash and round does not shadow the real copy', () => {
     const { pm, deliver } = wired();
     const got: unknown[] = [];
-    pm.on('block:received', (d: unknown) => got.push(d));
     const real = candidatePayload({ number: 1, previousHash: '00'.repeat(32) });
+    // The listener accepts the real copy (relays it), not the junk one.
+    pm.on('block:received', (d: { merkleRoot: string }, _s: string, _k: string, relay: () => void) => {
+      got.push(d);
+      if (d.merkleRoot === real.merkleRoot) relay();
+    });
     deliver('new_block', { ...real, merkleRoot: 'ee'.repeat(32) });
     deliver('new_block', real);
     deliver('new_block', real);
@@ -177,7 +187,11 @@ describe('gossip is deduplicated on its whole content', () => {
   it('caps the round tags and the copies tracked per block hash', () => {
     const { pm, deliver } = wired({ new_block: { burst: 1000, perSec: 0 } });
     let got = 0;
-    pm.on('block:received', () => got++);
+    // The caps bound what is remembered as accepted: the listener accepts all.
+    pm.on('block:received', (_d: unknown, _s: string, _k: string, relay: () => void) => {
+      got++;
+      relay();
+    });
     const real = candidatePayload({ number: 1, previousHash: '00'.repeat(32) });
     for (let round = 0; round < 20; round++) deliver('new_block', { ...real, proposalRound: round });
     assert.equal(got, 16, 'at most 16 round tags per hash');
@@ -188,37 +202,55 @@ describe('gossip is deduplicated on its whole content', () => {
   });
 });
 
-describe('consensus messages are deduplicated on their whole content', () => {
-  // Votes and proposals are still passed on as they arrive (the round state
-  // verifies them), but a forged copy can no longer shadow the real one. With
-  // the old key (kind, height, round, validator, block hash, no signature) a
-  // peer that saw a proposal could send a junk prevote for every validator
-  // under that key, or NIL votes for rounds ahead; every node marked the key
-  // seen, and the real votes were dropped everywhere: no quorum, ever.
+describe('consensus messages are checked, then deduplicated on their whole content', () => {
+  // With the old key (kind, height, round, validator, block hash, no
+  // signature) a peer that saw a proposal could send a junk prevote for every
+  // validator under that key, or NIL votes for rounds ahead; every node marked
+  // the key seen, and the real votes were dropped everywhere: no quorum, ever.
+  // Now a forged copy does not pass the gate at all (gossip-admission.test.ts),
+  // and the real one is deduplicated on its whole content.
+  function gated() {
+    const v = makeValidator('validator-2');
+    const { set } = freshValidatorDb(v);
+    const gate = new ConsensusGossipGate({ validatorSet: set, currentHeight: () => 5, currentRound: () => 0 });
+    return { v, ...wired(undefined, gate) };
+  }
+
   it("a junk vote under a real vote's slot does not block the real vote", () => {
-    const { pm, deliver } = wired();
+    const { pm, v, other, deliver } = gated();
     const got: Array<{ signature: string }> = [];
     pm.on('prevote:received', (d: { signature: string }) => got.push(d));
-    const v = makeValidator('validator-2');
     const real = voteFrom(v, 'prevote', 5, 0, null);
     deliver('prevote', { ...real, signature: '00'.repeat(64) });
     deliver('prevote', { ...real, timestamp: real.timestamp + 1 }); // real signature, wrong field
+    assert.equal(got.length, 0, 'forgeries are neither handed on nor passed on');
+    assert.equal(other.ws.sent.length, 0);
     deliver('prevote', real);
     deliver('prevote', real); // an exact repeat is still dropped
-    assert.equal(got.length, 3);
-    assert.deepEqual(got[2], real);
+    assert.equal(got.length, 1);
+    assert.deepEqual(got[0], real);
+    assert.equal(other.ws.sent.filter((m) => m.type === 'prevote').length, 1, 'the real vote is passed on once');
   });
 
   it("a junk proposal under a real proposal's slot does not block the real proposal", () => {
-    const { pm, deliver } = wired();
+    const { pm, v, other, deliver } = gated();
     let got = 0;
     pm.on('proposal:received', () => got++);
-    const v = makeValidator('validator-2');
     const real = proposalFrom(v, 5, 0, 'ab'.repeat(32));
     deliver('proposal', { ...real, signature: '00'.repeat(64) });
     deliver('proposal', real);
     deliver('proposal', real);
-    assert.equal(got, 2);
+    assert.equal(got, 1);
+    assert.equal(other.ws.sent.filter((m) => m.type === 'proposal').length, 1);
+  });
+
+  it('without a gate, consensus messages are handed to listeners but never passed on', () => {
+    const { pm, other, deliver } = wired();
+    let got = 0;
+    pm.on('prevote:received', () => got++);
+    deliver('prevote', voteFrom(makeValidator('validator-2'), 'prevote', 5, 0, null));
+    assert.equal(got, 1);
+    assert.equal(other.ws.sent.length, 0);
   });
 });
 

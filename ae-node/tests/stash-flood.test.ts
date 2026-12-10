@@ -253,8 +253,14 @@ describe('Gossip de-duplication of re-proposed blocks over real sockets', () => 
     await waitForCondition(() => sender.getPeerCount() >= 1 && receiver.getPeerCount() >= 1);
 
     const received: Array<{ hash: string; round: unknown }> = [];
-    receiver.on('block:received', (data: { hash: string; proposalRound?: unknown }) =>
-      received.push({ hash: data.hash, round: data.proposalRound }),
+    // The listener accepts every copy (as the producer does a candidate it
+    // holds): only an accepted copy is remembered, so only then is a repeat dropped.
+    receiver.on(
+      'block:received',
+      (data: { hash: string; proposalRound?: unknown }, _s: string, _k: string, relay: () => void) => {
+        received.push({ hash: data.hash, round: data.proposalRound });
+        relay();
+      },
     );
     const block = { ...candidatePayload({ number: 1, previousHash: '0'.repeat(64) }) };
     sender.broadcast('new_block', { ...block, proposalRound: 0 });

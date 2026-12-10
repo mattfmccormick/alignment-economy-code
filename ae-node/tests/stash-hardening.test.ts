@@ -144,8 +144,10 @@ describe('first copy wins in the candidate stash', () => {
     const { honest, tampered } = paymentBlock(db);
     producer.start();
 
-    assert.equal(peer.deliverBlock(honest, remote.accountId, remote.identity.publicKey), true, 'stashed and relayed');
+    // Held, and passed on only once a proposal names it (gossip-admission.test.ts).
+    assert.equal(peer.deliverBlock(honest, remote.accountId, remote.identity.publicKey), false, 'held, not yet passed on');
     peer.deliverProposal(proposalFrom(remote, 1, 0, honest.hash, dom));
+    assert.equal(peer.relayed, 1, 'passed on once named');
     assert.equal(peer.votesBroadcast('prevote').at(-1)?.blockHash, honest.hash, 'voted for the real block');
 
     // The swap, from anyone, under the same hash.
@@ -165,10 +167,12 @@ describe('first copy wins in the candidate stash', () => {
     const { honest, tampered } = paymentBlock(db);
     producer.start();
 
-    // The tampered copy gets here first and the vote gate refuses it.
-    assert.equal(peer.deliverBlock(tampered, 'stranger', generateNodeIdentity().publicKey), true);
+    // The tampered copy gets here first and the vote gate refuses it. It is
+    // held, but not passed on even once the proposal names its hash.
+    assert.equal(peer.deliverBlock(tampered, 'stranger', generateNodeIdentity().publicKey), false);
     peer.deliverProposal(proposalFrom(remote, 1, 0, honest.hash, dom));
     assert.equal(peer.votesBroadcast('prevote').at(-1)?.blockHash, null, 'NIL on the copy that does not apply');
+    assert.equal(peer.relayed, 0, 'a forged copy under a named hash is not passed on');
 
     // The real copy then replaces it, and is validated from scratch.
     assert.equal(peer.deliverBlock(honest, remote.accountId, remote.identity.publicKey), true);
@@ -188,8 +192,9 @@ describe('first copy wins in the candidate stash', () => {
     const { db, peer, producer, local, remote, failures, dom } = setup({ observer: true });
     const { honest, tampered } = paymentBlock(db);
     producer.start();
-    assert.equal(peer.deliverBlock(tampered, 'stranger', generateNodeIdentity().publicKey), true);
+    assert.equal(peer.deliverBlock(tampered, 'stranger', generateNodeIdentity().publicKey), false);
     peer.deliverProposal(proposalFrom(remote, 1, 0, honest.hash, dom));
+    assert.equal(peer.relayed, 0, 'not passed on: it fails the checks a vote would need');
     for (const v of [local, remote]) peer.deliverVote(voteFrom(v, 'prevote', 1, 0, honest.hash, dom));
     for (const v of [local, remote]) peer.deliverVote(voteFrom(v, 'precommit', 1, 0, honest.hash, dom));
     assert.deepEqual(failures, [], 'a forged copy does not stop the node');

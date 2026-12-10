@@ -450,7 +450,7 @@ export function drainParamChanges(db: DatabaseSync, limit: number = MAX_PARAM_CH
     .all() as Array<{ id: number; change_json: string }>;
   const drop = db.prepare('DELETE FROM pending_param_changes WHERE id = ?');
   // Each approval is ~6.6 KB of signature, so a few big bundles could push a
-  // block past the 8 MiB P2P frame limit and it would never gossip. Keep the
+  // block past the block size limit (core/block-size.ts) and validators would refuse it. Keep the
   // lane under a byte budget; the rest waits for the next block.
   const out: ParamChange[] = [];
   let bytes = 0;

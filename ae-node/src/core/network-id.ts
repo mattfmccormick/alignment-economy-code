@@ -179,4 +179,7 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
 // cannot withdraw, and payouts from their stakes wait in court_deferred_payouts.
 // A guilty last validator keeps its bonded stake. A party may post 50,000
 // characters per case. Four unread court settings are gone.
-export const CHAIN_RULES_VERSION = '2026-12-09.11';
+// 2026-12-09.12: blocks have a size limit. Validators vote NIL on a block over
+// MAX_BLOCK_BYTES (core/block-size.ts), so every block fits in one message on
+// every socket; proposers fill blocks to a smaller budget, lane by lane.
+export const CHAIN_RULES_VERSION = '2026-12-09.12';

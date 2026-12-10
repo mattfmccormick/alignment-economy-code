@@ -264,6 +264,21 @@ export interface BftDriverConfig {
    * Omitted: no guard (tests, observers).
    */
   signerGuard?: ISignerGuard;
+  /**
+   * Admission check for a message about to be BUFFERED for a coming round
+   * (BftRuntime passes the gossip gate, gossip-gate.ts: height window, signer
+   * in the validator set for that height, signature). Messages for the live
+   * round go to the round controller, which checks them itself. Omitted: no
+   * check beyond shape (tests that drive the driver directly).
+   */
+  admitBuffered?: (type: 'proposal' | 'prevote' | 'precommit', msg: Proposal | Vote) => boolean;
+}
+
+/** One message per slot: a proposer's proposal for (height, round), a validator's vote of a kind there. */
+function slotOf(m: Proposal | Vote): string {
+  return 'kind' in m
+    ? `${m.kind}:${m.height}:${m.round}:${m.validatorAccountId}`
+    : `proposal:${m.height}:${m.round}:${m.proposerAccountId}`;
 }
 
 /**
@@ -650,23 +665,14 @@ export class BftDriver {
     // a runner whose startup-delay fires later than its peer's loses
     // the peer's pre-startup proposals/votes and the BFT loop never
     // converges. See preStartupProposals comment for rationale.
-    if (!this.controller) {
-      if (
-        this.isBufferable(p.height) &&
-        this.preStartupProposals.length < BftDriver.MAX_PRESTARTUP_BUFFER
-      ) {
-        this.preStartupProposals.push(p);
-        this.pinBufferedProposal(p);
-      }
-      return;
-    }
-    if (p.height > this.currentHeight) {
-      // For a later height while a round here is still running: keep it for
-      // that height's round. A node a block behind (it learns each block by
-      // sync, just after the validators moved on) used to drop the next
-      // height's proposal and votes because they came during its stale round,
-      // so it never committed live and stayed a block behind for good.
-      if (this.bufferForLaterHeight(p, this.preStartupProposals)) this.pinBufferedProposal(p);
+    if (!this.controller || p.height > this.currentHeight) {
+      // No round running (startup delay, block-interval pause), or for a
+      // later height while a round here is still running: keep it for that
+      // height's round. A node a block behind (it learns each block by sync,
+      // just after the validators moved on) used to drop the next height's
+      // proposal and votes because they came during its stale round, so it
+      // never committed live and stayed a block behind for good.
+      if (this.bufferMessage(p, this.preStartupProposals)) this.pinBufferedProposal(p);
       return;
     }
     if (p.height !== this.currentHeight || p.round !== this.currentRound) return;
@@ -675,25 +681,41 @@ export class BftDriver {
 
   private routeVote(v: Vote): void {
     if (!this.running) return;
-    if (!this.controller) {
-      if (this.isBufferable(v.height) && this.preStartupVotes.length < BftDriver.MAX_PRESTARTUP_BUFFER) {
-        this.preStartupVotes.push(v);
-      }
-      return;
-    }
-    if (v.height > this.currentHeight) {
-      this.bufferForLaterHeight(v, this.preStartupVotes); // see routeProposal
+    if (!this.controller || v.height > this.currentHeight) {
+      this.bufferMessage(v, this.preStartupVotes); // see routeProposal
       return;
     }
     if (v.height !== this.currentHeight || v.round !== this.currentRound) return;
     this.dispatch({ type: 'received-vote', vote: v });
   }
 
-  /** Buffer a message for a later height (at most two out, capped like the startup buffer). */
-  private bufferForLaterHeight<T extends { height: number }>(msg: T, buffer: T[]): boolean {
-    if (!this.isBufferable(msg.height) || buffer.length >= BftDriver.MAX_PRESTARTUP_BUFFER) return false;
+  /**
+   * Buffer a message for the round that will start at its height, if that
+   * round could use it. The buffer is replayed only into the round a height
+   * starts in (startRound), so anything for another round would only take a
+   * slot; one message per slot (kind, height, round, signer) is kept, a
+   * second for the same slot being either a copy or a double-sign the live
+   * round would catch; and every message must pass admitBuffered (the gossip
+   * gate). Junk used to fill the capped buffer during the block-interval
+   * pause and crowd out the next height's real proposal and votes.
+   */
+  private bufferMessage<T extends Proposal | Vote>(msg: T, buffer: T[]): boolean {
+    if (!msg || typeof msg !== 'object') return false;
+    if (!this.isBufferable(msg.height)) return false;
+    if (msg.round !== this.startRoundAt(msg.height)) return false;
+    if (buffer.length >= BftDriver.MAX_PRESTARTUP_BUFFER) return false;
+    const slot = slotOf(msg);
+    if (buffer.some((m) => slotOf(m) === slot)) return false;
+    const type = 'kind' in msg ? msg.kind : 'proposal';
+    if (this.config.admitBuffered && !this.config.admitBuffered(type, msg)) return false;
     buffer.push(msg);
     return true;
+  }
+
+  /** The round this driver will start `height` in (see enterHeight). */
+  private startRoundAt(height: number): number {
+    if (height === this.currentHeight) return this.currentRound;
+    return this.config.signerGuard?.startRoundFor(height) ?? 0;
   }
 
   /**
