@@ -28,7 +28,7 @@
 // quorumCount() call without changing this module's interface.
 
 import type { Vote } from './votes.js';
-import { verifyVote, voteId } from './votes.js';
+import { verifyVote, voteId, normalizeVote, DEFAULT_CHAIN_DOMAIN } from './votes.js';
 import type { IValidatorSet, ValidatorInfo } from './IValidatorSet.js';
 
 const NIL_KEY = '<nil>';
@@ -55,6 +55,8 @@ export interface VoteSetOptions {
   replayWindowSec?: number;
   /** Override "now" in seconds for deterministic tests. */
   nowSec?: () => number;
+  /** The chain votes must be signed for (chainDomainFor). Defaults to DEFAULT_CHAIN_DOMAIN. */
+  chainDomain?: string;
 }
 
 /**
@@ -93,13 +95,20 @@ export class VoteSet {
     this.options = {
       replayWindowSec: opts.replayWindowSec ?? 600,
       nowSec: opts.nowSec ?? (() => Math.floor(Date.now() / 1000)),
+      chainDomain: opts.chainDomain ?? DEFAULT_CHAIN_DOMAIN,
     };
   }
 
   /**
    * Try to add a vote to the set. Returns the disposition.
    */
-  addVote(vote: Vote): AddVoteResult {
+  addVote(incoming: Vote): AddVoteResult {
+    // Keep only a vote's own fields. A relay can add properties to a vote
+    // without breaking its signature; stored as-is they would ride into the
+    // commit certificate (failing its shape check everywhere) or into
+    // double-sign evidence (failing the evidence shape check).
+    if (!incoming || typeof incoming !== 'object') return { status: 'rejected', reason: 'vote is not an object' };
+    const vote = normalizeVote(incoming);
     // 1. Bucket sanity: this VoteSet is for ONE (kind, height, round).
     if (vote.kind !== this.kind) {
       return { status: 'rejected', reason: `kind mismatch: expected ${this.kind}, got ${vote.kind}` };
@@ -135,6 +144,7 @@ export class VoteSet {
       replayWindowSec: this.options.replayWindowSec,
       nowSec: this.options.nowSec(),
       expectedPublicKey: validator.nodePublicKey,
+      chainDomain: this.options.chainDomain,
     });
     if (!ok) {
       return { status: 'rejected', reason: 'signature/replay verification failed' };

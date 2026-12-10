@@ -18,6 +18,7 @@ import { generateKeyPair } from '../src/core/crypto.js';
 import { computeStateRoot, computeStateTableDigests } from '../src/core/state-root.js';
 import { applySyncedBlock } from '../src/node/sync-apply.js';
 import { chainDomain } from '../src/core/chain-domain.js';
+import { chainDomainFor } from '../src/core/consensus/chain-domain.js';
 import { genesisBlockHash, genesisSpecHash, validateGenesisSpec, type GenesisSpec } from '../src/node/genesis-config.js';
 import {
   buildContinuationSpec,
@@ -274,8 +275,9 @@ describe('continuation genesis', () => {
   });
 
   it('refuses double-sign evidence made from an old-chain vote and a new-chain vote at the same height', () => {
-    // Heights start again at 0 and votes do not name their chain, so every
-    // validator's old precommit at height 1 conflicts with its new one.
+    // Heights start again at 0, so every validator's old precommit at height 1
+    // would conflict with its new one. Votes now name their chain (network id
+    // and genesis hash), and the genesis-time rule backs that up.
     const spec = viaFile(exportAt());
     const fresh = openStateChainNode(spec);
     let prevCert: CommitCertificate | null = null;
@@ -296,6 +298,7 @@ describe('continuation genesis', () => {
         validatorPublicKey: v1.publicKey,
         validatorSecretKey: v1.secretKey,
         now: at,
+        chainDomain: chainDomainFor(fresh),
       });
     const oldCert = blockStore(source).findCommitCertificate(1)!;
     const oldVote = oldCert.precommits.find((v) => v.validatorAccountId === v1.accountId)!;

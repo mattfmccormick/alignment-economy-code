@@ -26,6 +26,7 @@
 // came from the validator who was supposed to propose for this height.
 
 import { ed25519 } from '@noble/curves/ed25519.js';
+import { DEFAULT_CHAIN_DOMAIN } from './votes.js';
 
 /** A signed BFT block proposal. */
 export interface Proposal {
@@ -67,9 +68,13 @@ function bytesToHex(bytes: Uint8Array): string {
  * ensures the signed bytes can never collide with a vote's canonical
  * payload — defense-in-depth against domain-confusion attacks.
  */
-export function canonicalProposalBytes(p: Omit<Proposal, 'signature'>): string {
+export function canonicalProposalBytes(
+  p: Omit<Proposal, 'signature'>,
+  chainDomain: string = DEFAULT_CHAIN_DOMAIN,
+): string {
   return [
-    'proposal',
+    'ae-proposal-v2',
+    chainDomain,
     p.height,
     p.round,
     p.blockHash,
@@ -89,6 +94,8 @@ export interface SignProposalInput {
   proposerSecretKey: string;
   /** Override timestamp (for tests / deterministic replays). */
   now?: number;
+  /** The chain this proposal is for (chainDomainFor in chain-domain.ts). Defaults to DEFAULT_CHAIN_DOMAIN. */
+  chainDomain?: string;
 }
 
 /** Construct + sign a proposal. */
@@ -108,7 +115,7 @@ export function signProposal(input: SignProposalInput): Proposal {
     proposerPublicKey: input.proposerPublicKey,
     timestamp: input.now ?? Math.floor(Date.now() / 1000),
   };
-  const payload = canonicalProposalBytes(unsigned);
+  const payload = canonicalProposalBytes(unsigned, input.chainDomain ?? DEFAULT_CHAIN_DOMAIN);
   const sig = ed25519.sign(new TextEncoder().encode(payload), sk);
   return { ...unsigned, signature: bytesToHex(sig) };
 }
@@ -124,6 +131,8 @@ export interface VerifyProposalOpts {
    * the current proposer.
    */
   expectedPublicKey?: string;
+  /** The chain the proposal must be signed for. Defaults to DEFAULT_CHAIN_DOMAIN. */
+  chainDomain?: string;
 }
 
 /**
@@ -132,14 +141,17 @@ export interface VerifyProposalOpts {
  */
 export function verifyProposal(proposal: Proposal, opts: VerifyProposalOpts = {}): boolean {
   try {
+    // Whole numbers and exact lower-case hex, like votes (voteShapeProblem):
+    // the signature covers a string built from these fields, so a looser check
+    // let differently-typed copies read the same to the signature.
     if (!proposal || typeof proposal !== 'object') return false;
-    if (typeof proposal.height !== 'number' || !Number.isFinite(proposal.height) || proposal.height < 0) return false;
-    if (typeof proposal.round !== 'number' || !Number.isFinite(proposal.round) || proposal.round < 0) return false;
-    if (typeof proposal.blockHash !== 'string' || proposal.blockHash.length === 0) return false;
-    if (typeof proposal.proposerAccountId !== 'string' || proposal.proposerAccountId.length === 0) return false;
-    if (typeof proposal.proposerPublicKey !== 'string') return false;
-    if (typeof proposal.timestamp !== 'number') return false;
-    if (typeof proposal.signature !== 'string') return false;
+    if (typeof proposal.height !== 'number' || !Number.isSafeInteger(proposal.height) || proposal.height < 1) return false;
+    if (typeof proposal.round !== 'number' || !Number.isSafeInteger(proposal.round) || proposal.round < 0) return false;
+    if (typeof proposal.blockHash !== 'string' || !/^[0-9a-f]{64}$/.test(proposal.blockHash)) return false;
+    if (typeof proposal.proposerAccountId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(proposal.proposerAccountId)) return false;
+    if (typeof proposal.proposerPublicKey !== 'string' || !/^[0-9a-f]{64}$/.test(proposal.proposerPublicKey)) return false;
+    if (typeof proposal.timestamp !== 'number' || !Number.isSafeInteger(proposal.timestamp)) return false;
+    if (typeof proposal.signature !== 'string' || !/^[0-9a-f]{128}$/.test(proposal.signature)) return false;
 
     const replayWindow = opts.replayWindowSec ?? 600;
     const now = opts.nowSec ?? Math.floor(Date.now() / 1000);
@@ -152,7 +164,7 @@ export function verifyProposal(proposal: Proposal, opts: VerifyProposalOpts = {}
     const sig = hexToBytes(proposal.signature);
     if (sig.length !== 64) return false;
 
-    const payload = canonicalProposalBytes(proposal);
+    const payload = canonicalProposalBytes(proposal, opts.chainDomain ?? DEFAULT_CHAIN_DOMAIN);
     return ed25519.verify(sig, new TextEncoder().encode(payload), pk);
   } catch {
     return false;

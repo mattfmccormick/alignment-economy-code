@@ -38,6 +38,7 @@ import {
 } from '../../src/core/consensus/commit-certificate.js';
 import { VoteSet } from '../../src/core/consensus/vote-aggregator.js';
 import { PRECISION } from '../../src/core/constants.js';
+import { chainDomainFor } from '../../src/core/consensus/chain-domain.js';
 
 export interface TestValidator {
   accountId: string;
@@ -95,14 +96,19 @@ export function freshValidatorDb(v: TestValidator, genesisFrom?: DatabaseSync): 
   return { db, set: new SqliteValidatorSet(db) };
 }
 
-/** A one-precommit certificate from `v` for the block with this hash. */
+/**
+ * A one-precommit certificate from `v` for the block with this hash, signed
+ * for `chainDomain` (pass chainDomainFor(db) for a certificate a node built on
+ * that database must accept).
+ */
 export function certificateFor(
   set: SqliteValidatorSet,
   v: TestValidator,
   height: number,
   blockHash: string,
+  chainDomain?: string,
 ): CommitCertificate {
-  const precommits = new VoteSet('precommit', height, 0, set);
+  const precommits = new VoteSet('precommit', height, 0, set, { chainDomain });
   precommits.addVote(
     signVote({
       kind: 'precommit',
@@ -112,6 +118,7 @@ export function certificateFor(
       validatorAccountId: v.accountId,
       validatorPublicKey: v.identity.publicKey,
       validatorSecretKey: v.identity.secretKey,
+      chainDomain,
     }),
   );
   const cert = buildCommitCertificate(precommits);
@@ -130,6 +137,9 @@ export function appendCertifiedBlock(chain: ValidatorDb, v: TestValidator, txIds
   const parentCert = head.number >= 1 ? store.findCommitCertificate(head.number) : null;
   const block = createBlock(chain.db, day, txIds, null, parentCert ? computeCertHash(parentCert) : null);
   store.saveValidatorSnapshot(block.number, chain.set.listAll());
-  store.saveCommitCertificate(block.number, certificateFor(chain.set, v, block.number, block.hash));
+  store.saveCommitCertificate(
+    block.number,
+    certificateFor(chain.set, v, block.number, block.hash, chainDomainFor(chain.db)),
+  );
   return block;
 }

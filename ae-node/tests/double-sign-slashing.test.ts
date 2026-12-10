@@ -41,6 +41,7 @@ import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
 import { PRECISION } from '../src/core/constants.js';
 import {
   makeNetwork,
+  networkDomain,
   openNode,
   buildPayload,
   applyPayload,
@@ -70,6 +71,7 @@ describe('double-sign evidence', () => {
       height: 1,
       round: 0,
       proposerSeed: 'seed',
+      chainDomain: networkDomain(net),
     });
     const vote = (blockHash: string) =>
       signVote({
@@ -80,6 +82,7 @@ describe('double-sign evidence', () => {
         validatorAccountId: ks.accountId,
         validatorPublicKey: ks.publicKey,
         validatorSecretKey: ks.secretKey,
+        chainDomain: networkDomain(net),
       });
     assert.deepEqual(controller.handle({ type: 'received-vote', vote: vote('aa'.repeat(32)) }), []);
     const actions = controller.handle({ type: 'received-vote', vote: vote('bb'.repeat(32)) });
@@ -207,6 +210,7 @@ describe('double-sign evidence', () => {
         validatorPublicKey: v3.publicKey,
         validatorSecretKey: v3.secretKey,
         now: 1_790_000_999,
+        chainDomain: networkDomain(net),
       }),
     };
     assert.match(evidenceProblem(a, sameBlock, 2) ?? '', /same block/);
@@ -235,6 +239,7 @@ describe('double-sign evidence', () => {
         validatorPublicKey: v1.publicKey,
         validatorSecretKey: v1.secretKey,
         now: 1_790_000_010,
+        chainDomain: networkDomain(net),
       }),
     };
     assert.match(evidenceProblem(a, real, 4) ?? '', /already been punished/);

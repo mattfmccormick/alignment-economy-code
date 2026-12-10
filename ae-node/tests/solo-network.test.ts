@@ -14,6 +14,8 @@ import { deriveAccountId } from '../src/core/crypto.js';
 import { AENodeRunner } from '../src/node/runner.js';
 import { getLatestBlock } from '../src/core/block.js';
 import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
+import { eventBus } from '../src/api/websocket.js';
+import { nextBlockOn } from './helpers/consensus-harness.js';
 
 const dirs: string[] = [];
 function tempDir(): string {
@@ -142,6 +144,46 @@ describe('solo network: a node started with no network settings', () => {
       }
       assert.ok((getLatestBlock(db)?.number ?? 0) >= 2, 'a quorum of one commits blocks');
     } finally {
+      runner.stop();
+    }
+  });
+
+  it('API clients hear block:new for committed blocks only, never for a gossiped candidate', async () => {
+    const dir = tempDir();
+    const config = withEnv(CLEAN_ENV, () => loadConfig('/nonexistent.json'));
+    Object.assign(config, {
+      dbPath: join(dir, 'solo', 'ae-node.db'),
+      apiPort: 0,
+      p2pPort: 0,
+      logLevel: 'error',
+      blockIntervalMs: 50,
+      bftStartupDelayMs: 0,
+    });
+    applySoloNetworkDefaults(config);
+    const runner = new AENodeRunner(config);
+    const heard: Array<{ number: number; hash: string }> = [];
+    const listener = (b: { number: number; hash: string }) => heard.push({ number: b.number, hash: b.hash });
+    eventBus.on('block:new', listener);
+    try {
+      runner.start();
+      const db = runner.getDb();
+      const deadline = Date.now() + 20_000;
+      while ((getLatestBlock(db)?.number ?? 0) < 1 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      // A candidate for the next height from a peer: never certified here
+      // (the only validator is this node, which builds its own).
+      const candidate = nextBlockOn(db, 99);
+      runner.getP2PNode().peerManager.emit('block:received', candidate, 'peer-1', 'ab'.repeat(32), () => {});
+      await new Promise((r) => setTimeout(r, 150));
+      assert.equal(heard.some((b) => b.hash === candidate.hash), false, 'a candidate is not a new block');
+      assert.ok(heard.length >= 1);
+      for (const b of heard) {
+        const row = db.prepare('SELECT hash FROM blocks WHERE number = ?').get(b.number) as { hash: string } | undefined;
+        assert.equal(row?.hash, b.hash, 'every one was committed');
+      }
+    } finally {
+      eventBus.off('block:new', listener);
       runner.stop();
     }
   });

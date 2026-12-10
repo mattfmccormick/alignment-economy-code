@@ -75,13 +75,30 @@ function bytesToHex(bytes: Uint8Array): string {
 }
 
 /**
- * Canonical bytes that get signed for a vote. Pipe-separated so it's safe
- * even if any field contains characters that would need JSON escaping.
- * The literal '<nil>' sentinel disambiguates a NIL vote from a vote on a
- * block whose hash happened to be the empty string.
+ * The chain a consensus signature belongs to: the network id and the genesis
+ * block hash. Folded into every vote and proposal signature, so a vote signed
+ * on one chain never verifies on another. Without it, a validator that reuses
+ * its key on a testnet, or across a fresh genesis, could be slashed on this
+ * chain with a precommit from that other chain paired against one from here
+ * (precommits are public: every block seals its parent's certificate).
+ *
+ * Production code derives it from the node's database (chainDomainFor in
+ * chain-domain.ts). DEFAULT_CHAIN_DOMAIN only serves code and tests that run
+ * consensus primitives without a chain.
  */
-export function canonicalVoteBytes(v: Omit<Vote, 'signature'>): string {
+export const DEFAULT_CHAIN_DOMAIN = 'ae-unbound';
+
+/**
+ * Canonical bytes that get signed for a vote. Pipe-separated; a verifier
+ * shape-checks every field first (voteShapeProblem), so no field can carry a
+ * separator. The literal '<nil>' sentinel disambiguates a NIL vote from a vote
+ * on a block whose hash happened to be the empty string. The chain domain
+ * (see DEFAULT_CHAIN_DOMAIN) comes first.
+ */
+export function canonicalVoteBytes(v: Omit<Vote, 'signature'>, chainDomain: string = DEFAULT_CHAIN_DOMAIN): string {
   return [
+    'ae-vote-v2',
+    chainDomain,
     v.kind,
     v.height,
     v.round,
@@ -90,6 +107,84 @@ export function canonicalVoteBytes(v: Omit<Vote, 'signature'>): string {
     v.validatorPublicKey,
     v.timestamp,
   ].join('|');
+}
+
+/** The fields a vote has, and nothing else. */
+const VOTE_FIELDS: readonly string[] = [
+  'kind',
+  'height',
+  'round',
+  'blockHash',
+  'validatorAccountId',
+  'validatorPublicKey',
+  'timestamp',
+  'signature',
+];
+const HEX64 = /^[0-9a-f]{64}$/;
+const HEX128 = /^[0-9a-f]{128}$/;
+/** Same rule the evidence lane applies to the account a vote names. */
+const ACCOUNT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
+/**
+ * Why `v` is not a well-formed vote, or null. Types and ranges only (no
+ * signature, no validator set): whole numbers for height (at least 1), round
+ * and timestamp; lower-case hex of the exact length for the block hash (or
+ * null), the key and the signature.
+ *
+ * Strict on purpose. A signature is checked over a string built from these
+ * fields, so a looser check let a copy with round "0" instead of 0, or an id
+ * wrapped as ["id"], read the same to the signature while comparing
+ * differently everywhere else; and upper-case hex decodes to the same bytes as
+ * lower-case, so one signature had many spellings. `allowExtraFields` keeps
+ * the tolerance for unknown properties on votes arriving over the wire (a
+ * relay can add one without changing what was signed); everything that keeps
+ * votes stores only the vote's own fields (normalizeVote).
+ */
+export function voteShapeProblem(v: unknown, opts: { allowExtraFields?: boolean } = {}): string | null {
+  if (v === null || typeof v !== 'object' || Array.isArray(v)) return 'vote is not an object';
+  const o = v as Record<string, unknown>;
+  if (!opts.allowExtraFields) {
+    for (const k of Object.keys(o)) {
+      if (!VOTE_FIELDS.includes(k)) return `vote has unexpected field ${JSON.stringify(k.slice(0, 40))}`;
+    }
+  }
+  if (o.kind !== 'prevote' && o.kind !== 'precommit') return 'vote kind must be prevote or precommit';
+  if (typeof o.height !== 'number' || !Number.isSafeInteger(o.height) || o.height < 1) {
+    return 'vote height must be a whole number of at least 1';
+  }
+  if (typeof o.round !== 'number' || !Number.isSafeInteger(o.round) || o.round < 0) {
+    return 'vote round must be a whole number';
+  }
+  if (o.blockHash !== null && (typeof o.blockHash !== 'string' || !HEX64.test(o.blockHash))) {
+    return 'vote blockHash must be null or 64 lower-case hex characters';
+  }
+  if (typeof o.validatorAccountId !== 'string' || !ACCOUNT_ID_RE.test(o.validatorAccountId)) {
+    return 'vote validatorAccountId is not an account id';
+  }
+  if (typeof o.validatorPublicKey !== 'string' || !HEX64.test(o.validatorPublicKey)) {
+    return 'vote validatorPublicKey must be 64 lower-case hex characters';
+  }
+  if (typeof o.timestamp !== 'number' || !Number.isSafeInteger(o.timestamp) || o.timestamp < 0) {
+    return 'vote timestamp must be a whole number of seconds';
+  }
+  if (typeof o.signature !== 'string' || !HEX128.test(o.signature)) {
+    return 'vote signature must be 128 lower-case hex characters';
+  }
+  return null;
+}
+
+/** A copy of `v` holding only a vote's own fields, in a fixed order. */
+export function normalizeVote(v: Vote): Vote {
+  return {
+    kind: v.kind,
+    height: v.height,
+    round: v.round,
+    blockHash: v.blockHash,
+    validatorAccountId: v.validatorAccountId,
+    validatorPublicKey: v.validatorPublicKey,
+    timestamp: v.timestamp,
+    signature: v.signature,
+  };
 }
 
 export interface SignVoteInput {
@@ -103,6 +198,8 @@ export interface SignVoteInput {
   validatorSecretKey: string;
   /** Override timestamp (for tests / deterministic replays). */
   now?: number;
+  /** The chain this vote is for (chainDomainFor). Defaults to DEFAULT_CHAIN_DOMAIN. */
+  chainDomain?: string;
 }
 
 /** Construct + sign a vote. */
@@ -120,7 +217,7 @@ export function signVote(input: SignVoteInput): Vote {
     validatorPublicKey: input.validatorPublicKey,
     timestamp: input.now ?? Math.floor(Date.now() / 1000),
   };
-  const payload = canonicalVoteBytes(unsigned);
+  const payload = canonicalVoteBytes(unsigned, input.chainDomain ?? DEFAULT_CHAIN_DOMAIN);
   const sig = ed25519.sign(new TextEncoder().encode(payload), sk);
   return { ...unsigned, signature: bytesToHex(sig) };
 }
@@ -137,23 +234,18 @@ export interface VerifyVoteOpts {
    * that validator and not someone else with a known accountId).
    */
   expectedPublicKey?: string;
+  /** The chain the vote must be signed for (chainDomainFor). Defaults to DEFAULT_CHAIN_DOMAIN. */
+  chainDomain?: string;
 }
 
 /**
- * Verify a vote's signature, key shape, and timestamp window. Returns
- * `false` for any failure mode — never throws on malformed input.
+ * Verify a vote's shape, signature and timestamp window. Returns `false` for
+ * any failure mode, never throws on malformed input. Unknown extra properties
+ * are tolerated (they are not signed); see voteShapeProblem.
  */
 export function verifyVote(vote: Vote, opts: VerifyVoteOpts = {}): boolean {
   try {
-    if (!vote || typeof vote !== 'object') return false;
-    if (vote.kind !== 'prevote' && vote.kind !== 'precommit') return false;
-    if (typeof vote.height !== 'number' || !Number.isFinite(vote.height) || vote.height < 0) return false;
-    if (typeof vote.round !== 'number' || !Number.isFinite(vote.round) || vote.round < 0) return false;
-    if (vote.blockHash !== null && typeof vote.blockHash !== 'string') return false;
-    if (typeof vote.validatorAccountId !== 'string' || vote.validatorAccountId.length === 0) return false;
-    if (typeof vote.validatorPublicKey !== 'string') return false;
-    if (typeof vote.timestamp !== 'number') return false;
-    if (typeof vote.signature !== 'string') return false;
+    if (voteShapeProblem(vote, { allowExtraFields: true }) !== null) return false;
 
     const replayWindow = opts.replayWindowSec ?? 600;
     const now = opts.nowSec ?? Math.floor(Date.now() / 1000);
@@ -161,13 +253,8 @@ export function verifyVote(vote: Vote, opts: VerifyVoteOpts = {}): boolean {
 
     if (opts.expectedPublicKey && opts.expectedPublicKey !== vote.validatorPublicKey) return false;
 
-    const pk = hexToBytes(vote.validatorPublicKey);
-    if (pk.length !== 32) return false;
-    const sig = hexToBytes(vote.signature);
-    if (sig.length !== 64) return false;
-
-    const payload = canonicalVoteBytes(vote);
-    return ed25519.verify(sig, new TextEncoder().encode(payload), pk);
+    const payload = canonicalVoteBytes(vote, opts.chainDomain ?? DEFAULT_CHAIN_DOMAIN);
+    return ed25519.verify(hexToBytes(vote.signature), new TextEncoder().encode(payload), hexToBytes(vote.validatorPublicKey));
   } catch {
     return false;
   }

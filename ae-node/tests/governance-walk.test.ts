@@ -253,7 +253,6 @@ function buildWalkFixture() {
     ],
   };
   const block2 = {
-    evidence: [doubleVote(validator, 1)],
     parentCertificate: certSignedBy(1, [validator]),
   };
 
@@ -288,6 +287,11 @@ function buildWalkFixture() {
         taggingOperations: [product, space],
       },
       block2: {
+        // Votes sign over the chain too (network id / genesis hash), so the
+        // double-sign evidence is signed afresh for each walked chain.
+        evidence: [
+          doubleVote({ ...validator, chainDomain: `${domain.networkId}/${domain.genesisHash}` } as ValidatorKeystore, 1),
+        ],
         panelOperations: [panel],
         taggingOperations: [
           signSupportiveSubmit({

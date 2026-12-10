@@ -36,6 +36,7 @@ import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js'
 import { registerValidator } from '../src/core/consensus/registration.js';
 import { BFTConsensus } from '../src/core/consensus/BFTConsensus.js';
 import { signVote } from '../src/core/consensus/votes.js';
+import { chainDomainFor } from '../src/core/consensus/chain-domain.js';
 import {
   buildCommitCertificate,
   computeCertHash,
@@ -139,7 +140,8 @@ describe('Phase 39: Multi-block BFT catch-up sync', () => {
      * the given (height, round). Single-validator network → one precommit.
      */
     function buildCertFor(blockHash: string, height: number): CommitCertificate {
-      const voteSet = new VoteSet('precommit', height, 0, source.set);
+      const chainDomain = chainDomainFor(source.db);
+      const voteSet = new VoteSet('precommit', height, 0, source.set, { chainDomain });
       voteSet.addVote(
         signVote({
           kind: 'precommit',
@@ -149,6 +151,7 @@ describe('Phase 39: Multi-block BFT catch-up sync', () => {
           validatorAccountId,
           validatorPublicKey: validatorIdentity.publicKey,
           validatorSecretKey: validatorIdentity.secretKey,
+          chainDomain,
         }),
       );
       const cert = buildCommitCertificate(voteSet);
@@ -329,7 +332,7 @@ describe('Phase 39: Multi-block BFT catch-up sync', () => {
 
     const set = new SqliteValidatorSet(db);
     const block1 = getLatestBlock(db)!;
-    const voteSet = new VoteSet('precommit', 1, 0, set);
+    const voteSet = new VoteSet('precommit', 1, 0, set, { chainDomain: chainDomainFor(db) });
     voteSet.addVote(
       signVote({
         kind: 'precommit',
@@ -339,6 +342,7 @@ describe('Phase 39: Multi-block BFT catch-up sync', () => {
         validatorAccountId: 'val-1',
         validatorPublicKey: validatorIdentity.publicKey,
         validatorSecretKey: validatorIdentity.secretKey,
+        chainDomain: chainDomainFor(db),
       }),
     );
     const cert = buildCommitCertificate(voteSet);

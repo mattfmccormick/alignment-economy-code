@@ -13,6 +13,8 @@ import { type IncomingBlockPayload } from '../network/block-validator.js';
 import { runTransaction } from '../db/connection.js';
 import { SqliteValidatorSet } from '../core/consensus/SqliteValidatorSet.js';
 import { BftBlockProducer } from '../core/consensus/BftBlockProducer.js';
+import { chainDomainFor } from '../core/consensus/chain-domain.js';
+import { FileSignerStateStore, SignerGuard } from '../core/consensus/signer-state.js';
 import {
   drainValidatorChanges,
   removeAppliedValidatorChanges,
@@ -68,6 +70,8 @@ export class AENodeRunner {
   private evidenceStore: EvidenceStore | null = null;
   private p2pNode!: AENode;
   private nodeIdentity!: NodeIdentity;
+  /** Where the node key lives; the validator's signing record sits next to it. */
+  private nodeKeyPath = '';
   private apiServer: ReturnType<typeof startServer> | null = null;
   /** Validator-set view, constructed once in startP2P. */
   private bftValidatorSet: IValidatorSet | null = null;
@@ -272,6 +276,7 @@ export class AENodeRunner {
     const keyPath =
       this.config.nodeKeyPath ?? join(dirname(this.config.dbPath), 'node-key.json');
     this.nodeIdentity = loadOrCreateNodeIdentity(keyPath);
+    this.nodeKeyPath = keyPath;
     logger.info(
       'p2p',
       `Node identity loaded. publicKey=${this.nodeIdentity.publicKey.slice(0, 16)}…`,
@@ -398,6 +403,9 @@ export class AENodeRunner {
           // records this height's root (node/sync-apply.ts).
           const block = applySyncedBlock(this.db, payload, this.bftValidatorSet);
           this.p2pNode.consensus.notifyHeightAdvanced?.(block.number);
+          // Tell API clients, as the live commit path does: the block is now
+          // part of this node's chain.
+          eventBus.emit('block:new', block);
           // Move the consensus loop up to the new head, or a node that started
           // behind keeps running rounds for a height the network has left and
           // never votes again (BftBlockProducer.syncToChainHead).
@@ -431,10 +439,10 @@ export class AENodeRunner {
       });
     }
 
-    // Wire P2P events to API WebSocket eventBus
-    this.p2pNode.peerManager.on('block:received', (data: unknown) => {
-      eventBus.emit('block:new', data);
-    });
+    // API clients hear 'block:new' when a block is committed here (the live
+    // commit path and the sync path above), never on gossip: a gossiped block
+    // is only a candidate, and announcing every one (junk included) showed
+    // clients blocks that never made it into the chain.
 
     this.p2pNode.start();
     logger.info('p2p', `P2P node listening on port ${this.config.p2pPort}`);
@@ -462,10 +470,26 @@ export class AENodeRunner {
     }
 
     const state = getCycleState(this.db);
+    const chainDomain = chainDomainFor(this.db);
+    // What this validator key last signed, kept next to the key (not in the
+    // chain database: wiping the database to resync must not forget it). It
+    // stops a restarted validator signing a second, different vote for a round
+    // it already voted in, which is slashed. The file name must not end in
+    // .json: tools scan key folders for *.json key files.
+    const signerGuard = localAccountId
+      ? new SignerGuard(
+          new FileSignerStateStore(`${this.nodeKeyPath}.last-signed`, {
+            chainDomain,
+            publicKey: this.nodeIdentity.publicKey,
+          }),
+        )
+      : undefined;
     this.bftBlockProducer = new BftBlockProducer({
       db: this.db,
       peerManager: this.p2pNode.peerManager,
       validatorSet: this.bftValidatorSet,
+      chainDomain,
+      signerGuard,
       localValidator: localAccountId
         ? {
             accountId: localAccountId,

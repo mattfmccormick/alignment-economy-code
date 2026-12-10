@@ -28,6 +28,7 @@ import type { EquivocationEvidence } from './vote-aggregator.js';
 import { verifyEquivocationEvidence, slashValidator } from './slashing.js';
 import { SqliteBlockStore } from '../stores/SqliteBlockStore.js';
 import { SqliteValidatorSet } from './SqliteValidatorSet.js';
+import { chainDomainFor } from './chain-domain.js';
 import { getNumberParam } from '../../config/params.js';
 import { unbondingWindowBlocks } from './unbonding.js';
 import { jailValidator } from './jail.js';
@@ -170,7 +171,7 @@ function checkEvidence(db: DatabaseSync, ev: EquivocationEvidence, blockHeight: 
   if (blockHeight - height > maxAge) {
     return { problem: `evidence from height ${height} is more than ${maxAge} blocks old at block ${blockHeight}` };
   }
-  const verdict = verifyEquivocationEvidence(ev);
+  const verdict = verifyEquivocationEvidence(ev, chainDomainFor(db));
   if (!verdict.valid) return { problem: verdict.reason ?? 'evidence does not verify' };
   // The set that voted at `height` is the snapshot recorded for that height
   // (saved before that block's own changes applied).
@@ -213,7 +214,7 @@ export function evidenceAdmissionProblem(db: DatabaseSync, ev: EquivocationEvide
   const height = ev.first.height;
   if (height < next) return evidenceProblem(db, ev, next);
   if (height > next) return `evidence is for height ${height}, beyond the next block ${next}`;
-  const verdict = verifyEquivocationEvidence(ev);
+  const verdict = verifyEquivocationEvidence(ev, chainDomainFor(db));
   if (!verdict.valid) return verdict.reason ?? 'evidence does not verify';
   const v = new SqliteValidatorSet(db).findByAccountId(ev.first.validatorAccountId);
   if (!v || !v.isActive) return `${ev.first.validatorAccountId} is not an active validator`;

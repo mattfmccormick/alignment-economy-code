@@ -20,6 +20,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { BftDriver, type IBftTransport } from '../src/core/consensus/bft-driver.js';
 import { BftBlockProducer } from '../src/core/consensus/BftBlockProducer.js';
 import { blockStore, getBlock, getLatestBlock } from '../src/core/block.js';
+import { chainDomainFor } from '../src/core/consensus/chain-domain.js';
 import { selectProposer } from '../src/core/consensus/proposer-selection.js';
 import { registerValidator } from '../src/core/consensus/registration.js';
 import type { IValidatorSet } from '../src/core/consensus/IValidatorSet.js';
@@ -85,7 +86,7 @@ function appendBlock(source: ValidatorDb, signers: TestValidator[]): void {
   const parentCert = head.number >= 1 ? store.findCommitCertificate(head.number) : null;
   const block = createBlock(source.db, 1, [], null, parentCert ? computeCertHash(parentCert) : null);
   store.saveValidatorSnapshot(block.number, source.set.listAll());
-  store.saveCommitCertificate(block.number, certificateByAll(source.set, signers, block.number, block.hash));
+  store.saveCommitCertificate(block.number, certificateByAll(source.set, signers, block.number, block.hash, chainDomainFor(source.db)));
 }
 
 /**
@@ -218,14 +219,14 @@ describe('A node that starts behind', () => {
     // The live network proposes height 4.
     const block4 = nextBlockOn(behind.db);
     peer.deliverBlock(block4, remote.accountId, remote.identity.publicKey);
-    peer.deliverProposal(proposalFrom(remote, 4, 0, block4.hash));
+    peer.deliverProposal(proposalFrom(remote, 4, 0, block4.hash, chainDomainFor(behind.db)));
     const prevote = peer.votesBroadcast('prevote').at(-1);
     assert.equal(prevote?.height, 4);
     assert.equal(prevote?.blockHash, block4.hash, 'votes for the live proposal');
 
-    peer.deliverVote(voteFrom(remote, 'prevote', 4, 0, block4.hash));
+    peer.deliverVote(voteFrom(remote, 'prevote', 4, 0, block4.hash, chainDomainFor(behind.db)));
     assert.equal(peer.votesBroadcast('precommit').at(-1)?.blockHash, block4.hash);
-    peer.deliverVote(voteFrom(remote, 'precommit', 4, 0, block4.hash));
+    peer.deliverVote(voteFrom(remote, 'precommit', 4, 0, block4.hash, chainDomainFor(behind.db)));
     assert.equal(getLatestBlock(behind.db)!.hash, block4.hash, 'commits height 4 live, not by sync');
     assert.equal(producer.getConsensusHeight(), 5);
   });
@@ -288,13 +289,13 @@ describe('A node that starts behind', () => {
     } else {
       const block3 = nextBlockOn(node.db);
       peer.deliverBlock(block3, founder.accountId, founder.identity.publicKey);
-      peer.deliverProposal(proposalFrom(founder, 3, 0, block3.hash));
+      peer.deliverProposal(proposalFrom(founder, 3, 0, block3.hash, chainDomainFor(node.db)));
       block3Hash = block3.hash;
     }
     assert.equal(peer.votesBroadcast('prevote').at(-1)?.blockHash, block3Hash, 'the candidate prevotes');
-    peer.deliverVote(voteFrom(founder, 'prevote', 3, 0, block3Hash));
+    peer.deliverVote(voteFrom(founder, 'prevote', 3, 0, block3Hash, chainDomainFor(node.db)));
     assert.equal(peer.votesBroadcast('precommit').at(-1)?.blockHash, block3Hash, 'the candidate precommits');
-    peer.deliverVote(voteFrom(founder, 'precommit', 3, 0, block3Hash));
+    peer.deliverVote(voteFrom(founder, 'precommit', 3, 0, block3Hash, chainDomainFor(node.db)));
 
     assert.equal(getLatestBlock(node.db)!.hash, block3Hash);
     const cert = blockStore(node.db).findCommitCertificate(3)!;
