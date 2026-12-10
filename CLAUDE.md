@@ -12,6 +12,27 @@ Optimize for, in order:
 
 Deployment-stage and operations work (NAT traversal, public bootstrap nodes, picking a host, code-signing certs, running infrastructure, external audits) is explicitly the professional team's job. We make the code ready for that work and document the seams. We do not have to operate it ourselves.
 
+## Current state (December 10, 2026): read this first
+
+- **Versions:** `CHAIN_RULES_VERSION` `2026-12-09.12` (`ae-node/src/core/network-id.ts`), `SCHEMA_VERSION` 32 (`ae-node/src/db/schema.ts`).
+- **Fresh genesis required.** A node refuses to start on a database whose blocks were built under older chain rules. Every existing chain needs a fresh database and a new genesis file. Bump `CHAIN_RULES_VERSION` in any change that makes an existing chain replay differently.
+- **Tests (December 10):** 1,425 `ae-node` unit tests in 146 files, plus 2 multi-node smoke chains; 28 `*.e2e.ts` files; wallet 126 tests, miner 97. All green.
+- **Test commands** (from `ae-node/`): `npm test` = unit suite + smoke chains (`smoke-multiblock`, `day-boundary`); `npm run test:unit`; `npm run test:smoke`; `npm run test:e2e` (every `*.e2e.ts`, one at a time); `npm run test:all` (unit + e2e). Never add `--test-force-exit` on Windows. Wallet and miner: `npx vitest run`.
+- **Run a local node:** `npm run dev:solo` (its own config, database and P2P port 9100; `-- --reset` starts over and clears the dev validator's signing record).
+- **Full status:** `docs/STATE-OF-THE-CODE-2026-10.md`, "December 2026 update" (what changed since October, what is open). Operator settings: `docs/running-a-node.md`, "Every setting".
+
+**Open founder decisions** (one line each; detail in the state-of-the-code update):
+1. Court burns destroy points (`court_burn`) while slashing feeds the fee pool (`slash_to_fee_pool`): keep the difference?
+2. Juror bribery: sealed votes and loser-pays rewards, with juror identities public from seating. Enough?
+3. A guilty verdict removes a validator from the set (down to one). Should the court change who runs consensus?
+4. Jurors are drafted from eligible miners, not volunteers. Keep the draft?
+5. A frozen defendant still gets daily points. Keep that?
+6. Account proof of work (20 bits base) is cheap for a GPU farm and slow on a phone. Right cost?
+7. The rebase target counts every active person equally, whatever their percent human. Weight it?
+8. Validators (two thirds by head and stake) change settings in place of the white paper's citizen referendum. OK until a referendum exists?
+
+The sections below are a history log. Where they disagree with this section, `docs/STATE-OF-THE-CODE-2026-10.md` (December update) or the code, those win.
+
 ## Fresh-eyes audit (October 12, 2026): read this before trusting the sections below
 
 A full re-read of the codebase by three independent reviewers, checked against
@@ -19,7 +40,8 @@ the code. The complete write-up, with a prioritized backend cleanup list and
 the court redesign, is **`docs/STATE-OF-THE-CODE-2026-10.md`**. That document
 supersedes any status claim below that it contradicts.
 
-**Corrections to claims made further down this file:**
+**Corrections to claims made further down this file** (October; December fixed
+most of these, see "Current state" above):
 - "Every writer of consensus state is a pure function of the applied chain" is
   NOT true yet. Still node-local: account rows (which drive mint and the rebase
   target), the whole court, miner tiers (heartbeats), and the legacy direct
@@ -48,11 +70,12 @@ supersedes any status claim below that it contradicts.
 - Miner and wallet UX pass from Matt's review (Vouch / Audit / Network pages
   removed from the miner, honest dashboard, 12-word path is the default).
 
-**Run a local node with `npm run dev:solo`, not `npm run dev`.** The legacy
-authority producer (plain `npm run dev`, desktop "Solo", docker-compose) accepts
-payments and never settles them, and never applies miner registration, vouches,
-panels or tags. Retiring it in favour of single-validator BFT is the first item
-on the cleanup list.
+**Run a local node with `npm run dev:solo`.** The legacy authority producer is
+gone (December 2026). Plain `npm run dev` with no config now starts a private
+one-validator BFT chain in `./data/solo/`, but it reads `--config=` or
+`AE_CONFIG_FILE` when given, so on a machine that has a real network's config
+it opens that network. `dev:solo` always uses its own config
+(`node-config.solo.json`), database (`data/solo-dev.db`) and P2P port 9100.
 
 **The court runs on chain (December 2026, CHAIN_RULES 2026-12-09.8, schema 30; second pass 2026-12-09.11, schema 32).**
 The node-local court (`src/court/court.ts`, `courtRunsOnThisNetwork`,
@@ -176,23 +199,25 @@ that makes an existing chain replay differently).
   has not heard of is refused without banning the sender.
   `tests/validator-liveness-and-block-trust.test.ts`.
 
-**Still open after December** (detail in the state-of-the-code doc):
-- A chain that loses quorum cannot heal itself. Offline removal needs blocks
-  to commit, so with 3 validators (quorum 3) one dead machine stops the chain
-  and recovery is a coordinated restart from a new genesis. Run at least 4.
-- Account rows are still node-local and free to create (item 3). A block can
-  name an account some node only knows by gossip; that node votes NIL, and a
-  fresh node cannot sync past such a block.
-- A fresh node cannot sync once every genesis validator has left: the first
-  sync check wants the peer in the receiver's current (genesis) set.
-- Miner tiers and heartbeats still read the wall clock (item 5). Slashing has
-  no jail. Inheritance claims still use the untagged signing format.
-- The request nonce cache is per node and in memory. `/founder/generate-genesis`
-  still makes validator keys on the server. The wallet's withdraw-vouch button
-  sends no signed op (400).
-- `phase15.e2e.ts` "unauthorized producer" fails on main and on the pre-December
-  base alike; several e2e files leave handles open and never exit when run
-  together, so run them one file at a time with `--test-timeout`.
+**Still open after December** (as first written; status checked December 10):
+- Still open: a chain that loses quorum cannot heal itself. Offline removal
+  needs blocks to commit, so with 3 validators (quorum 3) one dead machine
+  stops the chain. Recovery is a coordinated restart from the last state
+  (`npm run chain:export`, `docs/recover-a-stopped-chain.md`). Run at least 4.
+- Fixed: accounts exist only from committed blocks, signed and paid for with
+  proof of work (`core/account-registration.ts`).
+- Fixed: a new node syncs after every genesis validator has left; certificates
+  are checked against the validators of their own height
+  (`tests/sync-after-genesis-left.e2e.ts`).
+- Fixed: miner tiers come from block time and heartbeats are gone; slashing
+  has jail and unbonding; inheritance claims sign ae-inheritance-claim-v2
+  (but still have no route or chain lane).
+- Fixed: request nonces are stored in the node's database (`request_nonces`);
+  `/founder/generate-genesis` refuses private keys and validators make their
+  own keys; the wallet's withdraw-vouch sends a signed `vouch_withdraw` op.
+- `phase15.e2e.ts` was rewritten in the gossip pass (December 10) and not
+  re-run here. Run e2e files with `npm run test:e2e` (one at a time, with a
+  timeout).
 
 **API auth and exposure, December 2026 (merged with the fixes above).** Closes the
 "transaction signature is a login token" finding below and state-of-the-code
@@ -205,11 +230,14 @@ items 6 (signatures) and 8:
   Clients: `ae-app/src/lib/api.ts` and `ae-miner/src/lib/api.ts`
   (`signedRequest`), `sdk/src/signing.ts`. Tests: `tests/request-auth-v2.test.ts`,
   shared builders in `tests/helpers/auth.ts`.
-- Nonces live in memory per node (`src/api/middleware/nonce-cache.ts`): a
-  restart forgets them and they are not shared across nodes.
+- Nonces are stored in this node's database (`request_nonces`,
+  `src/api/middleware/nonce-cache.ts`), so a restart remembers them. They are
+  not shared across nodes behind one load balancer.
 - The API binds to 127.0.0.1 by default (`apiHost` / `AE_API_HOST`). CORS is an
-  allow-list (`corsOrigins` / `AE_CORS_ORIGINS`); the desktop apps pass
-  `null,file://` to the node they spawn.
+  allow-list (`corsOrigins` / `AE_CORS_ORIGINS`); `null` and `file://` are never
+  on it. The desktop apps hand the node they start a per-launch token
+  (`AE_DESKTOP_ORIGIN_TOKEN`) and send it from their own window
+  (`src/api/origin-policy.ts`).
 - Owner-only reads: contacts, recurring, vouch requests, supportive and ambient
   tags. `POST /accounts` requires a public key and never returns a private key.
 
@@ -218,7 +246,8 @@ December 2026 (see "The court runs on chain" above): it is a chain lane, votes
 are sealed until revealed. Juror identities are public on purpose.
 
 **Open decisions for Matt** (section 5 of the document): the email and password
-account option; raising the minimum validator stake.
+account option. The minimum validator stake was raised to 100 points in
+December. The newer founder decisions are listed under "Current state" above.
 
 ## Launch-readiness audit (September 3, 2026)
 
@@ -1884,10 +1913,11 @@ The system needs a decentralized court/arbitration mechanism for disputes about 
 The chain runs a Tendermint-style BFT consensus engine. Sessions 12 through 54 built it from primitives.
 
 - **Validator set:** persisted in SQLite (`SqliteValidatorSet`). Each validator is `{accountId, nodePublicKey, vrfPublicKey, stake, isActive}`.
-- **Proposer selection:** weighted by stake, deterministic per round, derived from a chain-anchored seed via the `IVrfProvider` interface (`Ed25519VrfProvider` is the production impl; an HMAC stub remains for tests).
-- **Round flow:** propose → prevote → precommit → commit. Locking and polka-unlock implemented per the Tendermint spec.
-- **Crypto:** ML-DSA-65 (post-quantum) for account-level signing, Ed25519 (`@noble/curves`) for node identity and VRF.
-- **Slashing:** double-sign and downtime detection wired to the validator set; conflicting precommits at the same height/round produce slashable evidence.
+- **Quorum:** `floor(2N/3) + 1` validators by count, never by stake (`quorumCount`).
+- **Proposer selection:** a plain SHA-256 draw over height, round and the parent-block seed, weighted by each validator's miner accuracy (`proposerWeight`, 1 to 100), else its stake (`core/consensus/proposer-selection.ts`). Not a VRF: `Ed25519VrfProvider` only makes the VRF keys recorded at genesis.
+- **Round flow:** propose → prevote → precommit → commit. Locking and polka-unlock implemented per the Tendermint spec. Proposals and votes are checked (signer, signature, height, freshness) before a node relays them (`core/consensus/gossip-gate.ts`).
+- **Crypto:** ML-DSA-65 (post-quantum) for account-level signing, Ed25519 (`@noble/curves`) for node identity, consensus votes and the VRF keys. Consensus votes are not post-quantum.
+- **Slashing:** double-sign evidence rides a block and slashes `consensus.double_sign_slash_percent` (100) of the stake into the fee pool (`slash_to_fee_pool`), then removes and jails the validator (`slashing.ts`, `equivocation-evidence.ts`, `jail.ts`). Offline validators are removed and jailed without a slash (`validator-liveness.ts`). A leaving validator's stake unbonds over the evidence window (`unbonding.ts`). A signer guard next to the key stops a restarted validator double-signing (`signer-state.ts`).
 - **Snapshots:** `ValidatorSetSnapshot` records the active set per height so historical certs can be verified at the right epoch.
 
 ### Validator-Change Lifecycle (Sessions 48-58)
@@ -1895,7 +1925,7 @@ The chain runs a Tendermint-style BFT consensus engine. Sessions 12 through 54 b
 Adding/removing validators happens entirely on-chain.
 
 1. **Genesis seed** (`buildGenesisSet`, `writeGenesisSet`): the CLI `npm run genesis:init` produces a shared `genesis.json` plus one private keystore per validator. Each operator boots from the same spec.
-2. **API entry** (`POST /validator/register`, `POST /validator/deregister`): the candidate signs an intent with their ML-DSA key. The local node validates, queues, then the producer pulls from the queue when proposing the next block.
+2. **API entry** (`POST /validators/propose-register`, `POST /validators/propose-deregister`; the old direct `/validators/register` and `/deregister` answer 410): the candidate signs an intent with their ML-DSA key. The local node validates, queues, then the producer pulls from the queue when proposing the next block.
 3. **On-chain commitment**: validator changes ride the block as `block.validatorChanges`. Block-hash includes them (Phase 58), so a block can't be reorged to swap who's in the set.
 4. **Sync replay** (Phase 57): a follower catching up replays validator changes per block, snapshotting the pre-change set, so cert verification at every historical height uses the correct validator set.
 5. **End-to-end** (Phase 59): a candidate can boot, sign a register tx, POST it, and both runners commit + apply via the chain. No out-of-band coordination.
@@ -2041,61 +2071,25 @@ the same value twice. Worth stating explicitly in the paper either way.
 Note the code is right about the other half of §7: an account at 0% receives
 its full daily allocation but cannot move value.
 
-### Open: state is not yet purely a function of the chain
-
-A state-mutation audit (this session) mapped every writer of `active_balance`,
-`supportive_balance`, `ambient_balance`, `earned_balance`, `locked_balance`,
-`percent_human` and the fee pool, and classified each as chain-ordered or not.
-Transactions are now commit-time ordered. **These are not, and each one can
-fork the state root between honest nodes:**
-
-- **Vouching.** `createVouch` runs synchronously inside `POST /miners/vouches`
-  and moves earned → locked on whichever node received the HTTP request. No
-  vouch transaction type exists; `Block` has no field for it. One vouch
-  permanently diverges that node's state root from its peers.
-- **Court.** Challenger stakes, juror stakes, guilty-verdict burns, bounty
-  payouts and appeal clawbacks all mutate balances from API routes.
-- **Verification panels.** `submitPanelScore` writes `percent_human` directly,
-  and `percent_human` is inside the state root.
-
-Making these chain-ordered is the same shape of change transactions just went
-through: a signed operation type, mempool admission, deterministic apply at
-commit. Two determinism hazards recur at every site and must be fixed in the
-same change: `uuid()` for row ids (every node would store a different primary
-key) and `Date.now()` for timestamps (use the block timestamp).
-
-Until that lands, `computeStateRoot` stays diagnostic — carried in the block
-payload, logged on mismatch, and (as of schema v16) recorded in
-`blocks.state_root` — but **not** folded into `computeBlockHash` and not
-enforced, because honest nodes can legitimately differ.
-
-Persisting it is what snapshot sync rests on, and it is worth being precise
-about how much that buys: a joiner can now check a snapshot against a height,
-but only as far as it trusts the peers it asked, since nothing in the chain
-commits to the value. Enforcement waits on this section's list being cleared.
-Folding the root into the block hash before then just relocates the deadlock
-into hash verification.
-
-**Not verified:** the audit's verification stage was cut short by a session
-usage limit, so 26 of 33 checks never ran. The vouching findings below were
-confirmed by hand. The court and panel findings above are from the mapping
-pass only and should be re-checked before anyone acts on them.
-
-### Open: MIN_VALIDATOR_STAKE is four orders of magnitude too low
-
-`MIN_VALIDATOR_STAKE = 100_00n` assumes 2-decimal fixed point; `PRECISION` is
-`10^8`. Callers convert display units with `PRECISION` and compare against the
-constant, so the real floor is **0.0001 points, not the 100 the comment claimed**.
-Anyone holding a fraction of a point clears the bar that is supposed to make the
-validator set expensive to flood.
-
-Comments in `registration.ts` and `genesis-init.ts` now state the true number.
-The constant itself is unchanged on purpose: raising it to `100n * PRECISION` is
-a consensus parameter change touching every genesis spec, every registered
-validator and about a dozen tests, so it needs a coordinated restart rather than
-a quiet edit. **Matt's call**, and cheaper the sooner it happens.
-
 ### Done (Fixed)
+
+**December 2026, one line each** (checked against the code December 10; detail in `docs/STATE-OF-THE-CODE-2026-10.md`, December update):
+
+- ~~**Single-authority mode.**~~ Retired. Every node runs BFT; a node with no genesis file runs its own private one-validator chain (`node/solo-network.ts`); `authority` / `receipt` settings stop the node with a message.
+- ~~**Accounts were node-local and free.**~~ Accounts exist only from committed blocks: a signed registration (ae-account-register-v2) with proof of work (ae-account-pow-v2, 20 bits base, up to 8 more bits in a busy hour) (`core/account-registration.ts`).
+- ~~**Miner tiers read heartbeats and the wall clock.**~~ Heartbeats are gone; tiers are set at the day boundary from block time (`mining/tiers.ts`).
+- ~~**State is not yet purely a function of the chain.**~~ The state root covers every consensus table, is folded into the block hash and enforced: NIL vote on a mismatch, fail-stop on a committed one, naming the first table that differs (`core/state-root.ts`). A stopped chain restarts from its last state with `npm run chain:export`.
+- ~~**New nodes could not join after the genesis validators left.**~~ Sync checks each certificate against the validators of its own height (`tests/sync-after-genesis-left.e2e.ts`).
+- ~~**The court was node-local.**~~ The court is a chain lane: signed operations, juries from a later block's hash, sealed votes, one settlement (`src/court/`). Court burns are true burns, logged `court_burn`.
+- ~~**Verification panels scored a hash.**~~ Panels see the real photos and video, held in a separate evidence database next to the node database with quotas, never in consensus (`verification/evidence-files.ts`).
+- ~~**Params were node-local rows.**~~ Every setting is in the genesis file and changes only on chain, with more than two thirds of the parent block's validators by head and by stake (`core/consensus/param-change.ts`).
+- ~~**Slashing had no caller.**~~ Double-sign evidence slashes 100% (default) into the fee pool, logged `slash_to_fee_pool`, then removes and jails; offline removal jails without a slash; leaving stake unbonds over the evidence window (`slashing.ts`, `jail.ts`, `unbonding.ts`).
+- ~~**A restarted validator could double-sign.**~~ Signer guard: the last signed slot is written to two files next to the key, flushed, before each vote leaves (`core/consensus/signer-state.ts`).
+- ~~**Signatures could be replayed on another chain.**~~ Payments, requests, WebSocket subscribe, every chain op, registrations and inheritance claims sign the network id and genesis hash.
+- ~~**Consensus hardening.**~~ Parent certificates required after block 1, block hashes cover every operation and its order, gossip admission before relay (`gossip-gate.ts`), block size limit (`block-size.ts`), validator minimum 100 points and 90 percent human.
+- ~~**MIN_VALIDATOR_STAKE was 0.0001 points.**~~ Now `100n * PRECISION` (100 points) (`core/consensus/registration.ts`).
+- ~~**WebSocket subscribe had no authentication.**~~ The wallet and miner sign ae-ws-subscribe-v3 (network id, genesis hash, nonce); account events go only to a verified subscriber (`src/api/websocket.ts`).
+- ~~**`tweetnacl`.**~~ Removed from every package.
 
 - ~~**`rebalanceVouchLocks` silently released other subsystems' stake.**~~
   `locked_balance` is shared by four subsystems (vouching, court challenger and
@@ -2244,6 +2238,11 @@ LAN testing happens *as we build* — don't ship a LAN-only release as a separat
 
 ### Milestone 2: Whitepaper completeness ✅ (6/6 done)
 
+> **December 2026 correction:** the smart contract DSL was deleted (its tables
+> are no longer created), and inheritance (`core/inheritance.ts`, claims sign
+> ae-inheritance-claim-v2) has no API route or chain lane, so nobody can use
+> it. Treat those two as not done.
+
 Real protocol features the whitepaper requires. Milestone 1 ships without them; they're additive. All six are now done — Phase 67 in-person co-sign, Phase 69 inheritance + dead-man-switch, Phase 70 smart contract DSL, the block explorer at `explorer/`, the TypeScript SDK at `sdk/`, and Phase 68 treasury (later removed in WP v2 alignment).
 
 - [x] **In-person co-sign (+2.5% credit).** ~~Two parties dual-sign a tx, both get a percent-human bump. Whitepaper §6.3 / Vegas Guy plan Phase 1.6 + 3.5.~~ Protocol-side done (UI handshake — NFC / QR — is a follow-up). Phase 67. New `receiverSignature` field on `Transaction` / `TransactionInput` / `ReplayInput` / `WireTransaction`. processTransaction + replayTransaction now reject `isInPerson=true` txs without a valid countersignature signed by the recipient over the same canonical payload + timestamp. Schema bumped to v8 with an `ALTER TABLE transactions ADD COLUMN receiver_signature TEXT` migration. API route /transactions accepts `receiverSignature` on the request body. The +2.5% decay-offset credit was already wired (verification/decay.ts counts in-person txs for both `from` and `to`); the new piece is dual consent. Phase 67 test (5/5 pass) covers reject-no-sig, reject-forged-by-sender, accept-valid, regular-tx-still-works, reject-third-party-sig. Phase 1 + 61 + 64 still pass.
@@ -2341,7 +2340,7 @@ A code-level audit (June 29, 2026) identified five categories of foundation weak
 - **SQLite won't scale past a single machine.** Use the repository pattern (see Scaling Roadmap) so the database layer can be swapped. Don't add more raw SQL to business logic functions.
 - **Phase 17 sync test is timing-flaky.** `await wait(500)` after `startSync()` is occasionally too tight under load. Bump or replace with an event-based wait.
 - **Phase 60 restart test is timing-flaky.** Multi-runner BFT test with 4 validators occasionally fails Phase B (live runners catching up after one is killed and restarted). Same family as Phase 35/49/53/59 flake.
-- **Smart contract DSL is type-bounded, not Turing-complete.** Phase 70 added `earned_recurring` on top of the three existing executable contract types (`supportive_auto`, `ambient_auto`, `active_standing`). Any future expressive primitives (conditional triggers, multi-leg flows) layer on as additional types under the same dispatcher. A real VM with a scripting language is still future work and probably overkill for the whitepaper-stated use cases.
+- ~~**Smart contract DSL is type-bounded, not Turing-complete.**~~ Deleted in December 2026; the note below is history. Phase 70 added `earned_recurring` on top of the three existing executable contract types (`supportive_auto`, `ambient_auto`, `active_standing`). Any future expressive primitives (conditional triggers, multi-leg flows) layer on as additional types under the same dispatcher. A real VM with a scripting language is still future work and probably overkill for the whitepaper-stated use cases.
 
 ## Development Approach
 
@@ -2351,6 +2350,7 @@ A code-level audit (June 29, 2026) identified five categories of foundation weak
 - Make it look real and polished, this will be shown to potential funders and collaborators
 - Mobile-responsive from the start
 - Every new feature needs at least one test that exercises the happy path and one that exercises the primary failure mode
+- Run `npm test` in `ae-node/` (unit suite plus two smoke chains) before every commit that touches the node; `npm run test:e2e` for consensus or sync changes. Never add `--test-force-exit` on Windows
 - Test fixtures use neutral names (`validator-1`, `validator-2`, `alice`, `bob`, `candidate`). Don't put real-life identities into source.
 
 ## Matt's Preferences

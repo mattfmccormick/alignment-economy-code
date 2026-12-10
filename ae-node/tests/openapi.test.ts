@@ -62,6 +62,30 @@ describe('C2: OpenAPI contract', () => {
     assert.equal(amount.pattern, '^[1-9]\\d*$');
   });
 
+  it('documents the protocol settings and verification evidence routes', () => {
+    const paths = (buildOpenApiSpec() as any).paths;
+    // Governance: reads, the approved-change submission (its body is the bundle, not a signed envelope), the queue.
+    assert.ok(paths['/api/v1/governance/params']?.get);
+    assert.ok(paths['/api/v1/governance/params/history']?.get);
+    assert.ok(paths['/api/v1/governance/param-changes/pending']?.get);
+    const submit = paths['/api/v1/governance/param-changes']?.post;
+    assert.ok(submit, 'POST /governance/param-changes is documented');
+    const body = submit.requestBody.content['application/json'].schema;
+    assert.deepEqual(body.required, ['proposalId', 'key', 'value', 'previousValue', 'expiresAtHeight', 'approvals']);
+    assert.equal(body.properties.payload, undefined, 'a change bundle is not wrapped in a signed envelope');
+    // Evidence files on this node, and the review requests that commit to them.
+    const upload = paths['/api/v1/evidence/uploads']?.post;
+    assert.ok(upload, 'POST /evidence/uploads is documented');
+    assert.deepEqual(Object.keys(upload.requestBody.content['application/json'].schema.properties.payload.properties).sort(), ['data', 'mimeType']);
+    assert.ok(paths['/api/v1/evidence/uploads/mine']?.get);
+    assert.ok(paths['/api/v1/evidence/uploads/mine/{hash}']?.get);
+    assert.ok(paths['/api/v1/evidence/uploads/{hash}']?.delete);
+    assert.ok(paths['/api/v1/evidence/panels/{panelId}']?.get);
+    assert.ok(paths['/api/v1/evidence/panels/{panelId}/files/{hash}']?.get);
+    assert.ok(paths['/api/v1/verification/panels']?.post);
+    assert.ok(paths['/api/v1/verification/panels/{id}/withdraw']?.post);
+  });
+
   it('checked-in docs/openapi.json matches the generated spec (run npm run gen:openapi if this fails)', () => {
     const here = dirname(fileURLToPath(import.meta.url));
     const file = resolve(here, '../../docs/openapi.json');

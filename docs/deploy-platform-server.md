@@ -131,3 +131,22 @@ Wire whichever flavor you pick when the manual cadence starts to chafe.
 1. Keep `AE_PLATFORM_RECOVERY_PRIVATE_KEY` safe. If it leaks, every recovery blob ever stored on the server becomes decryptable by whoever has the key.
 2. Back up the SQLite volume. On Fly: `flyctl ssh sftp get /data/platform.db`. On Render: snapshot via dashboard. On Hetzner: `docker compose cp platform-server:/data/platform.db ./backup.db`. Once a day to start.
 3. The platform-server stores no plaintext anything that costs an attacker more than the encryption layer to retrieve. The vault blobs are encrypted with the user's password (server can't open them). The recovery blobs need the recovery key. Worst case under server compromise: an attacker with the recovery key AND a copy of the DB can read every account. KMS / HSM-backed key storage moves this further out of reach; for v0, env-var-in-secret-manager is the working balance.
+
+## Every setting
+
+All from the environment (`platform-server/src/config.ts`; the template is
+`platform-server/.env.example`). Node settings are separate: see
+[running-a-node.md](running-a-node.md#every-setting).
+
+| Variable | Default | What it does |
+|---|---|---|
+| `AE_PLATFORM_RECOVERY_PRIVATE_KEY` | dev only: made at start (64 hex characters) | The server's x25519 key for recovery blobs. Required in production. Back it up and keep it secret. |
+| `AE_PLATFORM_SESSION_SECRET` | dev only: made at start | Signs session tokens. Required in production. Anyone holding it can sign in as any user. |
+| `AE_PLATFORM_PORT` | `3500` | HTTP port. |
+| `AE_PLATFORM_DB_PATH` | `./data/platform.db` | The server's SQLite file. Back it up. |
+| `AE_PLATFORM_SESSION_TTL_SECONDS` | `3600` | How long a sign-in lasts. |
+| `AE_PLATFORM_RECOVERY_COOLDOWN_SECONDS` | `86400` | Forced wait between starting and finishing an account recovery. |
+| `AE_PLATFORM_EMAIL_MODE` | `dev` | `dev` prints emails to the log; `smtp` sends them. |
+| `AE_PLATFORM_SMTP_HOST`, `_PORT`, `_USER`, `_PASSWORD`, `_FROM` | none | The mail server, used only when the mode is `smtp`. |
+| `AE_PLATFORM_DOMAIN` | none | Read by Caddy in `platform-server/docker-compose.yml`, not by the server: the host name to get a certificate for. |
+| `AE_PLATFORM_ALLOW_TEST_NOW` | unset | Tests only. Lets a request override the clock in the recovery flow. Never set it on a real server. |

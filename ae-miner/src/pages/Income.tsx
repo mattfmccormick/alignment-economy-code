@@ -83,12 +83,12 @@ export default function Income() {
           <div className="text-2xl font-bold text-teal">
             {account ? displayPoints(account.lockedBalance) : '0'}
           </div>
-          <div className="text-xs text-muted mt-1">staked in vouches/challenges</div>
+          <div className="text-xs text-muted mt-1">staked in vouches, court cases and validator seats</div>
         </div>
         <div className="bg-panel border border-border rounded-lg p-5">
           <div className="text-xs text-muted mb-1">% Human Score</div>
           <div className="text-2xl font-bold">{account?.percentHuman ?? 0}%</div>
-          <div className="text-xs text-muted mt-1">determines daily allocation</div>
+          <div className="text-xs text-muted mt-1">share of each daily-point spend that counts</div>
         </div>
       </div>
 
@@ -173,10 +173,10 @@ export default function Income() {
                   <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75m-3-7.036A11.959 11.959 0 013.598 6 11.99 11.99 0 003 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751h-.152c-3.196 0-6.1-1.248-8.25-3.285z" />
                 </svg>
               </div>
-              <h4 className="text-sm font-semibold">Verification Fees</h4>
+              <h4 className="text-sm font-semibold">Moving Up to Tier 2</h4>
             </div>
             <p className="text-xs text-muted">
-              When a participant submits identity evidence, the verification fee is split among the miners who review it. Higher accuracy = larger share.
+              Every miner starts at Tier 1. Tier 2 needs your own account verified as human, a strong accuracy record, every assigned review finished, and no missed jury duty. Tiers are checked once a day. Slip on any of those and you drop back to Tier 1. Reviews don't pay on their own; miners are paid from the fee pool and the court.
             </p>
           </div>
           <div>
@@ -186,10 +186,10 @@ export default function Income() {
                   <path strokeLinecap="round" strokeLinejoin="round" d="M12 3v17.25m0 0c-1.472 0-2.882.265-4.185.75M12 20.25c1.472 0 2.882.265 4.185.75M18.75 4.97A48.416 48.416 0 0012 4.5c-2.291 0-4.545.16-6.75.47m13.5 0c1.01.143 2.01.317 3 .52m-3-.52l2.62 10.726c.122.499-.106 1.028-.589 1.202a5.989 5.989 0 01-2.031.352 5.989 5.989 0 01-2.031-.352c-.483-.174-.711-.703-.59-1.202L18.75 4.971zm-16.5.52c.99-.203 1.99-.377 3-.52m0 0l2.62 10.726c.122.499-.106 1.028-.589 1.202a5.989 5.989 0 01-2.031.352 5.989 5.989 0 01-2.031-.352c-.483-.174-.711-.703-.59-1.202L5.25 4.971z" />
                 </svg>
               </div>
-              <h4 className="text-sm font-semibold">Court Rewards</h4>
+              <h4 className="text-sm font-semibold">Court Service</h4>
             </div>
             <p className="text-xs text-muted">
-              Serving as a juror and voting with the consensus earns you a share of the dispute bounty. Filing successful challenges earns a bounty from the fraudulent account's stake.
+              Jurors who vote with the final verdict get their stake back, plus an even share of the stakes of jurors who voted the other way or never voted. A challenger who proves an account isn't human gets a bounty from that account's savings.
             </p>
           </div>
           <div>
@@ -199,10 +199,10 @@ export default function Income() {
                   <path strokeLinecap="round" strokeLinejoin="round" d="M16.5 18.75h-9m9 0a3 3 0 013 3h-15a3 3 0 013-3m9 0v-3.375c0-.621-.503-1.125-1.125-1.125h-.871M7.5 18.75v-3.375c0-.621.504-1.125 1.125-1.125h.872m5.007 0H9.497m5.007 0a7.454 7.454 0 01-.982-3.172M9.497 14.25a7.454 7.454 0 00.981-3.172M5.25 4.236c-.982.143-1.954.317-2.916.52A6.003 6.003 0 007.73 9.728M5.25 4.236V4.5c0 2.108.966 3.99 2.48 5.228M5.25 4.236V2.721C7.456 2.41 9.71 2.25 12 2.25c2.291 0 4.545.16 6.75.47v1.516M18.75 4.236c.982.143 1.954.317 2.916.52A6.003 6.003 0 0016.27 9.728M18.75 4.236V4.5c0 2.108-.966 3.99-2.48 5.228m0 0a6.023 6.023 0 01-7.54 0" />
                 </svg>
               </div>
-              <h4 className="text-sm font-semibold">Fee Pool Lottery</h4>
+              <h4 className="text-sm font-semibold">Fee Pool</h4>
             </div>
             <p className="text-xs text-muted">
-              Each epoch, a portion of the fee pool is distributed via lottery to active miners. Tier 2 validators get more entries than Tier 1 nodes.
+              Every block, the fee pool goes to active miners: fees on payments and tags, plus any validator stake taken for double-signing. Tier 1 miners split the smaller part evenly. Tier 2 miners split the larger part: some of it evenly, the rest to one Tier 2 miner drawn by lottery each block. If only one tier has miners, it takes the whole pool.
             </p>
           </div>
         </div>

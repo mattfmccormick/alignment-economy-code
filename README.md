@@ -216,9 +216,15 @@ with matching hashes." Set `LAN_TEST_VERBOSE=1` to see all node logs.
 
 ### Environment variables
 
+Every node setting (config key, `AE_` environment variable, default) is in
+[docs/running-a-node.md, "Every setting"](docs/running-a-node.md#every-setting).
+The custody service's `AE_PLATFORM_*` settings are in
+[docs/deploy-platform-server.md](docs/deploy-platform-server.md#every-setting).
+The most common ones:
+
 | Variable | Where | Required? | Effect |
 |---|---|---|---|
-| `AE_ADMIN_SECRET` | `ae-node` | Optional | If set, exposes `POST /admin/*` endpoints (e.g. `advance-day` for testing) gated behind an `X-Admin-Secret` header that must match this value. If unset, all admin endpoints return `403 ADMIN_DISABLED`. **Set this in production only on operator-run nodes you trust to advance the day cycle manually.** Use a long random value (`openssl rand -hex 32`). |
+| `AE_ADMIN_SECRET` | `ae-node` | Optional | If set, exposes `POST /admin/*` endpoints (e.g. `advance-day` for testing) gated behind an `X-Admin-Secret` header that must match this value. If unset, all admin endpoints return `403 ADMIN_DISABLED`. `advance-day` works only on a private chain where this node is the one validator and nobody is connected. Use a long random value (`openssl rand -hex 32`). |
 | `VITE_WS_URL` | `ae-app`, `ae-miner` | Optional | Override the WebSocket URL the client connects to. Defaults to `ws://localhost:3000/ws` for Electron / `file://` builds, otherwise the same host as the page. |
 | `AE_GENESIS_CONFIG_PATH` | `ae-node` | Optional | The network's `genesis.json`. Unset: the node creates (first start) and runs its own private one-validator chain next to its database. |
 
@@ -254,7 +260,11 @@ the env var but a missing or wrong header, it returns 401 with
 
 ## CI
 
-GitHub Actions runs the `ae-node` test suite on every push and PR. See
-`.github/workflows/test.yml`. Required job covers all 781 protocol tests
-except the documented multi-runner BFT timing flakes (phase60, smoke-
-multiblock), which run in a separate non-blocking job.
+GitHub Actions (`.github/workflows/ci.yml`) runs on every push and PR. The
+blocking `ae-node` gate is `npm test`: the unit suite (1,425 tests on
+December 10) plus two real multi-node chains (`smoke-multiblock` and
+`day-boundary`). `npm run test:e2e` (every `*.e2e.ts`, one at a time) runs
+non-blocking, because several multi-runner tests are timing-flaky on shared
+runners. The wallet and miner jobs run lint, tests and a build. Locally:
+`npm run test:unit`, `npm run test:smoke`, `npm run test:e2e`,
+`npm run test:all`. Never add `--test-force-exit` on Windows.
