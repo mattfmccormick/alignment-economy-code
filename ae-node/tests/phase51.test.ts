@@ -25,6 +25,7 @@
 //   9. validateStashedBlock returns valid for fresh stashed timestamp.
 //  10. Locked validator on bad-content hash precommits NIL — lock preserved.
 
+import { computeStateRoot } from '../src/core/state-root.js';
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
@@ -416,7 +417,12 @@ describe('Phase 51: Content-validation gate', () => {
       // proposer also seals and ships the head's certificate.
       const parentCert = prev.number >= 1 ? blockStore(env.db).findCommitCertificate(prev.number) : null;
       const sealed = parentCert ? computeCertHash(parentCert) : null;
-      const hash = computeBlockHash(prev.number + 1, prev.hash, ts, merkleRoot, 1, sealed);
+      // An honest block carries the root of the state it builds on.
+      const parentStateRoot = computeStateRoot(env.db);
+      const hash = computeBlockHash(
+        prev.number + 1, prev.hash, ts, merkleRoot, 1, sealed,
+        null, null, null, null, null, null, null, null, parentStateRoot,
+      );
       const payload: IncomingBlockPayload = {
         number: prev.number + 1,
         day: 1,
@@ -428,6 +434,7 @@ describe('Phase 51: Content-validation gate', () => {
         rebaseEvent: null,
         txIds: [],
         transactions: [],
+        parentStateRoot,
         ...(parentCert ? { parentCertificate: parentCert, prevCommitCertHash: sealed } : {}),
       };
       env.pm.emit('block:received', payload);
@@ -441,7 +448,10 @@ describe('Phase 51: Content-validation gate', () => {
       // sync could never get past it.
       if (parentCert) {
         const bare = { ...payload, parentCertificate: undefined, prevCommitCertHash: null };
-        bare.hash = computeBlockHash(bare.number, bare.previousHash, ts, merkleRoot, 1, null);
+        bare.hash = computeBlockHash(
+          bare.number, bare.previousHash, ts, merkleRoot, 1, null,
+          null, null, null, null, null, null, null, null, parentStateRoot,
+        );
         env.pm.emit('block:received', bare);
         // Refused at the door now: it never takes a stash slot.
         assert.equal(env.producer.hasStashed(bare.hash), false, 'a block without its parent certificate is not stashed');

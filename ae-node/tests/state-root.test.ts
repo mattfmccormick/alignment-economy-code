@@ -2,13 +2,12 @@
 //
 // Why this exists
 // ---------------
-// Blocks commit to their transactions via merkleRoot but never to the state
-// those transactions produce. computeBlockHash covers number, previous hash,
-// timestamp, merkle root, day, parent cert and validator changes — no balance
-// or account commitment anywhere.
+// Blocks commit to their transactions via merkleRoot; the state root commits
+// to the state those transactions produce (since chain rules 2026-12-09.6 each
+// block carries its parent's root in its hash, see core/state-root.ts).
 //
-// So two nodes could disagree about every balance on the network and nothing
-// would say so. Balance drift surfaced only indirectly, as a
+// Before it existed, two nodes could disagree about every balance on the
+// network and nothing would say so. Balance drift surfaced only indirectly, as a
 // `Replay: insufficient <type> balance` throw the first time a divergent
 // account happened to overspend what the lagging node thought it had.
 // percentHuman drift produced no error whatsoever, ever, because
@@ -94,10 +93,10 @@ describe('state root', () => {
     assert.equal(computeStateRoot(a), computeStateRoot(b));
   });
 
-  it('ignores locally-set fields that honest nodes legitimately differ on', () => {
-    // Genesis and test helpers set createdAt directly. If the digest
-    // covered it, nodes would disagree over a timestamp consensus never
-    // reads.
+  it('covers createdAt, which every node takes from the registering block', () => {
+    // Accounts exist only from genesis (genesis timestamp) and committed
+    // registrations (the block's timestamp), so honest nodes always agree on
+    // createdAt and a difference is real drift.
     const kp = generateKeyPair();
     const created = createAccount(a, 'individual', 1, 0, kp.publicKey);
     insertRegisteredAccount(accountStore(b), {
@@ -107,20 +106,20 @@ describe('state root', () => {
       joinedDay: created.account.joinedDay,
       createdAt: created.account.createdAt + 9999,
     });
-    assert.equal(computeStateRoot(a), computeStateRoot(b));
+    assert.notEqual(computeStateRoot(a), computeStateRoot(b));
   });
 
   // ── the cases that were previously invisible ─────────────────────────
 
   it('catches a balance disagreement', () => {
     const kp = generateKeyPair();
-    const id = createAccount(a, 'individual', 1, 0, kp.publicKey).account.id;
+    const { id, createdAt } = createAccount(a, 'individual', 1, 0, kp.publicKey).account;
     insertRegisteredAccount(accountStore(b), {
       id,
       publicKey: kp.publicKey,
       type: 'individual',
       joinedDay: 1,
-      createdAt: 1786890000,
+      createdAt,
     });
     assert.equal(computeStateRoot(a), computeStateRoot(b), 'precondition: they agree');
 
@@ -134,13 +133,13 @@ describe('state root', () => {
     // the protocol. It is exactly what dev-bump-ph.mjs creates when run on one
     // node of a network and not the others.
     const kp = generateKeyPair();
-    const id = createAccount(a, 'individual', 1, 0, kp.publicKey).account.id;
+    const { id, createdAt } = createAccount(a, 'individual', 1, 0, kp.publicKey).account;
     insertRegisteredAccount(accountStore(b), {
       id,
       publicKey: kp.publicKey,
       type: 'individual',
       joinedDay: 1,
-      createdAt: 1786890000,
+      createdAt,
     });
     assert.equal(computeStateRoot(a), computeStateRoot(b));
 
@@ -172,29 +171,6 @@ describe('state root', () => {
       createdAt: created.account.createdAt,
     });
     assert.equal(computeStateRoot(a), computeStateRoot(b));
-  });
-
-  it('two honest nodes legitimately differ while a new account propagates', () => {
-    // This is why the state root must stay diagnostic and must NOT gate a vote.
-    //
-    // Node A creates an account. It exists on A immediately. B learns about it
-    // either by gossip (whenever that lands) or by the block carrying its
-    // on-chain registration. In between, both nodes are perfectly honest and
-    // their roots differ.
-    //
-    // An earlier version voted NIL on exactly this and deadlocked the chain: B
-    // would reject every block including the one carrying the registration
-    // that would have fixed it. If someone later makes the root gate a vote or
-    // folds it into the block hash, this test is the reason not to — see the
-    // header of src/core/state-root.ts.
-    const kp = generateKeyPair();
-    createAccount(a, 'individual', 1, 0, kp.publicKey);
-
-    assert.notEqual(
-      computeStateRoot(a),
-      computeStateRoot(b),
-      'a normal, transient, blameless disagreement — never grounds to reject a block',
-    );
   });
 
   it('does not lose precision on balances above 2^53', () => {

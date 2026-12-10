@@ -127,4 +127,9 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
 // review, a day's validity, no file from another account's completed review,
 // at most 10 new requests a block), so an older node would apply blocks
 // differently.
-export const CHAIN_RULES_VERSION = '2026-12-09.5';
+// 2026-12-09.6: the state root is enforced. Each block carries the root of the
+// state after its parent (new block-hash bytes), covering every consensus table
+// (core/state-root.ts v3); validators vote NIL and syncing nodes refuse a block
+// whose root differs from their own. Genesis stamps the cycle phase with the
+// genesis timestamp instead of the local clock.
+export const CHAIN_RULES_VERSION = '2026-12-09.6';

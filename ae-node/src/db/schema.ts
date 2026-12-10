@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 
-export const SCHEMA_VERSION = 28;
+export const SCHEMA_VERSION = 29;
 
 // Evidence files an applicant uploads for a verification panel do NOT live in
 // this database (schema v28). They sit in a separate evidence database next to
@@ -190,20 +190,14 @@ const TABLES = `
     -- syncing months later replays these like any other state change
     -- (core/account-registration.ts).
     account_registrations TEXT,
-    -- Hash of account state as it stood AFTER this block was applied
-    -- (schema v16). Same digest computeStateRoot produces.
+    -- This node's state root as it stood AFTER this block was applied
+    -- (schema v16; core/state-root.ts), written inside the block's own apply
+    -- transaction. Queryable, so two operators can compare a height, and the
+    -- anchor snapshots and continuation files are checked against.
     --
-    -- Previously the root existed only in the gossip payload, so it was
-    -- compared once at receive time and then discarded. Persisting it makes it
-    -- (a) queryable, so two operators can compare a specific height instead of
-    -- eyeballing live logs, and (b) the anchor a joining node checks a state
-    -- snapshot against.
-    --
-    -- NOT yet folded into the block hash, so it is not consensus-enforced -
-    -- see "the state root is diagnostic" in CLAUDE.md for why voting on it
-    -- currently deadlocks the chain. Until it is, a snapshot verified against
-    -- this value is only as trustworthy as the quorum of peers that agree on
-    -- it, which is why the joiner cross-checks rather than trusting one peer.
+    -- The NEXT block carries this same value as its parent_state_root, which
+    -- is folded into that block's hash and enforced (schema v27), so for every
+    -- block but the head this value is fixed by the chain.
     state_root TEXT,
     -- Signed vouch operations carried by THIS block (schema v17). JSON-encoded
     -- VouchOperation[]. NULL when none rode the block, which is the steady
@@ -236,7 +230,11 @@ const TABLES = `
     -- Approved protocol-param changes carried by THIS block (schema v25).
     -- JSON-encoded ParamChange[]. Applied last in the block. NULL when none.
     -- Folded into the block hash like the lanes above.
-    param_changes TEXT
+    param_changes TEXT,
+    -- State root after the PARENT block applied (schema v27). Folded into this
+    -- block's hash; validators vote NIL and syncing nodes refuse the block
+    -- when it differs from their own (core/state-root.ts). NULL on genesis.
+    parent_state_root TEXT
   );
 
   CREATE TABLE IF NOT EXISTS rebase_events (
@@ -882,9 +880,12 @@ export function initializeSchema(db: DatabaseSync): void {
       db.prepare(
         "INSERT OR IGNORE INTO fee_pool (id, total_accumulated, total_distributed, current_balance) VALUES (1, '0', '0', '0')"
       ).run();
+      // phase_started_at is consensus state (core/state-root.ts), so never this
+      // computer's clock: 0 until genesis stamps the genesis timestamp, then
+      // block timestamps from there on.
       db.prepare(
-        "INSERT OR IGNORE INTO day_cycle_state (id, current_day, cycle_phase, phase_started_at) VALUES (1, 1, 'idle', ?)"
-      ).run(Math.floor(Date.now() / 1000));
+        "INSERT OR IGNORE INTO day_cycle_state (id, current_day, cycle_phase, phase_started_at) VALUES (1, 1, 'idle', 0)"
+      ).run();
       db.exec('COMMIT');
     } catch (err) {
       db.exec('ROLLBACK');
@@ -1295,5 +1296,14 @@ function runMigrations(db: DatabaseSync, from: number, _to: number): void {
     );
     db.exec('DROP TABLE IF EXISTS evidence_files');
     db.exec(V28_INDEXES);
+  }
+  if (from < 29) {
+    // Enforced state root: each block carries its parent's state root, folded
+    // into its hash. Old rows keep NULL; a database with blocks from before
+    // this rule is refused at boot anyway (CHAIN_RULES_VERSION).
+    const blockCols = db.prepare('PRAGMA table_info(blocks)').all() as Array<{ name: string }>;
+    if (!blockCols.some((c) => c.name === 'parent_state_root')) {
+      db.exec('ALTER TABLE blocks ADD COLUMN parent_state_root TEXT');
+    }
   }
 }
