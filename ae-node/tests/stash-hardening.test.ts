@@ -45,6 +45,8 @@ import {
   proposalFrom,
   voteFrom,
 } from './helpers/consensus-harness.js';
+import { proveTestBlock } from './helpers/block-vrf.js';
+import { blockSeed } from '../src/core/consensus/block-vrf.js';
 
 const producers: BftBlockProducer[] = [];
 afterEach(() => {
@@ -68,7 +70,7 @@ function setup(opts: { observer?: boolean } = {}) {
     validatorSet: set,
     localValidator: opts.observer
       ? undefined
-      : { accountId: local.accountId, publicKey: local.identity.publicKey, secretKey: local.identity.secretKey },
+      : { accountId: local.accountId, publicKey: local.identity.publicKey, secretKey: local.identity.secretKey, vrfSecretKey: local.vrfSecretKey },
     day: 1,
     clock,
     startupDelayMs: 0,
@@ -114,7 +116,7 @@ function paymentBlock(db: DatabaseSync): { honest: IncomingBlockPayload; tampere
   const merkleRoot = computeMerkleRoot([id]);
   // Blocks carry the root of the state after their parent (core/state-root.ts).
   const parentStateRoot = computeStateRoot(db);
-  const honest: IncomingBlockPayload = {
+  const honest: IncomingBlockPayload = proveTestBlock(db, {
     number: 1,
     day: 1,
     timestamp: ts,
@@ -127,7 +129,7 @@ function paymentBlock(db: DatabaseSync): { honest: IncomingBlockPayload; tampere
     txIds: [id],
     transactions: [tx],
     prevCommitCertHash: null,
-  };
+  });
   const tampered = { ...honest, transactions: [{ ...tx, memo: 'not what was signed' }] };
   return { honest, tampered };
 }
@@ -230,14 +232,14 @@ function atHeightOne() {
   const env = setup({ observer: true });
   const { db, set, a, b, dom } = env;
   const genesis = getLatestBlock(db)!;
-  const block1 = candidatePayload({ number: 1, previousHash: genesis.hash, parentStateRoot: computeStateRoot(db) });
+  const block1 = candidatePayload({ number: 1, previousHash: genesis.hash, parentStateRoot: computeStateRoot(db), proveOn: db });
   const cert1 = certificateByAll(set, [a, b], 1, block1.hash, dom);
   runTransaction(db, () => {
     const store = blockStore(db);
     store.insert(payloadToBlock(block1), false);
     store.saveCommitCertificate(1, cert1);
   });
-  const proposer2 = selectProposer(set.listActive(), 2, block1.hash, 0)!;
+  const proposer2 = selectProposer(set.listActive(), 2, blockSeed(block1), 0)!;
   const proposerAt2 = [a, b].find((v) => v.accountId === proposer2.accountId)!;
   return { ...env, block1, cert1, proposerAt2 };
 }
@@ -368,7 +370,7 @@ describe('consensus and catch-up sync agree on the chain', () => {
     const { db, set, peer, producer, local, remote, failures, dom } = setup();
     producer.start();
     const genesis = getLatestBlock(db)!;
-    const block1 = candidatePayload({ number: 1, previousHash: genesis.hash, parentStateRoot: computeStateRoot(db) });
+    const block1 = candidatePayload({ number: 1, previousHash: genesis.hash, parentStateRoot: computeStateRoot(db), proveOn: db });
     peer.deliverBlock(block1, remote.accountId, remote.identity.publicKey);
     peer.deliverProposal(proposalFrom(remote, 1, 0, block1.hash, dom));
     peer.deliverVote(voteFrom(remote, 'prevote', 1, 0, block1.hash, dom));

@@ -256,7 +256,7 @@ describe('the proposer takes at most the per-block cap', () => {
       db: chain.db,
       peerManager: new PeerManager(v.identity, v.accountId, 'accounts-cap'),
       validatorSet: chain.set,
-      localValidator: { accountId: v.accountId, publicKey: v.identity.publicKey, secretKey: v.identity.secretKey },
+      localValidator: { accountId: v.accountId, publicKey: v.identity.publicKey, secretKey: v.identity.secretKey, vrfSecretKey: v.vrfSecretKey },
       day: 1,
       pendingAccountRegistrations: regs,
     });

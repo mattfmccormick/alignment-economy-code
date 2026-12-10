@@ -19,6 +19,13 @@ export interface NodeIdentity {
   publicKey: string;
   /** Hex-encoded Ed25519 secret key. 32 bytes. Never sent over the wire. */
   secretKey: string;
+  /**
+   * The validator's VRF key pair (genesis keystores and setup-validator write
+   * it into the same file). Its secret proves every block this node proposes
+   * (core/consensus/block-vrf.ts); its public key is the registered
+   * vrfPublicKey. Absent on an observer's key file.
+   */
+  vrf?: { publicKey: string; secretKey: string };
 }
 
 function hexToBytes(hex: string): Uint8Array {

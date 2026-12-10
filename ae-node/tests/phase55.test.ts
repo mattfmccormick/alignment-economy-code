@@ -43,6 +43,7 @@ import {
 import { generateKeyPair } from '../src/core/crypto.js';
 import { chainDomain, type ChainDomain } from '../src/core/chain-domain.js';
 import { registerValidator } from '../src/core/consensus/registration.js';
+import { testVrfPublicKey, vrfKeyOf } from './helpers/block-vrf.js';
 import { BftBlockProducer } from '../src/core/consensus/BftBlockProducer.js';
 import { PeerManager } from '../src/network/peer.js';
 import { createGenesisBlock, getLatestBlock } from '../src/core/block.js';
@@ -213,7 +214,7 @@ describe('Phase 55: Pending validator-change queue', () => {
     registerValidator(db, {
       accountId: local.accountId,
       nodePublicKey: localIdentity.publicKey,
-      vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
+      vrfPublicKey: testVrfPublicKey(local.accountId),
       stake: pts(200),
     });
     createGenesisBlock(db);
@@ -233,6 +234,7 @@ describe('Phase 55: Pending validator-change queue', () => {
         accountId: local.accountId,
         publicKey: localIdentity.publicKey,
         secretKey: localIdentity.secretKey,
+        vrfSecretKey: vrfKeyOf(local.accountId),
       },
       day: 1,
       pendingValidatorChanges: () => {

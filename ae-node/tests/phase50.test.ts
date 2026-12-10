@@ -52,6 +52,7 @@ import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js'
 import { registerValidator } from '../src/core/consensus/registration.js';
 import { BFTConsensus } from '../src/core/consensus/BFTConsensus.js';
 import { makeValidator, freshValidatorDb } from './helpers/bft-chain.js';
+import { proveTestBlock, testVrfPublicKey, vrfKeyOf } from './helpers/block-vrf.js';
 import { PeerManager } from '../src/network/peer.js';
 import { BftBlockProducer } from '../src/core/consensus/BftBlockProducer.js';
 import { signVote } from '../src/core/consensus/votes.js';
@@ -133,7 +134,8 @@ describe('Phase 50: Block timestamp bounds', () => {
     const number = prev.number + 1;
     const day = 1;
     const hash = computeBlockHash(number, prev.hash, timestamp, merkleRoot, day);
-    return {
+    // Named and VRF-proven by its scheduled proposer (core/consensus/block-vrf.ts).
+    return proveTestBlock(db, {
       number,
       day,
       timestamp,
@@ -144,7 +146,7 @@ describe('Phase 50: Block timestamp bounds', () => {
       rebaseEvent: null,
       txIds,
       transactions: [],
-    };
+    });
   }
 
   /** A follower database with one validator, `v`, whose blocks it checks. */
@@ -257,7 +259,7 @@ describe('Phase 50: Block timestamp bounds', () => {
       accountId,
     );
     const identity = generateNodeIdentity();
-    const vrfPublicKey = Ed25519VrfProvider.generateKeyPair().publicKey;
+    const vrfPublicKey = testVrfPublicKey(accountId);
     registerValidator(db, {
       accountId,
       nodePublicKey: identity.publicKey,
@@ -280,6 +282,7 @@ describe('Phase 50: Block timestamp bounds', () => {
         accountId: env.accountId,
         publicKey: env.identity.publicKey,
         secretKey: env.identity.secretKey,
+        vrfSecretKey: vrfKeyOf(env.accountId),
       },
       day: 1,
     });
@@ -364,6 +367,7 @@ describe('Phase 50: Block timestamp bounds', () => {
         accountId: env.accountId,
         publicKey: env.identity.publicKey,
         secretKey: env.identity.secretKey,
+        vrfSecretKey: vrfKeyOf(env.accountId),
       },
       day: 1,
     });

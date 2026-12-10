@@ -286,18 +286,21 @@ describe('5. the jury cannot be shaped after the seed is known', () => {
     assert.deepEqual(courtState(nodes[1]), courtState(nodes[0]));
   });
 
-  it('the seed is not the seed block alone: it also takes the sealed certificate of that block', () => {
+  it('the seed is the seed block\'s VRF output alone: neither its hash nor the certificate sealed after it moves the jury', () => {
     const net = makeCourtNetwork({ jurors: 6 });
     const a = openCourtNode(net);
     const b = openCourtNode(net);
     const caseId = openOn(net, [a, b]);
     commitCourt([a, b], { court: [net.sign(a, 'bob', { type: 'court_demand_trial', caseId })] });
-    advanceBlocks([a, b], 3); // up to seed + 1: same blocks on both copies
+    advanceBlocks([a, b], 3); // up to the seed block: same blocks on both copies
     const seedHeight = caseRow(a, caseId).jury_seed_height as number;
-    // The two copies differ only in the certificate sealed after the seed block.
-    a.prepare('UPDATE blocks SET prev_commit_cert_hash = ? WHERE number = ?').run('11'.repeat(32), seedHeight + 1);
-    b.prepare('UPDATE blocks SET prev_commit_cert_hash = ? WHERE number = ?').run('22'.repeat(32), seedHeight + 1);
-    assert.notEqual(jurySeed(a, getCourtCase(a, caseId)!, 1), jurySeed(b, getCourtCase(b, caseId)!, 1));
+    // The copies differ in everything about the seed block but its proof:
+    // its stored hash and the certificate a later block seals over it.
+    a.prepare('UPDATE blocks SET hash = ? WHERE number = ?').run('11'.repeat(32), seedHeight);
+    b.prepare('UPDATE blocks SET hash = ? WHERE number = ?').run('22'.repeat(32), seedHeight);
+    a.prepare('UPDATE blocks SET prev_commit_cert_hash = ? WHERE number = ?').run('33'.repeat(32), seedHeight);
+    b.prepare('UPDATE blocks SET prev_commit_cert_hash = ? WHERE number = ?').run('44'.repeat(32), seedHeight);
+    assert.equal(jurySeed(a, getCourtCase(a, caseId)!, 1), jurySeed(b, getCourtCase(b, caseId)!, 1));
   });
 });
 
@@ -570,7 +573,7 @@ describe('6. open cases carry across a continuation genesis', () => {
     const caseB = openOn(net, [old], 'alice', 'carol');
     commitCourt([old], { court: [net.sign(old, 'carol', { type: 'court_demand_trial', caseId: caseB })] });
     const head = getLatestBlock(old)!;
-    assert.equal(caseRow(old, caseB).jury_seed_height, head.number + 2);
+    assert.equal(caseRow(old, caseB).jury_seed_height, head.number + 3);
     const filedA = caseRow(old, caseA).filed_height as number;
 
     const spec = validateGenesisSpec(
@@ -579,9 +582,9 @@ describe('6. open cases carry across a continuation genesis', () => {
     const nodes = [openContinuationNode(spec, old), openContinuationNode(spec, old)];
     for (const db of nodes) {
       assert.equal(caseRow(db, caseA).status, 'jury_pending');
-      assert.equal(caseRow(db, caseA).jury_seed_height, 2);
+      assert.equal(caseRow(db, caseA).jury_seed_height, 3);
       assert.equal(caseRow(db, caseA).filed_height, filedA - head.number);
-      assert.equal(caseRow(db, caseB).jury_seed_height, 2);
+      assert.equal(caseRow(db, caseB).jury_seed_height, 3);
       assert.equal(db.prepare('SELECT COUNT(*) AS n FROM court_votes WHERE case_id = ?').get(caseA)!.n, 0);
       assert.equal(db.prepare('SELECT COUNT(*) AS n FROM court_jurors WHERE case_id = ?').get(caseA)!.n, 0);
       for (const n of jury) assert.equal(balances(db, net.actor(n).accountId).locked, lockedBefore.get(n)!, `${n}: stake back in full`);

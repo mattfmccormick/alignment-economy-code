@@ -67,7 +67,7 @@ function setup(opts: { observer?: boolean } = {}) {
     validatorSet: set,
     localValidator: opts.observer
       ? undefined
-      : { accountId: local.accountId, publicKey: local.identity.publicKey, secretKey: local.identity.secretKey },
+      : { accountId: local.accountId, publicKey: local.identity.publicKey, secretKey: local.identity.secretKey, vrfSecretKey: local.vrfSecretKey },
     day: 1,
     clock,
     startupDelayMs: 0,
@@ -75,7 +75,7 @@ function setup(opts: { observer?: boolean } = {}) {
   });
   producers.push(producer);
   producer.start();
-  const real = candidatePayload({ number: 1, previousHash: genesis.hash, day: 1, parentStateRoot: computeStateRoot(db) });
+  const real = candidatePayload({ number: 1, previousHash: genesis.hash, day: 1, parentStateRoot: computeStateRoot(db), proveOn: db });
   // Votes and proposals from the remote validator are signed for this chain.
   const dom = chainDomainFor(db);
   return { db, set, local, remote, genesis, clock, peer, producer, failures, real, dom };

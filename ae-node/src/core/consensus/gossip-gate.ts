@@ -178,7 +178,7 @@ export class ConsensusGossipGate {
       return refuse(true, 'malformed proposal or signature does not verify');
     }
     if (!this.fresh(proposal.timestamp)) return refuse(false, 'outside the replay window by this node\'s clock');
-    // At the height being decided the seed (the parent's hash) is known and
+    // At the height being decided the seed (the parent's VRF output) is known and
     // so is the validator set, so only the selected proposer's proposal is
     // news. Further ahead this node cannot tell yet; membership has to do.
     let expectedProposer = false;

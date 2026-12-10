@@ -376,7 +376,7 @@ describe('the round driver buffers only messages a coming round can use', () => 
       validatorSet: set,
       initialHeight: 1,
       proposerSeedFor: () => seed,
-      localValidator: { accountId: local.accountId, publicKey: local.identity.publicKey, secretKey: local.identity.secretKey },
+      localValidator: { accountId: local.accountId, publicKey: local.identity.publicKey, secretKey: local.identity.secretKey, vrfSecretKey: local.vrfSecretKey },
       blockProviderFor: (h) => h.toString(16).padStart(64, '0'),
       onCommit: () => {},
       admitBuffered: (type, m) => gate.check(type, m).ok,
@@ -421,7 +421,7 @@ function producerNode() {
     db,
     peerManager: peer.asPeerManager(),
     validatorSet: set,
-    localValidator: { accountId: local.accountId, publicKey: local.identity.publicKey, secretKey: local.identity.secretKey },
+    localValidator: { accountId: local.accountId, publicKey: local.identity.publicKey, secretKey: local.identity.secretKey, vrfSecretKey: local.vrfSecretKey },
     day: 1,
     clock: new ManualClock(),
     startupDelayMs: 0,
@@ -430,7 +430,7 @@ function producerNode() {
   const dom = chainDomainFor(db);
   const genesis = getLatestBlock(db)!;
   const block = (day: number): IncomingBlockPayload =>
-    candidatePayload({ number: 1, previousHash: genesis.hash, day, parentStateRoot: computeStateRoot(db) });
+    candidatePayload({ number: 1, previousHash: genesis.hash, day, parentStateRoot: computeStateRoot(db), proveOn: db });
   return { db, set, a, b, local, remote, peer, producer, dom, genesis, block };
 }
 

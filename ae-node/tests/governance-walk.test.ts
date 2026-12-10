@@ -59,6 +59,7 @@ import { logger } from '../src/node/logger.js';
 import type { ValidatorKeystore } from '../src/node/genesis-init.js';
 import { chainDomain, type ChainDomain } from '../src/core/chain-domain.js';
 import { makeNetwork, openNode, commitOnAll, doubleVote, GENESIS_TS } from './helpers/lane-chain.js';
+import { rememberVrfKey } from './helpers/block-vrf.js';
 
 const governable = registeredParamKeys().filter((k) => {
   const c = PARAM_GOVERNANCE[k].class;
@@ -238,7 +239,10 @@ function buildWalkFixture() {
 
   const t = (block: number) => GENESIS_TS + block * 10;
   const candidateNode = generateNodeIdentity().publicKey;
-  const candidateVrf = Ed25519VrfProvider.generateKeyPair().publicKey;
+  // The candidate joins the set, so it may be scheduled to propose later blocks.
+  const candidateVrfKeys = Ed25519VrfProvider.generateKeyPair();
+  rememberVrfKey(candidate.id, candidateVrfKeys.secretKey);
+  const candidateVrf = candidateVrfKeys.publicKey;
 
   const block1 = {
     validatorChanges: [

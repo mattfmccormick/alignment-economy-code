@@ -33,7 +33,8 @@ import type { ValidatorInfo } from './IValidatorSet.js';
  * Deterministic accuracy-weighted proposer selection.
  *
  * Given a list of active validators, a block height, a round number, and a
- * per-height seed (typically the previous block's hash), returns the
+ * per-height seed (the VRF output the previous block left, core/consensus/
+ * block-vrf.ts), returns the
  * validator chosen to propose the block. Same inputs always return the
  * same validator.
  *

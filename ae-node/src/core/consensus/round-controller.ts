@@ -145,6 +145,12 @@ export interface LocalValidator {
   publicKey: string;
   /** Hex Ed25519 secret key (32 bytes). */
   secretKey: string;
+  /**
+   * Hex secret key (32 bytes) of the validator's registered vrfPublicKey. The
+   * block producer proves each block it proposes with it
+   * (core/consensus/block-vrf.ts); the round controller never reads it.
+   */
+  vrfSecretKey?: string;
 }
 
 export interface TimeoutConfig {
@@ -269,7 +275,7 @@ export interface RoundControllerConfig {
    * Returns invalid for missing content too — without content we can't
    * validate, so safer to vote NIL than to vote blind.
    */
-  validateBlockContent?: (blockHash: string) => { valid: boolean; error?: string };
+  validateBlockContent?: (blockHash: string, round: number) => { valid: boolean; error?: string };
 
   /**
    * The chain this round's votes and proposals are signed for (chainDomainFor
@@ -322,7 +328,7 @@ export class RoundController {
   private readonly priorPolka: PolkaState | undefined;
   /** Content-level validation gate (Session 45). Optional. */
   private readonly validateBlockContent:
-    | ((blockHash: string) => { valid: boolean; error?: string })
+    | ((blockHash: string, round: number) => { valid: boolean; error?: string })
     | undefined;
   private readonly chainDomain: string | undefined;
   private readonly beforeSign: ((msg: SignedSlot) => boolean) | undefined;
@@ -687,7 +693,7 @@ export class RoundController {
     // grounds (e.g., timestamp drift). Failed validation downgrades to
     // NIL. Missing validator → no gate, behave as before.
     if (effectiveHash !== null && this.validateBlockContent) {
-      const r = this.validateBlockContent(effectiveHash);
+      const r = this.validateBlockContent(effectiveHash, this.round);
       if (!r.valid) effectiveHash = null;
     }
 
@@ -748,7 +754,7 @@ export class RoundController {
     // we can't validate. NIL precommits don't form locks, so a locked
     // validator who downgrades here keeps their existing priorLock.
     if (effectiveHash !== null && this.validateBlockContent) {
-      const r = this.validateBlockContent(effectiveHash);
+      const r = this.validateBlockContent(effectiveHash, this.round);
       if (!r.valid) effectiveHash = null;
     }
 

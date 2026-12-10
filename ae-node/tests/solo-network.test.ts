@@ -173,7 +173,8 @@ describe('solo network: a node started with no network settings', () => {
       }
       // A candidate for the next height from a peer: never certified here
       // (the only validator is this node, which builds its own).
-      const candidate = nextBlockOn(db, 99);
+      // (No VRF proof: this node's keys are its own, and the candidate never gets a vote anyway.)
+      const candidate = nextBlockOn(db, 99, null);
       runner.getP2PNode().peerManager.emit('block:received', candidate, 'peer-1', 'ab'.repeat(32), () => {});
       await new Promise((r) => setTimeout(r, 150));
       assert.equal(heard.some((b) => b.hash === candidate.hash), false, 'a candidate is not a new block');

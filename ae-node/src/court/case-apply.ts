@@ -43,8 +43,12 @@ import { applyAppeal, appealProblem } from './settlement.js';
 import { MIN_JURY, prospectivePoolSize, recordCaseConflicts, snapshotJuryPool } from './jury.js';
 import { courtArgumentContentHash } from './argument-hash.js';
 
-/** Blocks between the one that moves a case to trial and the one whose hash seeds its jury. */
-export const JURY_SEED_DELAY = 2;
+/**
+ * Blocks between the one that moves a case to trial and the one whose VRF
+ * output seeds its jury (court/jury.ts). Three, so that knowing the seed when
+ * the case moves takes controlling the next three proposer turns.
+ */
+export const JURY_SEED_DELAY = 3;
 
 export type CaseStatus =
   | 'arbitration'

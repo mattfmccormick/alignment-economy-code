@@ -29,6 +29,7 @@ import { applySyncedBlock } from '../src/node/sync-apply.js';
 import { chainDomainFor } from '../src/core/consensus/chain-domain.js';
 import { makeValidator, freshValidatorDb, type TestValidator } from './helpers/bft-chain.js';
 import { ManualClock, BusPeer, addValidator, candidatePayload, proposalFrom, voteFrom } from './helpers/consensus-harness.js';
+import { blockSeed } from '../src/core/consensus/block-vrf.js';
 
 const producers: BftBlockProducer[] = [];
 afterEach(() => {
@@ -56,7 +57,7 @@ function digestsWithExtraMiner(db: DatabaseSync, accountId: string): { root: str
 /** Block 1 built by a proposer holding `parent` as its state. */
 function block1(db: DatabaseSync, parent: { root: string; tables?: StateTableDigests } | null): IncomingBlockPayload {
   const genesis = getLatestBlock(db)!;
-  const p = candidatePayload({ number: 1, previousHash: genesis.hash, day: 1, parentStateRoot: parent?.root ?? null });
+  const p = candidatePayload({ number: 1, previousHash: genesis.hash, day: 1, parentStateRoot: parent?.root ?? null, proveOn: db });
   return parent?.tables ? { ...p, parentStateTables: parent.tables } : p;
 }
 
@@ -65,7 +66,7 @@ function network(count: number) {
   const vs: TestValidator[] = Array.from({ length: count }, (_, i) => makeValidator(`validator-${i + 1}`));
   const { db, set } = freshValidatorDb(vs[0]);
   for (const v of vs.slice(1)) addValidator(db, v);
-  const proposerId = selectProposer(set.listActive(), 1, getLatestBlock(db)!.hash, 0)!.accountId;
+  const proposerId = selectProposer(set.listActive(), 1, blockSeed(getLatestBlock(db)!), 0)!.accountId;
   const proposer = vs.find((v) => v.accountId === proposerId)!;
   const local = vs.find((v) => v.accountId !== proposerId)!;
   const others = vs.filter((v) => v !== local);
@@ -75,7 +76,7 @@ function network(count: number) {
     db,
     peerManager: peer.asPeerManager(),
     validatorSet: set,
-    localValidator: { accountId: local.accountId, publicKey: local.identity.publicKey, secretKey: local.identity.secretKey },
+    localValidator: { accountId: local.accountId, publicKey: local.identity.publicKey, secretKey: local.identity.secretKey, vrfSecretKey: local.vrfSecretKey },
     day: 1,
     clock: new ManualClock(),
     startupDelayMs: 0,
@@ -203,7 +204,8 @@ describe('state root in the block hash', () => {
     const root = computeStateRoot(db);
     const honest = block1(db, { root });
     const args = [1, honest.previousHash, honest.timestamp, honest.merkleRoot, 1, null, null, null, null, null, null, null, null, null] as const;
-    assert.equal(computeBlockHash(...args, root), honest.hash);
+    const vrf = { proposerId: honest.proposerId!, vrfProof: honest.vrfProof! };
+    assert.equal(computeBlockHash(...args, root, null, vrf), honest.hash);
     assert.notEqual(computeBlockHash(...args, root), computeBlockHash(...args, null));
     assert.equal(checkBlockContentIntegrity(honest).valid, true);
 

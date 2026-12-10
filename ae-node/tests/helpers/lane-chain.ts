@@ -44,6 +44,8 @@ import type { ValidatorChange } from '../../src/core/consensus/validator-change.
 import { computeValidatorChangesHash } from '../../src/core/consensus/validator-change.js';
 import { signVote, type Vote } from '../../src/core/consensus/votes.js';
 import type { ValidatorKeystore } from '../../src/node/genesis-init.js';
+import { proveTestBlock, rememberVrfKey } from './block-vrf.js';
+import { blockVrfProblem } from '../../src/core/consensus/block-vrf.js';
 
 /** A fixed genesis time, so every node (and every run) gets the same genesis. */
 export const GENESIS_TS = 1_790_000_000;
@@ -77,6 +79,8 @@ export function makeNetwork(opts: MakeNetworkOptions = {}): BuildGenesisSetResul
   // made with {...ks} included.
   const domain = networkDomain(set);
   for (const ks of set.keystores) (ks as KeystoreOnNetwork).chainDomain = domain;
+  // Blocks name their proposer and carry its VRF proof (helpers/block-vrf.ts).
+  for (const ks of set.keystores) rememberVrfKey(ks.accountId, ks.vrf.secretKey);
   return set;
 }
 
@@ -112,7 +116,7 @@ export interface Lanes {
   timestamp?: number;
 }
 
-/** Build the next block's payload on top of `db`'s head, hash included. */
+/** Build the next block's payload on top of `db`'s head, proven by its round-0 proposer, hash included. */
 export function buildPayload(db: DatabaseSync, lanes: Lanes = {}): IncomingBlockPayload {
   const prev = getLatestBlock(db)!;
   const number = prev.number + 1;
@@ -142,7 +146,7 @@ export function buildPayload(db: DatabaseSync, lanes: Lanes = {}): IncomingBlock
     ev.length > 0 ? computeEvidenceListHash(ev) : null,
     pc.length > 0 ? computeParamChangesHash(pc) : null,
   );
-  return {
+  return proveTestBlock(db, {
     number,
     day,
     timestamp,
@@ -161,7 +165,7 @@ export function buildPayload(db: DatabaseSync, lanes: Lanes = {}): IncomingBlock
     ...(po.length > 0 ? { panelOperations: po } : {}),
     ...(to.length > 0 ? { taggingOperations: to } : {}),
     ...(lanes.parentCertificate ? { parentCertificateForTest: lanes.parentCertificate } : {}),
-  } as IncomingBlockPayload;
+  } as IncomingBlockPayload);
 }
 
 export interface ApplyOptions {
@@ -175,6 +179,8 @@ export interface ApplyOptions {
 export function applyPayload(db: DatabaseSync, payload: IncomingBlockPayload, opts: ApplyOptions = {}): void {
   const integrity = checkBlockContentIntegrity(payload);
   if (!integrity.valid) throw new Error(`block refused: ${integrity.error}`);
+  const vrf = blockVrfProblem(db, payload);
+  if (vrf) throw new Error(`block refused: ${vrf}`);
   const block = payloadToBlock(payload);
   const cert = (payload as { parentCertificateForTest?: CommitCertificate }).parentCertificateForTest ?? null;
   runTransaction(db, () => {

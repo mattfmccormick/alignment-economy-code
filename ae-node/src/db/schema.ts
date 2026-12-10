@@ -429,7 +429,13 @@ const TABLES = `
     -- Signed court operations carried by THIS block (schema v30). JSON-encoded
     -- CourtOperation[] (court/court-operation.ts). NULL when none. Folded into
     -- the block hash, appended after the state root.
-    court_operations TEXT
+    court_operations TEXT,
+    -- The validator that proposed THIS block and its ECVRF proof over the
+    -- parent's seed (schema v33, core/consensus/block-vrf.ts). Folded into the
+    -- block hash. The proof's output is the block's seed: it picks the next
+    -- proposer and seeds jury draws. NULL on genesis.
+    proposer_id TEXT,
+    vrf_proof TEXT
   );
 
   CREATE TABLE IF NOT EXISTS rebase_events (
@@ -1562,6 +1568,9 @@ function runMigrations(db: DatabaseSync, from: number, _to: number): void {
         fill.run(r.text.length, r.id);
       }
     }
+    const blockCols = db.prepare('PRAGMA table_info(blocks)').all() as Array<{ name: string }>;
+    if (!blockCols.some((c) => c.name === 'proposer_id')) db.exec('ALTER TABLE blocks ADD COLUMN proposer_id TEXT');
+    if (!blockCols.some((c) => c.name === 'vrf_proof')) db.exec('ALTER TABLE blocks ADD COLUMN vrf_proof TEXT');
     const jurorCols = db.prepare('PRAGMA table_info(court_jurors)').all() as Array<{ name: string }>;
     if (jurorCols.length > 0 && !jurorCols.some((c) => c.name === 'stake_short')) {
       db.exec('ALTER TABLE court_jurors ADD COLUMN stake_short INTEGER NOT NULL DEFAULT 0');

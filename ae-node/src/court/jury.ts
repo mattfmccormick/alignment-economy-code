@@ -14,18 +14,20 @@
 // do not vote. Nobody can swap a seat, shrink the jury or knock a juror off it
 // (by filing against them, say) after seeing the draw.
 //
-// Seed: the hash of the seed block (JURY_SEED_DELAY blocks after the move)
-// together with the hash of that block's commit certificate as sealed in the
-// next block. The certificate holds the precommit signatures of at least two
-// thirds of the validators over the seed block's hash, and nobody can compute
-// another validator's signature, so the seed block's proposer cannot try out
-// block contents until the jury suits it. What is left: the next block's
-// proposer chooses which quorum of signatures to seal (a few choices on a small
-// validator set, not unlimited retries). Blocks carry no VRF output yet; when
-// they do, that output is the better seed. The draw runs at least one block
-// after the certificate is sealed, never in the block that seals it. A chain
-// without sealed certificates (single-node test chains) uses the next block's
-// hash instead.
+// Seed: the VRF output of the seed block, JURY_SEED_DELAY blocks after the
+// move (core/consensus/block-vrf.ts): its proposer's ECVRF proof over the seed
+// the block before it left. One output per key and input, so nothing the seed
+// block's proposer puts in the block, and nothing anyone does with timestamps
+// or certificate signatures, changes the jury; and since the same seeds pick
+// each next proposer, nobody can steer which validator proposes the seed
+// block either. What is left is withholding: the seed block's proposer sees
+// the output first and may refuse to propose, which hands the round to
+// another validator with a different output (one more draw per refused round,
+// never a choice). Knowing the seed when the case moves would take holding
+// the proposer turns of all JURY_SEED_DELAY blocks in between. The draw runs
+// in the block after the seed block. (A block without a proof, possible only
+// on hand-built test chains since every real block after genesis must carry
+// one, seeds with its hash.)
 //
 // Who is eligible: one seat per verified human. Active miners whose account is
 // an active individual at or above court.juror_min_percent_human, read from
@@ -49,6 +51,8 @@
 
 import type { DatabaseSync } from 'node:sqlite';
 import { sha256 } from '../core/crypto.js';
+import { blockStore } from '../core/block.js';
+import { blockSeed } from '../core/consensus/block-vrf.js';
 import { getAccount } from '../core/account.js';
 import { getNumberParam } from '../config/params.js';
 import type { CourtCaseRow } from './case-apply.js';
@@ -211,21 +215,17 @@ function stakeAtSeating(db: DatabaseSync, accountId: string, frozen: Set<string>
   return { stake: earned > 0n ? earned : 0n, short: true };
 }
 
-/** The height of the first block that may draw this case's jury (the certificate of the seed block must already be sealed). */
+/** The height of the first block that may draw this case's jury: the one after the seed block. */
 export function juryDrawHeight(c: Pick<CourtCaseRow, 'jurySeedHeight'>): number | null {
-  return c.jurySeedHeight === null ? null : c.jurySeedHeight + 2;
+  return c.jurySeedHeight === null ? null : c.jurySeedHeight + 1;
 }
 
-/** The seed for a round's draw (see the top of this file), or null when its blocks are not there yet. */
+/** The seed for a round's draw (see the top of this file), or null when the seed block is not there yet. */
 export function jurySeed(db: DatabaseSync, c: CourtCaseRow, round: number): string | null {
   if (c.jurySeedHeight === null) return null;
-  const seedBlock = db.prepare('SELECT hash FROM blocks WHERE number = ?').get(c.jurySeedHeight) as { hash: string } | undefined;
-  const next = db.prepare('SELECT hash, prev_commit_cert_hash FROM blocks WHERE number = ?').get(c.jurySeedHeight + 1) as
-    | { hash: string; prev_commit_cert_hash: string | null }
-    | undefined;
-  if (!seedBlock || !next) return null;
-  const certPart = next.prev_commit_cert_hash ? `cert:${next.prev_commit_cert_hash}` : `next:${next.hash}`;
-  return sha256(`ae.court.jury.v2|${c.id}|${round}|${seedBlock.hash}|${certPart}`);
+  const seedBlock = blockStore(db).findByNumber(c.jurySeedHeight);
+  if (!seedBlock) return null;
+  return sha256(`ae.court.jury.v3|${c.id}|${round}|${blockSeed(seedBlock)}`);
 }
 
 /**

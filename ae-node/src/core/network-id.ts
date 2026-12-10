@@ -182,4 +182,22 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
 // 2026-12-09.12: blocks have a size limit. Validators vote NIL on a block over
 // MAX_BLOCK_BYTES (core/block-size.ts), so every block fits in one message on
 // every socket; proposers fill blocks to a smaller budget, lane by lane.
-export const CHAIN_RULES_VERSION = '2026-12-09.12';
+// 2026-12-09.13 (court, third pass): every block after genesis names its
+// proposer and carries its ECVRF proof (RFC 9381, edwards25519-SHA512-TAI) over
+// the parent's seed, both folded into the block hash (schema v33 columns
+// blocks.proposer_id and vrf_proof). Validators vote NIL on a block without a
+// proof that verifies against the proposer's registered VRF key, or naming a
+// proposer not scheduled for the current round or an earlier one; catch-up
+// sync refuses one. The proof's output is the block's seed: proposers are
+// drawn from the parent's seed instead of its hash, and the jury seed is the
+// seed block's output alone (ae.court.jury.v3), the seed block three blocks
+// after the move, drawn the block after it. Court: only vouches FOR a party
+// exclude jurors; the snapshot pool is seated as drawn (a frozen juror stakes
+// nothing, a juror short of the stake posts what it has and takes no share);
+// dismissal and withdrawal fees go to the fee pool; held payouts are rebased
+// and paid to their recipient before a guilty holder's stake is taken; a
+// convicted validator leaves (stake taken) once at least three others remain
+// and the others still make a quorum (court_validator_removals), and cannot
+// deregister first. Pool ops are capped at 20 a block, trial moves at 10;
+// post lengths are stored (court_arguments.text_chars).
+export const CHAIN_RULES_VERSION = '2026-12-09.13';

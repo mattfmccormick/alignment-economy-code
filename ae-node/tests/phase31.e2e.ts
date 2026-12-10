@@ -80,6 +80,8 @@ interface ValidatorSpec {
   accountId: string;
   identity: NodeIdentity;
   vrfPublicKey: string;
+  /** Proves the blocks this validator proposes (core/consensus/block-vrf.ts). */
+  vrfSecretKey: string;
   /** One account key per validator, shared by every node, so every node's
    *  accounts table is identical (the enforced state root compares them). */
   accountPublicKey: string;
@@ -88,10 +90,12 @@ interface ValidatorSpec {
 function buildValidatorSpecs(n: number): ValidatorSpec[] {
   const out: ValidatorSpec[] = [];
   for (let i = 0; i < n; i++) {
+    const vrf = Ed25519VrfProvider.generateKeyPair();
     out.push({
       accountId: `validator-${i}`,
       identity: generateNodeIdentity(),
-      vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
+      vrfPublicKey: vrf.publicKey,
+      vrfSecretKey: vrf.secretKey,
       accountPublicKey: generateKeyPair().publicKey,
     });
   }
@@ -302,6 +306,7 @@ describe('Phase 31: BFT block production with a real transaction', () => {
           accountId: specs[i].accountId,
           publicKey: specs[i].identity.publicKey,
           secretKey: specs[i].identity.secretKey,
+          vrfSecretKey: specs[i].vrfSecretKey,
         },
         day: 1,
         timeouts: { propose: 1500, prevote: 800, precommit: 800 },

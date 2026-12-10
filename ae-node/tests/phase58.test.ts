@@ -51,6 +51,7 @@ import { generateNodeIdentity, type NodeIdentity } from '../src/network/node-ide
 import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js';
 import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
 import { registerValidator } from '../src/core/consensus/registration.js';
+import { proveTestBlock, testVrfPublicKey } from './helpers/block-vrf.js';
 import { generateKeyPair } from '../src/core/crypto.js';
 import { chainDomain, type ChainDomain } from '../src/core/chain-domain.js';
 import {
@@ -179,7 +180,7 @@ describe('Phase 58: Block-hash inclusion of validator changes', () => {
     registerValidator(db, {
       accountId: local.account.id,
       nodePublicKey: identity.publicKey,
-      vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
+      vrfPublicKey: testVrfPublicKey(local.account.id),
       stake: pts(200),
     });
     const candidate = createFundedAccount(db, 500);
@@ -222,6 +223,7 @@ describe('Phase 58: Block-hash inclusion of validator changes', () => {
       transactions: [],
       validatorChanges: [change],
     };
+    proveTestBlock(env.db, payload);
     const consensus = new BFTConsensus({
       validatorSet: env.set,
       localAccountId: env.accountId,

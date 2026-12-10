@@ -39,11 +39,15 @@ import {
 import { VoteSet } from '../../src/core/consensus/vote-aggregator.js';
 import { PRECISION } from '../../src/core/constants.js';
 import { chainDomainFor } from '../../src/core/consensus/chain-domain.js';
+import { rememberVrfKey } from './block-vrf.js';
 
 export interface TestValidator {
   accountId: string;
+  /** Node key pair, plus the VRF key pair (as a key file holds it). */
   identity: NodeIdentity;
   vrfPublicKey: string;
+  /** Proves the blocks this validator proposes (core/consensus/block-vrf.ts). */
+  vrfSecretKey: string;
 }
 
 export interface ValidatorDb {
@@ -54,11 +58,19 @@ export interface ValidatorDb {
 const pts = (n: number): bigint => BigInt(n) * PRECISION;
 
 export function makeValidator(accountId = 'validator-1'): TestValidator {
+  const vrf = Ed25519VrfProvider.generateKeyPair();
+  rememberVrfKey(accountId, vrf.secretKey);
   return {
     accountId,
-    identity: generateNodeIdentity(),
-    vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
+    identity: { ...generateNodeIdentity(), vrf },
+    vrfPublicKey: vrf.publicKey,
+    vrfSecretKey: vrf.secretKey,
   };
+}
+
+/** A TestValidator as a producer's localValidator (node keys and the VRF secret). */
+export function asLocalValidator(v: TestValidator): { accountId: string; publicKey: string; secretKey: string; vrfSecretKey: string } {
+  return { accountId: v.accountId, publicKey: v.identity.publicKey, secretKey: v.identity.secretKey, vrfSecretKey: v.vrfSecretKey };
 }
 
 export function freshDb(): DatabaseSync {
@@ -135,7 +147,10 @@ export function appendCertifiedBlock(chain: ValidatorDb, v: TestValidator, txIds
   const store = blockStore(chain.db);
   const head = getLatestBlock(chain.db)!;
   const parentCert = head.number >= 1 ? store.findCommitCertificate(head.number) : null;
-  const block = createBlock(chain.db, day, txIds, null, parentCert ? computeCertHash(parentCert) : null);
+  const block = createBlock(chain.db, day, txIds, null, parentCert ? computeCertHash(parentCert) : null, {
+    accountId: v.accountId,
+    vrfSecretKey: v.vrfSecretKey,
+  });
   store.saveValidatorSnapshot(block.number, chain.set.listAll());
   store.saveCommitCertificate(
     block.number,

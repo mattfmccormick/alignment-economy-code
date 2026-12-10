@@ -154,7 +154,7 @@ export interface BftDriverConfig {
    * locally — closes the Session 44 gap where RoundController votes
    * blind on hashes without inspecting content.
    */
-  validateBlockContent?: (blockHash: string) => { valid: boolean; error?: string };
+  validateBlockContent?: (blockHash: string, round: number) => { valid: boolean; error?: string };
   /**
    * Session 54: delay first round start by this many ms after start().
    * Why this exists: when two validators boot at slightly different
@@ -736,8 +736,8 @@ export class BftDriver {
    * Pin a buffered proposal's block once it checks out: a valid signature for
    * this chain from the proposer selected for its height and round. Only the
    * first such proposal per (height, round) is pinned, and only when the
-   * proposer can be worked out (the seed for that height, its parent's hash,
-   * is known), so a flood cannot pin anything. See bufferedProposalPins.
+   * proposer can be worked out (the seed for that height, the VRF output its
+   * parent block left, is known), so a flood cannot pin anything. See bufferedProposalPins.
    */
   private pinBufferedProposal(p: Proposal): void {
     try {

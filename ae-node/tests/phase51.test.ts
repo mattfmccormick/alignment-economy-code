@@ -55,8 +55,10 @@ import {
 } from '../src/core/block.js';
 import { computeCertHash } from '../src/core/consensus/commit-certificate.js';
 import {
+  computeBlockPayloadHash,
   type IncomingBlockPayload,
 } from '../src/network/block-validator.js';
+import { proveTestBlock, testVrfPublicKey, vrfKeyOf } from './helpers/block-vrf.js';
 import { PRECISION } from '../src/core/constants.js';
 
 function freshDb(): DatabaseSync {
@@ -357,7 +359,7 @@ describe('Phase 51: Content-validation gate', () => {
     registerValidator(db, {
       accountId: acct.account.id,
       nodePublicKey: identity.publicKey,
-      vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
+      vrfPublicKey: testVrfPublicKey(acct.account.id),
       stake: pts(200),
     });
     const set = new SqliteValidatorSet(db);
@@ -372,6 +374,7 @@ describe('Phase 51: Content-validation gate', () => {
         accountId: acct.account.id,
         publicKey: identity.publicKey,
         secretKey: identity.secretKey,
+        vrfSecretKey: vrfKeyOf(acct.account.id),
       },
       day: 1,
     });
@@ -419,16 +422,15 @@ describe('Phase 51: Content-validation gate', () => {
       const sealed = parentCert ? computeCertHash(parentCert) : null;
       // An honest block carries the root of the state it builds on.
       const parentStateRoot = computeStateRoot(env.db);
-      const hash = computeBlockHash(
-        prev.number + 1, prev.hash, ts, merkleRoot, 1, sealed,
-        null, null, null, null, null, null, null, null, parentStateRoot,
-      );
-      const payload: IncomingBlockPayload = {
+      const payload: IncomingBlockPayload = proveTestBlock(env.db, {
         number: prev.number + 1,
         day: 1,
         timestamp: ts,
         previousHash: prev.hash,
-        hash,
+        hash: computeBlockHash(
+          prev.number + 1, prev.hash, ts, merkleRoot, 1, sealed,
+          null, null, null, null, null, null, null, null, parentStateRoot,
+        ),
         merkleRoot,
         transactionCount: 0,
         rebaseEvent: null,
@@ -436,7 +438,8 @@ describe('Phase 51: Content-validation gate', () => {
         transactions: [],
         parentStateRoot,
         ...(parentCert ? { parentCertificate: parentCert, prevCommitCertHash: sealed } : {}),
-      };
+      });
+      const hash = payload.hash;
       env.pm.emit('block:received', payload);
 
       const result = (env.producer as unknown as {
@@ -448,10 +451,7 @@ describe('Phase 51: Content-validation gate', () => {
       // sync could never get past it.
       if (parentCert) {
         const bare = { ...payload, parentCertificate: undefined, prevCommitCertHash: null };
-        bare.hash = computeBlockHash(
-          bare.number, bare.previousHash, ts, merkleRoot, 1, null,
-          null, null, null, null, null, null, null, null, parentStateRoot,
-        );
+        bare.hash = computeBlockPayloadHash(bare);
         env.pm.emit('block:received', bare);
         // Refused at the door now: it never takes a stash slot.
         assert.equal(env.producer.hasStashed(bare.hash), false, 'a block without its parent certificate is not stashed');

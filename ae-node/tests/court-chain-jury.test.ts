@@ -12,7 +12,8 @@ import { createVouch } from '../src/verification/vouching.js';
 import { chainBinding, deriveCaseId } from '../src/court/court-operation.js';
 import { getCourtCase } from '../src/court/case-apply.js';
 import { eligibleJurors, jurySeed, jurySizeFor } from '../src/court/jury.js';
-import { getLatestBlock } from '../src/core/block.js';
+import { getBlock, getLatestBlock } from '../src/core/block.js';
+import { blockSeed } from '../src/core/consensus/block-vrf.js';
 import {
   makeCourtNetwork,
   openCourtNode,
@@ -64,23 +65,22 @@ describe('jury draw', () => {
     const caseId = openCase(net, nodes);
     const moveHeight = demandTrial(net, nodes, caseId);
     const seedHeight = caseRow(nodes[0], caseId).jury_seed_height as number;
-    assert.equal(seedHeight, moveHeight + 2);
+    assert.equal(seedHeight, moveHeight + 3);
     commitCourt(nodes); // moveHeight + 1
-    commitCourt(nodes); // the seed block
-    assert.equal(caseRow(nodes[0], caseId).status, 'jury_pending', 'not drawn in the seed block itself');
+    commitCourt(nodes); // moveHeight + 2
     // The pool was fixed when the case moved, before the seed block existed.
     const pool = (nodes[0].prepare('SELECT juror_account_id FROM court_jury_pool WHERE case_id = ? ORDER BY juror_account_id').all(caseId) as Array<{ juror_account_id: string }>).map((r) => ({ accountId: r.juror_account_id }));
     assert.deepEqual(pool.map((j) => j.accountId), eligibleJurors(nodes[0], getCourtCase(nodes[0], caseId)!, getLatestBlock(nodes[0])!.timestamp).map((j) => j.accountId));
-    commitCourt(nodes); // seals the seed block's certificate
-    assert.equal(caseRow(nodes[0], caseId).status, 'jury_pending', 'not drawn in the block that seals the seed');
+    commitCourt(nodes); // the seed block
+    assert.equal(caseRow(nodes[0], caseId).status, 'jury_pending', 'not drawn in the seed block itself');
     commitCourt(nodes); // draw
     const seated = jurors(nodes[0], caseId);
     assert.equal(seated.length, 3);
-    // Exactly the draw the seed block and the block after it dictate (these
-    // test chains seal no certificates, so the next block's hash stands in).
+    // Exactly the draw the seed block's VRF output dictates.
     const seed = jurySeed(nodes[0], getCourtCase(nodes[0], caseId)!, 1)!;
-    const hashAt = (h: number) => (nodes[0].prepare('SELECT hash FROM blocks WHERE number = ?').get(h) as { hash: string }).hash;
-    assert.equal(seed, sha256(`ae.court.jury.v2|${caseId}|1|${hashAt(seedHeight)}|next:${hashAt(seedHeight + 1)}`));
+    const seedBlock = getBlock(nodes[0], seedHeight)!;
+    assert.ok(seedBlock.vrfProof, 'the seed block carries its proposer VRF proof');
+    assert.equal(seed, sha256(`ae.court.jury.v3|${caseId}|1|${blockSeed(seedBlock)}`));
     assert.equal(nodes[0].prepare('SELECT COUNT(*) AS n FROM court_jury_pool WHERE case_id = ?').get(caseId)!.n, 0, 'the snapshot goes once drawn');
     const expected = pool
       .map((j) => ({ id: j.accountId, s: sha256(`${seed}|${j.accountId}`) }))
@@ -97,10 +97,11 @@ describe('jury draw', () => {
     assert.deepEqual(courtState(nodes[2]), courtState(nodes[0]));
   });
 
-  it('timing cannot pick the jury: the same move at the same height draws differently only if the later seed block differs', () => {
-    // Two copies of one network diverge only AFTER the case moves (a different
-    // seed-block timestamp). The mover made the same move in both, and could
-    // not know which jury either would get.
+  it("the seed block's proposer cannot pick the jury: a seed block with other contents (here, another timestamp) draws the same jury", () => {
+    // Two copies of one network diverge only in the seed block: a different
+    // timestamp, so a different block hash. Under the old hash-based seed the
+    // proposer could try out timestamps (or contents, or certificate
+    // signatures) until the jury suited it; the VRF output is the same.
     const net = makeCourtNetwork({ jurors: 12 });
     const a = openCourtNode(net);
     const b = openCourtNode(net);
@@ -111,20 +112,18 @@ describe('jury draw', () => {
     const caseId = deriveCaseId(op, chainBinding(a));
     commitCourt([a, b], { court: [net.sign(a, 'bob', { type: 'court_demand_trial', caseId })] });
     commitCourt([a, b]);
-    // The seed block: different on the two copies.
+    commitCourt([a, b]);
+    // The seed block: a different timestamp, so a different hash, on each copy.
+    const seedHeight = caseRow(a, caseId).jury_seed_height as number;
+    assert.equal(getLatestBlock(a)!.number + 1, seedHeight);
     commitCourt([a], { advance: 10 });
     commitCourt([b], { advance: 11 });
-    commitCourt([a]);
-    commitCourt([b]);
+    assert.notEqual(getBlock(a, seedHeight)!.hash, getBlock(b, seedHeight)!.hash);
     commitCourt([a]);
     commitCourt([b]);
     assert.equal(jurors(a, caseId).length, 3);
-    assert.equal(jurors(b, caseId).length, 3);
-    // The draws are each a pure function of their own seed block (checked
-    // above); here the point is only that the move fixed neither.
-    const seedA = jurySeed(a, getCourtCase(a, caseId)!, 1);
-    const seedB = jurySeed(b, getCourtCase(b, caseId)!, 1);
-    assert.notEqual(seedA, seedB);
+    assert.deepEqual(jurors(b, caseId), jurors(a, caseId));
+    assert.equal(jurySeed(b, getCourtCase(b, caseId)!, 1), jurySeed(a, getCourtCase(a, caseId)!, 1));
   });
 
   it('seats 7 once 21 are eligible, and locks each juror stake', () => {

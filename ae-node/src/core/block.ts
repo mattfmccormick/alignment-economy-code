@@ -16,6 +16,8 @@ import { commitBlockSideEffects } from '../mining/rewards.js';
 import { getNumberParam } from '../config/params.js';
 import { runTransaction } from '../db/connection.js';
 import { computeStateRoot, recordStateRoot } from './state-root.js';
+import { blockSeed, proveBlockVrf } from './consensus/block-vrf.js';
+import { chainDomainFor } from './consensus/chain-domain.js';
 
 export function blockStore(db: DatabaseSync): IBlockStore {
   return new SqliteBlockStore(db);
@@ -121,6 +123,10 @@ export function computeBlockHash(
   // lane's digest can stand in its place: signed court operations (schema
   // v30, court/court-operation.ts). null when none adds nothing.
   courtOperationsHash: string | null = null,
+  // Appended after the court lane, tagged "|vrf:": the proposer's account id
+  // and its ECVRF proof (schema v33, core/consensus/block-vrf.ts). null adds
+  // nothing, so a block without them (genesis) hashes exactly as before.
+  vrf: { proposerId: string; vrfProof: string } | null = null,
 ): string {
   const certPart = prevCommitCertHash ?? '';
   const changesPart = validatorChangesHash ?? '';
@@ -133,8 +139,9 @@ export function computeBlockHash(
   const paramPart = paramChangesHash ?? '';
   const stateRootPart = parentStateRoot ? `|sr:${parentStateRoot}` : '';
   const courtPart = courtOperationsHash ? `|co:${courtOperationsHash}` : '';
+  const vrfPart = vrf ? `|vrf:${vrf.proposerId}:${vrf.vrfProof}` : '';
   return sha256(
-    `${number}${previousHash}${timestamp}${merkleRoot}${day}${certPart}${changesPart}${registrationsPart}${vouchPart}${minerPart}${panelPart}${taggingPart}${evidencePart}${paramPart}${stateRootPart}${courtPart}`,
+    `${number}${previousHash}${timestamp}${merkleRoot}${day}${certPart}${changesPart}${registrationsPart}${vouchPart}${minerPart}${panelPart}${taggingPart}${evidencePart}${paramPart}${stateRootPart}${courtPart}${vrfPart}`,
   );
 }
 
@@ -178,6 +185,7 @@ export function createBlockWithStore(
   txStore?: ITransactionStore,
   prevCommitCertHash: string | null = null,
   parentStateRoot: string | null = null,
+  vrf: { proposerId: string; vrfProof: string } | null = null,
 ): Block {
   const prev = store.findLatest();
   if (!prev) throw new Error('No genesis block found. Call createGenesisBlock first.');
@@ -187,7 +195,7 @@ export function createBlockWithStore(
   const number = prev.number + 1;
   const hash = computeBlockHash(
     number, prev.hash, timestamp, merkleRoot, day, prevCommitCertHash,
-    null, null, null, null, null, null, null, null, parentStateRoot,
+    null, null, null, null, null, null, null, null, parentStateRoot, null, vrf,
   );
 
   const block: Block = {
@@ -211,6 +219,8 @@ export function createBlockWithStore(
     minerOperations: null,
     panelOperations: null,
     taggingOperations: null,
+    proposerId: vrf?.proposerId ?? null,
+    vrfProof: vrf?.vrfProof ?? null,
   };
 
   store.insert(block, /* isGenesis */ false);
@@ -245,9 +255,16 @@ export function createBlock(
   txIds: string[],
   rebaseEvent: RebaseEvent | null = null,
   prevCommitCertHash: string | null = null,
+  /** The proposer's account id and VRF secret key, to prove the block (core/consensus/block-vrf.ts). */
+  proposer: { accountId: string; vrfSecretKey: string } | null = null,
 ): Block {
   // A block carries the state root of the state it builds on (core/state-root.ts),
   // so a chain built here syncs to other nodes under the same rules as a BFT one.
+  const prev = getLatestBlock(db);
+  const vrf =
+    proposer && prev
+      ? { proposerId: proposer.accountId, vrfProof: proveBlockVrf(proposer.vrfSecretKey, chainDomainFor(db), prev.number + 1, blockSeed(prev)) }
+      : null;
   const block = createBlockWithStore(
     blockStore(db),
     day,
@@ -256,6 +273,7 @@ export function createBlock(
     new SqliteTransactionStore(db),
     prevCommitCertHash,
     computeStateRoot(db),
+    vrf,
   );
   // Distribute the block's fees per the WP economics (20% Tier 1, 80% Tier 2
   // with a 60/40 lottery/baseline split). Idempotent â€” safe to re-call.

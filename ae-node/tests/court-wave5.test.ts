@@ -36,6 +36,8 @@ import { percentOf } from '../src/court/stakes.js';
 import { removeConvictedValidators } from '../src/court/settlement.js';
 import { MAX_TRIAL_MOVES_PER_BLOCK } from '../src/court/sweep.js';
 import { seatJury, vote } from './helpers/court-case.js';
+import { rememberVrfKey } from './helpers/block-vrf.js';
+import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js';
 import {
   makeCourtNetwork,
   openCourtNode,
@@ -76,11 +78,14 @@ const poolIds = (db: DatabaseSync, caseId: string) =>
 const nameOf = (net: CourtNetwork, accountId: string) => [...net.actors.values()].find((a) => a.accountId === accountId)!.name;
 
 let keySeq = 0;
+/** Seat `accountId` as a validator on every node (with a real VRF key, since it may be scheduled to propose). */
 function addValidator(nodes: DatabaseSync[], accountId: string): void {
   const k = (++keySeq).toString(16).padStart(2, '0');
+  const vrf = Ed25519VrfProvider.generateKeyPair();
+  rememberVrfKey(accountId, vrf.secretKey);
   for (const db of nodes) {
     new SqliteValidatorSet(db).insert({
-      accountId, nodePublicKey: `a${k}`.padEnd(64, '1'), vrfPublicKey: `b${k}`.padEnd(64, '2'), stake: 0n, registeredAt: getLatestBlock(db)!.timestamp,
+      accountId, nodePublicKey: `a${k}`.padEnd(64, '1'), vrfPublicKey: vrf.publicKey, stake: 0n, registeredAt: getLatestBlock(db)!.timestamp,
     });
   }
 }
@@ -398,6 +403,11 @@ describe('8. the per-party character limit reads stored lengths, not text', () =
       ALTER TABLE court_arguments DROP COLUMN text_chars;
       ALTER TABLE court_jurors DROP COLUMN stake_short;
       DROP TABLE court_validator_removals;
+      CREATE TABLE blocks_v32 AS SELECT number, day, timestamp, previous_hash, hash, merkle_root, transaction_count,
+        rebase_event, prev_commit_cert_hash, validator_changes, account_registrations, vouch_operations, miner_operations,
+        panel_operations, tagging_operations, evidence, param_changes, parent_state_root, court_operations FROM blocks;
+      DROP TABLE blocks;
+      ALTER TABLE blocks_v32 RENAME TO blocks;
       INSERT INTO court_arguments (id, case_id, seq, submitter_id, role, text, attachments, offers, created_at, height, content_hash)
         VALUES ('arg-1', 'case-1', 1, 'acct', 'challenger', 'hello there', NULL, NULL, 1, 1, 'h');
       UPDATE schema_version SET version = 32;
@@ -407,5 +417,6 @@ describe('8. the per-party character limit reads stored lengths, not text', () =
     const cols = (t: string) => (db.prepare(`PRAGMA table_info(${t})`).all() as Array<{ name: string }>).map((c) => c.name);
     assert.ok(cols('court_jurors').includes('stake_short'));
     assert.ok(cols('court_validator_removals').length > 0);
+    assert.ok(cols('blocks').includes('proposer_id') && cols('blocks').includes('vrf_proof'), 'blocks gain the proposer and its VRF proof');
   });
 });

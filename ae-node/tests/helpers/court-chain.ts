@@ -46,6 +46,8 @@ import {
 } from '../../src/core/state-root.js';
 import { makeNetwork, openNode, GENESIS_TS } from './lane-chain.js';
 import type { BuildGenesisSetResult } from '../../src/node/genesis-init.js';
+import { proveTestBlock } from './block-vrf.js';
+import { blockVrfProblem } from '../../src/core/consensus/block-vrf.js';
 
 export { GENESIS_TS };
 
@@ -148,7 +150,9 @@ export function buildCourtPayload(db: DatabaseSync, opts: CourtBlockOptions = {}
     parentStateRoot,
     court.length > 0 ? computeCourtOperationsHash(court) : null,
   );
-  return {
+  // Named and proven by the round-0 proposer (helpers/block-vrf.ts): its VRF
+  // output is the block's seed, which juries are drawn from.
+  return proveTestBlock(db, {
     number,
     day: prev.day,
     timestamp,
@@ -162,7 +166,7 @@ export function buildCourtPayload(db: DatabaseSync, opts: CourtBlockOptions = {}
     parentStateRoot,
     parentStateTables,
     ...(court.length > 0 ? { courtOperations: court } : {}),
-  };
+  });
 }
 
 /** Check and apply a payload as the commit path does. Throws if it would be refused. */
@@ -173,6 +177,8 @@ export function applyCourtPayload(db: DatabaseSync, payload: IncomingBlockPayloa
   if (!sigs.valid) throw new Error(`block refused: ${sigs.error}`);
   const mismatch = checkParentStateRoot(db, payload);
   if (mismatch) throw new Error(`block refused: ${mismatch.message}`);
+  const vrf = blockVrfProblem(db, payload);
+  if (vrf) throw new Error(`block refused: ${vrf}`);
   const block = payloadToBlock(payload);
   runTransaction(db, () => {
     const store = blockStore(db);

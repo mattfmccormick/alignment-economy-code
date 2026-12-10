@@ -35,6 +35,7 @@ import {
   getLatestBlock,
 } from '../src/core/block.js';
 import { generateNodeIdentity, type NodeIdentity } from '../src/network/node-identity.js';
+import { proveTestBlock } from './helpers/block-vrf.js';
 import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js';
 import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
 import { SnapshotValidatorSet } from '../src/core/consensus/SnapshotValidatorSet.js';
@@ -73,6 +74,7 @@ interface ValidatorHandle {
   accountId: string;
   identity: NodeIdentity;
   vrfPublicKey: string;
+  vrfSecretKey: string;
 }
 
 function setupValidators(count: number): {
@@ -89,14 +91,14 @@ function setupValidators(count: number): {
       acct.account.id,
     );
     const identity = generateNodeIdentity();
-    const vrfPublicKey = Ed25519VrfProvider.generateKeyPair().publicKey;
+    const { publicKey: vrfPublicKey, secretKey: vrfSecretKey } = Ed25519VrfProvider.generateKeyPair();
     registerValidator(db, {
       accountId: acct.account.id,
       nodePublicKey: identity.publicKey,
       vrfPublicKey,
       stake: pts(200),
     });
-    validators.push({ accountId: acct.account.id, identity, vrfPublicKey });
+    validators.push({ accountId: acct.account.id, identity, vrfPublicKey, vrfSecretKey });
   }
   return { db, set: new SqliteValidatorSet(db), validators };
 }
@@ -253,6 +255,8 @@ describe('Phase 42: Per-height validator-set snapshotting', () => {
       parentCertificate: cert,
       prevCommitCertHash,
     };
+    // Proposed (and VRF-proven) by a validator still active.
+    proveTestBlock(env.db, payload, { proposer: env.validators[1] });
 
     const consensus = new BFTConsensus({
       validatorSet: env.set,

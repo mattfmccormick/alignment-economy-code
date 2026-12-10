@@ -44,7 +44,7 @@ export interface BftRuntimeConfig {
    * to NIL whenever the local view of a hash's content fails to
    * validate.
    */
-  validateBlockContent?: (blockHash: string) => { valid: boolean; error?: string };
+  validateBlockContent?: (blockHash: string, round: number) => { valid: boolean; error?: string };
   /** Called when consensus commits a block. */
   onCommit: (
     height: number,

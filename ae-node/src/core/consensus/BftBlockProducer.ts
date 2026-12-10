@@ -244,6 +244,7 @@ import type { CommitCertificate } from './commit-certificate.js';
 import { computeCertHash, verifyCommitCertificate } from './commit-certificate.js';
 import { SnapshotValidatorSet } from './SnapshotValidatorSet.js';
 import { chainDomainFor } from './chain-domain.js';
+import { blockSeed, blockVrfProblem, proveBlockVrf, vrfKeyMatches } from './block-vrf.js';
 import type { ISignerGuard } from './signer-state.js';
 import { blockContentDigest } from '../../network/content-digest.js';
 import { BlockByteBudget, BLOCK_BUILD_BUDGET_BYTES, jsonBytes } from '../block-size.js';
@@ -563,6 +564,7 @@ export class BftBlockProducer {
     | ((regs: AccountRegistration[]) => void)
     | undefined;
   private readonly onTransactionsApplied: ((txs: WireTransaction[]) => void) | undefined;
+  private readonly localValidator: LocalValidator | undefined;
   private incomingBlockHandler:
     | ((data: unknown, senderId?: unknown, senderPublicKey?: unknown, relay?: unknown) => void)
     | null = null;
@@ -599,6 +601,15 @@ export class BftBlockProducer {
 
     const latest = getLatestBlock(this.db);
     const initialHeight = (latest?.number ?? 0) + 1;
+    this.localValidator = config.localValidator;
+    if (config.localValidator) {
+      const seat = config.validatorSet.findByAccountId(config.localValidator.accountId);
+      if (seat && !config.localValidator.vrfSecretKey) {
+        logger.warn('bft', 'this validator has no VRF secret key loaded: blocks it proposes cannot be proven, and validators will vote NIL on them');
+      } else if (seat && config.localValidator.vrfSecretKey && !vrfKeyMatches(config.localValidator.vrfSecretKey, seat.vrfPublicKey)) {
+        logger.warn('bft', "this validator's VRF secret key does not match its registered vrfPublicKey: validators will vote NIL on blocks it proposes");
+      }
+    }
 
     this.runtime = new BftRuntime({
       peerManager: config.peerManager,
@@ -606,12 +617,14 @@ export class BftBlockProducer {
       localValidator: config.localValidator,
       initialHeight,
       proposerSeedFor: (h) => {
-        // The seed for height h is the hash of block h-1 (its parent).
-        // Every node agrees because they all have block h-1 committed
-        // before they start consensus on height h.
-        if (h <= 1) return latest?.hash ?? '';
-        const parent = blockStore(this.db).findByNumber(h - 1);
-        return parent?.hash ?? '';
+        // The seed for height h is the seed block h-1 left: its proposer's
+        // VRF output (core/consensus/block-vrf.ts; the genesis hash for
+        // h = 1). Every node agrees because they all have block h-1
+        // committed before they start consensus on height h. Not the parent
+        // hash: a proposer can try out block contents until the hash picks
+        // the next proposer it wants, but cannot change its VRF output.
+        const parent = h <= 1 ? (latest ?? blockStore(this.db).findByNumber(0)) : blockStore(this.db).findByNumber(h - 1);
+        return parent ? blockSeed(parent) : '';
       },
       blockProviderFor: (h, r, lockedHash) => this.provideBlock(h, r, lockedHash),
       // Content-validation gate (Session 45). The stash holds the only
@@ -621,7 +634,7 @@ export class BftBlockProducer {
       // timestamp pre-filter ran, only timestamp-valid blocks made it
       // into the stash, so a stash-presence check IS the content check
       // for now. Future content invariants would extend this.
-      validateBlockContent: (hash) => this.validateStashedBlock(hash),
+      validateBlockContent: (hash, round) => this.validateStashedBlock(hash, round),
       onCommit: (h, hash, cert) => this.onCommit(h, hash, cert),
       onApplyFailed: config.onApplyFailed,
       onEquivocation: config.onEquivocation,
@@ -1224,8 +1237,8 @@ export class BftBlockProducer {
    * If the controller is asked to vote on a hash whose content we
    * can't see, voting NIL is strictly safer than voting blind.
    */
-  private validateStashedBlock(blockHash: string): { valid: boolean; error?: string } {
-    const result = this.checkStashedBlock(blockHash);
+  private validateStashedBlock(blockHash: string, round?: number): { valid: boolean; error?: string } {
+    const result = this.checkStashedBlock(blockHash, round);
     if (!result.valid) {
       // Remember the refusal on the copy: only a refused copy may be replaced
       // by a different copy of the same hash (addToStash).
@@ -1235,7 +1248,7 @@ export class BftBlockProducer {
     return result;
   }
 
-  private checkStashedBlock(blockHash: string): { valid: boolean; error?: string } {
+  private checkStashedBlock(blockHash: string, round?: number): { valid: boolean; error?: string } {
     const payload = this.stash.get(blockHash)?.payload;
     if (!payload) {
       return { valid: false, error: `no stashed content for blockHash ${blockHash.slice(0, 12)}…` };
@@ -1262,6 +1275,11 @@ export class BftBlockProducer {
     if (head && (payload.number !== head.number + 1 || payload.previousHash !== head.hash)) {
       return { valid: false, error: `block ${payload.number} does not extend our head ${head.number}` };
     }
+    // The proposer it names must be scheduled for a round of this height up
+    // to the one being voted on, and its VRF proof over the parent's seed must
+    // verify against its registered key (core/consensus/block-vrf.ts).
+    const vrfProblem = blockVrfProblem(this.db, payload, { round, validatorSet: this.validatorSet });
+    if (vrfProblem) return { valid: false, error: vrfProblem };
     // A block after the first must carry its parent's certificate. Catch-up
     // sync refuses a block without one, so voting one in would leave a block
     // in the chain that no new node could ever get past.
@@ -1460,6 +1478,17 @@ export class BftBlockProducer {
     } as Record<string, unknown>);
   }
 
+  /** This node's proposer id and VRF proof for a candidate at `height`, or null without a VRF key. */
+  private proveCandidate(height: number, parent: Block | null): { proposerId: string; vrfProof: string } | null {
+    const local = this.localValidator;
+    if (!local?.vrfSecretKey) {
+      logger.error('bft', `cannot prove block ${height}: this validator has no VRF secret key loaded; validators will vote NIL on it`);
+      return null;
+    }
+    const parentSeed = parent ? blockSeed(parent) : '';
+    return { proposerId: local.accountId, vrfProof: proveBlockVrf(local.vrfSecretKey, chainDomainFor(this.db), height, parentSeed) };
+  }
+
   private buildCandidateBlock(height: number, round: number): string {
     const latest = getLatestBlock(this.db);
     const previousHash = latest?.hash ?? '0'.repeat(64);
@@ -1592,6 +1621,11 @@ export class BftBlockProducer {
     const parentStateTables = computeStateTableDigests(this.db);
     const parentStateRoot = stateRootFromTableDigests(parentStateTables)!;
 
+    // This node's VRF proof over the seed the parent left: the new block's
+    // seed (core/consensus/block-vrf.ts). Without the key the block cannot be
+    // proven and validators will vote NIL on it; the round moves on.
+    const vrf = this.proveCandidate(height, latest);
+
     const hash = computeBlockHash(
       height,
       previousHash,
@@ -1609,6 +1643,7 @@ export class BftBlockProducer {
       paramChangesHash,
       parentStateRoot,
       courtOperationsHash,
+      vrf,
     );
 
     // Session 53 fix: include parentCertificate + parentValidatorSnapshot
@@ -1660,6 +1695,7 @@ export class BftBlockProducer {
       ...(courtOperations.length > 0 ? { courtOperations } : {}),
       ...(parentCert ? { parentCertificate: parentCert } : {}),
       ...(parentSnapshot ? { parentValidatorSnapshot: parentSnapshot } : {}),
+      ...(vrf ? { proposerId: vrf.proposerId, vrfProof: vrf.vrfProof } : {}),
     };
 
     this.ownCandidates.add(hash);

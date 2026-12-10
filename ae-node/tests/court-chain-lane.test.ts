@@ -144,7 +144,7 @@ describe('court op lane', () => {
       const row = caseRow(db, caseId);
       assert.equal(row.status, 'jury_pending');
       // Seeded by a block that did not exist yet when the case moved.
-      assert.equal(row.jury_seed_height, p.number + 2);
+      assert.equal(row.jury_seed_height, p.number + 3);
     }
     assert.deepEqual(courtState(nodes[1]), courtState(nodes[0]));
   });

@@ -541,7 +541,7 @@ describe("the proposer judges queued work at the block's timestamp (finding 6)",
       db: chain.db,
       peerManager: new PeerManager(v.identity, v.accountId, 'lanes2-timestamp'),
       validatorSet: chain.set,
-      localValidator: { accountId: v.accountId, publicKey: v.identity.publicKey, secretKey: v.identity.secretKey },
+      localValidator: { accountId: v.accountId, publicKey: v.identity.publicKey, secretKey: v.identity.secretKey, vrfSecretKey: v.vrfSecretKey },
       day: 1,
       pendingAccountRegistrations: (ts) => {
         seen.regs = ts;

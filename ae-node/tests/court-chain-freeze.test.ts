@@ -290,7 +290,7 @@ describe('filing and arbitration', () => {
       const row = caseRow(db, caseId);
       assert.equal(row.status, 'jury_pending');
       assert.equal(row.trial_demanded, 1);
-      assert.equal(row.jury_seed_height, p.number + 2);
+      assert.equal(row.jury_seed_height, p.number + 3);
     }
     // Withdrawal is over once the case leaves arbitration.
     const late = net.sign(nodes[0], 'alice', { type: 'court_withdraw', caseId });

@@ -159,6 +159,8 @@ function blockForWire(db: DatabaseSync, n: number) {
     transactions: [],
     prevCommitCertHash: (row.prev_commit_cert_hash as string | null) ?? null,
     ...(row.parent_state_root ? { parentStateRoot: row.parent_state_root as string } : {}),
+    proposerId: (row.proposer_id as string | null) ?? null,
+    vrfProof: (row.vrf_proof as string | null) ?? null,
   };
 }
 

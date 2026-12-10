@@ -34,6 +34,7 @@ import { initializeSchema } from '../src/db/schema.js';
 import { seedParams } from '../src/config/params.js';
 import { createAccount, getAccount } from '../src/core/account.js';
 import { generateNodeIdentity, type NodeIdentity } from '../src/network/node-identity.js';
+import { validatorNodeIdentity } from './helpers/block-vrf.js';
 import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js';
 import { registerValidator } from '../src/core/consensus/registration.js';
 import { generateKeyPair, deriveAccountId, signTransactionPayload } from '../src/core/crypto.js';
@@ -197,16 +198,11 @@ describe('Phase 35: Multi-runner end-to-end BFT', () => {
     resetRateLimits();
 
     // ── Validator setup (deterministic across both DBs) ──────────────
-    const valA: ValidatorSpec = {
-      accountId: 'val-a',
-      identity: generateNodeIdentity(),
-      vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
-    };
-    const valB: ValidatorSpec = {
-      accountId: 'val-b',
-      identity: generateNodeIdentity(),
-      vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
-    };
+    // Each key file holds the VRF key pair too: it proves the blocks that node proposes.
+    const idA = validatorNodeIdentity();
+    const idB = validatorNodeIdentity();
+    const valA: ValidatorSpec = { accountId: 'val-a', identity: idA, vrfPublicKey: idA.vrf.publicKey };
+    const valB: ValidatorSpec = { accountId: 'val-b', identity: idB, vrfPublicKey: idB.vrf.publicKey };
     const validators = [valA, valB];
 
     const senderKeys = generateKeyPair();
