@@ -36,6 +36,7 @@
 //     transport envelope signature. Finality comes from commit certificates
 //     (quorum precommits), checked in step 8 and by catch-up sync.
 
+import { blockContentBytes, MAX_BLOCK_BYTES } from '../core/block-size.js';
 import { DatabaseSync } from 'node:sqlite';
 import type { Block } from '../core/types.js';
 import { getLatestBlock, computeBlockHash, computeMerkleRoot, blockStore } from '../core/block.js';
@@ -355,6 +356,8 @@ export function validateIncomingBlock(
     skipBlockTimestampWindow?: boolean;
     /** Override "now" for deterministic tests. */
     nowSec?: number;
+    /** Skip MAX_BLOCK_BYTES (catch-up sync; see checkBlockContentIntegrity). */
+    skipSizeLimit?: boolean;
   },
 ): ValidationResult {
   // 1. Producer authentication
@@ -415,6 +418,7 @@ export function validateIncomingBlock(
   const integrity = checkBlockContentIntegrity(payload, {
     allowMissingTxIds: opts.allowMissingTxIds,
     allowMissingTransactions: opts.allowMissingTransactions,
+    skipSizeLimit: opts.skipSizeLimit,
   });
   if (!integrity.valid) return integrity;
 
@@ -798,8 +802,27 @@ export function payloadToBlock(payload: IncomingBlockPayload): Block {
  */
 export function checkBlockContentIntegrity(
   payload: IncomingBlockPayload,
-  opts: { allowMissingTxIds?: boolean; allowMissingTransactions?: boolean } = {},
+  opts: {
+    allowMissingTxIds?: boolean;
+    allowMissingTransactions?: boolean;
+    /**
+     * Skip MAX_BLOCK_BYTES. Catch-up sync sets this: a block it replays is
+     * proven final by its commit certificate, and refusing a final block
+     * would leave the node stuck below it for good. The limit binds where it
+     * matters, before anyone votes (the producer's admission and vote gate).
+     */
+    skipSizeLimit?: boolean;
+  } = {},
 ): ValidationResult {
+  // Size before anything else, so an oversized copy costs one measurement.
+  // A block over the limit could not reach every node in one message
+  // (core/block-size.ts), so no validator may vote for one.
+  if (!opts.skipSizeLimit) {
+    const bytes = blockContentBytes(payload);
+    if (bytes > MAX_BLOCK_BYTES) {
+      return { valid: false, error: `block is ${bytes} bytes, more than the limit of ${MAX_BLOCK_BYTES}` };
+    }
+  }
   // Shape first. Every lane must be a list of objects with a string
   // signature (registrations: fully formed). Before this, a lane shipped as
   // {} or 5 hashed as "empty", skipped the signature checks, and then threw

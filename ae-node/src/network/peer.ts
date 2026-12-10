@@ -1,3 +1,4 @@
+import { MAX_MESSAGE_BYTES } from '../core/block-size.js';
 import WebSocket from 'ws';
 import { EventEmitter } from 'events';
 import { randomBytes } from 'node:crypto';
@@ -94,12 +95,58 @@ export const DEFAULT_GOSSIP_RATES: Readonly<Partial<Record<NetworkMessage['type'
   get_peers: { burst: 10, perSec: 1 },
   peers: { burst: 10, perSec: 1 },
   ping: { burst: 20, perSec: 2 },
+  // A peer handshakes once per connection. Another handshake on a connection
+  // that already completed one costs a signature check and a signed reply.
+  handshake: { burst: 2, perSec: 0.05 },
+  handshake_ack: { burst: 2, perSec: 0.05 },
 };
+
+/** The consensus message types, which are admitted by the consensus gate before they are passed on. */
+export type ConsensusMessageType = 'proposal' | 'prevote' | 'precommit';
+
+/**
+ * How many proposals and votes one VALIDATOR (the signer, whoever relays the
+ * message) may get passed on by this node. An honest validator signs one
+ * prevote and one precommit per round, and a proposal only in rounds it is
+ * selected for; these leave room for very fast rounds. A faulty validator
+ * spamming validly signed messages is held to this at every node, so it
+ * cannot use honest relays to flood the network, and it does not use up
+ * anyone else's budget.
+ */
+export const DEFAULT_SIGNER_RATES: Readonly<Record<ConsensusMessageType, GossipRate>> = {
+  proposal: { burst: 100, perSec: 30 },
+  prevote: { burst: 600, perSec: 200 },
+  precommit: { burst: 600, perSec: 200 },
+};
+
+/**
+ * What PeerManager asks the consensus engine about a proposal or vote before
+ * passing it on (core/consensus/gossip-gate.ts implements it). `message` is
+ * the normalized message, which is what gets handed to listeners and relayed;
+ * `signer` keys the signer's own rate limit. A refusal is `invalid` when it is
+ * provable on any honest node's view (an honest peer never relays one): only
+ * those count against the peer that sent it.
+ */
+export interface ConsensusAdmission {
+  check(
+    type: ConsensusMessageType,
+    data: unknown,
+  ): { ok: true; message: unknown; signer: string } | { ok: false; invalid: boolean; reason: string };
+}
 
 /** Optional knobs for PeerManager (tests mostly). */
 export interface PeerManagerOptions {
   /** Override per-type gossip rate limits (merged over DEFAULT_GOSSIP_RATES). */
   gossipRates?: Partial<Record<NetworkMessage['type'], GossipRate>>;
+  /** Override per-signer consensus rate limits (merged over DEFAULT_SIGNER_RATES). */
+  signerRates?: Partial<Record<ConsensusMessageType, GossipRate>>;
+  /**
+   * Provably invalid messages (consensus messages, candidate blocks) one peer
+   * may send within a minute before it is disconnected.
+   */
+  invalidMessageLimit?: number;
+  /** Clock in milliseconds for rate limits and the refused set. Defaults to Date.now. */
+  now?: () => number;
 }
 
 /**
@@ -112,6 +159,19 @@ export interface PeerManagerOptions {
  * senderId is the sender's own claim; senderPublicKey is the node key this
  * connection authenticated in its handshake (isAuthenticatedSender), so it is
  * what listeners key per-peer quotas and limits on.
+ *
+ * Calling it is also what marks the item seen. An item no listener accepted
+ * is not marked seen, so a copy from another peer is considered afresh (the
+ * refusal may have been local and passing: a clock a little off, a block not
+ * applied yet, a junk copy that got here first). The same peer resending the
+ * same refused item within REFUSED_TTL_MS is not reconsidered.
+ *
+ * It may be called later than the emit (the block producer passes a
+ * candidate block on only once a proposal names it).
+ *
+ * Proposals and votes do not get a relay callback: they are relayed when the
+ * consensus gate (setConsensusAdmission) admits them, before any listener
+ * sees them, and listeners get the normalized message.
  */
 export type RelayFn = () => void;
 
@@ -144,6 +204,32 @@ export class PeerManager extends EventEmitter {
   private buckets = new Map<string, { tokens: number; at: number }>();
   private readonly gossipRates: Partial<Record<NetworkMessage['type'], GossipRate>>;
   private rateDropsLogged = 0;
+  /** Consensus token buckets by `signer|type`: the validator that signed the message, not the peer relaying it. */
+  private signerBuckets = new Map<string, { tokens: number; at: number }>();
+  private readonly signerRates: Record<ConsensusMessageType, GossipRate>;
+  /** Checks proposals and votes before they are passed on (installed by the consensus runtime). */
+  private consensusAdmission: ConsensusAdmission | null = null;
+  /**
+   * Items a listener refused, by `type|peer key|digest`, with the time the
+   * refusal expires. Only the same peer's resend of the same item is skipped;
+   * see RelayFn.
+   */
+  private refused = new Map<string, number>();
+  static readonly REFUSED_TTL_MS = 30_000;
+  private static readonly MAX_REFUSED = 10_000;
+  /** Provably invalid messages per peer key in the current window. */
+  private invalidStrikes = new Map<string, { count: number; since: number }>();
+  private readonly invalidMessageLimit: number;
+  static readonly DEFAULT_INVALID_MESSAGE_LIMIT = 20;
+  private static readonly INVALID_WINDOW_MS = 60_000;
+  /**
+   * Messages a socket may send before it completes a handshake: one handshake
+   * (or ack) is all an honest node sends. Counted before the signature check,
+   * so a stranger cannot make this node verify or sign without limit.
+   */
+  static readonly PRE_HANDSHAKE_RATE: GossipRate = { burst: 4, perSec: 0.5 };
+  private preHandshakeBuckets = new WeakMap<WebSocket, { tokens: number; at: number }>();
+  private readonly now: () => number;
   private maxPeers: number;
   private nodeId: string;
   private version: string;
@@ -189,6 +275,9 @@ export class PeerManager extends EventEmitter {
   ) {
     super();
     this.gossipRates = { ...DEFAULT_GOSSIP_RATES, ...options.gossipRates };
+    this.signerRates = { ...DEFAULT_SIGNER_RATES, ...options.signerRates };
+    this.invalidMessageLimit = options.invalidMessageLimit ?? PeerManager.DEFAULT_INVALID_MESSAGE_LIMIT;
+    this.now = options.now ?? (() => Date.now());
     this.identity = identity;
     this.nodeId = nodeId;
     this.version = '0.1.0';
@@ -200,6 +289,16 @@ export class PeerManager extends EventEmitter {
 
   setBlockHeight(height: number): void {
     this.blockHeight = height;
+  }
+
+  /**
+   * Install the check proposals and votes must pass before this node hands
+   * them to listeners or passes them on (the consensus runtime does this).
+   * Without one, this node has nothing to check them with: it hands them to
+   * its listeners and never relays them.
+   */
+  setConsensusAdmission(admission: ConsensusAdmission | null): void {
+    this.consensusAdmission = admission;
   }
 
   getBlockHeight(): number {
@@ -296,7 +395,9 @@ export class PeerManager extends EventEmitter {
     const url = peerUrl(host, port);
 
     try {
-      const ws = new WebSocket(url);
+      // The same message limit as inbound sockets (node.ts): ws would
+      // otherwise accept 100 MiB on the sockets this node dials.
+      const ws = new WebSocket(url, { maxPayload: MAX_MESSAGE_BYTES });
       this.outboundSockets.add(ws);
 
       ws.on('open', () => {
@@ -311,10 +412,7 @@ export class PeerManager extends EventEmitter {
         ws.send(createMessage('handshake', handshake, this.nodeId, this.identity));
       });
 
-      ws.on('message', (data) => {
-        const msg = parseMessage(data.toString());
-        if (msg) this.handleMessage(msg, ws, host, port);
-      });
+      ws.on('message', (data) => this.onRawMessage(ws, data, host, port));
 
       // Track whether the close that follows is from a peer that completed
       // the handshake (peer in this.peers) or from a connection that never
@@ -386,9 +484,14 @@ export class PeerManager extends EventEmitter {
     // and the gossiped peer list; the connection itself works fine either way,
     // since it is already open and bidirectional.
     const host = normalizeHost(remoteAddress);
-    ws.on('message', (data) => {
-      const msg = parseMessage(data.toString());
-      if (msg) this.handleMessage(msg, ws, host, 0);
+    ws.on('message', (data) => this.onRawMessage(ws, data, host, 0));
+    // A frame the socket refuses (over MAX_MESSAGE_BYTES, or malformed) is
+    // reported here, and the socket closes. With no listener the error was
+    // thrown instead, and the CLI exits on an uncaught exception: one peer
+    // sending one oversized message took the node down.
+    ws.on('error', (err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      logger.warn('p2p', `inbound socket error from ${host}: ${msg}`);
     });
 
     ws.on('close', () => {
@@ -407,6 +510,38 @@ export class PeerManager extends EventEmitter {
         }
       }
     });
+  }
+
+  /**
+   * Every frame from a socket lands here. A socket that has not completed a
+   * handshake gets a few frames (PRE_HANDSHAKE_RATE) and is closed past that:
+   * parsing a frame checks its signature and some replies are signed, and
+   * nothing but a handshake is answered before one completes anyway.
+   */
+  private onRawMessage(ws: WebSocket, data: WebSocket.RawData, host: string, port: number): void {
+    if (!this.isAuthenticatedSocket(ws)) {
+      let b = this.preHandshakeBuckets.get(ws);
+      const now = this.now();
+      const rate = PeerManager.PRE_HANDSHAKE_RATE;
+      if (!b) {
+        b = { tokens: rate.burst, at: now };
+        this.preHandshakeBuckets.set(ws, b);
+      } else {
+        b.tokens = Math.min(rate.burst, b.tokens + ((now - b.at) / 1000) * rate.perSec);
+        b.at = now;
+      }
+      if (b.tokens < 1) {
+        try {
+          ws.close(4009, 'too many messages before handshake');
+        } catch {
+          /* already closing */
+        }
+        return;
+      }
+      b.tokens -= 1;
+    }
+    const msg = parseMessage(data.toString());
+    if (msg) this.handleMessage(msg, ws, host, port);
   }
 
   private handleMessage(msg: NetworkMessage, ws: WebSocket, host: string, port: number): void {
@@ -461,6 +596,9 @@ export class PeerManager extends EventEmitter {
         break;
       }
       case 'get_peers': {
+        // Only to a peer that completed a handshake: each answer is signed
+        // (CPU), and the list is this node's topology.
+        if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
         const peerList = this.getPeerList();
         ws.send(createMessage('peers', peerList, this.nodeId, this.identity));
         break;
@@ -494,16 +632,31 @@ export class PeerManager extends EventEmitter {
       }
       case 'new_block': {
         if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
-        // New if this (hash, round, content) is: a junk copy under a real
-        // block's hash and round no longer shadows the real copy.
-        if (!this.markBlockSeen(msg.data)) return;
+        // New unless this (hash, round, content) was already accepted: a junk
+        // copy under a real block's hash and round does not shadow the real
+        // copy, and a copy refused here is considered again when it comes
+        // back (no refused set: the block producer's checks are cached, and
+        // every delivering peer is recorded on the copy it holds).
+        const variant = this.blockVariantOf(msg.data);
+        if (!variant || !this.blockVariantIsNew(variant)) return;
         // The third arg (publicKey) lets validators bind producer identity to
         // the cryptographic key, not just the spoofable senderId string. The
         // fourth relays the block onward: called only by a listener that
-        // accepted it (BftBlockProducer stashing it, ChainSync finding it a
-        // valid next block). Relaying everything before anyone looked at it
-        // let one bad block cross the whole network, every node passing it on.
-        this.emit('block:received', msg.data, msg.senderId, msg.publicKey, this.relayOnce('new_block', msg));
+        // accepted it (BftBlockProducer, once a proposal names the block, or
+        // for a block it holds a commit certificate for). Relaying everything
+        // before anyone looked at it let one bad block cross the whole
+        // network, every node passing it on. The fifth reports a copy that is
+        // provably invalid (its contents are not what its hash commits to),
+        // counted against the sender (recordInvalid).
+        let relayed = false;
+        const relay = () => {
+          if (relayed) return;
+          relayed = true;
+          this.recordBlockVariant(variant);
+          this.relayGossip('new_block', msg.data, msg.senderId);
+        };
+        const reportInvalid = (reason: string) => this.recordInvalid(msg.publicKey, ws, 'new_block', reason);
+        this.emit('block:received', msg.data, msg.senderId, msg.publicKey, relay, reportInvalid);
         break;
       }
       case 'new_transaction': {
@@ -511,8 +664,7 @@ export class PeerManager extends EventEmitter {
         // signature, so a junk body under a real id would otherwise block the
         // real one) and relayed once the node has recorded it as pending.
         if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
-        if (!this.markSeenAndAccept(this.seenTx, this.contentKey(msg.data), 5000)) return;
-        this.emit('transaction:received', msg.data, msg.senderId, msg.publicKey, this.relayOnce('new_transaction', msg));
+        this.gossipAfterAccept('new_transaction', 'transaction:received', msg, this.seenTx, 5000);
         break;
       }
       case 'new_account': {
@@ -524,16 +676,14 @@ export class PeerManager extends EventEmitter {
         // after the receiving handler checked the proof of work and the
         // signature and queued it (the relay callback).
         if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
-        if (!this.markSeenAndAccept(this.seenAccounts, this.contentKey(msg.data), 5000)) return;
-        this.emit('account:received', msg.data, msg.senderId, msg.publicKey, this.relayOnce('new_account', msg));
+        this.gossipAfterAccept('new_account', 'account:received', msg, this.seenAccounts, 5000);
         break;
       }
       case 'new_miner_op': {
         // Same discipline as every operation lane: deduped on content,
         // relayed only once the handler verified and queued it.
         if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
-        if (!this.markSeenAndAccept(this.seenMinerOps, this.contentKey(msg.data), 5000)) return;
-        this.emit('miner_op:received', msg.data, msg.senderId, msg.publicKey, this.relayOnce('new_miner_op', msg));
+        this.gossipAfterAccept('new_miner_op', 'miner_op:received', msg, this.seenMinerOps, 5000);
         break;
       }
       case 'new_court_op': {
@@ -542,8 +692,7 @@ export class PeerManager extends EventEmitter {
         // checked the op in full (court/admission.ts) and queued it, so a peer
         // cannot use this node to spread operations that cannot apply.
         if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
-        if (!this.markSeenAndAccept(this.seenCourtOps, this.contentKey(msg.data), 5000)) return;
-        this.emit('court_op:received', msg.data, msg.senderId, msg.publicKey, this.relayOnce('new_court_op', msg));
+        this.gossipAfterAccept('new_court_op', 'court_op:received', msg, this.seenCourtOps, 5000);
         break;
       }
       case 'new_panel_op': {
@@ -552,8 +701,7 @@ export class PeerManager extends EventEmitter {
         // never on receipt. Authenticated, deduped on content, relayed once
         // the handler queued it.
         if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
-        if (!this.markSeenAndAccept(this.seenPanelOps, this.contentKey(msg.data), 5000)) return;
-        this.emit('panel_op:received', msg.data, msg.senderId, msg.publicKey, this.relayOnce('new_panel_op', msg));
+        this.gossipAfterAccept('new_panel_op', 'panel_op:received', msg, this.seenPanelOps, 5000);
         break;
       }
       case 'new_tagging_op': {
@@ -562,8 +710,7 @@ export class PeerManager extends EventEmitter {
         // block commit, authenticated, deduped on content, relayed once the
         // handler queued it.
         if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
-        if (!this.markSeenAndAccept(this.seenTaggingOps, this.contentKey(msg.data), 5000)) return;
-        this.emit('tagging_op:received', msg.data, msg.senderId, msg.publicKey, this.relayOnce('new_tagging_op', msg));
+        this.gossipAfterAccept('new_tagging_op', 'tagging_op:received', msg, this.seenTaggingOps, 5000);
         break;
       }
       case 'new_param_change': {
@@ -575,8 +722,7 @@ export class PeerManager extends EventEmitter {
         if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
         const change = msg.data as { proposalId?: unknown };
         if (typeof change?.proposalId !== 'string' || !change.proposalId) return;
-        if (!this.markSeenAndAccept(this.seenParamChanges, this.contentKey(msg.data), 1000)) return;
-        this.emit('param_change:received', msg.data, msg.senderId, msg.publicKey, this.relayOnce('new_param_change', msg));
+        this.gossipAfterAccept('new_param_change', 'param_change:received', msg, this.seenParamChanges, 1000);
         break;
       }
       case 'new_evidence': {
@@ -588,8 +734,7 @@ export class PeerManager extends EventEmitter {
         if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
         const first = (msg.data as { first?: Record<string, unknown> })?.first;
         if (!first || typeof first !== 'object') return;
-        if (!this.markSeenAndAccept(this.seenEvidence, this.contentKey(msg.data), 1000)) return;
-        this.emit('evidence:received', msg.data, msg.senderId, msg.publicKey, this.relayOnce('new_evidence', msg));
+        this.gossipAfterAccept('new_evidence', 'evidence:received', msg, this.seenEvidence, 1000);
         break;
       }
       case 'new_vouch_op': {
@@ -599,8 +744,7 @@ export class PeerManager extends EventEmitter {
         // submitting node's own turn. Authenticated + deduped like the others.
         // Deduped on content, relayed once the handler verified and queued it.
         if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
-        if (!this.markSeenAndAccept(this.seenVouchOps, this.contentKey(msg.data), 5000)) return;
-        this.emit('vouch_op:received', msg.data, msg.senderId, msg.publicKey, this.relayOnce('new_vouch_op', msg));
+        this.gossipAfterAccept('new_vouch_op', 'vouch_op:received', msg, this.seenVouchOps, 5000);
         break;
       }
       case 'get_blocks': {
@@ -615,41 +759,23 @@ export class PeerManager extends EventEmitter {
         this.emit('blocks:received', msg.data, msg.senderId, msg.publicKey);
         break;
       }
-      case 'proposal': {
-        if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
-        // The proposal payload is itself an inner-signed Proposal object;
-        // BFT-layer code (RoundController) re-verifies the inner signature.
-        // peer.ts only authenticates the gossip-layer sender. Deduped on the
-        // whole content, signature included: keyed on (height, round,
-        // proposer, block hash) alone, a forged copy sent ahead of the real
-        // proposal (the proposer is known in advance) was relayed everywhere
-        // and made every node drop the real one.
-        if (!this.markSeenAndAccept(this.seenProposals, this.contentKey(msg.data), 1000)) return;
-        this.emit('proposal:received', msg.data, msg.senderId, msg.publicKey);
-        this.relayGossip('proposal', msg.data, msg.senderId);
-        break;
-      }
-      case 'prevote': {
-        // Deduped on the whole content, signature included. Keyed on (kind,
-        // height, round, validator, block hash) alone, a peer could send a
-        // junk vote for every validator under the slot of the proposal it had
-        // just seen (or NIL votes for rounds ahead) and every node dropped the
-        // real votes when they came: no quorum, ever. A double-signer's two
-        // votes still both get through (they differ).
-        if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
-        if (!this.markSeenAndAccept(this.seenVotes, this.contentKey(msg.data), 5000)) return;
-        this.emit('prevote:received', msg.data, msg.senderId, msg.publicKey);
-        this.relayGossip('prevote', msg.data, msg.senderId);
-        break;
-      }
+      case 'proposal':
+      case 'prevote':
       case 'precommit': {
+        // Proposals and votes are checked by the consensus gate BEFORE they
+        // are handed on or passed on (handleConsensusGossip). Deduped on the
+        // whole normalized content, signature included: keyed on the slot
+        // alone, a forged copy sent ahead of the real one made every node
+        // drop the real one. A double-signer's two votes both get through
+        // (they differ).
         if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
-        if (!this.markSeenAndAccept(this.seenVotes, this.contentKey(msg.data), 5000)) return;
-        this.emit('precommit:received', msg.data, msg.senderId, msg.publicKey);
-        this.relayGossip('precommit', msg.data, msg.senderId);
+        this.handleConsensusGossip(msg.type, msg, ws);
         break;
       }
       case 'ping': {
+        // Answered only on a connection that completed a handshake (each pong
+        // is signed); handshaken peers are rate limited per type.
+        if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
         ws.send(createMessage('pong', null, this.nodeId, this.identity));
         break;
       }
@@ -723,6 +849,14 @@ export class PeerManager extends EventEmitter {
       if (peer.ws === ws) {
         return peer.info.publicKey === publicKey;
       }
+    }
+    return false;
+  }
+
+  /** True once this socket belongs to a peer that completed a handshake. */
+  private isAuthenticatedSocket(ws: WebSocket): boolean {
+    for (const peer of this.peers.values()) {
+      if (peer.ws === ws) return true;
     }
     return false;
   }
@@ -831,6 +965,7 @@ export class PeerManager extends EventEmitter {
     // Remember what we send, so a peer relaying it back is not news to us.
     this.markOwnGossip(type, data);
     const msg = createMessage(type, data, this.nodeId, this.identity);
+    if (!this.fitsInMessage(msg, type)) return;
     for (const [id, peer] of this.peers) {
       if (id === excludeId) continue;
       if (peer.ws.readyState === WebSocket.OPEN) {
@@ -839,24 +974,14 @@ export class PeerManager extends EventEmitter {
     }
   }
 
-  /**
-   * Dedup helper used by every gossip-relay-eligible message handler.
-   * Returns true if the message is new (caller should process + relay),
-   * false if we've already seen + relayed it.
-   */
-  private markSeenAndAccept(
-    set: Set<string>,
-    key: string | undefined,
-    cap: number,
-  ): boolean {
-    if (typeof key !== 'string' || key.length === 0) return true; // no key = can't dedup, just process
-    if (set.has(key)) return false;
+  /** Remember `key` in a bounded seen-set (oldest evicted at the cap). */
+  private remember(set: Set<string>, key: string, cap: number): void {
+    set.delete(key);
     set.add(key);
     if (set.size > cap) {
       const first = set.values().next().value;
-      if (first) set.delete(first);
+      if (first !== undefined) set.delete(first);
     }
-    return true;
   }
 
   /** Content key for gossip de-duplication: a digest of the whole payload. */
@@ -868,94 +993,264 @@ export class PeerManager extends EventEmitter {
     }
   }
 
+  /** Was `key` (type|peer|digest) refused recently? Expired entries are dropped. */
+  private recentlyRefused(key: string): boolean {
+    const until = this.refused.get(key);
+    if (until === undefined) return false;
+    if (until > this.now()) return true;
+    this.refused.delete(key);
+    return false;
+  }
+
+  private noteRefused(key: string): void {
+    this.refused.delete(key);
+    this.refused.set(key, this.now() + PeerManager.REFUSED_TTL_MS);
+    if (this.refused.size > PeerManager.MAX_REFUSED) {
+      const oldest = this.refused.keys().next().value;
+      if (oldest !== undefined) this.refused.delete(oldest);
+    }
+  }
+
   /**
-   * Record a candidate-block copy. True if this (hash, round, content) is new
-   * and within the caps (MAX_ROUNDS_PER_BLOCK round tags per hash,
+   * Hand a gossiped item to its listener with a relay callback, and mark it
+   * seen only when the listener accepts it (calls relay). An item nobody
+   * accepted is remembered as refused for this peer only, briefly: a copy
+   * from another peer, or from this one after REFUSED_TTL_MS, is considered
+   * afresh. Marking items seen on arrival meant one passing local refusal (a
+   * lagging node, a clock a little off) dropped every later copy for good, so
+   * the item never reached this node's queue or anyone behind it.
+   */
+  private gossipAfterAccept(
+    type: NetworkMessage['type'],
+    event: string,
+    msg: NetworkMessage,
+    accepted: Set<string>,
+    cap: number,
+  ): void {
+    const digest = this.contentKey(msg.data);
+    const refusedKey = digest === undefined ? undefined : `${type}|${msg.publicKey}|${digest}`;
+    if (digest !== undefined && accepted.has(digest)) return;
+    if (refusedKey !== undefined && this.recentlyRefused(refusedKey)) return;
+    let relayed = false;
+    const relay: RelayFn = () => {
+      if (relayed) return;
+      relayed = true;
+      if (digest !== undefined) this.remember(accepted, digest, cap);
+      if (refusedKey !== undefined) this.refused.delete(refusedKey);
+      this.relayGossip(type, msg.data, msg.senderId);
+    };
+    this.emit(event, msg.data, msg.senderId, msg.publicKey, relay);
+    if (!relayed && refusedKey !== undefined) this.noteRefused(refusedKey);
+  }
+
+  /** The (hash, round tag, content digest) a gossiped candidate block is tracked under, or null if it has none. */
+  private blockVariantOf(data: unknown): { hash: string; roundKey: string; digest: string } | null {
+    const roundKey = blockDedupKey(data);
+    if (roundKey === undefined) return null; // no hash: nothing anyone could stash or apply
+    try {
+      return { hash: (data as { hash: string }).hash, roundKey, digest: blockContentDigest(data) };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * True unless this candidate-block copy was already accepted, or accepting
+   * it would pass the caps (MAX_ROUNDS_PER_BLOCK round tags per hash,
    * MAX_COPIES_PER_BLOCK_ROUND copies per round tag).
    */
-  private markBlockSeen(data: unknown): boolean {
-    const roundKey = blockDedupKey(data);
-    if (roundKey === undefined) return false; // no hash: nothing anyone could stash or apply
-    let digest: string;
-    try {
-      digest = blockContentDigest(data);
-    } catch {
-      return false;
-    }
-    const hash = (data as { hash: string }).hash;
-    let rounds = this.blockVariants.get(hash);
+  private blockVariantIsNew(v: { hash: string; roundKey: string; digest: string }): boolean {
+    const rounds = this.blockVariants.get(v.hash);
+    if (!rounds) return true;
+    const copies = rounds.get(v.roundKey);
+    if (!copies) return rounds.size < PeerManager.MAX_ROUNDS_PER_BLOCK;
+    return !copies.has(v.digest) && copies.size < PeerManager.MAX_COPIES_PER_BLOCK_ROUND;
+  }
+
+  /** Record an accepted (or originated) candidate-block copy, within the caps. */
+  private recordBlockVariant(v: { hash: string; roundKey: string; digest: string }): void {
+    let rounds = this.blockVariants.get(v.hash);
     if (!rounds) {
       rounds = new Map();
-      this.blockVariants.set(hash, rounds);
+      this.blockVariants.set(v.hash, rounds);
       if (this.blockVariants.size > PeerManager.MAX_BLOCK_HASHES_TRACKED) {
         const oldest = this.blockVariants.keys().next().value;
         if (oldest !== undefined) this.blockVariants.delete(oldest);
       }
     }
-    let copies = rounds.get(roundKey);
+    let copies = rounds.get(v.roundKey);
     if (!copies) {
-      if (rounds.size >= PeerManager.MAX_ROUNDS_PER_BLOCK) return false;
+      if (rounds.size >= PeerManager.MAX_ROUNDS_PER_BLOCK) return;
       copies = new Set();
-      rounds.set(roundKey, copies);
+      rounds.set(v.roundKey, copies);
     }
-    if (copies.has(digest) || copies.size >= PeerManager.MAX_COPIES_PER_BLOCK_ROUND) return false;
-    copies.add(digest);
-    return true;
+    if (copies.size < PeerManager.MAX_COPIES_PER_BLOCK_ROUND) copies.add(v.digest);
+  }
+
+  /**
+   * A proposal or vote from a handshaken peer. The relaying peer's token for
+   * this type was taken in withinRate, before any work, so a peer cannot make
+   * this node check junk without limit. Then:
+   *
+   *   - a copy already accepted: dropped, the token given back (honest peers
+   *     each pass on every message once; duplicates are not their fault);
+   *   - no gate installed: handed to listeners, never relayed;
+   *   - refused by the gate: dropped, the token stays spent, and a provably
+   *     invalid one counts toward disconnecting the peer (recordInvalid);
+   *   - admitted: charged to the SIGNER's own budget instead (the token goes
+   *     back to the relaying peer), marked seen, handed to listeners and
+   *     passed on. Over the signer's budget it is dropped and the relaying
+   *     peer keeps paying: an honest relay applies the same budget.
+   *
+   * So an honest relay's budget is spent only on messages a node with
+   * another view of the chain refused, never on junk (it does not pass junk
+   * on) and never on a faulty validator's flood (that is the signer's budget).
+   */
+  private handleConsensusGossip(type: ConsensusMessageType, msg: NetworkMessage, ws: WebSocket): void {
+    const event = `${type}:received`;
+    const seen = type === 'proposal' ? this.seenProposals : this.seenVotes;
+    const cap = type === 'proposal' ? 1000 : 5000;
+    const rawKey = this.contentKey(msg.data);
+    if (rawKey !== undefined && seen.has(rawKey)) {
+      this.refundToken(msg.publicKey, type);
+      return;
+    }
+    const gate = this.consensusAdmission;
+    if (!gate) {
+      this.emit(event, msg.data, msg.senderId, msg.publicKey);
+      return;
+    }
+    const verdict = gate.check(type, msg.data);
+    if (!verdict.ok) {
+      if (verdict.invalid) this.recordInvalid(msg.publicKey, ws, type, verdict.reason);
+      return;
+    }
+    const key = this.contentKey(verdict.message);
+    if (key !== undefined && key !== rawKey && seen.has(key)) {
+      this.refundToken(msg.publicKey, type);
+      return;
+    }
+    if (!this.takeToken(this.signerBuckets, `${verdict.signer}|${type}`, this.signerRates[type])) return;
+    this.refundToken(msg.publicKey, type);
+    if (key !== undefined) this.remember(seen, key, cap);
+    this.emit(event, verdict.message, msg.senderId, msg.publicKey);
+    this.relayGossip(type, verdict.message, msg.senderId);
+  }
+
+  /**
+   * Count a provably invalid message against the peer that sent it: a
+   * malformed consensus message or one with a bad signature on a validator's
+   * name, or a candidate block whose contents are not the ones its hash
+   * commits to (reported by the block producer). Each is invalid on every
+   * honest node's view, and no honest peer relays one (items are relayed only
+   * once accepted), so past invalidMessageLimit in a minute the peer is
+   * disconnected: no ban, it may reconnect, but it has to handshake again.
+   * Never for anything that depends on this node's view (heights, validator
+   * set, clock): those are refused without a strike.
+   */
+  private recordInvalid(publicKey: string, ws: WebSocket, type: string, reason: string): void {
+    const now = this.now();
+    let s = this.invalidStrikes.get(publicKey);
+    if (!s || now - s.since > PeerManager.INVALID_WINDOW_MS) {
+      s = { count: 0, since: now };
+      this.invalidStrikes.delete(publicKey);
+      this.invalidStrikes.set(publicKey, s);
+      if (this.invalidStrikes.size > 10_000) {
+        const oldest = this.invalidStrikes.keys().next().value;
+        if (oldest !== undefined) this.invalidStrikes.delete(oldest);
+      }
+    }
+    s.count++;
+    if (s.count < this.invalidMessageLimit) return;
+    this.invalidStrikes.delete(publicKey);
+    logger.warn(
+      'p2p',
+      `disconnecting ${publicKey.slice(0, 10)}…: ${s.count} invalid messages in a minute (last: ${type}, ${reason})`,
+    );
+    for (const [id, peer] of this.peers) {
+      if (peer.info.publicKey !== publicKey) continue;
+      peer.info.status = 'disconnected';
+      this.peers.delete(id);
+      this.emit('peer:disconnected', peer.info);
+      if (peer.ws !== ws) {
+        try {
+          peer.ws.close(4008, 'too many invalid messages');
+        } catch {
+          /* already closing */
+        }
+      }
+    }
+    try {
+      ws.close(4008, 'too many invalid messages');
+    } catch {
+      /* already closing */
+    }
+    this.emit('peer:dropped', { publicKey, reason });
   }
 
   /** Mark gossip this node originates as seen (see broadcast). */
   private markOwnGossip(type: NetworkMessage['type'], data: unknown): void {
+    const key = (): string | undefined => this.contentKey(data);
+    const mark = (set: Set<string>, cap: number) => {
+      const k = key();
+      if (k !== undefined) this.remember(set, k, cap);
+    };
     switch (type) {
-      case 'new_block':
-        this.markBlockSeen(data);
+      case 'new_block': {
+        const v = this.blockVariantOf(data);
+        if (v) this.recordBlockVariant(v);
         return;
+      }
       case 'new_transaction':
-        this.markSeenAndAccept(this.seenTx, this.contentKey(data), 5000);
-        return;
+        return mark(this.seenTx, 5000);
       case 'new_account':
-        this.markSeenAndAccept(this.seenAccounts, this.contentKey(data), 5000);
-        return;
+        return mark(this.seenAccounts, 5000);
       case 'new_miner_op':
-        this.markSeenAndAccept(this.seenMinerOps, this.contentKey(data), 5000);
-        return;
+        return mark(this.seenMinerOps, 5000);
       case 'new_panel_op':
-        this.markSeenAndAccept(this.seenPanelOps, this.contentKey(data), 5000);
-        return;
+        return mark(this.seenPanelOps, 5000);
       case 'new_tagging_op':
-        this.markSeenAndAccept(this.seenTaggingOps, this.contentKey(data), 5000);
-        return;
+        return mark(this.seenTaggingOps, 5000);
       case 'new_court_op':
-        this.markSeenAndAccept(this.seenCourtOps, this.contentKey(data), 5000);
-        return;
+        return mark(this.seenCourtOps, 5000);
       case 'new_vouch_op':
-        this.markSeenAndAccept(this.seenVouchOps, this.contentKey(data), 5000);
-        return;
+        return mark(this.seenVouchOps, 5000);
       case 'new_param_change':
-        this.markSeenAndAccept(this.seenParamChanges, this.contentKey(data), 1000);
-        return;
+        return mark(this.seenParamChanges, 1000);
       case 'new_evidence':
-        this.markSeenAndAccept(this.seenEvidence, this.contentKey(data), 1000);
-        return;
+        return mark(this.seenEvidence, 1000);
       case 'proposal':
-        this.markSeenAndAccept(this.seenProposals, this.contentKey(data), 1000);
-        return;
+        return mark(this.seenProposals, 1000);
       case 'prevote':
       case 'precommit':
-        this.markSeenAndAccept(this.seenVotes, this.contentKey(data), 5000);
-        return;
+        return mark(this.seenVotes, 5000);
       default:
         return;
     }
   }
 
-  /** A relay callback for `msg` that acts on its first call only. */
-  private relayOnce(type: NetworkMessage['type'], msg: NetworkMessage): RelayFn {
-    let done = false;
-    return () => {
-      if (done) return;
-      done = true;
-      this.relayGossip(type, msg.data, msg.senderId);
-    };
+  /** Take one token from `map[key]` (a token bucket at `rate`); false when it is empty. */
+  private takeToken(map: Map<string, { tokens: number; at: number }>, key: string, rate: GossipRate): boolean {
+    const now = this.now();
+    let b = map.get(key);
+    if (!b) {
+      if (map.size >= 10_000) map.clear();
+      b = { tokens: rate.burst, at: now };
+      map.set(key, b);
+    } else {
+      b.tokens = Math.min(rate.burst, b.tokens + ((now - b.at) / 1000) * rate.perSec);
+      b.at = now;
+    }
+    if (b.tokens < 1) return false;
+    b.tokens -= 1;
+    return true;
+  }
+
+  /** Give back the token withinRate took for this peer and type. */
+  private refundToken(publicKey: string, type: NetworkMessage['type']): void {
+    const rate = this.gossipRates[type];
+    const b = this.buckets.get(`${publicKey}|${type}`);
+    if (rate && b) b.tokens = Math.min(rate.burst, b.tokens + 1);
   }
 
   /**
@@ -968,26 +1263,12 @@ export class PeerManager extends EventEmitter {
     const rate = this.gossipRates[msg.type];
     if (!rate) return true;
     if (!this.isAuthenticatedSender(msg.publicKey, ws)) return true;
-    const key = `${msg.publicKey}|${msg.type}`;
-    const now = Date.now();
-    let b = this.buckets.get(key);
-    if (!b) {
-      if (this.buckets.size >= 10_000) this.buckets.clear();
-      b = { tokens: rate.burst, at: now };
-      this.buckets.set(key, b);
-    } else {
-      b.tokens = Math.min(rate.burst, b.tokens + ((now - b.at) / 1000) * rate.perSec);
-      b.at = now;
+    if (this.takeToken(this.buckets, `${msg.publicKey}|${msg.type}`, rate)) return true;
+    if (this.rateDropsLogged < 20) {
+      this.rateDropsLogged++;
+      logger.warn('p2p', `dropping ${msg.type} from ${msg.senderId.slice(0, 10)}…: over its rate limit`);
     }
-    if (b.tokens < 1) {
-      if (this.rateDropsLogged < 20) {
-        this.rateDropsLogged++;
-        logger.warn('p2p', `dropping ${msg.type} from ${msg.senderId.slice(0, 10)}…: over its rate limit`);
-      }
-      return false;
-    }
-    b.tokens -= 1;
-    return true;
+    return false;
   }
 
   /**
@@ -1012,14 +1293,28 @@ export class PeerManager extends EventEmitter {
   sendTo(nodeId: string, type: NetworkMessage['type'], data: unknown): void {
     const peer = this.peers.get(nodeId);
     if (peer && peer.ws.readyState === WebSocket.OPEN) {
-      peer.ws.send(createMessage(type, data, this.nodeId, this.identity));
+      const msg = createMessage(type, data, this.nodeId, this.identity);
+      if (this.fitsInMessage(msg, type)) peer.ws.send(msg);
     }
   }
 
   sendToWs(ws: WebSocket, type: NetworkMessage['type'], data: unknown): void {
     if (ws.readyState === WebSocket.OPEN) {
-      ws.send(createMessage(type, data, this.nodeId, this.identity));
+      const msg = createMessage(type, data, this.nodeId, this.identity);
+      if (this.fitsInMessage(msg, type)) ws.send(msg);
     }
+  }
+
+  /**
+   * False (and logged) for a message over MAX_MESSAGE_BYTES. Every peer
+   * closes a socket that delivers one, so sending it would only cut this
+   * node off from its peers.
+   */
+  private fitsInMessage(msg: string, type: NetworkMessage['type']): boolean {
+    const bytes = Buffer.byteLength(msg, 'utf8');
+    if (bytes <= MAX_MESSAGE_BYTES) return true;
+    logger.warn('p2p', `not sending ${type}: ${bytes} bytes, over the ${MAX_MESSAGE_BYTES}-byte message limit`);
+    return false;
   }
 
   /**

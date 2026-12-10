@@ -24,6 +24,7 @@ import type { CommitCertificate } from './commit-certificate.js';
 import type { EquivocationEvidence } from './vote-aggregator.js';
 import type { PeerManager } from '../../network/peer.js';
 import type { ISignerGuard } from './signer-state.js';
+import { ConsensusGossipGate, type ConsensusGossipType, type ConsensusGossipVerdict, type ConsensusSigner } from './gossip-gate.js';
 
 export interface BftRuntimeConfig {
   peerManager: PeerManager;
@@ -77,16 +78,41 @@ export interface BftRuntimeConfig {
   chainDomain?: string;
   /** Double-sign guard. See BftDriverConfig.signerGuard. */
   signerGuard?: ISignerGuard;
+  /**
+   * Validators admissible at a height besides the live set (see
+   * ConsensusGossipGateConfig.extraSigners): the block producer supplies the
+   * set recorded for a decided height and the validators the block being
+   * decided registers.
+   */
+  extraSigners?: (height: number) => Iterable<ConsensusSigner>;
 }
 
 export class BftRuntime {
   private readonly driver: BftDriver;
+  private readonly gate: ConsensusGossipGate;
 
   constructor(config: BftRuntimeConfig) {
     const transport = new PeerManagerBftTransport(config.peerManager);
     const clock = config.clock ?? new RealClock();
 
+    // The check every proposal and vote passes before this node relays it or
+    // buffers it for a coming round (gossip-gate.ts). Installed on the peer
+    // manager here, so every node running consensus has it.
+    this.gate = new ConsensusGossipGate({
+      validatorSet: config.validatorSet,
+      currentHeight: () => this.driver.getCurrentHeight(),
+      currentRound: () => this.driver.getCurrentRound(),
+      proposerSeedFor: config.proposerSeedFor,
+      extraSigners: config.extraSigners,
+      chainDomain: config.chainDomain,
+    });
+    // A stand-in peer manager in tests may not have it.
+    if (typeof config.peerManager.setConsensusAdmission === 'function') {
+      config.peerManager.setConsensusAdmission(this.gate);
+    }
+
     this.driver = new BftDriver({
+      admitBuffered: (type, msg) => this.gate.check(type, msg).ok,
       transport,
       clock,
       validatorSet: config.validatorSet,
@@ -136,5 +162,10 @@ export class BftRuntime {
   /** True while paused on a certified block whose content has not arrived. */
   isAwaitingContent(): boolean {
     return this.driver.isAwaitingContent();
+  }
+
+  /** The gossip gate's verdict on a proposal or vote (signature checks cached). See gossip-gate.ts. */
+  admit(type: ConsensusGossipType, data: unknown): ConsensusGossipVerdict {
+    return this.gate.check(type, data);
   }
 }
