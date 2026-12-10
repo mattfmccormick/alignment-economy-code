@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { courtArgumentContentHash } from '../court/argument-hash.js';
 
-export const SCHEMA_VERSION = 32;
+export const SCHEMA_VERSION = 33;
 
 // Evidence files an applicant uploads for a verification panel do NOT live in
 // this database (schema v28). They sit in a separate evidence database next to
@@ -121,6 +121,10 @@ export const COURT_TABLES = `
     seat INTEGER NOT NULL,
     stake TEXT NOT NULL,
     seated_at INTEGER NOT NULL,
+    -- 1 when the juror could not post the full juror stake at seating (savings
+    -- spent since the pool was fixed, or frozen): seated anyway, votes, stakes
+    -- what it could, and takes no share of what others forfeit (schema v33).
+    stake_short INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (case_id, round, juror_account_id)
   );
   CREATE TABLE IF NOT EXISTS court_votes (
@@ -148,6 +152,10 @@ export const COURT_TABLES = `
     -- sha256 over text, attachments and offers (schema v32): the state root
     -- hashes this instead of the long text (court/case-apply.ts).
     content_hash TEXT NOT NULL DEFAULT '',
+    -- The text's length in UTF-16 code units (schema v33). The per-party
+    -- character limit reads this, never the text, which the state root does
+    -- not cover.
+    text_chars INTEGER NOT NULL DEFAULT 0,
     UNIQUE (case_id, seq)
   );
   CREATE TABLE IF NOT EXISTS court_held_stakes (
@@ -173,9 +181,10 @@ export const COURT_TABLES = `
     recorded_at INTEGER NOT NULL,
     PRIMARY KEY (case_id, round, juror_account_id)
   );
-  -- Who had an active vouch either way with a party at the filing block
-  -- (schema v32). The jury pool leaves them out; vouches made or pulled later
-  -- change nothing. Deleted when the case closes.
+  -- Who had an active vouch FOR the challenger or the defendant at the filing
+  -- block (schema v32; since v33 a party's own vouches for others do not
+  -- count). The jury pool leaves them out; vouches made or pulled later change
+  -- nothing. Deleted when the case closes.
   CREATE TABLE IF NOT EXISTS court_case_conflicts (
     case_id TEXT NOT NULL,
     account_id TEXT NOT NULL,
@@ -204,6 +213,14 @@ export const COURT_TABLES = `
     amount TEXT NOT NULL,
     kind TEXT NOT NULL,
     created_at INTEGER NOT NULL
+  );
+  -- A validator found not human while it was the last active validator (schema
+  -- v33). It keeps its seat until another validator is active; then the court
+  -- sweep removes it and takes its bonded stake by the guilty rules.
+  CREATE TABLE IF NOT EXISTS court_validator_removals (
+    account_id TEXT PRIMARY KEY,
+    case_id TEXT NOT NULL,
+    found_at INTEGER NOT NULL
   );
   -- This node's queue (schema v32 shape). source: 'local' (this node's API) or
   -- 'peer:<key>' (gossip, by the sender's authenticated key), for per-source
@@ -1530,6 +1547,24 @@ function runMigrations(db: DatabaseSync, from: number, _to: number): void {
       }>) {
         fill.run(courtArgumentContentHash(r.text, r.attachments, r.offers), r.id);
       }
+    }
+    db.exec(COURT_TABLES);
+  }
+  if (from < 33) {
+    // Court re-fix: each post's length is stored (and hashed), so the
+    // per-party limit never reads the text; new table court_validator_removals
+    // (from COURT_TABLES); blocks name their proposer and carry its VRF proof.
+    const argCols = db.prepare('PRAGMA table_info(court_arguments)').all() as Array<{ name: string }>;
+    if (argCols.length > 0 && !argCols.some((c) => c.name === 'text_chars')) {
+      db.exec('ALTER TABLE court_arguments ADD COLUMN text_chars INTEGER NOT NULL DEFAULT 0');
+      const fill = db.prepare('UPDATE court_arguments SET text_chars = ? WHERE id = ?');
+      for (const r of db.prepare('SELECT id, text FROM court_arguments').all() as Array<{ id: string; text: string }>) {
+        fill.run(r.text.length, r.id);
+      }
+    }
+    const jurorCols = db.prepare('PRAGMA table_info(court_jurors)').all() as Array<{ name: string }>;
+    if (jurorCols.length > 0 && !jurorCols.some((c) => c.name === 'stake_short')) {
+      db.exec('ALTER TABLE court_jurors ADD COLUMN stake_short INTEGER NOT NULL DEFAULT 0');
     }
     db.exec(COURT_TABLES);
   }

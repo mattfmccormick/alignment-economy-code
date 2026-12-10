@@ -65,6 +65,8 @@ import {
 import type { CourtOperation } from '../../court/court-operation.js';
 import { applyCourtOperation, pruneClosedCaseArguments } from '../../court/case-apply.js';
 import { newCourtSweepBudget, openCaseIdsInOrder, stepCourtCase } from '../../court/sweep.js';
+import { removeConvictedValidators } from '../../court/settlement.js';
+import { isCourtPoolOperation, MAX_COURT_POOL_OPS_PER_BLOCK } from '../../court/court-operation.js';
 
 export type OperationLane =
   | 'account_registration'
@@ -253,8 +255,15 @@ export function applyBlockOperations(
       () => applyEquivocationEvidence(db, ev, height, blockTimestampSec),
     );
   }
+  let courtPoolOps = 0;
   for (const op of asList(ops.courtOperations ?? [])) {
-    applyOrSkip(db, 'court', () => shortRef(op), height, () => applyCourtOperation(db, op, blockTimestampSec, height));
+    // Block validation refuses a block over the cap; past it this still
+    // skips, identically on every node, in case one ever commits.
+    const overCap = isCourtPoolOperation(op as { type?: unknown } | null) && ++courtPoolOps > MAX_COURT_POOL_OPS_PER_BLOCK;
+    applyOrSkip(db, 'court', () => shortRef(op), height, () => {
+      if (overCap) throw new Error(`past the cap of ${MAX_COURT_POOL_OPS_PER_BLOCK} filings, trial demands and appeals per block`);
+      return applyCourtOperation(db, op, blockTimestampSec, height);
+    });
   }
   for (const change of asList(ops.validatorChanges)) {
     applyOrSkip(db, 'validator_change', () => shortRef(change), height, () =>
@@ -299,6 +308,10 @@ export function applyBlockOperations(
     );
   }
   applyOrSkip(db, 'court', 'court argument pruning', height, () => pruneClosedCaseArguments(db, blockTimestampSec));
+  // A validator found not human leaves the set once that is safe (after this
+  // block's validator changes, so a validator joining here counts; before
+  // liveness, which reads the set this leaves).
+  applyOrSkip(db, 'court', 'court validator removals', height, () => removeConvictedValidators(db, blockTimestampSec, ops.parentCertificate));
   if (ops.parentCertificate) {
     const cert = ops.parentCertificate;
     applyOrSkip(db, 'validator_liveness', `parent cert ${cert.height}`, height, () =>

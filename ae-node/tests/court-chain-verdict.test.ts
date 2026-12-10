@@ -40,7 +40,9 @@ function appeal(net: CourtNetwork, nodes: DatabaseSync[], by: string, caseId: st
 
 describe('verdict and settlement', () => {
   it('guilty: nothing moves in the appeal window; then the account closes, its validator role ends, the challenger gets 20% plus its stake, the rest burns, supply is conserved', () => {
-    const net = makeCourtNetwork({ jurors: 4, validators: 3 });
+    // Four validators: removing one leaves the liveness floor of three
+    // (a smaller set keeps the convicted seat for now; court-wave5.test.ts).
+    const net = makeCourtNetwork({ jurors: 4, validators: 4 });
     const nodes = [openCourtNode(net), openCourtNode(net), openCourtNode(net)];
     const v3 = net.set.keystores[2].accountId;
     const alice = net.actor('alice').accountId;

@@ -37,7 +37,7 @@ import {
   deriveCaseId,
 } from './court-operation.js';
 import { frozenProblem, openCaseAgainst } from './freeze.js';
-import { challengeFloor, creditEarned, lockStake, stakeFor, takeLocked, unlockStake } from './stakes.js';
+import { challengeFloor, creditEarned, lockStake, sendCourtFeeToFeePool, stakeFor, takeLocked, unlockStake } from './stakes.js';
 import { applyVoteCommit, applyVoteReveal, voteCommitProblem, voteRevealProblem } from './votes.js';
 import { applyAppeal, appealProblem } from './settlement.js';
 import { MIN_JURY, prospectivePoolSize, recordCaseConflicts, snapshotJuryPool } from './jury.js';
@@ -223,8 +223,8 @@ function insertArgument(
   const attachmentsJson = canonicalAttachmentsJson(attachments);
   const offersJson = offers.length > 0 ? JSON.stringify(offers) : null;
   db.prepare(
-    `INSERT INTO court_arguments (id, case_id, seq, submitter_id, role, text, attachments, offers, created_at, height, content_hash)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO court_arguments (id, case_id, seq, submitter_id, role, text, attachments, offers, created_at, height, content_hash, text_chars)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     caseId,
@@ -237,6 +237,7 @@ function insertArgument(
     now,
     height,
     courtArgumentContentHash(text, attachmentsJson, offersJson),
+    text.length,
   );
 }
 
@@ -284,8 +285,9 @@ export function releaseHeldStakes(db: DatabaseSync, caseId: string, now: number)
 //
 // A challenger who is a defendant elsewhere is frozen: their points cannot
 // leave. Without this, ending their own earlier case would still pay the other
-// side out of their stakes (a withdrawal fee, a dismissal fee, the share of a
-// lost case), and an accomplice could collect points the freeze should hold.
+// side out of their stakes (the share of a lost case), and an accomplice could
+// collect points the freeze should hold. (Withdrawal and dismissal fees go to
+// the fee pool, which is nobody's accomplice, so they are paid at once.)
 // So while the payer is frozen the payout stays in the payer's locked balance,
 // recorded in court_deferred_payouts, until the payer's own case ends.
 
@@ -474,7 +476,7 @@ function applyFile(db: DatabaseSync, op: CourtOpFile, now: number, height: numbe
   party.run(caseId, 'challenger', op.accountId);
   party.run(caseId, 'defendant', op.defendantId);
   if (op.counterpartId !== '') party.run(caseId, 'counterpart', op.counterpartId);
-  recordCaseConflicts(db, caseId, [op.accountId, op.defendantId, ...(op.counterpartId !== '' ? [op.counterpartId] : [])]);
+  recordCaseConflicts(db, caseId, op.accountId, op.defendantId);
   lockStake(db, op.accountId, stake, `court:${caseId}:challenger-stake`, now);
   if (op.text.trim() !== '' || op.attachments.length > 0) {
     insertArgument(db, deriveArgumentId(op, binding), caseId, op.accountId, 'challenger', op.text, op.attachments, [], now, height);
@@ -499,10 +501,15 @@ function argueProblem(db: DatabaseSync, op: CourtOpArgue): string | null {
     db.prepare('SELECT COUNT(*) AS n FROM court_arguments WHERE case_id = ? AND submitter_id = ?').get(op.caseId, op.accountId) as { n: number }
   ).n;
   if (count >= MAX_ARGUMENTS_PER_PARTY) return `at most ${MAX_ARGUMENTS_PER_PARTY} posts per party per case`;
-  let used = op.text.length;
-  for (const r of db.prepare('SELECT text FROM court_arguments WHERE case_id = ? AND submitter_id = ?').all(op.caseId, op.accountId) as Array<{ text: string }>) {
-    used += r.text.length;
-  }
+  // From the stored lengths, which the state root covers, never from the
+  // text, which it does not: a node holding different text must still accept
+  // and skip exactly the posts every other node does.
+  const stored = (
+    db.prepare('SELECT COALESCE(SUM(text_chars), 0) AS n FROM court_arguments WHERE case_id = ? AND submitter_id = ?').get(op.caseId, op.accountId) as {
+      n: number;
+    }
+  ).n;
+  const used = op.text.length + stored;
   if (used > MAX_TEXT_CHARS_PER_PARTY) return `at most ${MAX_TEXT_CHARS_PER_PARTY} characters per party per case`;
   if (db.prepare('SELECT 1 FROM court_arguments WHERE id = ?').get(deriveArgumentId(op, chainBinding(db)))) {
     return 'this post was already applied';
@@ -522,23 +529,25 @@ function withdrawProblem(db: DatabaseSync, op: CourtOpWithdraw): string | null {
   if (!c) return 'case not found';
   if (c.challengerId !== op.accountId) return 'only the challenger can withdraw a case';
   if (c.status !== 'arbitration') return 'a case can only be withdrawn before it goes to a jury';
-  // Frozen (a defendant elsewhere): the withdrawal fee would move points the
-  // freeze holds. The case waits for the challenger's own case to end.
+  // Frozen (a defendant elsewhere): the case waits for the challenger's own
+  // case to end, so its stake stays where that verdict can reach it.
   if (isFrozen(db, op.accountId)) return 'you cannot withdraw while a case against your own account is open';
   return null;
 }
 
 /**
- * Withdrawing costs the challenger the minimum stake, paid to the defendant for
- * the trouble; the rest of the stake comes back. The same challenger cannot
- * refile against the same defendant until court.refile_cooldown_days pass.
+ * Withdrawing costs the challenger the minimum stake, paid into the fee pool
+ * (not to the defendant: a friend who files and withdraws to keep the account
+ * shielded must not hand the defendant its fee back); the rest of the stake
+ * comes back. The same challenger cannot refile against the same defendant
+ * until court.refile_cooldown_days pass.
  */
 function applyWithdraw(db: DatabaseSync, op: CourtOpWithdraw, now: number, height: number): void {
   const c = getCourtCase(db, op.caseId)!;
   const floor = challengeFloor(db);
-  const toDefendant = takeLocked(db, c.challengerId, floor < c.challengerStake ? floor : c.challengerStake);
-  creditEarned(db, c.defendantId, toDefendant, 'court_compensation', `court:${c.id}:withdrawal-fee`, now);
-  unlockStake(db, c.challengerId, c.challengerStake - toDefendant, `court:${c.id}:withdrawn`, now);
+  const fee = takeLocked(db, c.challengerId, floor < c.challengerStake ? floor : c.challengerStake);
+  sendCourtFeeToFeePool(db, c.challengerId, fee, `court:${c.id}:withdrawal-fee`, now);
+  unlockStake(db, c.challengerId, c.challengerStake - fee, `court:${c.id}:withdrawn`, now);
   releaseHeldStakes(db, c.id, now);
   // The defendant's freeze ends: payouts held from their own stakes go out.
   endDeferredPayouts(db, c.defendantId, true, now);

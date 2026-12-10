@@ -25,6 +25,7 @@ const CHANGE_META: Record<string, ChangeMeta> = {
   vouch_burn: { label: 'Vouch stake slashed', direction: 'out', color: 'text-red' },
   court_burn: { label: 'Court penalty', direction: 'out', color: 'text-red' },
   slash_to_fee_pool: { label: 'Validator stake slashed (sent to the fee pool)', direction: 'out', color: 'text-red' },
+  court_fee_to_fee_pool: { label: 'Court fee (sent to the fee pool)', direction: 'out', color: 'text-muted' },
   burn_unverified: { label: 'Burned (unverified spend)', direction: 'out', color: 'text-red' },
   burn_expire: { label: 'Expired (unspent daily)', direction: 'out', color: 'text-muted' },
   rebase: { label: 'Rebase adjustment', direction: 'neutral', color: 'text-muted' },

@@ -81,6 +81,9 @@ export type ChangeType =
   // the fee pool (slashing.ts). Not a burn: the points stay in supply and go
   // to miners, so it is kept apart from court_burn for supply audits.
   | 'slash_to_fee_pool'
+  // A court fee (a withdrawal, or a case no jury could be seated for) paid
+  // into the fee pool. Stays in supply, like slash_to_fee_pool.
+  | 'court_fee_to_fee_pool'
   | 'court_compensation'
   | 'jury_reward'
   | 'fee_distribution';

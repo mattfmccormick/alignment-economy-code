@@ -15,14 +15,23 @@ export interface SeatedJuror {
   seat: number;
   stake: bigint;
   seatedAt: number;
+  /** Could not post the full juror stake at seating (jury.ts). */
+  stakeShort: boolean;
 }
 
 export function seatedJurors(db: DatabaseSync, caseId: string, round: number): SeatedJuror[] {
   return (
     db
-      .prepare('SELECT juror_account_id, miner_id, seat, stake, seated_at FROM court_jurors WHERE case_id = ? AND round = ? ORDER BY seat')
-      .all(caseId, round) as Array<{ juror_account_id: string; miner_id: string; seat: number; stake: string; seated_at: number }>
-  ).map((r) => ({ jurorAccountId: r.juror_account_id, minerId: r.miner_id, seat: r.seat, stake: BigInt(r.stake), seatedAt: r.seated_at }));
+      .prepare('SELECT juror_account_id, miner_id, seat, stake, seated_at, stake_short FROM court_jurors WHERE case_id = ? AND round = ? ORDER BY seat')
+      .all(caseId, round) as Array<{ juror_account_id: string; miner_id: string; seat: number; stake: string; seated_at: number; stake_short: number }>
+  ).map((r) => ({
+    jurorAccountId: r.juror_account_id,
+    minerId: r.miner_id,
+    seat: r.seat,
+    stake: BigInt(r.stake),
+    seatedAt: r.seated_at,
+    stakeShort: r.stake_short === 1,
+  }));
 }
 
 export interface VoteRow {

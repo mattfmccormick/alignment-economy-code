@@ -12,6 +12,7 @@ import { getAccount, updateBalance } from '../core/account.js';
 import { recordLog } from '../core/transaction.js';
 import { PRECISION } from '../core/constants.js';
 import { getNumberParam } from '../config/params.js';
+import { addToFeePool } from '../core/fee-pool.js';
 
 /** Whole or fractional display points to base units. */
 export function pointsToBase(points: number): bigint {
@@ -97,6 +98,18 @@ export function recordCourtBurn(db: DatabaseSync, accountId: string, amount: big
 }
 
 /**
+ * A court fee into the fee pool (the caller has already taken `amount` out of
+ * a balance). The fee pool pays miners, so the points stay in supply and no
+ * party (the defendant included) collects them: a friendly case filed and
+ * withdrawn over and over costs its filer the fee every time.
+ */
+export function sendCourtFeeToFeePool(db: DatabaseSync, accountId: string, amount: bigint, ref: string, now: number): void {
+  if (amount <= 0n) return;
+  addToFeePool(db, amount);
+  recordLog(db, accountId, 'court_fee_to_fee_pool', 'earned', amount, 0n, 0n, ref, now);
+}
+
+/**
  * Scale every open court stake by the daily rebase ratio. The stakes sit in
  * locked balances, which the rebase scales, so the records must move with them
  * or a later unlock would release more than is locked. Runs inside the rebase
@@ -129,4 +142,10 @@ export function rebaseCourtStakes(db: DatabaseSync, targetTotal: bigint, preReba
   }>;
   const updH = db.prepare('UPDATE court_held_stakes SET amount = ? WHERE case_id = ? AND vouch_id = ?');
   for (const h of held) updH.run(scale(h.amount), h.case_id, h.vouch_id);
+  // Payouts held back from a frozen challenger sit in the holder's locked
+  // balance too: unscaled, a later release would take more (or less) than its
+  // share of what is locked.
+  const deferred = db.prepare('SELECT id, amount FROM court_deferred_payouts ORDER BY id').all() as Array<{ id: string; amount: string }>;
+  const updD = db.prepare('UPDATE court_deferred_payouts SET amount = ? WHERE id = ?');
+  for (const d of deferred) updD.run(scale(d.amount), d.id);
 }

@@ -155,7 +155,7 @@ export function Court() {
                     {acting === c.id ? 'Withdrawing…' : 'Withdraw case'}
                   </button>
                   <p className="text-[11px] text-gray-500 mt-1.5">
-                    {pointsText(p.minChallengeStake)} points of your stake go to the defendant. Otherwise the case goes to a jury when the response window ends.
+                    {pointsText(p.minChallengeStake)} points of your stake go to the network&apos;s fee pool. Otherwise the case goes to a jury when the response window ends.
                   </p>
                 </div>
               )}

@@ -147,11 +147,11 @@ describe('jury draw', () => {
     }
   });
 
-  it('the pool comes from chain data and leaves out parties, vouch links, panel reviewers, low scores, the broke and the suspended', () => {
+  it('the pool comes from chain data and leaves out parties, their vouchers, panel reviewers, low scores, the broke and the suspended', () => {
     const net = makeCourtNetwork({ jurors: 9 });
     const db = openCourtNode(net);
     const id = (n: string) => net.actor(n).accountId;
-    // juror-1 vouched for bob; bob vouched for juror-2 (both before the filing).
+    // juror-1 vouched for bob (out); bob vouched for juror-2 (a party's own vouch: juror-2 stays in).
     createVouch(db, id('juror-1'), id('bob'), 10, { id: 'v1', now: 1 });
     createVouch(db, id('bob'), id('juror-2'), 10, { id: 'v2', now: 1 });
     const caseId = openCase(net, [db]);
@@ -167,7 +167,7 @@ describe('jury draw', () => {
        VALUES ('old', 1, ?, 'miner-juror-6', 0, 0, NULL, 0, 1, '0', '0', ?)`,
     ).run(id('juror-6'), getLatestBlock(db)!.timestamp - 60);
     const pool = eligibleJurors(db, getCourtCase(db, caseId)!, getLatestBlock(db)!.timestamp).map((j) => j.accountId).sort();
-    assert.deepEqual(pool, [id('juror-7'), id('juror-8'), id('juror-9')].sort());
+    assert.deepEqual(pool, [id('juror-2'), id('juror-7'), id('juror-8'), id('juror-9')].sort());
   });
 
   it('panel work cannot empty the pool: miners busy with verification panels stay eligible', () => {

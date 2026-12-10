@@ -203,7 +203,7 @@ describe('3. a freeze is never free', () => {
     assert.equal(validateCourtOperationApplicable(db2, op2, op2.timestamp), null);
   });
 
-  it('a dismissal costs the challenger the minimum stake and blocks refiling for the cooldown', () => {
+  it('a dismissal costs the challenger the minimum stake (into the fee pool) and blocks refiling for the cooldown', () => {
     const net = makeCourtNetwork({ jurors: 3 });
     const nodes = [openCourtNode(net), openCourtNode(net)];
     const alice = net.actor('alice').accountId;
@@ -215,8 +215,11 @@ describe('3. a freeze is never free', () => {
     advanceBlocks(nodes, 4);
     assert.equal(caseRow(nodes[0], caseId).status, 'dismissed');
     const fee = 100n * PRECISION;
-    assert.equal(balances(nodes[0], alice).earned, before.alice.earned - fee);
-    assert.equal(balances(nodes[0], bob).earned, before.bob.earned + fee);
+    // alice is the only miner left: the fee pool pays her own fee back to her as
+    // a miner reward. What matters here is that the defendant gets nothing.
+    const aliceLoss = before.alice.earned - balances(nodes[0], alice).earned;
+    assert.ok(aliceLoss >= 0n && aliceLoss <= fee);
+    assert.equal(balances(nodes[0], bob).earned, before.bob.earned);
     for (const db of nodes) db.exec("UPDATE miners SET is_active = 1 WHERE id LIKE 'miner-juror-%'");
     const again = fileOp(net, nodes[0], 'alice', 'bob');
     assert.match(String(validateCourtOperationApplicable(nodes[0], again, again.timestamp)), /ended without a verdict recently/);
@@ -508,10 +511,11 @@ describe('11. a frozen challenger cannot pay anyone out of their stakes', () => 
     return { net, nodes, caseA, caseB, bob, bobBefore };
   }
 
-  it('the share owed to the defendant is held while the challenger is frozen, and taken if the challenger is found not human', () => {
+  it('the share owed to the defendant is held while the challenger is frozen, and paid first if the challenger is found not human', () => {
     const { net, nodes, caseB, bob, bobBefore } = setup();
     assert.equal(balances(nodes[0], bob).earned, bobBefore, 'nothing paid yet');
     const held = nodes[0].prepare('SELECT holder_id, recipient_id, amount FROM court_deferred_payouts').all() as Array<{ holder_id: string; recipient_id: string; amount: string }>;
+    const amount = BigInt(held[0].amount);
     assert.equal(held.length, 1);
     assert.equal(held[0].holder_id, net.actor('alice').accountId);
     assert.equal(held[0].recipient_id, bob);
@@ -520,7 +524,8 @@ describe('11. a frozen challenger cannot pay anyone out of their stakes', () => 
     vote(net, nodes, caseB, Object.fromEntries(jury.map((n) => [n, 'not_human' as const])));
     commitCourt(nodes, { advance: 120 });
     assert.equal(caseRow(nodes[0], caseB).final_verdict, 'guilty');
-    assert.equal(balances(nodes[0], bob).earned, bobBefore, 'the accomplice never collects');
+    // Another verdict awarded it: paid before alice's points are taken (wave 5, item 9).
+    assert.equal(balances(nodes[0], bob).earned, bobBefore + amount);
     assert.equal(nodes[0].prepare('SELECT COUNT(*) AS n FROM court_deferred_payouts').get()!.n, 0);
     assert.deepEqual(balances(nodes[0], net.actor('alice').accountId), { earned: 0n, locked: 0n });
     assert.deepEqual(courtState(nodes[1]), courtState(nodes[0]));

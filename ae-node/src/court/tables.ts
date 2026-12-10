@@ -60,7 +60,7 @@ export const COURT_CONSENSUS_TABLES: readonly StateTableSpec[] = [
   },
   {
     table: 'court_jurors',
-    columns: ['case_id', 'round', 'juror_account_id', 'miner_id', 'seat', 'stake', 'seated_at'],
+    columns: ['case_id', 'round', 'juror_account_id', 'miner_id', 'seat', 'stake', 'seated_at', 'stake_short'],
     orderBy: ['case_id', 'round', 'juror_account_id'],
     why: 'Who was drawn for each jury round and what they staked.',
   },
@@ -72,7 +72,7 @@ export const COURT_CONSENSUS_TABLES: readonly StateTableSpec[] = [
   },
   {
     table: 'court_arguments',
-    columns: ['id', 'case_id', 'seq', 'submitter_id', 'role', 'content_hash', 'created_at', 'height'],
+    columns: ['id', 'case_id', 'seq', 'submitter_id', 'role', 'content_hash', 'text_chars', 'created_at', 'height'],
     orderBy: ['id'],
     excludedColumns: {
       text: 'Committed through content_hash (a sha256 over text, attachments and offers), so a block re-hashes 64 characters per post, not 5,000.',
@@ -120,7 +120,7 @@ export const COURT_CONSENSUS_TABLES: readonly StateTableSpec[] = [
     table: 'court_case_conflicts',
     columns: ['case_id', 'account_id'],
     orderBy: ['case_id', 'account_id'],
-    why: 'Who had an active vouch with a party at the filing block; the jury pool leaves them out (schema v32).',
+    why: 'Who had an active vouch for the challenger or the defendant at the filing block; the jury pool leaves them out (schema v32).',
   },
   {
     table: 'court_jury_pool',
@@ -133,6 +133,12 @@ export const COURT_CONSENSUS_TABLES: readonly StateTableSpec[] = [
     columns: ['id', 'case_id', 'holder_id', 'recipient_id', 'amount', 'kind', 'created_at'],
     orderBy: ['id'],
     why: "Payouts from a frozen challenger's stakes, held until the challenger's own case ends (schema v32).",
+  },
+  {
+    table: 'court_validator_removals',
+    columns: ['account_id', 'case_id', 'found_at'],
+    orderBy: ['account_id'],
+    why: 'A last validator found not human: removed, and its bonded stake taken, once another validator is active (schema v33).',
   },
 ];
 

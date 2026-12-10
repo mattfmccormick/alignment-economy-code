@@ -1,9 +1,10 @@
 // The court's clock. Runs at the end of every committed block's operations,
 // with the block's timestamp and height, on the live commit path and on
 // catch-up sync alike, so every deadline passes at the same block on every
-// node. At most one step per case per block, in filing order, and at most
-// MAX_JURY_DRAWS_PER_BLOCK jury draws per block (a draw reads every miner; the
-// rest wait a block, their seeds fixed, so waiting changes no jury).
+// node. At most one step per case per block, in filing order, at most
+// MAX_JURY_DRAWS_PER_BLOCK jury draws and MAX_TRIAL_MOVES_PER_BLOCK moves to
+// trial per block (each reads every miner; the rest wait a block: a draw's
+// seed is fixed, so waiting changes no jury, and a move only starts later).
 
 import type { DatabaseSync } from 'node:sqlite';
 import { getCourtCase, moveToJury, type CourtCaseRow } from './case-apply.js';
@@ -13,19 +14,25 @@ import { roundVotes, seatedJurors } from './votes.js';
 import { OPEN_CASE_STATUSES } from './freeze.js';
 import { daysToSec } from './case-apply.js';
 
+/** Cases whose response window closes that one block moves to trial; the rest move in the next block. */
+export const MAX_TRIAL_MOVES_PER_BLOCK = 10;
+
 /** Work one block's sweep may still do. Made fresh for every block apply (apply-operations.ts). */
 export interface CourtSweepBudget {
   draws: number;
+  moves: number;
 }
 
 export function newCourtSweepBudget(): CourtSweepBudget {
-  return { draws: MAX_JURY_DRAWS_PER_BLOCK };
+  return { draws: MAX_JURY_DRAWS_PER_BLOCK, moves: MAX_TRIAL_MOVES_PER_BLOCK };
 }
 
 function stepCase(db: DatabaseSync, c: CourtCaseRow, now: number, height: number, budget: CourtSweepBudget): void {
   switch (c.status) {
     case 'arbitration':
-      if (now >= c.arbitrationDeadline) moveToJury(db, c.id, height, now);
+      if (now < c.arbitrationDeadline || budget.moves <= 0) return;
+      budget.moves--;
+      moveToJury(db, c.id, height, now);
       return;
     case 'jury_pending': {
       const drawAt = juryDrawHeight(c);

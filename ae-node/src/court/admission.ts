@@ -29,6 +29,8 @@ import {
   removeStaleCourtOperations,
   MAX_COURT_LANE_BYTES,
   MAX_COURT_OPS_PER_BLOCK,
+  MAX_COURT_POOL_OPS_PER_BLOCK,
+  isCourtPoolOperation,
 } from './court-operation.js';
 import { SIGNED_OP_MAX_FUTURE_SEC } from '../core/consensus/signed-op-sequence.js';
 import { validateCourtOperationApplicable } from './case-apply.js';
@@ -67,6 +69,7 @@ export function selectCourtOperationsForBlock(db: DatabaseSync, blockTimestampSe
   const out: CourtOperation[] = [];
   const seen: number[] = [];
   let bytes = 0;
+  let poolOps = 0;
   for (;;) {
     const page = pageCourtQueue(db, seen, MAX_COURT_OPS_PER_BLOCK);
     if (page.length === 0) break;
@@ -78,12 +81,17 @@ export function selectCourtOperationsForBlock(db: DatabaseSync, blockTimestampSe
         continue;
       }
       if (row.op.timestamp > blockTimestampSec + SIGNED_OP_MAX_FUTURE_SEC) continue; // not yet
+      // Past this block's share of pool-reading operations, the rest wait
+      // unchecked (checking one reads every miner).
+      const poolOp = isCourtPoolOperation(row.op);
+      if (poolOp && poolOps >= MAX_COURT_POOL_OPS_PER_BLOCK) continue;
       if (validateCourtOperationApplicable(db, row.op, blockTimestampSec) !== null) {
         deleteQueuedCourtOperation(db, row.id);
         continue;
       }
       if (bytes + row.bytes > MAX_COURT_LANE_BYTES) continue; // next block
       bytes += row.bytes;
+      if (poolOp) poolOps++;
       out.push(row.op);
     }
     if (out.length >= MAX_COURT_OPS_PER_BLOCK) break;

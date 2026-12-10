@@ -234,6 +234,13 @@ export function checkValidatorDeregistration(db: DatabaseSync, accountId: string
   if (validatorSet.activeCount() <= 1) {
     return 'The last active validator cannot deregister; the chain would have nobody to sign blocks';
   }
+  // Found not human, and kept seated only so the set stays above the
+  // liveness floor: the court removes it, and takes its bonded stake, as soon
+  // as that is safe (court/settlement.ts removeConvictedValidators). Leaving
+  // on its own would walk the stake out through unbonding.
+  if (db.prepare('SELECT 1 FROM court_validator_removals WHERE account_id = ?').get(accountId)) {
+    return 'The court found this validator not human; it is removed, and its stake taken, as soon as enough other validators are active';
+  }
   const account = getAccount(db, accountId);
   if (!account) return `Account vanished: ${accountId}`;
   if (account.lockedBalance < validator.stake) {

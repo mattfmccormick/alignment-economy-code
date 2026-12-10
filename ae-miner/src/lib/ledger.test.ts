@@ -76,6 +76,9 @@ describe('changeMeta / amountSign', () => {
     // A validator slash moves stake to the fee pool; it has its own label.
     expect(changeMeta('slash_to_fee_pool').direction).toBe('out');
     expect(changeMeta('slash_to_fee_pool').label).not.toBe(changeMeta('court_burn').label);
+    // A withdrawal or dismissal fee goes to the fee pool, not a burn.
+    expect(changeMeta('court_fee_to_fee_pool').direction).toBe('out');
+    expect(changeMeta('court_fee_to_fee_pool').label).toMatch(/fee pool/);
     expect(changeMeta('rebase').direction).toBe('neutral');
     const unknown = changeMeta('brand_new_type');
     expect(unknown.direction).toBe('neutral');
