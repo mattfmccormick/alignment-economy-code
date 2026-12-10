@@ -390,10 +390,12 @@ export function courtOpWireBytes(op: CourtOperation): number {
 
 /**
  * Wire bytes of court operations one block may carry, so a full lane stays far
- * below the 8 MiB peer message cap. A signed vote is about 7 KB (the ML-DSA-65
- * signature is most of it), so 200 votes fit; the largest argument is about
- * 30 KB, so about 65 of those do. The producer stops filling at this budget
- * (court/admission.ts) and a block over it is refused (network/block-validator.ts).
+ * below the block build budget and size limit (core/block-size.ts: 6 MiB and
+ * 8 MiB of block content, inside a 16 MiB peer message). A signed vote is
+ * about 7 KB (the ML-DSA-65 signature is most of it), so 200 votes fit; the
+ * largest argument is about 30 KB, so about 65 of those do. The producer stops
+ * filling at this budget (court/admission.ts) and a block over it is refused
+ * (network/block-validator.ts).
  */
 export const MAX_COURT_LANE_BYTES = 2_000_000;
 

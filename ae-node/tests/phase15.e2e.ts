@@ -18,8 +18,17 @@
 //   5. Merkle integrity
 //      - rejects blocks whose claimed txIds don't reproduce the merkleRoot
 //      - rejects transactionCount inconsistency
-//   6. Live gossip path
-//      - bans a peer that ships an invalid block
+//   6. Live gossip path (wave 4 rules)
+//      - nothing on the live path bans: a block is a candidate, applied only
+//        with a commit certificate, and passed on only once a proposal names
+//        it;
+//      - a block from a sender that is not a validator this node knows of is
+//        held as a candidate at most: not stored, not relayed, no ban (who is
+//        a validator depends on the node's view);
+//      - a block whose contents are not what its hash commits to is refused
+//        and not relayed; a peer that keeps sending such blocks (invalid on
+//        every honest node's view, and never relayed by one) is
+//        disconnected, not banned.
 
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -41,6 +50,9 @@ import { makeValidator, freshValidatorDb, type TestValidator } from './helpers/b
 import type { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
 import { PeerManager } from '../src/network/peer.js';
 import { ChainSync } from '../src/network/sync.js';
+import { BftBlockProducer } from '../src/core/consensus/BftBlockProducer.js';
+import { computeStateRoot } from '../src/core/state-root.js';
+import { ManualClock, candidatePayload } from './helpers/consensus-harness.js';
 import { generateNodeIdentity } from '../src/network/node-identity.js';
 import {
   validateIncomingBlock,
@@ -136,14 +148,69 @@ function follower(): { db: DatabaseSync; set: SqliteValidatorSet; consensus: BFT
 
 describe('Phase 15: Independent block validation', () => {
   const cleanup: Array<{ server: Server; wss: WebSocketServer }> = [];
+  // Everything a live-path test opens, closed even when an assertion fails:
+  // a peer left connected kept the run from exiting.
+  const managers: PeerManager[] = [];
+  const producers: BftBlockProducer[] = [];
 
   afterEach(() => {
+    for (const p of producers.splice(0)) {
+      try { p.stop(); } catch {}
+    }
+    for (const m of managers.splice(0)) {
+      try { m.disconnectAll(); } catch {}
+    }
     for (const s of cleanup) {
+      for (const client of s.wss.clients) {
+        try { client.terminate(); } catch {}
+      }
       try { s.wss.close(); } catch {}
       try { s.server.close(); } catch {}
     }
     cleanup.length = 0;
   });
+
+  /**
+   * Follower A as every node runs it (catch-up sync plus the block producer,
+   * here an observer), sender B dialing A, and watcher C dialing A to see
+   * what A passes on. B uses `bIdentity` and calls itself `bNodeId`.
+   */
+  async function liveNet(bNodeId: string, bIdentity = generateNodeIdentity()) {
+    const f = follower();
+    const genesis = `genesis-test-15-${Math.random().toString(16).slice(2)}`;
+    const peersA = new PeerManager(generateNodeIdentity(), 'follower-a', genesis);
+    managers.push(peersA);
+    void new ChainSync(f.db, peersA, f.consensus, f.set);
+    const producerA = new BftBlockProducer({
+      db: f.db,
+      peerManager: peersA,
+      validatorSet: f.set,
+      day: 1,
+      clock: new ManualClock(), // no rounds of its own: it only listens
+      startupDelayMs: 0,
+    });
+    producers.push(producerA);
+    producerA.start();
+    const peersB = new PeerManager(bIdentity, bNodeId, genesis);
+    const peersC = new PeerManager(generateNodeIdentity(), 'watcher-c', genesis);
+    managers.push(peersB, peersC);
+
+    const srv = await createWsServer();
+    cleanup.push(srv);
+    srv.wss.on('connection', (ws, req) => {
+      peersA.handleIncomingConnection(ws, req.socket.remoteAddress ?? '127.0.0.1');
+    });
+    peersB.connectToPeer('127.0.0.1', srv.port);
+    peersC.connectToPeer('127.0.0.1', srv.port);
+    // Both sides of both links registered: B broadcasts only to peers it has
+    // finished the handshake with.
+    await waitForCondition(
+      () => peersA.getPeerCount() >= 2 && peersB.getPeerCount() >= 1 && peersC.getPeerCount() >= 1,
+    );
+    const relayedToC: unknown[] = [];
+    peersC.on('block:received', (d: unknown) => relayedToC.push(d));
+    return { ...f, peersA, peersB, peersC, producerA, bIdentity, relayedToC };
+  }
 
   // ── Producer authentication ──────────────────────────────────────────
 
@@ -336,123 +403,56 @@ describe('Phase 15: Independent block validation', () => {
     assert.equal(result.valid, true, result.error);
   });
 
-  // ── Live gossip path: bad block bans the peer ────────────────────────
+  // ── Live gossip path: refused, not stored, not relayed; no bans ──────
 
-  it('bans a peer that gossips a block with an unauthorized producer', async () => {
-    // Setup: A is a follower that knows one validator. B connects using
-    // that validator's id but its own (different) key. validateIncomingBlock
-    // rejects on producer authentication; A must ban B.
-    const { db: dbA, set: setA, consensus: consensusA, v } = follower();
-
-    const idA = generateNodeIdentity();
-    const idB = generateNodeIdentity();
-    const sharedGenesis = 'genesis-test-15';
-
-    const peersA = new PeerManager(idA, 'follower-a', sharedGenesis);
-    // ChainSync wires the listeners that perform validateIncomingBlock + ban
-    const _syncA = new ChainSync(dbA, peersA, consensusA, setA);
-
-    const peersB = new PeerManager(idB, v.accountId, sharedGenesis);
-
-    const srv = await createWsServer();
-    cleanup.push(srv);
-    srv.wss.on('connection', (ws, req) => {
-      peersA.handleIncomingConnection(ws, req.socket.remoteAddress ?? '127.0.0.1');
-    });
-
-    const connected = new Promise<void>((resolve) => {
-      peersA.once('peer:connected', () => resolve());
-    });
-    peersB.connectToPeer('127.0.0.1', srv.port);
-    await connected;
-    // Both sides must have registered the other: B broadcasts only to peers
-    // it has finished the handshake with, so racing ahead drops the block.
-    await waitForCondition(() => peersA.getPeerCount() >= 1 && peersB.getPeerCount() >= 1);
-
-    assert.equal(peersA.getPeerCount(), 1);
-    assert.equal(peersA.isBanned(idB.publicKey), false);
-
-    // B builds a structurally-valid block that points at A's real genesis
-    // (so prev-hash check would pass). The producer-auth check is what fails.
-    const aGenesis = getLatestBlock(dbA)!;
-    const txIds = ['tx-x'];
-    const merkleRoot = computeMerkleRoot(txIds);
-    const ts = Math.floor(Date.now() / 1000);
-    const fakeBlock = {
+  it('holds a block from a sender that is not a validator it knows of as a candidate only: not stored, not relayed, no ban', async () => {
+    // B uses the validator's id with its own key. Blocks carry no producer
+    // signature, and who is a validator depends on this node's view, so the
+    // live path neither trusts nor punishes the sender: the block waits as a
+    // candidate that no proposal names.
+    const net = await liveNet('validator-1');
+    const block = candidatePayload({
       number: 1,
-      day: 1,
-      timestamp: ts,
-      previousHash: aGenesis.hash,
-      merkleRoot,
-      hash: computeBlockHash(1, aGenesis.hash, ts, merkleRoot, 1),
-      transactionCount: 1,
-      rebaseEvent: null,
-      txIds,
-    };
+      previousHash: getLatestBlock(net.db)!.hash,
+      parentStateRoot: computeStateRoot(net.db),
+    });
+    net.peersB.broadcast('new_block', block);
+    await waitForCondition(() => net.producerA.hasStashed(block.hash), 3000);
 
-    peersB.broadcast('new_block', fakeBlock);
-    // 3s cap: a ban that's going to happen fires well within it; capping keeps
-    // the rare "ban never propagated" flake from burning the default 10s.
-    await waitForCondition(() => peersA.isBanned(idB.publicKey), 3000);
-
-    assert.equal(peersA.isBanned(idB.publicKey), true, 'A must ban B for a block from a non-validator key');
-    assert.equal(peersA.getPeerCount(), 0, 'banned peer must be disconnected');
-
-    peersA.disconnectAll();
-    peersB.disconnectAll();
+    assert.equal(getLatestBlock(net.db)!.number, 0, 'not stored: a block applies only with a commit certificate');
+    await new Promise((r) => setTimeout(r, 200)); // let any relay land
+    assert.deepEqual(net.relayedToC, [], 'not passed on: no proposal names it');
+    assert.equal(net.peersA.isBanned(net.bIdentity.publicKey), false, 'never banned');
+    assert.equal(net.peersA.getPeerCount(), 2, 'still connected');
   });
 
-  it('bans a peer that gossips a block with a tampered merkleRoot', async () => {
-    // Even when B is the real validator (id and key), if the txIds they ship
-    // don't reproduce the merkleRoot, A rejects + bans.
-    const { db: dbA, set: setA, consensus: consensusA, v } = follower();
-    const idAuthority = v.identity;
+  it('refuses a block whose contents do not match its hash, and disconnects (never bans) a peer that keeps sending them', async () => {
+    // Even from the real validator's key: txIds that do not reproduce the
+    // merkleRoot can never be valid on any honest node.
+    const { v } = follower();
+    const net = await liveNet(v.accountId, v.identity);
+    const dropped: Array<{ publicKey: string }> = [];
+    net.peersA.on('peer:dropped', (e: { publicKey: string }) => dropped.push(e));
 
-    const idA = generateNodeIdentity();
-    const sharedGenesis = 'genesis-test-15-merkle';
-
-    const peersA = new PeerManager(idA, 'follower-a', sharedGenesis);
-    const _syncA = new ChainSync(dbA, peersA, consensusA, setA);
-
-    // B IS the validator by id and key, but ships a tampered block
-    const peersB = new PeerManager(idAuthority, v.accountId, sharedGenesis);
-
-    const srv = await createWsServer();
-    cleanup.push(srv);
-    srv.wss.on('connection', (ws, req) => {
-      peersA.handleIncomingConnection(ws, req.socket.remoteAddress ?? '127.0.0.1');
-    });
-
-    const connected = new Promise<void>((resolve) => {
-      peersA.once('peer:connected', () => resolve());
-    });
-    peersB.connectToPeer('127.0.0.1', srv.port);
-    await connected;
-    await waitForCondition(() => peersA.getPeerCount() >= 1 && peersB.getPeerCount() >= 1);
-
-    // Build a block whose txIds DON'T match its merkleRoot
-    const aGenesis = getLatestBlock(dbA)!;
-    const realTxIds = ['tx-real-1', 'tx-real-2'];
-    const merkleRoot = computeMerkleRoot(realTxIds);
-    const ts = Math.floor(Date.now() / 1000);
-    const tamperedBlock = {
-      number: 1,
-      day: 1,
-      timestamp: ts,
-      previousHash: aGenesis.hash,
-      merkleRoot,
-      hash: computeBlockHash(1, aGenesis.hash, ts, merkleRoot, 1),
-      transactionCount: 2,
-      rebaseEvent: null,
-      txIds: ['tx-FAKE-1', 'tx-FAKE-2'], // doesn't reproduce merkleRoot
+    const tampered = (day: number) => {
+      const p = buildPayload(net.db, { txIds: ['tx-real-1', 'tx-real-2'], day });
+      p.txIds = ['tx-FAKE-1', 'tx-FAKE-2']; // does not reproduce merkleRoot
+      p.transactions = p.transactions!.map((t, i) => ({ ...t, id: p.txIds![i] }));
+      return p;
     };
+    net.peersB.broadcast('new_block', tampered(1));
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(net.producerA.hasStashed(tampered(1).hash), false, 'refused');
+    assert.equal(getLatestBlock(net.db)!.number, 0, 'not stored');
+    assert.deepEqual(net.relayedToC, [], 'not relayed');
+    assert.equal(net.peersA.getPeerCount(), 2, 'one bad block is not enough to disconnect');
 
-    peersB.broadcast('new_block', tamperedBlock);
-    await waitForCondition(() => peersA.isBanned(idAuthority.publicKey), 3000);
-
-    assert.equal(peersA.isBanned(idAuthority.publicKey), true);
-
-    peersA.disconnectAll();
-    peersB.disconnectAll();
+    for (let day = 2; day <= PeerManager.DEFAULT_INVALID_MESSAGE_LIMIT; day++) net.peersB.broadcast('new_block', tampered(day));
+    await waitForCondition(() => dropped.length === 1, 3000);
+    assert.equal(dropped[0].publicKey, v.identity.publicKey);
+    await waitForCondition(() => net.peersA.getPeerCount() === 1, 3000);
+    assert.equal(net.peersA.isBanned(v.identity.publicKey), false, 'disconnected, not banned: it may reconnect');
+    assert.deepEqual(net.relayedToC, [], 'none of them passed on');
+    assert.equal(getLatestBlock(net.db)!.number, 0);
   });
 });

@@ -16,6 +16,12 @@
 // A bad block is simply not relayed (peer.ts relays a block only when a
 // listener accepts it), so it stops at the first honest node, while a ban here
 // could cut honest validators off each other over one block they relayed.
+//
+// Wave 4: the candidate is passed on by the block producer, and only once a
+// proposal names it (and, at the next height, it passes the checks a vote
+// needs). ChainSync no longer relays live candidates at all: anyone can mint
+// one that passes its checks, and honest nodes spread those under their own
+// names (gossip-admission.test.ts).
 
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -56,23 +62,38 @@ function observerNode() {
   const bans: Array<{ publicKey: string; reason?: string }> = [];
   pm.on('peer:banned', (e: { publicKey: string; reason?: string }) => bans.push(e));
   const relay = { id: 'observer-relay', key: generateNodeIdentity().publicKey };
-  return { v, chain, pm, bans, relay };
+  const producer = new BftBlockProducer({
+    db: chain.db,
+    peerManager: pm,
+    validatorSet: chain.set,
+    day: 1,
+    clock: new ManualClock(),
+    startupDelayMs: 0,
+  });
+  producer.start();
+  cleanups.push(() => producer.stop());
+  const dom = chainDomainFor(chain.db);
+  /** The validator's proposal naming `hash` at height 2, as peer.ts hands it on. */
+  const propose = (hash: string) => pm.emit('proposal:received', proposalFrom(v, 2, 0, hash, dom));
+  return { v, chain, pm, bans, relay, producer, propose, dom };
 }
 
 describe('Live gossip relayed by a non-validator', () => {
-  it('does not ban an observer for relaying a valid next block, relays it on, and does not apply it', () => {
-    const { chain, pm, bans, relay } = observerNode();
+  it('does not ban an observer for relaying a valid next block, relays it on once proposed, and does not apply it', () => {
+    const { chain, pm, bans, relay, propose } = observerNode();
     const block2 = nextBlockOn(chain.db);
     let relayed = 0;
     pm.emit('block:received', block2, relay.id, relay.key, () => relayed++);
     assert.deepEqual(bans, [], 'relaying an honest block is not misbehaviour');
-    assert.equal(relayed, 1, 'a valid next block is passed on');
+    assert.equal(relayed, 0, 'held until a proposal names it');
+    propose(block2.hash);
+    assert.equal(relayed, 1, 'a valid next block is passed on once proposed');
     assert.equal(pm.isBanned(relay.key), false);
     assert.equal(getLatestBlock(chain.db)!.number, 1, 'gossip alone never applies a block');
   });
 
   it('relays a next block whose parent certificate was signed long ago (a slow round)', () => {
-    const { v, chain, pm, bans, relay } = observerNode();
+    const { v, chain, pm, bans, relay, propose } = observerNode();
     // Block 1 was decided twenty minutes ago: its precommits are older than
     // the ten-minute window a live vote must fall in. Signatures and quorum
     // still prove it was finalized.
@@ -97,36 +118,27 @@ describe('Live gossip relayed by a non-validator', () => {
     const block2 = nextBlockOn(chain.db);
     let relayed = 0;
     pm.emit('block:received', block2, relay.id, relay.key, () => relayed++);
+    propose(block2.hash);
     assert.equal(relayed, 1);
     assert.deepEqual(bans, []);
   });
 
   it('neither bans nor relays a block whose parent certificate was forged', () => {
-    const { chain, pm, bans, relay } = observerNode();
+    const { chain, pm, bans, relay, propose } = observerNode();
     // A certificate for block 1 signed by a key that was never a validator.
     const stranger = makeValidator('stranger');
     const forged = certificateFor(freshValidatorDb(stranger).set, stranger, 1, getLatestBlock(chain.db)!.hash);
     const bad = candidatePayload({ number: 2, previousHash: getLatestBlock(chain.db)!.hash, parentCertificate: forged });
     let relayed = 0;
     pm.emit('block:received', bad, relay.id, relay.key, () => relayed++);
+    propose(bad.hash); // even named by a proposal
     assert.deepEqual(bans, [], 'no ban on the live path: the relayer may be an honest node');
     assert.equal(relayed, 0, 'the bad block stops here');
     assert.equal(getLatestBlock(chain.db)!.number, 1);
   });
 
   it('applies the relayed block only once the validators certify it', () => {
-    const { v, chain, pm, bans, relay } = observerNode();
-    const clock = new ManualClock();
-    const producer = new BftBlockProducer({
-      db: chain.db,
-      peerManager: pm,
-      validatorSet: chain.set,
-      day: 1,
-      clock,
-      startupDelayMs: 0,
-    });
-    producer.start();
-    cleanups.push(() => producer.stop());
+    const { v, chain, pm, bans, relay, producer } = observerNode();
 
     const block2 = nextBlockOn(chain.db);
     pm.emit('block:received', block2, relay.id, relay.key);

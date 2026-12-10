@@ -1,3 +1,4 @@
+import { MAX_MESSAGE_BYTES } from '../core/block-size.js';
 import { DatabaseSync } from 'node:sqlite';
 import { WebSocketServer } from 'ws';
 import { createServer, type Server } from 'http';
@@ -411,10 +412,10 @@ export class AENode {
     this.server = createServer();
     // Cap inbound message size (audit #19). ws defaults to a 100 MiB frame
     // limit, so before this one peer could make the node buffer 100 MiB of
-    // attacker-chosen bytes per message. The largest legitimate message is a
-    // multi-block sync reply; 8 MiB covers that with headroom while removing the
-    // memory-amplification vector.
-    this.wss = new WebSocketServer({ server: this.server, maxPayload: 8 * 1024 * 1024 });
+    // attacker-chosen bytes per message. The same cap applies to the sockets
+    // this node dials (peer.ts) and to what it sends: one limit everywhere,
+    // sized so the largest valid block always fits (core/block-size.ts).
+    this.wss = new WebSocketServer({ server: this.server, maxPayload: MAX_MESSAGE_BYTES });
 
     this.wss.on('connection', (ws, req) => {
       const remoteAddress = req.socket.remoteAddress ?? 'unknown';

@@ -246,6 +246,10 @@ import { SnapshotValidatorSet } from './SnapshotValidatorSet.js';
 import { chainDomainFor } from './chain-domain.js';
 import type { ISignerGuard } from './signer-state.js';
 import { blockContentDigest } from '../../network/content-digest.js';
+import { BlockByteBudget, BLOCK_BUILD_BUDGET_BYTES, jsonBytes } from '../block-size.js';
+
+/** Room kept for a candidate's header fields (hashes, roots, counts) out of the build budget. */
+const BLOCK_HEADER_ALLOWANCE_BYTES = 64 * 1024;
 import { applyBlockAccountRegistrations, applyBlockOperations, applyBlockParamChanges } from './apply-operations.js';
 import {
   computeValidatorChangesHash,
@@ -415,6 +419,8 @@ export interface BftBlockProducerConfig {
    * different vote for a round it already voted in, and be slashed for it.
    */
   signerGuard?: ISignerGuard;
+  /** Bytes a candidate block is filled to. Default BLOCK_BUILD_BUDGET_BYTES; tests set it lower. */
+  blockBuildBudgetBytes?: number;
 }
 
 /** A stashed candidate block and who handed it to us. */
@@ -422,12 +428,28 @@ interface StashEntry {
   payload: IncomingBlockPayload;
   /** Public key of the peer that delivered it ('self' for our own candidates). */
   relayer: string;
+  /**
+   * Every peer that delivered this same copy (bounded). An entry only one
+   * peer delivered counts against that peer's share and is the first to go
+   * when that peer floods; one an honest peer also delivered is not evicted
+   * by anyone else's junk.
+   */
+  deliverers: Set<string>;
   /** The relayer is an active validator (or us). Kept longer under pressure. */
   fromValidator: boolean;
   /** blockContentDigest of the copy held: which copy of this hash it is. */
   digest: string;
   /** The vote gate refused this copy. Only then may a different copy replace it (see addToStash). */
   failedValidation?: boolean;
+  /** peer.ts relay callback for this copy, held until a proposal names the block (see relayWhenNamed). */
+  pendingRelay?: () => void;
+}
+
+/** A block hash a proposal admitted by the gossip gate put up for vote. */
+interface NamedBlock {
+  height: number;
+  /** Named by the proposer selected for its round (the seed was known), not just by some validator. */
+  byExpectedProposer: boolean;
 }
 
 export class BftBlockProducer {
@@ -452,8 +474,23 @@ export class BftBlockProducer {
    * eviction order are what protect the blocks consensus needs.
    */
   static readonly MAX_STASH_PER_RELAYER = 8;
+  /** Most peers recorded as having delivered one copy. */
+  private static readonly MAX_DELIVERERS = 4;
   /** Our own candidates at the current height. Pinned. Cleared on height change. */
   private readonly ownCandidates = new Set<string>();
+  /**
+   * Block hashes named by proposals the gossip gate admitted, at heights not
+   * yet decided. A candidate is passed on to peers only once named: anyone
+   * can mint a block that passes admission at head+1 (blocks carry no
+   * producer signature), and when honest nodes relayed those on arrival,
+   * junk reached every node under honest relays' names and evicted the real
+   * block from the stash before its proposal arrived. Bounded (oldest first).
+   */
+  private readonly namedBlocks = new Map<string, NamedBlock>();
+  /** admissionVerdicts keys whose refusal is view-independent (content or seal check). */
+  private readonly provablyInvalid = new Set<string>();
+  private static readonly MAX_NAMED = 256;
+  private proposalHandler: ((data: unknown) => void) | null = null;
   /**
    * A block this node holds a commit certificate for but not the content of.
    * The driver is paused at its height (BlockContentUnavailableError) until the
@@ -501,6 +538,7 @@ export class BftBlockProducer {
   private readonly runtime: BftRuntime;
   private readonly onBlockCommitted: ((block: Block, cert: CommitCertificate) => void) | undefined;
   private readonly day: number;
+  private readonly blockBuildBudgetBytes: number;
   private readonly validatorSet: IValidatorSet;
   private readonly pendingValidatorChanges: (() => ValidatorChange[]) | undefined;
   private readonly onValidatorChangesApplied:
@@ -533,6 +571,7 @@ export class BftBlockProducer {
     this.db = config.db;
     this.peerManager = config.peerManager;
     this.day = config.day;
+    this.blockBuildBudgetBytes = Math.min(config.blockBuildBudgetBytes ?? BLOCK_BUILD_BUDGET_BYTES, BLOCK_BUILD_BUDGET_BYTES);
     this.onBlockCommitted = config.onBlockCommitted;
     this.validatorSet = config.validatorSet;
     this.pendingValidatorChanges = config.pendingValidatorChanges;
@@ -592,7 +631,37 @@ export class BftBlockProducer {
       blockIntervalMs: config.blockIntervalMs,
       chainDomain: this.chainDomain,
       signerGuard: config.signerGuard,
+      extraSigners: (h) => this.signersAt(h),
     });
+  }
+
+  /**
+   * Validators that may sign at `height` besides the live set, for the gossip
+   * gate. For a decided height: the set recorded with that block (a validator
+   * that left in it still signed its late precommits). Past the height being
+   * decided: the validators a candidate for that height registers, when the
+   * proposer selected for its round named it (or it is our own), which is the
+   * set the next height will run with if it commits. A node one block behind
+   * thereby still passes on a new validator's votes.
+   */
+  private signersAt(height: number): Array<{ accountId: string; nodePublicKey: string }> {
+    const headNumber = getLatestBlock(this.db)?.number ?? 0;
+    if (height <= headNumber) {
+      const snap = blockStore(this.db).findValidatorSnapshot(height) ?? [];
+      return snap.filter((v) => v.isActive).map((v) => ({ accountId: v.accountId, nodePublicKey: v.nodePublicKey }));
+    }
+    if (height <= headNumber + 1) return [];
+    const out: Array<{ accountId: string; nodePublicKey: string }> = [];
+    for (const [hash, e] of this.stash) {
+      if (e.payload.number !== headNumber + 1) continue;
+      if (!this.ownCandidates.has(hash) && !this.namedBlocks.get(hash)?.byExpectedProposer) continue;
+      for (const c of e.payload.validatorChanges ?? []) {
+        if (c?.type === 'register' && typeof c.accountId === 'string' && typeof c.nodePublicKey === 'string') {
+          out.push({ accountId: c.accountId, nodePublicKey: c.nodePublicKey });
+        }
+      }
+    }
+    return out;
   }
 
   start(): void {
@@ -610,14 +679,33 @@ export class BftBlockProducer {
     // peer.ts passes (data, senderId, senderPublicKey, relay); the sender is
     // the peer that handed us this copy, which may be a relay rather than the
     // block's producer (the payload does not name its producer). relay() passes
-    // the copy on to our other peers, once: called only for a copy this node
-    // accepted (stashed, held already, or the content of a certified block),
-    // so junk stops at the first honest node instead of crossing the network.
-    this.incomingBlockHandler = (data: unknown, senderId?: unknown, senderPublicKey?: unknown, relay?: unknown) => {
+    // the copy on to our other peers, once: called for the content of a
+    // certified block at once, and for a candidate this node holds only once a
+    // proposal names it (relayWhenNamed), so junk stops at the first honest
+    // node instead of crossing the network under honest nodes' names.
+    //
+    // Proposals name blocks. This listener is registered before the round
+    // driver's, so a block a proposal names is passed on just ahead of the
+    // proposal itself, and the next node holds the content when the proposal
+    // reaches it.
+    this.proposalHandler = (data: unknown) => this.onProposalSeen(data);
+    this.peerManager.on('proposal:received', this.proposalHandler);
+
+    this.incomingBlockHandler = (
+      data: unknown,
+      senderId?: unknown,
+      senderPublicKey?: unknown,
+      relay?: unknown,
+      reportInvalid?: unknown,
+    ) => {
       const payload = data as IncomingBlockPayload;
       if (typeof payload?.hash !== 'string') return;
       if (typeof payload?.timestamp !== 'number') return;
       const relayOnce = typeof relay === 'function' ? (relay as () => void) : () => {};
+      // A copy whose contents are not what its hash commits to (or that is
+      // over the size limit) is invalid on every honest node's view, and no
+      // honest node relays one: peer.ts counts it against the sender.
+      const invalid = typeof reportInvalid === 'function' ? (reportInvalid as (reason: string) => void) : () => {};
       // Only the heights consensus can be working on: the next block, or one
       // past it if a peer is a round ahead. Anything older is already decided
       // and anything further out cannot be voted on yet (sync fetches it).
@@ -645,9 +733,8 @@ export class BftBlockProducer {
       // the held one failed this node's vote gate.
       const held = this.stash.get(payload.hash);
       if (held && (held.digest === digest || held.relayer === 'self' || !held.failedValidation)) {
-        if (held.digest === digest) {
-          this.addToStash(payload, relayer, fromValidator, digest);
-          relayOnce();
+        if (held.digest === digest && this.addToStash(payload, relayer, fromValidator, digest)) {
+          this.relayWhenNamed(payload.hash, relayOnce);
         }
         return;
       }
@@ -685,10 +772,19 @@ export class BftBlockProducer {
             : this.admissionProblem(payload, head?.hash ?? null, headNumber)
           : seal.error ?? 'invalid block';
         if (!awaited) {
-          if (this.admissionVerdicts.size >= 512) this.admissionVerdicts.clear();
+          if (this.admissionVerdicts.size >= 512) {
+            this.admissionVerdicts.clear();
+            this.provablyInvalid.clear();
+          }
           this.admissionVerdicts.set(verdictKey, problem);
+          if (!seal.valid) this.provablyInvalid.add(verdictKey);
         }
-        if (problem && !seal.valid) logger.warn('bft', `Ignoring block ${payload.hash.slice(0, 12)}…: ${problem}`);
+        if (problem && !seal.valid) {
+          logger.warn('bft', `Ignoring block ${payload.hash.slice(0, 12)}…: ${problem}`);
+          invalid(problem);
+        }
+      } else if (problem && this.provablyInvalid.has(verdictKey)) {
+        invalid(problem);
       }
       if (problem) {
         logger.debug('bft', `Not stashing block ${payload.hash.slice(0, 12)}…: ${problem}`);
@@ -699,11 +795,61 @@ export class BftBlockProducer {
         if (this.applyAwaitedContent()) relayOnce();
         return;
       }
-      if (this.addToStash(payload, relayer, fromValidator, digest)) relayOnce();
+      if (this.addToStash(payload, relayer, fromValidator, digest)) this.relayWhenNamed(payload.hash, relayOnce);
     };
     this.peerManager.on('block:received', this.incomingBlockHandler);
 
     this.runtime.start();
+  }
+
+  /**
+   * A proposal arrived. If the gossip gate admits it, the block it names may
+   * be passed on: now if this node holds it, else as soon as it arrives.
+   */
+  private onProposalSeen(data: unknown): void {
+    const verdict = this.runtime.admit('proposal', data);
+    if (!verdict.ok) return;
+    const p = verdict.message as { height: number; blockHash: string };
+    const headNumber = getLatestBlock(this.db)?.number ?? 0;
+    if (p.height <= headNumber) return;
+    const prior = this.namedBlocks.get(p.blockHash);
+    const byExpectedProposer = verdict.expectedProposer === true || prior?.byExpectedProposer === true;
+    this.namedBlocks.delete(p.blockHash);
+    this.namedBlocks.set(p.blockHash, { height: p.height, byExpectedProposer });
+    if (this.namedBlocks.size > BftBlockProducer.MAX_NAMED) {
+      const oldest = this.namedBlocks.keys().next().value;
+      if (oldest !== undefined) this.namedBlocks.delete(oldest);
+    }
+    const entry = this.stash.get(p.blockHash);
+    if (entry?.pendingRelay) this.relayHeld(p.blockHash, entry);
+  }
+
+  /** Pass a held candidate on now if a proposal has named it, else keep the relay for when one does. */
+  private relayWhenNamed(hash: string, relay: () => void): void {
+    const entry = this.stash.get(hash);
+    if (!entry) return;
+    if (this.namedBlocks.has(hash)) {
+      entry.pendingRelay = relay;
+      this.relayHeld(hash, entry);
+    } else if (!entry.pendingRelay) {
+      entry.pendingRelay = relay;
+    }
+  }
+
+  /**
+   * Relay a named candidate, unless it is a copy this node would not vote
+   * for. At head+1 the copy is checked in full first (the vote gate's check,
+   * cached): a proposal names a hash, and a hash does not cover transaction
+   * bodies, so a forged copy filed under the real hash must stop here.
+   * Further ahead it cannot be checked against state this node lacks.
+   */
+  private relayHeld(hash: string, entry: StashEntry): void {
+    const relay = entry.pendingRelay;
+    if (!relay) return;
+    const headNumber = getLatestBlock(this.db)?.number ?? 0;
+    if (entry.payload.number === headNumber + 1 && !this.validateStashedBlock(hash).valid) return;
+    entry.pendingRelay = undefined;
+    relay();
   }
 
   stop(): void {
@@ -712,12 +858,18 @@ export class BftBlockProducer {
       this.peerManager.off('block:received', this.incomingBlockHandler);
       this.incomingBlockHandler = null;
     }
+    if (this.proposalHandler) {
+      this.peerManager.off('proposal:received', this.proposalHandler);
+      this.proposalHandler = null;
+    }
+    this.namedBlocks.clear();
     this.stash.clear();
     this.dryRunCache.clear();
     this.stateRootVerdicts.clear();
     this.ownCandidates.clear();
     this.parentCertVerified.clear();
     this.admissionVerdicts.clear();
+    this.provablyInvalid.clear();
     this.awaitingContent = null;
   }
 
@@ -799,6 +951,16 @@ export class BftBlockProducer {
    * fail-stop, and a locked validator could lose the value it is obliged to
    * re-propose. Now pinned entries are never evicted, and among the rest the
    * least useful go first (see evictionRank).
+   *
+   * Each peer's deliveries form their own pool: a copy only one peer
+   * delivered counts against that peer's MAX_STASH_PER_RELAYER, and when the
+   * whole stash is full the entry evicted is one delivered only by the peer
+   * holding the most such entries. So a flood, from one peer or many, evicts
+   * the flooders' own junk, never a block an honest peer handed over (honest
+   * peers pass a candidate on only once a proposal names it, so they do not
+   * hand over junk). A per-relayer cap alone was not enough while honest
+   * nodes relayed admissible junk: under an honest relay's name it evicted
+   * the real block that relay had delivered before the proposal pinned it.
    */
   /**
    * First copy wins. A block hash does not cover everything a gossiped copy
@@ -823,37 +985,60 @@ export class BftBlockProducer {
     // A block already held keeps its best provenance: a validator's copy does
     // not become a stranger's because the stranger relayed it again.
     const keepOld = sameCopy && existing.fromValidator && !fromValidator;
+    const deliverers = sameCopy ? existing.deliverers : new Set<string>();
+    if (deliverers.size < BftBlockProducer.MAX_DELIVERERS) deliverers.add(relayer);
     const entry: StashEntry = {
       payload: sameCopy ? existing.payload : payload,
       relayer: keepOld ? existing.relayer : relayer,
+      deliverers,
       fromValidator: fromValidator || (sameCopy && existing.fromValidator),
       digest,
       failedValidation: sameCopy ? existing.failedValidation : undefined,
+      pendingRelay: sameCopy ? existing.pendingRelay : undefined,
     };
     this.stash.delete(payload.hash); // re-insert moves it to the newest slot
     this.stash.set(payload.hash, entry);
 
     const overCapacity = () => this.stash.size > BftBlockProducer.MAX_STASH;
-    const relayerCount = (pinned?: Set<string>) => {
+    const onlyFrom = (e: StashEntry, peer: string) => e.deliverers.size === 1 && e.deliverers.has(peer);
+    const soleCount = (pinned?: Set<string>) => {
       let n = 0;
-      for (const [h, e] of this.stash) if (e.relayer === entry.relayer && !pinned?.has(h)) n++;
+      for (const [h, e] of this.stash) if (onlyFrom(e, relayer) && !pinned?.has(h)) n++;
       return n;
     };
     // Our own candidates are pinned and exempt from the per-relayer cap.
-    const perRelayerApplies =
-      entry.relayer !== 'self' && relayerCount() > BftBlockProducer.MAX_STASH_PER_RELAYER;
+    const perRelayerApplies = relayer !== 'self' && soleCount() > BftBlockProducer.MAX_STASH_PER_RELAYER;
     if (!overCapacity() && !perRelayerApplies) return true;
     const pinned = this.pinnedHashes();
     const headNumber = getLatestBlock(this.db)?.number ?? 0;
     if (perRelayerApplies) {
-      while (relayerCount(pinned) > BftBlockProducer.MAX_STASH_PER_RELAYER) {
-        const victim = this.pickEvictionVictim(pinned, headNumber, (e) => e.relayer === entry.relayer);
+      while (soleCount(pinned) > BftBlockProducer.MAX_STASH_PER_RELAYER) {
+        const victim = this.pickEvictionVictim(pinned, headNumber, (e) => onlyFrom(e, relayer));
         if (!victim) break;
         this.stash.delete(victim);
       }
     }
     while (overCapacity()) {
-      const victim = this.pickEvictionVictim(pinned, headNumber, () => true);
+      // The peer holding the most entries only it delivered pays first.
+      const counts = new Map<string, number>();
+      for (const [h, e] of this.stash) {
+        if (pinned.has(h) || e.deliverers.size !== 1) continue;
+        const [peer] = e.deliverers;
+        if (peer === 'self') continue;
+        counts.set(peer, (counts.get(peer) ?? 0) + 1);
+      }
+      let heaviest: string | undefined;
+      let most = 0;
+      for (const [peer, n] of counts) {
+        if (n > most) {
+          heaviest = peer;
+          most = n;
+        }
+      }
+      const victim =
+        heaviest !== undefined
+          ? this.pickEvictionVictim(pinned, headNumber, (e) => onlyFrom(e, heaviest))
+          : this.pickEvictionVictim(pinned, headNumber, () => true);
       if (!victim) break; // only pinned entries left; they are bounded by rounds at one height
       this.stash.delete(victim);
     }
@@ -862,13 +1047,15 @@ export class BftBlockProducer {
 
   /**
    * Lower ranks are evicted first: head+2 (cannot be voted on yet), then head+1
-   * relayed by a non-validator, then head+1 relayed by a validator. In a
+   * relayed by a non-validator, then head+1 relayed by a validator; and
+   * anything a proposal named outranks anything no proposal named. In a
    * validator mesh the real proposal arrives straight from its proposer, so a
    * non-validator flooding the next height cannot displace it.
    */
-  private evictionRank(e: StashEntry, headNumber: number): number {
-    if (e.payload.number !== headNumber + 1) return 0;
-    return e.fromValidator ? 2 : 1;
+  private evictionRank(hash: string, e: StashEntry, headNumber: number): number {
+    const named = this.namedBlocks.has(hash) ? 4 : 0;
+    if (e.payload.number !== headNumber + 1) return named;
+    return named + (e.fromValidator ? 2 : 1);
   }
 
   /** Oldest unpinned entry of the lowest rank matching `filter`, or undefined. */
@@ -882,7 +1069,7 @@ export class BftBlockProducer {
     // Map iteration is insertion order, so the strict < keeps the oldest.
     for (const [h, e] of this.stash) {
       if (pinned.has(h) || !filter(e)) continue;
-      const rank = this.evictionRank(e, headNumber);
+      const rank = this.evictionRank(h, e, headNumber);
       if (rank < victimRank) {
         victim = h;
         victimRank = rank;
@@ -896,10 +1083,14 @@ export class BftBlockProducer {
     for (const [h, e] of this.stash) {
       if (typeof e.payload.number !== 'number' || e.payload.number <= headNumber) this.stash.delete(h);
     }
+    for (const [h, n] of this.namedBlocks) {
+      if (n.height <= headNumber) this.namedBlocks.delete(h);
+    }
     this.ownCandidates.clear();
     // Verdicts were against the old state; and keeping them would grow forever.
     this.dryRunCache.clear();
     this.admissionVerdicts.clear();
+    this.provablyInvalid.clear();
     this.stateRootVerdicts.clear();
   }
 
@@ -1285,9 +1476,18 @@ export class BftBlockProducer {
     // re-tried every round and counted against their sender's balance.
     const timestamp = Math.floor(Date.now() / 1000);
     dropExpiredPendingTransactions(this.db, timestamp);
-    const courtOperations: CourtOperation[] = this.pendingCourtOperations ? this.pendingCourtOperations(timestamp) : [];
+    // Every lane takes what fits of its queue, in this order, and the rest
+    // waits for a later block (core/block-size.ts): validators vote NIL on a
+    // block over MAX_BLOCK_BYTES, which could not cross the network in one
+    // message. The court lane and the payments each leave room for the
+    // lanes after them.
+    const budget = new BlockByteBudget(this.blockBuildBudgetBytes - BLOCK_HEADER_ALLOWANCE_BYTES);
+    const courtOperations: CourtOperation[] = budget.fit(
+      this.pendingCourtOperations ? this.pendingCourtOperations(timestamp) : [],
+      { reserve: Math.floor(this.blockBuildBudgetBytes / 2) },
+    );
     const courtDefendants = new Set(courtOperations.flatMap((op) => (op.type === 'court_file' ? [op.defendantId] : [])));
-    const txs = selectApplicableTransactions(
+    const applicableTxs = selectApplicableTransactions(
       this.db,
       transactionStore(this.db)
         .findUnblockedTransactions()
@@ -1296,6 +1496,11 @@ export class BftBlockProducer {
         .filter((t) => !(t.pointType === 'earned' && courtDefendants.has(t.from))),
       height,
     );
+    const txs = budget.fit(applicableTxs, {
+      reserve: Math.floor(this.blockBuildBudgetBytes / 3),
+      // Each payment is in the block twice: its body and its id.
+      cost: (t) => jsonBytes(t) + jsonBytes(t.id) + 2,
+    });
     const txIds = txs.map((t) => t.id);
     const merkleRoot = computeMerkleRoot(txIds);
 
@@ -1314,9 +1519,9 @@ export class BftBlockProducer {
     // this block. The signatures inside each change were created by
     // the affected accounts before they ever reached the queue, so
     // we don't sign anything here.
-    const validatorChanges: ValidatorChange[] = this.pendingValidatorChanges
-      ? this.pendingValidatorChanges()
-      : [];
+    const validatorChanges: ValidatorChange[] = budget.fit(
+      this.pendingValidatorChanges ? this.pendingValidatorChanges() : [],
+    );
 
     // Session 52: fold the changes hash into the block hash so a
     // tampered changes list (swap register/deregister, drop entries,
@@ -1331,9 +1536,12 @@ export class BftBlockProducer {
     // block, and every node writes the rows from the payload. Never more than
     // the per-block cap: validators refuse a block that carries more. Judged at
     // this block's timestamp (the difficulty validators will ask), not later.
-    const accountRegistrations: AccountRegistration[] = (
-      this.pendingAccountRegistrations ? this.pendingAccountRegistrations(timestamp) : []
-    ).slice(0, maxRegistrationsPerBlock(this.db));
+    const accountRegistrations: AccountRegistration[] = budget.fit(
+      (this.pendingAccountRegistrations ? this.pendingAccountRegistrations(timestamp) : []).slice(
+        0,
+        maxRegistrationsPerBlock(this.db),
+      ),
+    );
     const accountRegistrationsHash =
       accountRegistrations.length > 0
         ? computeAccountRegistrationsHash(accountRegistrations)
@@ -1342,35 +1550,35 @@ export class BftBlockProducer {
     // Signed vouch operations queued since our last proposal. Same queue shape
     // and hash-folding as the two above; null hash for the empty case keeps the
     // legacy block hash.
-    const vouchOperations: VouchOperation[] = this.pendingVouchOperations
-      ? this.pendingVouchOperations()
-      : [];
+    const vouchOperations: VouchOperation[] = budget.fit(
+      this.pendingVouchOperations ? this.pendingVouchOperations() : [],
+    );
     const vouchOperationsHash =
       vouchOperations.length > 0 ? computeVouchOperationsHash(vouchOperations) : null;
 
-    const minerOperations: MinerOperation[] = this.pendingMinerOperations
-      ? this.pendingMinerOperations()
-      : [];
+    const minerOperations: MinerOperation[] = budget.fit(
+      this.pendingMinerOperations ? this.pendingMinerOperations() : [],
+    );
     const minerOperationsHash =
       minerOperations.length > 0 ? computeMinerOperationsHash(minerOperations) : null;
 
-    const panelOperations: PanelOperation[] = this.pendingPanelOperations
-      ? this.pendingPanelOperations(timestamp)
-      : [];
+    const panelOperations: PanelOperation[] = budget.fit(
+      this.pendingPanelOperations ? this.pendingPanelOperations(timestamp) : [],
+    );
     const panelOperationsHash =
       panelOperations.length > 0 ? computePanelOperationsHash(panelOperations) : null;
 
-    const taggingOperations: TaggingOperation[] = this.pendingTaggingOperations
-      ? this.pendingTaggingOperations()
-      : [];
+    const taggingOperations: TaggingOperation[] = budget.fit(
+      this.pendingTaggingOperations ? this.pendingTaggingOperations() : [],
+    );
     const taggingOperationsHash =
       taggingOperations.length > 0 ? computeTaggingOperationsHash(taggingOperations) : null;
 
     // Double-sign evidence for earlier heights, and approved parameter
     // changes. Same queue-and-fold pattern as the lanes above.
-    const evidence: EquivocationEvidence[] = this.pendingEvidence ? this.pendingEvidence(height) : [];
+    const evidence: EquivocationEvidence[] = budget.fit(this.pendingEvidence ? this.pendingEvidence(height) : []);
     const evidenceListHash = evidence.length > 0 ? computeEvidenceListHash(evidence) : null;
-    const paramChanges: ParamChange[] = this.pendingParamChanges ? this.pendingParamChanges() : [];
+    const paramChanges: ParamChange[] = budget.fit(this.pendingParamChanges ? this.pendingParamChanges() : []);
     const paramChangesHash = paramChanges.length > 0 ? computeParamChangesHash(paramChanges) : null;
     const courtOperationsHash = courtOperations.length > 0 ? computeCourtOperationsHash(courtOperations) : null;
 

@@ -49,8 +49,15 @@ async function connectPair(
 
 describe('Phase 10: P2P Networking', () => {
   const cleanup: Array<{ server: Server; wss: WebSocketServer }> = [];
+  // Peer managers a test made, disconnected after it even when it fails, so a
+  // failed assertion never leaves sockets open and the run hanging.
+  const managers: PeerManager[] = [];
 
   afterEach(() => {
+    for (const m of managers) {
+      try { m.disconnectAll(); } catch {}
+    }
+    managers.length = 0;
     for (const s of cleanup) {
       try { s.wss.close(); } catch {}
       try { s.server.close(); } catch {}
@@ -62,6 +69,7 @@ describe('Phase 10: P2P Networking', () => {
   it('discovers peers via handshake exchange', async () => {
     const nodeA = new PeerManager(generateNodeIdentity(), 'node-a', 'genesis-1');
     const nodeB = new PeerManager(generateNodeIdentity(), 'node-b', 'genesis-1');
+    managers.push(nodeA, nodeB);
 
     await connectPair(nodeA, nodeB, cleanup);
 
@@ -78,6 +86,7 @@ describe('Phase 10: P2P Networking', () => {
   it('propagates transactions across peers', async () => {
     const nodeA = new PeerManager(generateNodeIdentity(), 'node-a', 'genesis-2');
     const nodeB = new PeerManager(generateNodeIdentity(), 'node-b', 'genesis-2');
+    managers.push(nodeA, nodeB);
 
     await connectPair(nodeA, nodeB, cleanup);
 
@@ -110,6 +119,7 @@ describe('Phase 10: P2P Networking', () => {
 
     const authPeers = new PeerManager(v.identity, v.accountId, 'sync-gen');
     authPeers.setBlockHeight(3);
+    managers.push(authPeers);
     const authConsensus = new BFTConsensus({
       validatorSet: source.set,
       localAccountId: v.accountId,
@@ -129,6 +139,7 @@ describe('Phase 10: P2P Networking', () => {
     const follower = freshValidatorDb(v, source.db);
     const newPeers = new PeerManager(generateNodeIdentity(), 'new-node', 'sync-gen');
     newPeers.setBlockHeight(0);
+    managers.push(newPeers);
     const newConsensus = new BFTConsensus({
       validatorSet: follower.set,
       localNodePublicKey: generateNodeIdentity().publicKey,
@@ -163,11 +174,15 @@ describe('Phase 10: P2P Networking', () => {
     newPeers.disconnectAll();
   });
 
-  // Test 4: Transaction deduplication - same tx received twice only processes once
+  // Test 4: Transaction deduplication - same tx received twice only processes once.
+  // A transaction counts as seen once the node accepts it (the listener calls
+  // relay, as the node's mempool handler does); a copy nobody accepted can be
+  // offered again by another peer.
   it('deduplicates transactions seen multiple times', async () => {
     const nodeA = new PeerManager(generateNodeIdentity(), 'node-a', 'dedup-gen');
     const nodeB = new PeerManager(generateNodeIdentity(), 'node-b', 'dedup-gen');
     const nodeC = new PeerManager(generateNodeIdentity(), 'node-c', 'dedup-gen');
+    managers.push(nodeA, nodeB, nodeC);
 
     // A is the server; B and C connect
     const srv = await createWsServer();
@@ -191,7 +206,10 @@ describe('Phase 10: P2P Networking', () => {
     assert.ok(nodeC.getPeerCount() >= 1, 'C should have A as peer');
 
     let txCount = 0;
-    nodeA.on('transaction:received', () => { txCount++; });
+    nodeA.on('transaction:received', (_data: unknown, _from: string, _key: string, relay: () => void) => {
+      txCount++;
+      relay();
+    });
 
     const tx = { id: 'dup-tx-001', from: 'alice', to: 'bob', amount: '50' };
     nodeB.broadcast('new_transaction', tx);
@@ -211,6 +229,7 @@ describe('Phase 10: P2P Networking', () => {
   it('rejects peers with mismatched genesis hash', async () => {
     const nodeA = new PeerManager(generateNodeIdentity(), 'node-a', 'genesis-ALPHA');
     const nodeB = new PeerManager(generateNodeIdentity(), 'node-b', 'genesis-BETA');
+    managers.push(nodeA, nodeB);
 
     const srv = await createWsServer();
     cleanup.push(srv);
