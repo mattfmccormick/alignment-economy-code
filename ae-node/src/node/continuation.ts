@@ -19,11 +19,14 @@
 //
 // What is carried: everything in the state root (balances, verification
 // scores, vouches, miners, panels, products, spaces, open tags, params,
-// validators, jail, unbonding stakes, applied evidence, replay counters). Like
+// validators, jail, unbonding stakes, applied evidence, replay counters, and
+// the on-chain court: cases, jurors, sealed votes, arguments, held stakes). Like
 // every genesis file it also lists the full settings map (protocolParams),
 // which must equal the carried protocol_params rows. What is not: block
 // and transaction history, and node-local data (contacts, pending queues,
-// uploaded evidence files, the node-local court's records).
+// uploaded evidence files). A carried open case keeps its old-chain heights
+// (filed_height, jury_seed_height); the new chain counts from 0 again, so a
+// case waiting on a jury seed waits until the new chain reaches that height.
 //
 // The new network id is required, not optional: payments and requests are
 // signed for one network id, and the old chain's transaction history is not

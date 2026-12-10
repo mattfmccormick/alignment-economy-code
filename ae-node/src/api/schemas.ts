@@ -48,35 +48,11 @@ export const createAccount = z.object({
   signature: z.string().optional(),
 });
 
-export const fileChallenge = z.object({
-  defendantAccountId: z.string().min(1),
-  caseType: z.enum(['not_human', 'duplicate_account']),
-  stakePercent: z.number(),
-  openingArgument: z.string().optional(),
-  // Required by fileChallenge() when caseType is 'duplicate_account': the
-  // earlier account the defendant duplicates (validated server-side).
-  counterpartAccountId: z.string().optional(),
-  // Evidence files on the opening argument: name + SHA-256 (file stays local).
-  attachments: z
-    .array(z.object({ name: z.string().min(1).max(200), hash: z.string().regex(/^[0-9a-fA-F]{64}$/) }))
-    .max(10)
-    .optional(),
-});
-
-// Text may be empty when the post is only a file or an offer; court.ts
-// requires at least one of the three.
-export const submitArgument = z.object({
-  text: z.string().max(5000).optional(),
-  attachmentHash: z.string().optional(),
-  attachments: z
-    .array(z.object({ name: z.string().min(1).max(200), hash: z.string().regex(/^[0-9a-fA-F]{64}$/) }))
-    .max(10)
-    .optional(),
-  offers: z.array(z.enum(['call', 'in_person'])).max(2).optional(),
-});
-
-export const castVote = z.object({
-  vote: z.enum(['human', 'not_human']),
+// Court writes are signed court operations (court/court-operation.ts); the
+// route checks the operation's exact shape, signature and chain state itself
+// (court/admission.ts), so this only says where it goes.
+export const courtOperation = z.object({
+  op: z.record(z.string(), z.unknown()),
 });
 
 export const submitTags = z.object({

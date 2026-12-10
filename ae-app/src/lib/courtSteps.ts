@@ -2,9 +2,11 @@
 // can see where they are and what comes next (a delivery tracker for a case).
 //
 // The numbers here mirror ae-node's court defaults (src/config/defaults.ts):
-// 7-day response, jury and voting windows, 7-day appeal window, 1,440-point
-// withdrawal floor, 5% juror stake, 90% juror floor, 20% bounty, 50% of a
-// forfeited challenger stake to the defendant, 180-day protection window.
+// 7-day response window, 7-day sealed voting, 2 days to reveal, 7-day appeal
+// window, 1,440-point withdrawal floor, 5% juror stake (at least 1,440), 90%
+// human to sit on a jury, 20% bounty, 50% of a forfeited challenger stake to
+// the defendant, 180-day protection window. The court runs on chain: every
+// step happens in a block, on every node at once.
 
 export type CourtStepId = 'filed' | 'respond' | 'jury' | 'vote' | 'verdict' | 'final';
 
@@ -42,6 +44,7 @@ export const COURT_STEPS: CourtStep[] = [
       'Read what they say, then answer. Add photos, documents or a voice clip, and offer a live call or to meet in person.',
       'If you convince the challenger, they can drop the case. You get 1,440 of their points for the trouble.',
       'On day 7 it goes to a jury. You can ask for one sooner.',
+      'Everything either side posts is kept on the public chain, up to 5,000 characters a post.',
     ],
   },
   {
@@ -49,11 +52,12 @@ export const COURT_STEPS: CourtStep[] = [
     label: 'Jury',
     phase: 'Court',
     title: 'A jury is picked',
-    time: 'Up to 7 days',
+    time: 'A few seconds',
     points: [
-      '3 to 11 verified people are drawn at random, more as the network grows. Each is at least 90% human and gets one seat.',
-      'Each juror stakes 5% of their own savings to sit.',
-      'No jury in 7 days? The case is dismissed and everyone gets their stake back.',
+      '3 to 11 verified people are drawn at random from a block that did not exist yet when the jury was called, more as the network grows. Each is at least 90% human and gets one seat.',
+      "Nobody who vouched for you, or for the challenger, can sit. Everyone can see who the jurors are.",
+      'Each juror stakes 5% of their own savings (at least 1,440 points) to sit.',
+      'Fewer than 3 people eligible? The case is dismissed and everyone gets their stake back.',
     ],
   },
   {
@@ -61,10 +65,10 @@ export const COURT_STEPS: CourtStep[] = [
     label: 'Vote',
     phase: 'Court',
     title: 'The jury votes',
-    time: 'Up to 7 days',
+    time: 'Up to 7 days, then 2 to reveal',
     points: [
-      'Jurors read both sides, then vote: human or not human.',
-      'Votes stay sealed until every juror has voted.',
+      'Jurors read both sides, then lock in a sealed vote: human or not human. Nobody can see a sealed vote.',
+      'Then each juror reveals their vote. A juror who never votes or never reveals loses their stake.',
       'You can keep adding to your side until the verdict.',
     ],
   },
@@ -75,8 +79,8 @@ export const COURT_STEPS: CourtStep[] = [
     title: 'Verdict and appeal',
     time: '7 days to appeal',
     points: [
-      'Majority wins. No majority dismisses the case.',
-      'Nothing moves yet. Either side has 7 days to appeal to a fresh jury of the same size. One appeal per case.',
+      'It takes a majority of the whole jury to find you not human. A tie, or jurors who never voted, count for you.',
+      'Nothing moves yet. The losing side has 7 days to appeal to a fresh jury of the same size, with nobody from the first. You appeal for free. One appeal per case.',
     ],
   },
   {
@@ -107,26 +111,31 @@ export interface CaseProgress {
 /** Where a case is, from its status. */
 export function caseProgress(status: string): CaseProgress {
   switch (status) {
-    case 'arbitration_open':
-    case 'arbitration_response':
+    case 'arbitration':
       return { current: 'respond', endedEarly: null };
     case 'withdrawn':
       return { current: 'respond', endedEarly: 'withdrawn' };
-    case 'court_open':
-    case 'court_waiting_jury':
+    case 'jury_pending':
       return { current: 'jury', endedEarly: null };
     case 'dismissed':
       return { current: 'jury', endedEarly: 'dismissed' };
-    case 'court_voting':
+    case 'voting':
+    case 'revealing':
       return { current: 'vote', endedEarly: null };
     case 'verdict_pending':
-    case 'appeal_open':
-    case 'appeal_voting':
       return { current: 'verdict', endedEarly: null };
     default:
-      // court_verdict, appeal_verdict, closed
+      // settled
       return { current: 'final', endedEarly: null };
   }
+}
+
+/** Statuses during which a case is open and the defendant's savings are frozen. */
+export const OPEN_CASE_STATUSES: ReadonlySet<string> = new Set(['arbitration', 'jury_pending', 'voting', 'revealing', 'verdict_pending']);
+
+/** The verdict that stands now: the appeal jury's once there is one, else the first jury's. */
+export function caseVerdict(c: { firstVerdict: 'guilty' | 'innocent' | null; finalVerdict: 'guilty' | 'innocent' | null }): 'guilty' | 'innocent' | null {
+  return c.finalVerdict ?? c.firstVerdict;
 }
 
 /** What the challenger claims, in plain words. */

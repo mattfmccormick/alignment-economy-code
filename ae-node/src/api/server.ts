@@ -10,7 +10,7 @@ import { contactRoutes } from './routes/contacts.js';
 import { minerRoutes } from './routes/miners.js';
 import { recurringRoutes } from './routes/recurring.js';
 import { verificationRoutes } from './routes/verification.js';
-import { courtRoutes } from './routes/court.js';
+import { courtRoutes, type CourtOpBroadcaster } from './routes/court.js';
 import { validatorRoutes } from './routes/validators.js';
 import { tagRoutes } from './routes/tags.js';
 import { founderRoutes } from './routes/founder.js';
@@ -165,6 +165,8 @@ export interface CreateAppOptions {
   panelOpBroadcaster?: (op: unknown) => void;
   /** Gossip a signed tagging operation to peers (audit #16). */
   taggingOpBroadcaster?: (op: unknown) => void;
+  /** Gossip a signed court operation (already checked and queued here) to peers. */
+  courtOpBroadcaster?: CourtOpBroadcaster;
   /** Gossip an approved protocol parameter change so every node queues it. */
   paramChangeBroadcaster?: ParamChangeBroadcaster;
   /**
@@ -334,7 +336,7 @@ export function createApp(db: DatabaseSync, opts: CreateAppOptions = {}) {
   app.use('/api/v1/recurring', recurringRoutes(db));
   app.use('/api/v1/verification', verificationRoutes(db, opts.panelOpBroadcaster, opts.evidenceHost));
   app.use('/api/v1/evidence', evidenceRoutes(db, opts.evidenceHost));
-  app.use('/api/v1/court', courtRoutes(db));
+  app.use('/api/v1/court', courtRoutes(db, opts.courtOpBroadcaster));
   app.use('/api/v1/validators', validatorRoutes(db, { allowDirectWrites: opts.validatorDirectWrites }));
   app.use('/api/v1/tags', tagRoutes(db, opts.taggingOpBroadcaster));
   app.use('/api/v1/governance', governanceRoutes(db, opts.paramChangeBroadcaster));

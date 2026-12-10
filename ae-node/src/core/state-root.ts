@@ -33,7 +33,7 @@
 // excludedColumns with a reason (tests/state-root-registry.test.ts enforces
 // both). A column set from this computer's clock, or by a path that runs on
 // one node only, must never be hashed: it would stop honest nodes. To add a
-// table (the court-on-chain work will add the court tables), append a spec;
+// table, append a spec (the on-chain court's tables live in court/tables.ts);
 // changing the registry changes every root, so it needs a CHAIN_RULES_VERSION
 // bump.
 //
@@ -48,9 +48,10 @@
 
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { COURT_CONSENSUS_TABLES } from '../court/tables.js';
 
 /** Digest format tag. Part of every table digest and of the root. */
-export const STATE_ROOT_VERSION = 'ae.stateRoot.v3';
+export const STATE_ROOT_VERSION = 'ae.stateRoot.v4';
 
 export interface StateTableSpec {
   /** Table name. */
@@ -255,6 +256,9 @@ export const STATE_TABLES: readonly StateTableSpec[] = [
       'Written when a panel completes in block apply; derived from verification_panels, but a divergence here ' +
       'would change which panel operations apply, so it is hashed too.',
   },
+  // The on-chain court (schema v30): cases, parties, jurors, sealed votes,
+  // arguments, held voucher stakes, juror duty and miner jury service.
+  ...COURT_CONSENSUS_TABLES,
 ];
 
 /** Every other table in the schema, with the reason it is not consensus state. */
@@ -289,12 +293,11 @@ export const EXCLUDED_TABLES: Readonly<Record<string, string>> = {
   contacts: 'A wallet user\'s address book on this node.',
   recurring_transfers: 'A wallet user\'s schedule on this node; each payment it makes is an ordinary signed transaction.',
   vouch_requests: 'Requests between users, kept by the node that received them.',
-  court_cases: 'The court is still node-local (it only runs on a one-validator network). The court-on-chain work adds it.',
-  court_jury: 'The court is still node-local (it only runs on a one-validator network). The court-on-chain work adds it.',
-  court_arguments: 'The court is still node-local (it only runs on a one-validator network). The court-on-chain work adds it.',
-  miner_jury_service: 'Written only by the node-local court. The court-on-chain work adds it.',
+  pending_court_operations: "This node's queue of operations waiting for a block (created_at is this node's clock).",
   miner_verification_assignments:
-    'Written only by the node-local court (and the legacy FIFO queue nothing calls). The court-on-chain work adds it.',
+    'Written only by the legacy FIFO queue (mining/fifo-queue.ts assignMinersToPanel), which nothing in production ' +
+    "calls since panels moved on chain; the day cycle's deadline sweep only marks rows already there. Add it if " +
+    'assignments ever come back.',
 };
 
 /** Per-table digests in registry order. */

@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { DatabaseSync } from 'node:sqlite';
 import { getAccount, getTotalEarnedPool } from '../../core/account.js';
+import { isFrozen } from '../../court/freeze.js';
 import { deriveAccountId } from '../../core/crypto.js';
 import {
   isAccountRegistrationPending,
@@ -128,7 +129,7 @@ export function accountRoutes(db: DatabaseSync, accountBroadcaster?: AccountBroa
             accountId,
             pending: false,
             alreadyRegistered: true,
-            account: serializeAccount(existing),
+            account: serializeAccount(db, existing),
             publicKey: existing.publicKey,
           },
           meta: { timestamp: Math.floor(Date.now() / 1000) },
@@ -204,7 +205,7 @@ export function accountRoutes(db: DatabaseSync, accountBroadcaster?: AccountBroa
       res.json({
         success: true,
         data: {
-          ...serializeAccount(account),
+          ...serializeAccount(db, account),
           percentOfEconomy,
           dailyAllocationEligible: account.type === 'individual' && account.isActive,
           spendMultiplier: account.percentHuman / 100,
@@ -377,7 +378,7 @@ export function accountRoutes(db: DatabaseSync, accountBroadcaster?: AccountBroa
   return router;
 }
 
-function serializeAccount(acct: NonNullable<ReturnType<typeof getAccount>>) {
+function serializeAccount(db: DatabaseSync, acct: NonNullable<ReturnType<typeof getAccount>>) {
   return {
     id: acct.id,
     type: acct.type,
@@ -390,7 +391,8 @@ function serializeAccount(acct: NonNullable<ReturnType<typeof getAccount>>) {
     percentHuman: acct.percentHuman,
     joinedDay: acct.joinedDay,
     isActive: acct.isActive,
-    isEscrowed: acct.isEscrowed,
+    // Frozen by an open court case against it (court/freeze.ts).
+    isEscrowed: isFrozen(db, acct.id),
     protectionWindowEnd: acct.protectionWindowEnd,
     createdAt: acct.createdAt,
   };

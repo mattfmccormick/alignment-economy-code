@@ -94,9 +94,14 @@ export const PARAM_GOVERNANCE: Record<string, ParamSpec> = {
 
   // ── Court (Bounded per WP v2 Appendix A) ─────────────────────────
 
-  'court.arbitration_response_days':       { class: 'bounded', low: 3, high: 30, integer: true, description: 'Arbitration response window (days)' },
-  'court.court_voting_days':               { class: 'bounded', low: 3, high: 30, integer: true, description: 'Court voting window (days)' },
-  'court.jury_size':                       { class: 'bounded', low: 7, high: 25, genesisLow: 1, integer: true, description: 'Jury size (odd)' },
+  // The court's windows are read in seconds (court/case-apply.ts daysToSec),
+  // so a test genesis may start them at a few minutes; a live change keeps
+  // them in whole-day ranges.
+  'court.arbitration_response_days':       { class: 'bounded', low: 3, high: 30, genesisLow: 0.001, description: 'Arbitration response window (days)' },
+  'court.court_voting_days':               { class: 'bounded', low: 3, high: 30, genesisLow: 0.001, description: 'Court voting window: days jurors have to seal a vote' },
+  'court.vote_reveal_days':                { class: 'bounded', low: 1, high: 7, genesisLow: 0.001, description: 'Days jurors have to reveal a sealed vote after voting closes' },
+  'court.min_juror_stake_points':          { class: 'bounded', low: 0, high: 14400, description: 'Minimum juror stake (points), whatever percentage applies' },
+  'court.jury_size':                       { class: 'bounded', low: 7, high: 25, genesisLow: 1, integer: true, description: 'Most jurors a case may seat (odd); the size steps 3, 7, 11 with the eligible pool' },
   'court.juror_stake_percent':             { class: 'bounded', low: 1, high: 15, description: 'Juror stake (% of earned)' },
   'court.juror_min_percent_human':         { class: 'bounded', low: 50, high: 100, description: 'Minimum percent-human score to sit on a jury' },
   'court.no_show_suspension_days':         { class: 'bounded', low: 0, high: 365, integer: true, description: 'Days a juror who never voted sits out of jury draws' },
@@ -107,7 +112,7 @@ export const PARAM_GOVERNANCE: Record<string, ParamSpec> = {
   'court.burn_percent':                    { class: 'bounded', low: 65, high: 95, description: 'Burn (% of condemned balance, 100 - bounty)' },
   'court.protection_window_days':          { class: 'bounded', low: 30, high: 365, integer: true, description: 'Post-case protection window (days)' },
   'court.max_appeals':                     { class: 'bounded', low: 0, high: 2, integer: true, description: 'Maximum appeals allowed' },
-  'court.appeal_window_days':              { class: 'open', low: 1, high: 90, integer: true, description: 'Appeal filing window (days)' },
+  'court.appeal_window_days':              { class: 'open', low: 1, high: 90, genesisLow: 0.001, description: 'Appeal filing window (days)' },
   'court.evidence_deadline_days':          { class: 'open', low: 1, high: 90, integer: true, description: 'Evidence submission deadline (days)' },
   'court.forfeited_challenger_def_share':  { class: 'bounded', low: 0.25, high: 0.75, description: 'Defendant share of forfeited challenger stake' },
   'court.duplicate_penalty_multiplier':    { class: 'bounded', low: 1, high: 4, description: 'Duplicate-account penalty multiplier (x overlap days x 1,440)' },

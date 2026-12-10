@@ -228,8 +228,8 @@ describe('schema v29 migration', () => {
     initializeSchema(db);
     const cols = (db.prepare('PRAGMA table_info(blocks)').all() as Array<{ name: string }>).map((c) => c.name);
     assert.ok(cols.includes('parent_state_root'));
-    assert.equal(SCHEMA_VERSION, 29);
-    assert.equal((db.prepare('SELECT version FROM schema_version').get() as { version: number }).version, 29);
+    assert.ok(SCHEMA_VERSION >= 29);
+    assert.equal((db.prepare('SELECT version FROM schema_version').get() as { version: number }).version, SCHEMA_VERSION);
     db.close();
   });
 });

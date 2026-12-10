@@ -2,7 +2,8 @@
 // to decide a case, and as a challenger who filed one. Each card carries the
 // case's tracker, full account IDs and the claim in plain words; voting,
 // evidence and withdrawing all happen on the case page, where both sides'
-// evidence is in view.
+// evidence is in view. Every action is a court operation signed on this
+// device; it lands in the next block, so the page says "sent" and refreshes.
 
 import { useState, useEffect, useCallback, type ChangeEvent } from 'react';
 import { Link } from 'react-router-dom';
@@ -11,7 +12,7 @@ import { loadMinerWallet } from '../lib/keys';
 import { displayPoints } from '../lib/formatting';
 import { hashFileSHA256 } from '../lib/hash';
 import { wsClient } from '../lib/websocket';
-import { caseProgress, claimText, stakeNote, whereLabel } from '../lib/courtSteps';
+import { caseProgress, caseVerdict, claimText, stakeNote, whereLabel } from '../lib/courtSteps';
 import { CaseTracker } from '../components/court/CaseTracker';
 
 type Tab = 'jury' | 'cases' | 'file';
@@ -36,6 +37,7 @@ export default function Court() {
   const [openingArgument, setOpeningArgument] = useState('');
   const [files, setFiles] = useState<PendingFile[]>([]);
   const [filing, setFiling] = useState(false);
+  const [notice, setNotice] = useState('');
 
   const load = useCallback(async () => {
     const wallet = loadMinerWallet();
@@ -45,8 +47,8 @@ export default function Court() {
     }
     try {
       const [juryRes, casesRes] = await Promise.all([api.getJuryDuty(wallet.accountId), api.getMyCases(wallet.accountId)]);
-      if (juryRes.success) setAssignments(juryRes.data.assignments);
-      if (casesRes.success) setMyCases(casesRes.data.cases.filter((c) => c.isChallenger));
+      if (juryRes.success) setAssignments(juryRes.data);
+      if (casesRes.success) setMyCases(casesRes.data.filter((c) => c.role === 'challenger'));
       setError('');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load court data');
@@ -57,7 +59,7 @@ export default function Court() {
 
   useEffect(() => {
     load();
-    const offs = ['jury:called', 'court:verdict', 'court:argument', 'court:trial-demanded', 'court:appeal'].map((evt) =>
+    const offs = ['jury:called', 'court:verdict', 'court:argument', 'court:trial-demanded', 'court:appeal', 'court:withdrawn'].map((evt) =>
       wsClient.on(evt, () => load()),
     );
     return () => { for (const off of offs) off(); };
@@ -93,22 +95,23 @@ export default function Court() {
     setFiling(true);
     setError('');
     try {
-      const payload: Record<string, unknown> = {
-        defendantAccountId: defendantId.trim(), caseType, stakePercent,
-      };
-      if (caseType === 'duplicate_account') payload.counterpartAccountId = counterpartId.trim();
-      const trimmedArg = openingArgument.trim();
-      if (trimmedArg) payload.openingArgument = trimmedArg;
-      const ready = files.filter((f) => f.hash !== null);
-      if (ready.length > 0) payload.attachments = ready.map((f) => ({ name: f.name, hash: f.hash }));
-      const res = await api.fileChallenge(wallet, payload);
+      const ready = files.filter((f): f is PendingFile & { hash: string } => f.hash !== null);
+      const res = await api.fileChallenge(wallet, {
+        defendantId: defendantId.trim(),
+        caseType,
+        counterpartId: caseType === 'duplicate_account' ? counterpartId.trim() : '',
+        stakePercent,
+        text: openingArgument.trim(),
+        attachments: ready.map((f) => ({ name: f.name, hash: f.hash })),
+      });
       if (res.success) {
         setDefendantId('');
         setCounterpartId('');
         setOpeningArgument('');
         setFiles([]);
-        await load();
         setTab('cases');
+        setNotice('Challenge sent. It is filed in the next block, usually within a few seconds, and then shows up here.');
+        for (const ms of [2500, 6000, 12000]) setTimeout(load, ms);
       } else {
         setError(res.error?.message || 'Failed to file challenge');
       }
@@ -127,7 +130,9 @@ export default function Court() {
     );
   }
 
-  const votesNeeded = assignments.filter((a) => a.myVote === null && a.verdict === null).length;
+  // Seats that need this miner now: a vote to seal, or a sealed vote to reveal.
+  const needsMe = (a: JuryAssignment) => (a.status === 'voting' && !a.committed) || (a.status === 'revealing' && a.committed && !a.revealed);
+  const votesNeeded = assignments.filter(needsMe).length;
   const hashing = files.some((f) => f.hash === null);
 
   return (
@@ -138,7 +143,7 @@ export default function Court() {
         {(['jury', 'cases', 'file'] as Tab[]).map((t) => (
           <button
             key={t}
-            onClick={() => { setTab(t); setError(''); }}
+            onClick={() => { setTab(t); setError(''); setNotice(''); }}
             className={`flex-1 px-4 py-2.5 rounded-md text-sm font-medium transition-colors ${
               tab === t ? 'bg-teal/10 text-teal' : 'text-muted hover:text-white'
             }`}
@@ -149,6 +154,7 @@ export default function Court() {
       </div>
 
       {error && <div className="p-3 bg-red/10 border border-red/20 rounded-lg text-sm text-red">{error}</div>}
+      {notice && !error && <div className="p-3 bg-teal/10 border border-teal/20 rounded-lg text-sm text-teal">{notice}</div>}
 
       {tab === 'jury' &&
         (assignments.length === 0 ? (
@@ -162,33 +168,39 @@ export default function Court() {
           <div className="space-y-3">
             {assignments.map((a) => (
               <Link
-                key={a.caseId}
+                key={`${a.caseId}-${a.round}`}
                 to={`/court/${a.caseId}`}
                 className="block bg-panel border border-border rounded-lg p-4 space-y-3 hover:border-teal/40 transition-colors"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs text-gold uppercase tracking-wider">You&apos;re on the jury</span>
-                  <span className="text-[11px] text-teal">{whereLabel(a.caseStatus)}</span>
+                  <span className="text-xs text-gold uppercase tracking-wider">
+                    {a.round === 2 ? 'You\u2019re on the appeal jury' : 'You\u2019re on the jury'}
+                  </span>
+                  <span className="text-[11px] text-teal">{whereLabel(a.status)}</span>
                 </div>
                 <p className="text-sm text-white">The challenger {claimText(a.caseType)}</p>
                 <div className="text-xs">
                   <div className="text-muted mb-0.5">Defendant</div>
                   <div className="font-mono text-white break-all">{a.defendantId}</div>
                 </div>
-                <CaseTracker progress={caseProgress(a.caseStatus)} compact />
-                <p className="text-xs text-muted">Your juror stake: {displayPoints(a.stakeAmount)} pts</p>
-                {a.verdict ? (
-                  <p className={`text-sm font-medium ${a.verdict === 'guilty' ? 'text-red' : 'text-teal'}`}>
-                    The jury says: {a.verdict === 'guilty' ? 'not human' : 'human'}
-                  </p>
-                ) : a.myVote ? (
-                  <p className="text-xs text-teal">You voted. Sealed until every juror has voted.</p>
-                ) : (
+                <CaseTracker progress={caseProgress(a.status)} compact />
+                <p className="text-xs text-muted">Your juror stake: {displayPoints(a.stake)} pts</p>
+                {a.status === 'voting' && !a.committed ? (
                   <p className="text-xs text-gold">
-                    Your vote is needed{a.votingDeadline ? ` by ${shortDate(a.votingDeadline)}` : ''}.
+                    Your sealed vote is needed{a.commitDeadline ? ` by ${shortDate(a.commitDeadline)}` : ''}.
                   </p>
+                ) : a.status === 'revealing' && !a.revealed ? (
+                  <p className="text-xs text-gold">
+                    Reveal your vote{a.revealDeadline ? ` by ${shortDate(a.revealDeadline)}` : ''}, or you lose your stake.
+                  </p>
+                ) : a.revealed ? (
+                  <p className="text-xs text-teal">Your vote is revealed. Waiting for the verdict.</p>
+                ) : a.committed ? (
+                  <p className="text-xs text-teal">Your vote is sealed. You reveal it once voting closes.</p>
+                ) : (
+                  <p className="text-xs text-muted">Waiting for the case to reach a vote.</p>
                 )}
-                <p className="text-xs text-teal">{a.myVote || a.verdict ? 'See the case →' : 'Read both sides and vote →'}</p>
+                <p className="text-xs text-teal">{needsMe(a) ? 'Read both sides and vote →' : 'See the case →'}</p>
               </Link>
             ))}
           </div>
@@ -221,9 +233,9 @@ export default function Court() {
                 <p className="text-xs text-muted">
                   You staked {displayPoints(c.challengerStake)} pts {stakeNote(c.challengerStake, c.challengerStakePercent)}
                 </p>
-                {c.verdict && (
-                  <p className={`text-sm font-medium ${c.verdict === 'guilty' ? 'text-red' : 'text-teal'}`}>
-                    The jury says: {c.verdict === 'guilty' ? 'not human' : 'human'}
+                {caseVerdict(c) && (
+                  <p className={`text-sm font-medium ${caseVerdict(c) === 'guilty' ? 'text-red' : 'text-teal'}`}>
+                    The jury says: {caseVerdict(c) === 'guilty' ? 'not human' : 'human'}
                   </p>
                 )}
                 <p className="text-xs text-teal">See the evidence and their side →</p>
@@ -238,7 +250,8 @@ export default function Court() {
             <h3 className="text-sm font-semibold text-white">File a challenge</h3>
             <p className="text-xs text-muted mt-1 leading-relaxed">
               You stake your own earned points that this account isn&apos;t a real, unique person. Win and you get your stake back plus
-              20% of their savings. Lose and you lose your stake: half goes to them, the rest is burned.
+              20% of their savings. Lose and you lose your stake: half goes to them, the rest is burned. Their earned points freeze
+              the moment the case is filed. Everything you write here goes on the public chain.
             </p>
           </div>
           <div>

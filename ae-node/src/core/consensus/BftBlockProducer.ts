@@ -76,6 +76,7 @@ import {
 } from '../../tagging/tagging-operation.js';
 import { computeEvidenceListHash, type EquivocationEvidence } from './equivocation-evidence.js';
 import { computeParamChangesHash, type ParamChange } from './param-change.js';
+import { computeCourtOperationsHash, type CourtOperation } from '../../court/court-operation.js';
 
 /**
  * Sentinel thrown to unwind a successful dry run so runTransaction rolls it
@@ -347,6 +348,15 @@ export interface BftBlockProducerConfig {
   /** Fired after a block's tagging operations applied locally; must be idempotent. */
   onTaggingOperationsApplied?: (ops: TaggingOperation[]) => void;
   /**
+   * Pull signed court operations for the next block this node proposes, each
+   * checked against chain state at the block's timestamp. Drained before
+   * transactions are chosen: a block that files against an account leaves out
+   * that account's earned payments (the same-block freeze rule).
+   */
+  pendingCourtOperations?: (blockTimestampSec: number) => CourtOperation[];
+  /** Fired after a block's court operations applied locally; must be idempotent. */
+  onCourtOperationsApplied?: (ops: CourtOperation[]) => void;
+  /**
    * Pull double-sign evidence for the block this node is about to propose at
    * `height`. Only evidence for earlier heights may go in (the validator set
    * that signed it must be on record).
@@ -502,6 +512,8 @@ export class BftBlockProducer {
   private readonly onPanelOperationsApplied: ((ops: PanelOperation[]) => void) | undefined;
   private readonly pendingTaggingOperations: (() => TaggingOperation[]) | undefined;
   private readonly onTaggingOperationsApplied: ((ops: TaggingOperation[]) => void) | undefined;
+  private readonly pendingCourtOperations: ((blockTimestampSec: number) => CourtOperation[]) | undefined;
+  private readonly onCourtOperationsApplied: ((ops: CourtOperation[]) => void) | undefined;
   private readonly pendingEvidence: ((height: number) => EquivocationEvidence[]) | undefined;
   private readonly onEvidenceApplied: ((evidence: EquivocationEvidence[]) => void) | undefined;
   private readonly pendingParamChanges: (() => ParamChange[]) | undefined;
@@ -533,6 +545,8 @@ export class BftBlockProducer {
     this.onPanelOperationsApplied = config.onPanelOperationsApplied;
     this.pendingTaggingOperations = config.pendingTaggingOperations;
     this.onTaggingOperationsApplied = config.onTaggingOperationsApplied;
+    this.pendingCourtOperations = config.pendingCourtOperations;
+    this.onCourtOperationsApplied = config.onCourtOperationsApplied;
     this.pendingEvidence = config.pendingEvidence;
     this.onEvidenceApplied = config.onEvidenceApplied;
     this.pendingParamChanges = config.pendingParamChanges;
@@ -1269,12 +1283,15 @@ export class BftBlockProducer {
     // re-tried every round and counted against their sender's balance.
     const timestamp = Math.floor(Date.now() / 1000);
     dropExpiredPendingTransactions(this.db, timestamp);
+    const courtOperations: CourtOperation[] = this.pendingCourtOperations ? this.pendingCourtOperations(timestamp) : [];
+    const courtDefendants = new Set(courtOperations.flatMap((op) => (op.type === 'court_file' ? [op.defendantId] : [])));
     const txs = selectApplicableTransactions(
       this.db,
       transactionStore(this.db)
         .findUnblockedTransactions()
         .map(txRowToWire)
-        .filter((t) => isTxTimestampValidForBlock(t.timestamp, timestamp)),
+        .filter((t) => isTxTimestampValidForBlock(t.timestamp, timestamp))
+        .filter((t) => !(t.pointType === 'earned' && courtDefendants.has(t.from))),
       height,
     );
     const txIds = txs.map((t) => t.id);
@@ -1352,6 +1369,7 @@ export class BftBlockProducer {
     const evidenceListHash = evidence.length > 0 ? computeEvidenceListHash(evidence) : null;
     const paramChanges: ParamChange[] = this.pendingParamChanges ? this.pendingParamChanges() : [];
     const paramChangesHash = paramChanges.length > 0 ? computeParamChangesHash(paramChanges) : null;
+    const courtOperationsHash = courtOperations.length > 0 ? computeCourtOperationsHash(courtOperations) : null;
 
     // State as of the END of the parent block (its day cycle included), i.e.
     // before this block applies. The parent's state rather than this block's:
@@ -1379,6 +1397,7 @@ export class BftBlockProducer {
       evidenceListHash,
       paramChangesHash,
       parentStateRoot,
+      courtOperationsHash,
     );
 
     // Session 53 fix: include parentCertificate + parentValidatorSnapshot
@@ -1427,6 +1446,7 @@ export class BftBlockProducer {
       ...(taggingOperations.length > 0 ? { taggingOperations } : {}),
       ...(evidence.length > 0 ? { evidence } : {}),
       ...(paramChanges.length > 0 ? { paramChanges } : {}),
+      ...(courtOperations.length > 0 ? { courtOperations } : {}),
       ...(parentCert ? { parentCertificate: parentCert } : {}),
       ...(parentSnapshot ? { parentValidatorSnapshot: parentSnapshot } : {}),
     };
@@ -1568,6 +1588,7 @@ export class BftBlockProducer {
     const minerOperations: MinerOperation[] = payload.minerOperations ?? [];
     const panelOperations: PanelOperation[] = payload.panelOperations ?? [];
     const taggingOperations: TaggingOperation[] = payload.taggingOperations ?? [];
+    const courtOperations: CourtOperation[] = payload.courtOperations ?? [];
     const evidence: EquivocationEvidence[] = payload.evidence ?? [];
     const paramChanges: ParamChange[] = payload.paramChanges ?? [];
 
@@ -1655,6 +1676,7 @@ export class BftBlockProducer {
             minerOperations,
             panelOperations,
             taggingOperations,
+            courtOperations,
             parentCertificate: payload.parentCertificate ?? null,
           },
           block.timestamp,
@@ -1764,6 +1786,13 @@ export class BftBlockProducer {
     if (taggingOperations.length > 0 && this.onTaggingOperationsApplied) {
       try {
         this.onTaggingOperationsApplied(taggingOperations);
+      } catch (err) {
+        void err;
+      }
+    }
+    if (courtOperations.length > 0 && this.onCourtOperationsApplied) {
+      try {
+        this.onCourtOperationsApplied(courtOperations);
       } catch (err) {
         void err;
       }

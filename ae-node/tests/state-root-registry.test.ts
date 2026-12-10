@@ -107,9 +107,35 @@ describe('state root registry', () => {
     assert.ok(!spec('protocol_params').columns.includes('updated_at'));
     assert.ok(!spec('accounts').columns.includes('public_key'), 'pinned by the id, which hashes it');
     assert.ok(!spec('protocol_param_changes').columns.includes('id'), 'a local autoincrement');
-    for (const t of ['court_cases', 'court_jury', 'court_arguments', 'verification_evidence', 'blocks', 'transactions']) {
+    for (const t of ['pending_court_operations', 'verification_evidence', 'blocks', 'transactions']) {
       assert.ok(t in EXCLUDED_TABLES, `${t} must stay out of the root for now`);
     }
+  });
+
+  it('covers every on-chain court table with every column, and none of the queue', () => {
+    const db = freshDb();
+    for (const t of [
+      'court_cases',
+      'court_case_parties',
+      'court_jurors',
+      'court_votes',
+      'court_arguments',
+      'court_held_stakes',
+      'court_juror_duty',
+      'miner_jury_service',
+    ]) {
+      const spec = STATE_TABLES.find((s) => s.table === t);
+      assert.ok(spec, `${t} is consensus state`);
+      assert.ok(!(t in EXCLUDED_TABLES), `${t} cannot be both hashed and excluded`);
+      assert.deepEqual(
+        [...spec.columns].sort(),
+        columnsOf(db, t).sort(),
+        `${t}: every column comes from block data, so every column is hashed`,
+      );
+    }
+    assert.ok(!STATE_TABLES.some((s) => s.table === 'pending_court_operations'));
+    assert.ok(!('court_jury' in EXCLUDED_TABLES), 'the node-local court table is gone');
+    db.close();
   });
 
   it('encodes values exactly and keeps types apart', () => {

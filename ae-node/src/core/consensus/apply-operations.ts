@@ -62,6 +62,9 @@ import {
   orderTaggingOperationsForApply,
   type TaggingOperation,
 } from '../../tagging/tagging-operation.js';
+import type { CourtOperation } from '../../court/court-operation.js';
+import { applyCourtOperation } from '../../court/case-apply.js';
+import { openCaseIdsInOrder, stepCourtCase } from '../../court/sweep.js';
 
 export type OperationLane =
   | 'account_registration'
@@ -73,7 +76,8 @@ export type OperationLane =
   | 'validator_liveness'
   | 'evidence'
   | 'validator_unbonding'
-  | 'param_change';
+  | 'param_change'
+  | 'court';
 
 /**
  * Run one operation's apply inside a savepoint. Returns true if it applied
@@ -189,6 +193,8 @@ export interface BlockOperations {
   minerOperations?: MinerOperation[];
   panelOperations?: PanelOperation[];
   taggingOperations?: TaggingOperation[];
+  /** Signed court operations (court/court-operation.ts), applied in shipped order. */
+  courtOperations?: CourtOperation[] | null;
   /**
    * The parent block's commit certificate, as sealed into this block's hash.
    * Read last, to record which validators signed and remove any that have
@@ -206,14 +212,20 @@ export interface BlockOperations {
  *   1. double-sign evidence: slash, remove, jail. First, so a validator that
  *      tries to deregister in the same block it is caught is slashed before
  *      its stake unlocks (its deregistration then skips: it is already out)
- *   2. validator changes (after transactions, so stakes see settled balances)
+ *   2. court operations, in shipped order. Before every lane that could move
+ *      a defendant's savings, so the freeze holds from the filing block on
+ *      (a vouch pulled in the filing block is held, a validator stake refused)
+ *   3. validator changes (after transactions, so stakes see settled balances)
  *   3. vouches
  *   4. miner sign-ups (before panels, which read the miner set)
  *   5. verification panels, then the deadline sweep (expired panels) and
  *      deletion of this node's evidence files for closed panels (local only)
  *   6. tags, in canonical order (matches the sorted hash, so a proposer cannot
  *      fork followers by shipping two orderings that hash the same)
- *   7. validator liveness: who signed the parent block, and removal of any
+ *   7. the court sweep: every case whose deadline this block passes takes its
+ *      next step (jury draw, end of voting, verdict, settlement), one case per
+ *      savepoint
+ *   8. validator liveness: who signed the parent block, and removal of any
  *      validator silent for a full day (after the block's own validator
  *      changes, so a validator that deregistered here is not also removed)
  *   8. unbonding release: stake of validators that left the set more than
@@ -240,6 +252,9 @@ export function applyBlockOperations(
       height,
       () => applyEquivocationEvidence(db, ev, height, blockTimestampSec),
     );
+  }
+  for (const op of asList(ops.courtOperations ?? [])) {
+    applyOrSkip(db, 'court', () => shortRef(op), height, () => applyCourtOperation(db, op, blockTimestampSec, height));
   }
   for (const change of asList(ops.validatorChanges)) {
     applyOrSkip(db, 'validator_change', () => shortRef(change), height, () =>
@@ -275,6 +290,12 @@ export function applyBlockOperations(
   purgeLocalEvidence(db, closedPanels, blockTimestampSec, height);
   for (const op of orderTaggingOperationsForApply(asList(ops.taggingOperations))) {
     applyOrSkip(db, 'tagging', () => shortRef(op), height, () => applyTaggingOperation(db, op, blockTimestampSec));
+  }
+  // Every block: court deadlines pass with the clock, like panel deadlines.
+  for (const caseId of openCaseIdsInOrder(db)) {
+    applyOrSkip(db, 'court', `court case ${caseId.slice(0, 12)} deadline step`, height, () =>
+      stepCourtCase(db, caseId, blockTimestampSec, height),
+    );
   }
   if (ops.parentCertificate) {
     const cert = ops.parentCertificate;

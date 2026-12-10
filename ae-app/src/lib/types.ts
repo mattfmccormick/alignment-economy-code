@@ -31,6 +31,7 @@ export interface AccountData {
   percentHuman: number;
   joinedDay: number;
   isActive: boolean;
+  /** Frozen by an open court case against this account: earned points cannot leave. */
   isEscrowed: boolean;
   protectionWindowEnd: number | null;
   createdAt: number;
@@ -71,63 +72,103 @@ export interface TransactionData {
 
 // ─── Court ───────────────────────────────────────────────────────────────
 
-/** A dispute case as serialized by the court routes (`serializeCase`). */
+// The court runs on chain (ae-node/src/court). These mirror the court routes'
+// reads of the chain tables (ae-node/src/api/routes/court.ts).
+
+export type CourtCaseStatus =
+  | 'arbitration'
+  | 'jury_pending'
+  | 'voting'
+  | 'revealing'
+  | 'verdict_pending'
+  | 'withdrawn'
+  | 'dismissed'
+  | 'settled';
+
+export type CourtVerdict = 'guilty' | 'innocent';
+
+/** A case on chain. Times are unix seconds; stakes are base-unit strings. */
 export interface CourtCaseData {
   id: string;
-  type: string;
-  level: string;
+  type: 'not_human' | 'duplicate_account';
   challengerId: string;
   defendantId: string;
+  counterpartId: string | null;
   challengerStake: string;
   challengerStakePercent: number;
-  status: string;
+  status: CourtCaseStatus;
+  /** 1, or 2 after an appeal. */
+  round: number;
+  filedAt: number;
+  filedHeight: number;
   arbitrationDeadline: number;
-  votingDeadline: number;
-  verdict: string | null;
-  appealOf: string | null;
-  createdAt: number;
-  resolvedAt: number | null;
+  trialDemanded: boolean;
+  jurySeedHeight: number | null;
+  seatedAt: number | null;
+  commitDeadline: number | null;
+  revealDeadline: number | null;
+  firstVerdict: CourtVerdict | null;
+  firstVerdictAt: number | null;
+  appealDeadline: number | null;
+  appealedBy: string | null;
+  appealStake: string;
+  appealStakePercent: number;
+  finalVerdict: CourtVerdict | null;
+  outcome: string | null;
+  outcomeReason: string | null;
+  closedAt: number | null;
+  closedHeight: number | null;
 }
 
-/** A case in the "my cases" list — a subset plus the viewer's role flags. */
-export interface MyCaseData {
-  id: string;
-  type: string;
-  level: string;
-  status: string;
-  challengerId: string;
-  defendantId: string;
-  challengerStake: string;
-  challengerStakePercent: number;
-  verdict: string | null;
-  createdAt: number;
-  resolvedAt: number | null;
-  isDefendant: boolean;
-  isChallenger: boolean;
+/** A case in the "my cases" list, with the viewer's part in it. */
+export interface MyCaseData extends CourtCaseData {
+  role: 'challenger' | 'defendant' | 'counterpart';
 }
 
-/** A juror row in a case's panel. `vote` is 'sealed' until all have voted. */
+/** A seat on a case's jury. The vote stays sealed (null) until the juror reveals it. */
 export interface JurorData {
-  minerId: string;
+  round: number;
+  seat: number;
   jurorAccountId: string;
-  stakeAmount: string;
-  vote: string | null;
-  votedAt: number | null;
+  minerId: string;
+  stake: string;
+  seatedAt: number;
+  committed: boolean;
+  revealed: boolean;
+  /** The sealed vote's hash (public); null until the juror votes. */
+  commitment: string | null;
+  vote: 'human' | 'not_human' | null;
 }
 
 /** An entry in a case's append-only argument log. */
 export interface CaseArgumentData {
   id: string;
   caseId: string;
+  seq: number;
   submitterId: string;
   role: 'challenger' | 'defendant';
   text: string;
-  attachmentHash: string | null;
   /** Files backing the post: name + SHA-256. The file stays with its owner. */
   attachments: CaseAttachment[];
   /** Other ways the poster offers to prove themselves. */
   offers: CaseOffer[];
   createdAt: number;
+  height: number;
+}
+
+/** GET /court/cases/:id */
+export interface CaseDetailData {
+  case: CourtCaseData;
+  arguments: CaseArgumentData[];
+  jury: JurorData[];
+}
+
+/** What a court route answers: the operation is queued and takes effect in a coming block. */
+export interface CourtOpReceipt {
+  status: 'pending';
+  type: string;
+  caseId: string;
+  argumentId?: string;
 }
 
 export interface CaseAttachment {

@@ -17,6 +17,7 @@ import { runTransaction } from '../db/connection.js';
 import { NotFoundError, ValidationError, ForbiddenError, InsufficientBalanceError } from './errors.js';
 import { cycleStateStore } from './stores/SqliteCycleStateStore.js';
 import { logger } from '../node/logger.js';
+import { frozenProblem, isFrozen } from '../court/freeze.js';
 import { SqliteTransactionStore } from './stores/SqliteTransactionStore.js';
 import type { ITransactionStore } from './stores/ITransactionStore.js';
 import type { Transaction, PointType, ChangeType } from './types.js';
@@ -329,6 +330,9 @@ export function acceptPendingTransaction(db: DatabaseSync, input: ReplayInput): 
 
   const sender = getAccount(db, input.from);
   if (!sender) throw new Error(`Pending: sender account not found: ${input.from}`);
+  // The court freeze (court/freeze.ts): earned points cannot leave a defendant.
+  const pendingFrozen = input.pointType === 'earned' ? frozenProblem(db, input.from) : null;
+  if (pendingFrozen) throw new Error(`Pending: ${pendingFrozen} (tx ${input.id})`);
   const recipient = getAccount(db, input.to);
   if (!recipient) throw new Error(`Pending: recipient account not found: ${input.to}`);
 
@@ -413,6 +417,12 @@ export function replayTransaction(
 
   const sender = getAccount(db, input.from);
   if (!sender) throw new Error(`Replay: sender account not found: ${input.from}`);
+  // The court freeze (court/freeze.ts). Throwing here keeps the payment out of
+  // any block: the proposer's selection drops it, and every validator's dry run
+  // refuses a block that carries it. (A payment in the filing block itself is
+  // refused by the same-block rule in network/block-validator.ts.)
+  const replayFrozen = input.pointType === 'earned' ? frozenProblem(db, input.from) : null;
+  if (replayFrozen) throw new Error(`Replay: ${replayFrozen} (tx ${input.id})`);
   const recipient = getAccount(db, input.to);
   if (!recipient) throw new Error(`Replay: recipient account not found: ${input.to}`);
 
@@ -579,7 +589,7 @@ export function processTransaction(
 
   // WP v2 §9.3: escrowed accounts cannot send earned points. Daily
   // allocations (active/supportive/ambient) remain spendable.
-  if (sender.isEscrowed && input.pointType === 'earned') {
+  if (isFrozen(db, sender.id) && input.pointType === 'earned') {
     throw new ForbiddenError('Account is escrowed: earned-point transfers are frozen during court proceedings', 'ACCOUNT_ESCROWED');
   }
 

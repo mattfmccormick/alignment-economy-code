@@ -86,6 +86,7 @@ export const DEFAULT_GOSSIP_RATES: Readonly<Partial<Record<NetworkMessage['type'
   new_miner_op: { burst: 200, perSec: 20 },
   new_panel_op: { burst: 200, perSec: 20 },
   new_tagging_op: { burst: 200, perSec: 20 },
+  new_court_op: { burst: 200, perSec: 20 },
   new_param_change: { burst: 20, perSec: 2 },
   new_evidence: { burst: 50, perSec: 5 },
   get_blocks: { burst: 40, perSec: 4 },
@@ -125,6 +126,7 @@ export class PeerManager extends EventEmitter {
   private seenMinerOps = new Set<string>();
   private seenPanelOps = new Set<string>();
   private seenTaggingOps = new Set<string>();
+  private seenCourtOps = new Set<string>();
   private seenParamChanges = new Set<string>();
   private seenEvidence = new Set<string>();
   private seenProposals = new Set<string>();
@@ -534,6 +536,16 @@ export class PeerManager extends EventEmitter {
         this.emit('miner_op:received', msg.data, msg.senderId, msg.publicKey, this.relayOnce('new_miner_op', msg));
         break;
       }
+      case 'new_court_op': {
+        // Signed court operations go to every node's QUEUE and apply only at
+        // block commit. Deduped on content and relayed only once the handler
+        // checked the op in full (court/admission.ts) and queued it, so a peer
+        // cannot use this node to spread operations that cannot apply.
+        if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
+        if (!this.markSeenAndAccept(this.seenCourtOps, this.contentKey(msg.data), 5000)) return;
+        this.emit('court_op:received', msg.data, msg.senderId, msg.publicKey, this.relayOnce('new_court_op', msg));
+        break;
+      }
       case 'new_panel_op': {
         // Signed panel operations (create / score) gossip to every node's QUEUE,
         // same as vouch/miner ops: they apply deterministically at block commit,
@@ -911,6 +923,9 @@ export class PeerManager extends EventEmitter {
         return;
       case 'new_tagging_op':
         this.markSeenAndAccept(this.seenTaggingOps, this.contentKey(data), 5000);
+        return;
+      case 'new_court_op':
+        this.markSeenAndAccept(this.seenCourtOps, this.contentKey(data), 5000);
         return;
       case 'new_vouch_op':
         this.markSeenAndAccept(this.seenVouchOps, this.contentKey(data), 5000);

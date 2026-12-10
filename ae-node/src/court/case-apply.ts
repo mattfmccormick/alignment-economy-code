@@ -1,0 +1,460 @@
+// The on-chain court's operation rules: what each signed court operation needs
+// and what it does. Applied only while a committed block applies, with the
+// block's timestamp and height, reading chain state only, so every node
+// writes the same rows. The same check runs three times: when an API route or
+// a peer's gossip admits the operation (court/admission.ts), when a proposer
+// builds a block, and again at apply, where an operation that no longer fits
+// is skipped (never thrown: a throw would roll back the committed block).
+//
+// Case life:
+//   arbitration      filed; the defendant is frozen and may answer. Ends when
+//                    the challenger withdraws, the defendant demands a trial,
+//                    or the response window closes.
+//   jury_pending     waiting for the block that seeds the jury draw (sweep.ts)
+//   voting           jurors post sealed commitments
+//   revealing        jurors reveal; then the tally
+//   verdict_pending  the appeal window; nothing moves yet
+//   withdrawn / dismissed / settled   closed for good
+
+import type { DatabaseSync } from 'node:sqlite';
+import { getAccount } from '../core/account.js';
+import { getMinerByAccount } from '../mining/registration.js';
+import { getNumberParam } from '../config/params.js';
+import {
+  type CourtOperation,
+  type CourtOpFile,
+  type CourtOpArgue,
+  type CourtOpWithdraw,
+  type CourtOpDemandTrial,
+  type CourtAttachment,
+  type ArgumentOffer,
+  MAX_ARGUMENTS_PER_PARTY,
+  chainBinding,
+  courtSignatureProblem,
+  courtTimestampProblem,
+  deriveArgumentId,
+  deriveCaseId,
+} from './court-operation.js';
+import { frozenProblem, openCaseAgainst } from './freeze.js';
+import { challengeFloor, creditEarned, lockStake, stakeFor, takeLocked, unlockStake } from './stakes.js';
+import { applyVoteCommit, applyVoteReveal, voteCommitProblem, voteRevealProblem } from './votes.js';
+import { applyAppeal, appealProblem } from './settlement.js';
+
+/** Blocks between the one that moves a case to trial and the one whose hash seeds its jury. */
+export const JURY_SEED_DELAY = 2;
+
+export type CaseStatus =
+  | 'arbitration'
+  | 'jury_pending'
+  | 'voting'
+  | 'revealing'
+  | 'verdict_pending'
+  | 'withdrawn'
+  | 'dismissed'
+  | 'settled';
+
+export interface CourtCaseRow {
+  id: string;
+  type: 'not_human' | 'duplicate_account';
+  challengerId: string;
+  defendantId: string;
+  counterpartId: string | null;
+  challengerStake: bigint;
+  challengerStakePercent: number;
+  status: CaseStatus;
+  round: number;
+  filedAt: number;
+  filedHeight: number;
+  arbitrationDeadline: number;
+  trialDemanded: boolean;
+  jurySeedHeight: number | null;
+  seatedAt: number | null;
+  commitDeadline: number | null;
+  revealDeadline: number | null;
+  firstVerdict: 'guilty' | 'innocent' | null;
+  firstVerdictAt: number | null;
+  appealDeadline: number | null;
+  appealedBy: string | null;
+  appealStake: bigint;
+  appealStakePercent: number;
+  finalVerdict: 'guilty' | 'innocent' | null;
+  outcome: string | null;
+  outcomeReason: string | null;
+  closedAt: number | null;
+  closedHeight: number | null;
+}
+
+export function rowToCase(r: Record<string, unknown>): CourtCaseRow {
+  return {
+    id: r.id as string,
+    type: r.type as CourtCaseRow['type'],
+    challengerId: r.challenger_id as string,
+    defendantId: r.defendant_id as string,
+    counterpartId: (r.counterpart_id as string | null) ?? null,
+    challengerStake: BigInt(r.challenger_stake as string),
+    challengerStakePercent: r.challenger_stake_percent as number,
+    status: r.status as CaseStatus,
+    round: r.round as number,
+    filedAt: r.filed_at as number,
+    filedHeight: r.filed_height as number,
+    arbitrationDeadline: r.arbitration_deadline as number,
+    trialDemanded: (r.trial_demanded as number) === 1,
+    jurySeedHeight: (r.jury_seed_height as number | null) ?? null,
+    seatedAt: (r.seated_at as number | null) ?? null,
+    commitDeadline: (r.commit_deadline as number | null) ?? null,
+    revealDeadline: (r.reveal_deadline as number | null) ?? null,
+    firstVerdict: (r.first_verdict as CourtCaseRow['firstVerdict']) ?? null,
+    firstVerdictAt: (r.first_verdict_at as number | null) ?? null,
+    appealDeadline: (r.appeal_deadline as number | null) ?? null,
+    appealedBy: (r.appealed_by as string | null) ?? null,
+    appealStake: BigInt((r.appeal_stake as string) ?? '0'),
+    appealStakePercent: (r.appeal_stake_percent as number) ?? 0,
+    finalVerdict: (r.final_verdict as CourtCaseRow['finalVerdict']) ?? null,
+    outcome: (r.outcome as string | null) ?? null,
+    outcomeReason: (r.outcome_reason as string | null) ?? null,
+    closedAt: (r.closed_at as number | null) ?? null,
+    closedHeight: (r.closed_height as number | null) ?? null,
+  };
+}
+
+export function getCourtCase(db: DatabaseSync, caseId: string): CourtCaseRow | null {
+  const r = db.prepare('SELECT * FROM court_cases WHERE id = ?').get(caseId) as Record<string, unknown> | undefined;
+  return r ? rowToCase(r) : null;
+}
+
+export function isOpenStatus(status: CaseStatus): boolean {
+  return status === 'arbitration' || status === 'jury_pending' || status === 'voting' || status === 'revealing' || status === 'verdict_pending';
+}
+
+/** Days as whole seconds (fractional days allowed, e.g. tiny windows a test genesis sets). */
+export function daysToSec(db: DatabaseSync, key: string): number {
+  const days = getNumberParam(db, key);
+  return Math.max(0, Math.round((Number.isFinite(days) ? days : 0) * 86_400));
+}
+
+export interface CourtArgumentRow {
+  id: string;
+  caseId: string;
+  seq: number;
+  submitterId: string;
+  role: 'challenger' | 'defendant';
+  text: string;
+  attachments: CourtAttachment[];
+  offers: ArgumentOffer[];
+  createdAt: number;
+  height: number;
+}
+
+export function listCourtArguments(db: DatabaseSync, caseId: string): CourtArgumentRow[] {
+  const rows = db.prepare('SELECT * FROM court_arguments WHERE case_id = ? ORDER BY seq').all(caseId) as Array<Record<string, unknown>>;
+  return rows.map((r) => ({
+    id: r.id as string,
+    caseId: r.case_id as string,
+    seq: r.seq as number,
+    submitterId: r.submitter_id as string,
+    role: r.role as CourtArgumentRow['role'],
+    text: r.text as string,
+    attachments: r.attachments ? (JSON.parse(r.attachments as string) as CourtAttachment[]) : [],
+    offers: r.offers ? (JSON.parse(r.offers as string) as ArgumentOffer[]) : [],
+    createdAt: r.created_at as number,
+    height: r.height as number,
+  }));
+}
+
+function insertArgument(
+  db: DatabaseSync,
+  id: string,
+  caseId: string,
+  submitterId: string,
+  role: 'challenger' | 'defendant',
+  text: string,
+  attachments: CourtAttachment[],
+  offers: ArgumentOffer[],
+  now: number,
+  height: number,
+): void {
+  const seq = (db.prepare('SELECT COALESCE(MAX(seq), 0) + 1 AS s FROM court_arguments WHERE case_id = ?').get(caseId) as { s: number }).s;
+  db.prepare(
+    `INSERT INTO court_arguments (id, case_id, seq, submitter_id, role, text, attachments, offers, created_at, height)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    id,
+    caseId,
+    seq,
+    submitterId,
+    role,
+    text,
+    attachments.length > 0 ? JSON.stringify(attachments) : null,
+    offers.length > 0 ? JSON.stringify(offers) : null,
+    now,
+    height,
+  );
+}
+
+// ─── Held voucher stakes ───────────────────────────────────────────────────
+
+/**
+ * A vouch on a defendant pulled after the filing stops counting at once, but
+ * its stake stays locked with the case and goes with the verdict (burned on
+ * guilty, released otherwise). Called by the vouch lane when it withdraws such
+ * a vouch without unlocking it.
+ */
+export function holdVouchStake(db: DatabaseSync, caseId: string, vouchId: string, voucherId: string, amount: bigint, now: number): void {
+  db.prepare('INSERT OR IGNORE INTO court_held_stakes (case_id, vouch_id, account_id, amount, held_at) VALUES (?, ?, ?, ?, ?)').run(
+    caseId,
+    vouchId,
+    voucherId,
+    amount.toString(),
+    now,
+  );
+}
+
+export interface HeldStake {
+  vouchId: string;
+  accountId: string;
+  amount: bigint;
+}
+
+export function heldStakes(db: DatabaseSync, caseId: string): HeldStake[] {
+  return (
+    db.prepare('SELECT vouch_id, account_id, amount FROM court_held_stakes WHERE case_id = ? ORDER BY vouch_id').all(caseId) as Array<{
+      vouch_id: string;
+      account_id: string;
+      amount: string;
+    }>
+  ).map((r) => ({ vouchId: r.vouch_id, accountId: r.account_id, amount: BigInt(r.amount) }));
+}
+
+/** Give every held voucher stake of a case back to its voucher. */
+export function releaseHeldStakes(db: DatabaseSync, caseId: string, now: number): void {
+  for (const h of heldStakes(db, caseId)) unlockStake(db, h.accountId, h.amount, `court:${caseId}:held-release:${h.vouchId}`, now);
+  db.prepare('DELETE FROM court_held_stakes WHERE case_id = ?').run(caseId);
+}
+
+/** Close a case for good. */
+export function closeCase(
+  db: DatabaseSync,
+  caseId: string,
+  status: 'withdrawn' | 'dismissed' | 'settled',
+  outcome: string,
+  reason: string,
+  now: number,
+  height: number,
+): void {
+  db.prepare(
+    'UPDATE court_cases SET status = ?, outcome = ?, outcome_reason = ?, closed_at = ?, closed_height = ? WHERE id = ?',
+  ).run(status, outcome, reason, now, height, caseId);
+}
+
+/** Move a case to trial: the jury is drawn from a block that does not exist yet. */
+export function moveToJury(db: DatabaseSync, caseId: string, height: number): void {
+  db.prepare("UPDATE court_cases SET status = 'jury_pending', jury_seed_height = ? WHERE id = ?").run(height + JURY_SEED_DELAY, caseId);
+}
+
+// ─── Filing ────────────────────────────────────────────────────────────────
+
+function fileProblem(db: DatabaseSync, op: CourtOpFile, now: number): string | null {
+  const challenger = getAccount(db, op.accountId);
+  if (!challenger) return 'challenger account not found';
+  if (!challenger.isActive) return 'a closed account cannot file a challenge';
+  const miner = getMinerByAccount(db, op.accountId);
+  if (!miner || !miner.isActive) return 'only active miners can file challenges';
+  // A defendant may not file: filing locks savings, which would walk them out
+  // from under the defendant's own verdict.
+  const frozen = frozenProblem(db, op.accountId);
+  if (frozen) return frozen;
+  if (op.defendantId === op.accountId) return 'cannot challenge yourself';
+  const defendant = getAccount(db, op.defendantId);
+  if (!defendant) return 'defendant account not found';
+  if (!defendant.isActive) return 'defendant account is already closed';
+  if (defendant.type !== 'individual') return 'only individual accounts can be challenged';
+  if (op.caseType === 'duplicate_account') {
+    if (op.counterpartId === op.accountId || op.counterpartId === op.defendantId) return 'the other account must be a third account';
+    if (!getAccount(db, op.counterpartId)) return 'the other account does not exist';
+  }
+  if (openCaseAgainst(db, op.defendantId)) return 'this account already has an open case against it';
+  const protectedUntil = db
+    .prepare(
+      "SELECT MAX(closed_at) AS t FROM court_cases WHERE defendant_id = ? AND status = 'settled' AND final_verdict = 'innocent'",
+    )
+    .get(op.defendantId) as { t: number | null };
+  if (protectedUntil.t !== null && now < protectedUntil.t + daysToSec(db, 'court.protection_window_days')) {
+    return 'this account was found human recently and is protected from new challenges';
+  }
+  const withdrew = db
+    .prepare("SELECT MAX(closed_at) AS t FROM court_cases WHERE challenger_id = ? AND defendant_id = ? AND status = 'withdrawn'")
+    .get(op.accountId, op.defendantId) as { t: number | null };
+  if (withdrew.t !== null && now < withdrew.t + daysToSec(db, 'court.refile_cooldown_days')) {
+    return 'you withdrew a case against this account recently; wait before filing again';
+  }
+  const binding = chainBinding(db);
+  if (db.prepare('SELECT 1 FROM court_cases WHERE id = ?').get(deriveCaseId(op, binding))) return 'this filing was already applied';
+  if (stakeFor(challenger.earnedBalance, op.stakePercent, challengeFloor(db)) === null) {
+    return 'not enough earned points for the stake (the minimum stake applies whatever percentage is chosen)';
+  }
+  return null;
+}
+
+function applyFile(db: DatabaseSync, op: CourtOpFile, now: number, height: number): void {
+  const binding = chainBinding(db);
+  const caseId = deriveCaseId(op, binding);
+  const challenger = getAccount(db, op.accountId)!;
+  const stake = stakeFor(challenger.earnedBalance, op.stakePercent, challengeFloor(db))!;
+  db.prepare(
+    `INSERT INTO court_cases (id, type, challenger_id, defendant_id, counterpart_id, challenger_stake, challenger_stake_percent,
+       status, round, filed_at, filed_height, arbitration_deadline)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'arbitration', 1, ?, ?, ?)`,
+  ).run(
+    caseId,
+    op.caseType,
+    op.accountId,
+    op.defendantId,
+    op.counterpartId === '' ? null : op.counterpartId,
+    stake.toString(),
+    op.stakePercent,
+    now,
+    height,
+    now + daysToSec(db, 'court.arbitration_response_days'),
+  );
+  const party = db.prepare('INSERT INTO court_case_parties (case_id, role, account_id) VALUES (?, ?, ?)');
+  party.run(caseId, 'challenger', op.accountId);
+  party.run(caseId, 'defendant', op.defendantId);
+  if (op.counterpartId !== '') party.run(caseId, 'counterpart', op.counterpartId);
+  lockStake(db, op.accountId, stake, `court:${caseId}:challenger-stake`, now);
+  if (op.text.trim() !== '' || op.attachments.length > 0) {
+    insertArgument(db, deriveArgumentId(op, binding), caseId, op.accountId, 'challenger', op.text, op.attachments, [], now, height);
+  }
+}
+
+// ─── Arguments ─────────────────────────────────────────────────────────────
+
+function partyRole(c: CourtCaseRow, accountId: string): 'challenger' | 'defendant' | null {
+  if (accountId === c.challengerId) return 'challenger';
+  if (accountId === c.defendantId) return 'defendant';
+  return null;
+}
+
+function argueProblem(db: DatabaseSync, op: CourtOpArgue): string | null {
+  const c = getCourtCase(db, op.caseId);
+  if (!c) return 'case not found';
+  if (!isOpenStatus(c.status)) return 'this case is closed';
+  const role = partyRole(c, op.accountId);
+  if (!role) return 'only the challenger or the defendant can add to a case';
+  const count = (
+    db.prepare('SELECT COUNT(*) AS n FROM court_arguments WHERE case_id = ? AND submitter_id = ?').get(op.caseId, op.accountId) as { n: number }
+  ).n;
+  if (count >= MAX_ARGUMENTS_PER_PARTY) return `at most ${MAX_ARGUMENTS_PER_PARTY} posts per party per case`;
+  if (db.prepare('SELECT 1 FROM court_arguments WHERE id = ?').get(deriveArgumentId(op, chainBinding(db)))) {
+    return 'this post was already applied';
+  }
+  return null;
+}
+
+function applyArgue(db: DatabaseSync, op: CourtOpArgue, now: number, height: number): void {
+  const c = getCourtCase(db, op.caseId)!;
+  insertArgument(db, deriveArgumentId(op, chainBinding(db)), c.id, op.accountId, partyRole(c, op.accountId)!, op.text, op.attachments, op.offers, now, height);
+}
+
+// ─── Withdraw / demand trial ───────────────────────────────────────────────
+
+function withdrawProblem(db: DatabaseSync, op: CourtOpWithdraw): string | null {
+  const c = getCourtCase(db, op.caseId);
+  if (!c) return 'case not found';
+  if (c.challengerId !== op.accountId) return 'only the challenger can withdraw a case';
+  if (c.status !== 'arbitration') return 'a case can only be withdrawn before it goes to a jury';
+  return null;
+}
+
+/**
+ * Withdrawing costs the challenger the minimum stake, paid to the defendant for
+ * the trouble; the rest of the stake comes back. The same challenger cannot
+ * refile against the same defendant until court.refile_cooldown_days pass.
+ */
+function applyWithdraw(db: DatabaseSync, op: CourtOpWithdraw, now: number, height: number): void {
+  const c = getCourtCase(db, op.caseId)!;
+  const floor = challengeFloor(db);
+  const toDefendant = takeLocked(db, c.challengerId, floor < c.challengerStake ? floor : c.challengerStake);
+  creditEarned(db, c.defendantId, toDefendant, 'court_compensation', `court:${c.id}:withdrawal-fee`, now);
+  unlockStake(db, c.challengerId, c.challengerStake - toDefendant, `court:${c.id}:withdrawn`, now);
+  releaseHeldStakes(db, c.id, now);
+  closeCase(db, c.id, 'withdrawn', 'withdrawn', 'the challenger withdrew the case', now, height);
+}
+
+function demandTrialProblem(db: DatabaseSync, op: CourtOpDemandTrial): string | null {
+  const c = getCourtCase(db, op.caseId);
+  if (!c) return 'case not found';
+  // Only the defendant: the response window is the defendant's time, so only
+  // the defendant may give it up. A challenger who could skip it would rush
+  // the case to a jury before the defendant could answer.
+  if (c.defendantId !== op.accountId) return 'only the defendant can ask for a jury trial early';
+  if (c.status !== 'arbitration') return 'this case is no longer in arbitration';
+  return null;
+}
+
+function applyDemandTrial(db: DatabaseSync, op: CourtOpDemandTrial, height: number): void {
+  db.prepare('UPDATE court_cases SET trial_demanded = 1 WHERE id = ?').run(op.caseId);
+  moveToJury(db, op.caseId, height);
+}
+
+// ─── Dispatch ──────────────────────────────────────────────────────────────
+
+/**
+ * Can this operation apply against current chain state at `now` (the block
+ * timestamp at apply; the node clock at admission)? Returns the reason it
+ * cannot, or null. Checks the signature too, so every caller gets the full
+ * check from one place.
+ */
+export function validateCourtOperationApplicable(db: DatabaseSync, op: CourtOperation, now: number): string | null {
+  const sig = courtSignatureProblem(db, op);
+  if (sig) return sig;
+  const fresh = courtTimestampProblem(op, now);
+  if (fresh) return fresh;
+  switch (op.type) {
+    case 'court_file':
+      return fileProblem(db, op, now);
+    case 'court_argue':
+      return argueProblem(db, op);
+    case 'court_withdraw':
+      return withdrawProblem(db, op);
+    case 'court_demand_trial':
+      return demandTrialProblem(db, op);
+    case 'court_vote_commit':
+      return voteCommitProblem(db, op, now);
+    case 'court_vote_reveal':
+      return voteRevealProblem(db, op, now);
+    case 'court_appeal':
+      return appealProblem(db, op, now);
+  }
+}
+
+/**
+ * Apply one court operation from a committed block. Returns false (changing
+ * nothing) when it does not fit current state; the caller skips it.
+ */
+export function applyCourtOperation(db: DatabaseSync, op: CourtOperation, blockTimestampSec: number, height: number): boolean {
+  if (validateCourtOperationApplicable(db, op, blockTimestampSec) !== null) return false;
+  switch (op.type) {
+    case 'court_file':
+      applyFile(db, op, blockTimestampSec, height);
+      break;
+    case 'court_argue':
+      applyArgue(db, op, blockTimestampSec, height);
+      break;
+    case 'court_withdraw':
+      applyWithdraw(db, op, blockTimestampSec, height);
+      break;
+    case 'court_demand_trial':
+      applyDemandTrial(db, op, height);
+      break;
+    case 'court_vote_commit':
+      applyVoteCommit(db, op, blockTimestampSec);
+      break;
+    case 'court_vote_reveal':
+      applyVoteReveal(db, op, blockTimestampSec);
+      break;
+    case 'court_appeal':
+      applyAppeal(db, op, blockTimestampSec, height);
+      break;
+  }
+  return true;
+}

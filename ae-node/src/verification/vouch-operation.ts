@@ -35,6 +35,8 @@ import { createVouch, withdrawVouch } from './vouching.js';
 import { verificationStore } from './panel.js';
 import { getPolicy } from './policy.js';
 import { getAccount } from '../core/account.js';
+import { frozenProblem, openCaseAgainst } from '../court/freeze.js';
+import { holdVouchStake } from '../court/case-apply.js';
 
 export interface VouchOpCreate {
   type: 'vouch_create';
@@ -198,7 +200,17 @@ export function applyVouchOperation(
     // re-delivery and must be a no-op.
     if (!verif.findActiveVouchById(op.vouchId)) return;
     if (validateVouchOperationApplicable(db, op) !== null) return;
-    withdrawVouch(db, op.vouchId, blockTimestampSec);
+    // A vouch on an account with an open court case: it stops counting now,
+    // but its stake stays locked with the case and goes with the verdict
+    // (court/case-apply.ts holdVouchStake). Pulling out cannot dodge a verdict.
+    const vouch = verif.findActiveVouchById(op.vouchId)!;
+    const caseId = openCaseAgainst(db, vouch.vouchedId);
+    if (caseId) {
+      withdrawVouch(db, op.vouchId, blockTimestampSec, { keepLocked: true });
+      holdVouchStake(db, caseId, vouch.id, vouch.voucherId, vouch.stakeAmount, blockTimestampSec);
+    } else {
+      withdrawVouch(db, op.vouchId, blockTimestampSec);
+    }
   }
 }
 
@@ -214,7 +226,8 @@ export function validateVouchOperationApplicable(db: DatabaseSync, op: VouchOper
   if (op.type === 'vouch_create') {
     // Every precondition createVouch throws on, so apply can skip instead.
     if (!voucher.isActive) return 'voucher account is inactive';
-    if (voucher.isEscrowed) return 'cannot create vouches while the account is frozen by a court case';
+    const frozen = frozenProblem(db, op.voucherId);
+    if (frozen) return frozen;
     if (op.voucherId === op.vouchedId) return 'cannot vouch for yourself';
     if (!getAccount(db, op.vouchedId)) return `vouched account not found: ${op.vouchedId}`;
     if (op.stakePercent <= 0 || op.stakePercent > 100) return 'stakePercent out of range';
@@ -230,19 +243,9 @@ export function validateVouchOperationApplicable(db: DatabaseSync, op: VouchOper
     const vouch = verificationStore(db).findActiveVouchById(op.vouchId);
     if (!vouch) return `active vouch not found: ${op.vouchId}`;
     if (vouch.voucherId !== op.voucherId) return 'withdrawer is not the voucher';
-    // Vouchers may pull out any time, except once a jury has found the account
-    // not human (or while an appeal is running) and before the case settles.
-    // A guilty verdict used to burn voucher stakes the moment it landed; with
-    // settlement now waiting out the appeal window, the verdict is public for
-    // a week first, and without this every voucher simply walked away.
-    const held = db.prepare(
-      `SELECT 1 FROM court_cases c
-        WHERE c.defendant_id = ? AND c.status = 'verdict_pending'
-          AND (c.verdict = 'guilty' OR EXISTS (
-                SELECT 1 FROM court_cases a
-                 WHERE a.appeal_of = c.id AND a.verdict IS NULL AND a.status NOT IN ('dismissed', 'closed')))`,
-    ).get(vouch.vouchedId);
-    if (held) return 'this vouch backs an account a jury has found not human; it is held until the case settles';
+    // Vouchers may pull out any time. After a filing against the vouched
+    // account the vouch stops counting at once, but its stake is held with the
+    // case until the verdict (see applyVouchOperation).
   }
   return null;
 }

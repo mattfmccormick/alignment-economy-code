@@ -9,7 +9,6 @@
     "lint": "eslint src",
     "dev": "tsx watch src/node/cli.ts",
     "dev:solo": "node scripts/dev-solo.mjs",
-    "dev:court-case": "tsx src/scripts/dev-court-case.ts",
     "start": "node dist/node/cli.js",
     "test": "npm run test:unit && npm run test:smoke",
     "test:unit": "tsx --test \"tests/*.test.ts\"",

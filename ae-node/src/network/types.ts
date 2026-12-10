@@ -51,6 +51,9 @@ export type MessageType =
   | 'new_miner_op'
   | 'new_panel_op'
   | 'new_tagging_op'
+  // Signed court operations. Relayed only after the receiving node checked
+  // them in full against its chain state (court/admission.ts).
+  | 'new_court_op'
   // Approved protocol parameter changes and double-sign evidence: gossiped to
   // every node's queue so whichever validator proposes next puts them in a
   // block. Receivers check before queueing; nothing applies until commit.

@@ -93,6 +93,9 @@ export const DEFAULT_PARAMS: Record<string, unknown> = {
   // Court
   'court.arbitration_response_days': 7,
   'court.court_voting_days': 7,
+  // After the voting window (sealed commitments), jurors have this many days
+  // to reveal their vote.
+  'court.vote_reveal_days': 2,
   // The largest jury. The size actually seated steps up with the eligible
   // pool (3, then 7, then 11) so a small network can still hold a trial.
   'court.jury_size': 11,
@@ -105,6 +108,8 @@ export const DEFAULT_PARAMS: Record<string, unknown> = {
   'court.no_show_suspension_days': 30,
   // Filing costs at least this many points, whatever percentage is chosen.
   'court.min_challenge_stake_points': 1440,
+  // A juror stakes at least this many points, whatever percentage applies.
+  'court.min_juror_stake_points': 1440,
   // After a withdrawal, the same challenger cannot refile against the same
   // defendant for this many days.
   'court.refile_cooldown_days': 30,

@@ -109,6 +109,7 @@ describe('gossip is relayed only after the handler accepted it', () => {
       ['new_miner_op', 'miner_op:received', { op: 'm1' }],
       ['new_panel_op', 'panel_op:received', { op: 'p1' }],
       ['new_tagging_op', 'tagging_op:received', { op: 'g1' }],
+      ['new_court_op', 'court_op:received', { op: 'c1' }],
       ['new_vouch_op', 'vouch_op:received', { op: 'v1' }],
       ['new_param_change', 'param_change:received', { proposalId: 'prop-1' }],
       ['new_evidence', 'evidence:received', { first: { height: 1 }, second: {} }],

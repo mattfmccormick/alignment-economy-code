@@ -20,6 +20,7 @@ const LANE_COLUMNS = [
   ['miner_operations', 'minerOperations'],
   ['panel_operations', 'panelOperations'],
   ['tagging_operations', 'taggingOperations'],
+  ['court_operations', 'courtOperations'],
 ] as const;
 
 type LaneColumn = (typeof LANE_COLUMNS)[number][0];

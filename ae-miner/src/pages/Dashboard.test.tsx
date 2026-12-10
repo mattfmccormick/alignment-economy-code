@@ -54,7 +54,7 @@ function serve(tier: number, percentHuman: number) {
     data: { participantCount: 3, blockHeight: 10, currentDay: 2, minerCount: 2 },
   });
   mockApi.getAssignedPanels.mockResolvedValue({ success: true, data: { assignments: [] } } as never);
-  mockApi.getJuryDuty.mockResolvedValue({ success: true, data: { assignments: [] } } as never);
+  mockApi.getJuryDuty.mockResolvedValue({ success: true, data: [] } as never);
 }
 
 function renderDashboard() {

@@ -286,9 +286,9 @@
         }
       }
     },
-    "/api/v1/court/challenges": {
+    "/api/v1/court/operations": {
       "post": {
-        "summary": "File a challenge (miner only)",
+        "summary": "Submit a signed court operation (file, argue, withdraw, demand trial, vote commit, vote reveal, appeal); it takes effect when a block carries it",
         "responses": {
           "200": {
             "description": "Success"
@@ -422,54 +422,177 @@
                   "payload": {
                     "type": "object",
                     "properties": {
-                      "defendantAccountId": {
-                        "type": "string",
-                        "minLength": 1
-                      },
-                      "caseType": {
-                        "type": "string",
-                        "enum": [
-                          "not_human",
-                          "duplicate_account"
-                        ]
-                      },
-                      "stakePercent": {
-                        "type": "number"
-                      },
-                      "openingArgument": {
-                        "type": "string"
-                      },
-                      "counterpartAccountId": {
-                        "type": "string"
-                      },
-                      "attachments": {
-                        "maxItems": 10,
-                        "type": "array",
-                        "items": {
-                          "type": "object",
-                          "properties": {
-                            "name": {
-                              "type": "string",
-                              "minLength": 1,
-                              "maxLength": 200
-                            },
-                            "hash": {
-                              "type": "string",
-                              "pattern": "^[0-9a-fA-F]{64}$"
-                            }
-                          },
-                          "required": [
-                            "name",
-                            "hash"
-                          ],
-                          "additionalProperties": false
-                        }
+                      "op": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string"
+                        },
+                        "additionalProperties": {}
                       }
                     },
                     "required": [
-                      "defendantAccountId",
-                      "caseType",
-                      "stakePercent"
+                      "op"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "signedEnvelope": []
+          }
+        ]
+      }
+    },
+    "/api/v1/court/challenges": {
+      "post": {
+        "summary": "File a challenge: a signed court_file operation (active miners only)",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "accountId",
+                  "timestamp",
+                  "nonce",
+                  "signature",
+                  "payload"
+                ],
+                "properties": {
+                  "accountId": {
+                    "type": "string"
+                  },
+                  "timestamp": {
+                    "type": "integer",
+                    "description": "Unix seconds; must be within 5 minutes of server time"
+                  },
+                  "nonce": {
+                    "type": "string",
+                    "description": "32 to 128 lower-case hex characters, fresh for every request (single use)"
+                  },
+                  "signature": {
+                    "type": "string",
+                    "description": "ML-DSA-65 signature, hex, over the ae-request-v2 signing string: eight lines joined by a newline, namely ae-request-v2, the networkId from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
+                  },
+                  "payload": {
+                    "type": "object",
+                    "properties": {
+                      "op": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string"
+                        },
+                        "additionalProperties": {}
+                      }
+                    },
+                    "required": [
+                      "op"
                     ],
                     "additionalProperties": false
                   }
@@ -487,7 +610,7 @@
     },
     "/api/v1/court/cases/{id}/arguments": {
       "post": {
-        "summary": "Submit a case argument",
+        "summary": "Add to a case: a signed court_argue operation (parties only)",
         "responses": {
           "200": {
             "description": "Success"
@@ -631,48 +754,17 @@
                   "payload": {
                     "type": "object",
                     "properties": {
-                      "text": {
-                        "type": "string",
-                        "maxLength": 5000
-                      },
-                      "attachmentHash": {
-                        "type": "string"
-                      },
-                      "attachments": {
-                        "maxItems": 10,
-                        "type": "array",
-                        "items": {
-                          "type": "object",
-                          "properties": {
-                            "name": {
-                              "type": "string",
-                              "minLength": 1,
-                              "maxLength": 200
-                            },
-                            "hash": {
-                              "type": "string",
-                              "pattern": "^[0-9a-fA-F]{64}$"
-                            }
-                          },
-                          "required": [
-                            "name",
-                            "hash"
-                          ],
-                          "additionalProperties": false
-                        }
-                      },
-                      "offers": {
-                        "maxItems": 2,
-                        "type": "array",
-                        "items": {
-                          "type": "string",
-                          "enum": [
-                            "call",
-                            "in_person"
-                          ]
-                        }
+                      "op": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string"
+                        },
+                        "additionalProperties": {}
                       }
                     },
+                    "required": [
+                      "op"
+                    ],
                     "additionalProperties": false
                   }
                 }
@@ -687,9 +779,9 @@
         ]
       }
     },
-    "/api/v1/court/cases/{id}/vote": {
+    "/api/v1/court/cases/{id}/vote-commit": {
       "post": {
-        "summary": "Cast a juror vote (miner only)",
+        "summary": "Seal a juror vote: a signed court_vote_commit operation",
         "responses": {
           "200": {
             "description": "Success"
@@ -833,16 +925,187 @@
                   "payload": {
                     "type": "object",
                     "properties": {
-                      "vote": {
-                        "type": "string",
-                        "enum": [
-                          "human",
-                          "not_human"
-                        ]
+                      "op": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string"
+                        },
+                        "additionalProperties": {}
                       }
                     },
                     "required": [
-                      "vote"
+                      "op"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "signedEnvelope": []
+          }
+        ]
+      }
+    },
+    "/api/v1/court/cases/{id}/vote-reveal": {
+      "post": {
+        "summary": "Reveal a sealed juror vote: a signed court_vote_reveal operation",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "accountId",
+                  "timestamp",
+                  "nonce",
+                  "signature",
+                  "payload"
+                ],
+                "properties": {
+                  "accountId": {
+                    "type": "string"
+                  },
+                  "timestamp": {
+                    "type": "integer",
+                    "description": "Unix seconds; must be within 5 minutes of server time"
+                  },
+                  "nonce": {
+                    "type": "string",
+                    "description": "32 to 128 lower-case hex characters, fresh for every request (single use)"
+                  },
+                  "signature": {
+                    "type": "string",
+                    "description": "ML-DSA-65 signature, hex, over the ae-request-v2 signing string: eight lines joined by a newline, namely ae-request-v2, the networkId from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
+                  },
+                  "payload": {
+                    "type": "object",
+                    "properties": {
+                      "op": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string"
+                        },
+                        "additionalProperties": {}
+                      }
+                    },
+                    "required": [
+                      "op"
                     ],
                     "additionalProperties": false
                   }

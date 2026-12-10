@@ -7,17 +7,26 @@
 // steps the case has not reached yet), the challenger's evidence, the
 // defendant's side, and, depending on your seat, a form to add evidence or
 // your vote.
+//
+// The court runs on chain. Every action is a court operation signed on this
+// device and lands in the next block. A juror's vote is sealed first (a hash
+// of the vote and a salt derived from this miner's own key) and revealed once
+// voting closes; the app finds the vote it sealed by matching the seal, so
+// nothing has to be stored on this device in between.
 
 import { useEffect, useState, useCallback, useRef, type ChangeEvent, type RefObject } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { loadMinerWallet } from '../lib/keys';
-import { api, type CaseHeader, type CaseArgument, type JurorRow } from '../lib/api';
+import { api, getChainDomain, revealVote, sealVote, type CaseHeader, type CaseArgument, type JurorRow } from '../lib/api';
+import { computeVoteCommitment, deriveVoteSalt, type JuryVote } from '../lib/court-ops';
 import { wsClient } from '../lib/websocket';
 import { displayPoints, timeAgo } from '../lib/formatting';
 import { hashFileSHA256 } from '../lib/hash';
 import {
   COURT_STEPS,
+  OPEN_CASE_STATUSES,
   caseProgress,
+  caseVerdict,
   claimText,
   stakeNote,
   stepIndex,
@@ -30,13 +39,25 @@ import { CaseTracker } from '../components/court/CaseTracker';
 
 type Wallet = { accountId: string; privateKey: string };
 type Offer = 'call' | 'in_person';
-type Busy = 'vote' | 'withdraw' | 'appeal' | null;
+type Busy = 'vote' | 'reveal' | 'withdraw' | 'appeal' | null;
 
-const CASE_OPEN_STATUSES = new Set([
-  'arbitration_open', 'arbitration_response',
-  'court_open', 'court_waiting_jury', 'court_voting',
-  'appeal_open', 'appeal_voting',
-]);
+/** Shown after an action is sent: it lands in the next block. */
+const SENT_NOTE = 'Sent. It takes effect in the next block, usually within a few seconds.';
+
+/** Reload a few times while the operation lands in a block (WebSocket events also reload). */
+function refreshSoon(load: () => void): void {
+  for (const ms of [2500, 6000, 12000]) setTimeout(load, ms);
+}
+
+/** Which vote this miner sealed: the one whose seal matches the public commitment. */
+async function sealedVote(wallet: Wallet, caseId: string, round: number, commitment: string): Promise<JuryVote | null> {
+  const binding = await getChainDomain();
+  const salt = deriveVoteSalt(wallet.privateKey, binding, caseId, round);
+  for (const v of ['human', 'not_human'] as const) {
+    if (computeVoteCommitment(binding, caseId, round, wallet.accountId, v, salt) === commitment) return v;
+  }
+  return null;
+}
 
 const OFFER_LABELS: Record<Offer, string> = {
   call: 'Open to a live call',
@@ -66,11 +87,11 @@ export default function CaseDetail() {
   const [caseHeader, setCaseHeader] = useState<CaseHeader | null>(null);
   const [argumentLog, setArgumentLog] = useState<CaseArgument[]>([]);
   const [jury, setJury] = useState<JurorRow[]>([]);
-  const [votesRevealed, setVotesRevealed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<CourtStepId | null>(null);
   const [busy, setBusy] = useState<Busy>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const composeRef = useRef<HTMLDivElement>(null);
 
   const load = useCallback(async () => {
@@ -80,8 +101,8 @@ export default function CaseDetail() {
       if (r.success) {
         setCaseHeader(r.data.case);
         setArgumentLog(r.data.arguments ?? []);
-        setJury(r.data.jury ?? []);
-        setVotesRevealed(r.data.votesRevealed ?? false);
+        // The jury of the case's current round (an appeal seats a new one).
+        setJury((r.data.jury ?? []).filter((j) => j.round === r.data.case.round));
         setError(null);
       } else {
         setError(r.error?.message ?? 'Failed to load case');
@@ -95,7 +116,7 @@ export default function CaseDetail() {
 
   useEffect(() => {
     load();
-    const offs = ['court:argument', 'court:verdict', 'court:trial-demanded', 'court:appeal', 'jury:called'].map((evt) =>
+    const offs = ['court:argument', 'court:verdict', 'court:trial-demanded', 'court:appeal', 'court:withdrawn', 'jury:called'].map((evt) =>
       wsClient.on(evt, (data) => {
         if ((data as { caseId?: string }).caseId === id) load();
       }),
@@ -121,24 +142,39 @@ export default function CaseDetail() {
   const isParty = isChallenger || isDefendant;
   const myJurorRow = jury.find((j) => j.jurorAccountId === myAccountId) ?? null;
   const seat: CourtSeat = isChallenger ? 'challenger' : myJurorRow ? 'juror' : 'observer';
-  const caseOpen = caseHeader.verdict === null && CASE_OPEN_STATUSES.has(caseHeader.status);
+  const caseOpen = OPEN_CASE_STATUSES.has(caseHeader.status);
+  const votesRevealed = jury.length > 0 && jury.every((j) => j.revealed);
   const progress = caseProgress(caseHeader.status);
   const shown = selected ?? progress.current;
 
-  async function act(kind: Exclude<Busy, null>, vote?: 'human' | 'not_human') {
+  async function act(kind: Exclude<Busy, null>, vote?: JuryVote) {
     if (!wallet?.privateKey || !caseHeader) return;
     setBusy(kind);
     setError(null);
+    setNotice(null);
     try {
-      const r =
-        kind === 'vote'
-          ? await api.submitVote(caseHeader.id, wallet, { vote })
-          : kind === 'withdraw'
-            ? await api.withdrawCase(caseHeader.id, wallet)
-            : await api.appealCase(caseHeader.id, wallet);
+      const c = caseHeader;
+      let r;
+      if (kind === 'vote') {
+        if (!vote) return;
+        r = await sealVote(wallet, c.id, c.round, vote);
+      } else if (kind === 'reveal') {
+        const mine = myJurorRow?.commitment ? await sealedVote(wallet, c.id, c.round, myJurorRow.commitment) : null;
+        if (!mine) {
+          setError('Could not find the vote you sealed. Reveal from the same miner account that sealed it.');
+          return;
+        }
+        r = await revealVote(wallet, c.id, c.round, mine);
+      } else if (kind === 'withdraw') {
+        r = await api.withdrawCase(c.id, wallet);
+      } else {
+        // A challenger stakes the same share again; a defendant appeals free.
+        r = await api.appealCase(c.id, wallet, isChallenger ? c.challengerStakePercent : 0);
+      }
       if (r.success) {
         setSelected(null);
-        await load();
+        setNotice(SENT_NOTE);
+        refreshSoon(load);
       } else {
         setError(r.error?.message ?? 'That did not go through');
       }
@@ -159,6 +195,7 @@ export default function CaseDetail() {
       <CaseSummary c={caseHeader} me={myAccountId} juror={myJurorRow} />
 
       {error && <div className="p-3 bg-red/10 border border-red/20 rounded text-sm text-red">{error}</div>}
+      {notice && !error && <div className="p-3 bg-teal/10 border border-teal/20 rounded text-sm text-teal">{notice}</div>}
 
       <div className="bg-panel border border-border rounded-lg p-4 space-y-4">
         <div className="flex items-baseline justify-between gap-2">
@@ -201,7 +238,10 @@ export default function CaseDetail() {
           caseId={caseHeader.id}
           wallet={wallet}
           role={isChallenger ? 'challenger' : 'defendant'}
-          onPosted={load}
+          onPosted={() => {
+            setNotice(SENT_NOTE);
+            refreshSoon(load);
+          }}
         />
       )}
 
@@ -225,6 +265,9 @@ function CaseSummary({ c, me, juror }: { c: CaseHeader; me: string; juror: Juror
         <span className="text-xs text-gold uppercase tracking-wider">{seatLabel}</span>
         <span className="text-[11px] text-teal">{whereLabel(c.status)}</span>
       </div>
+      {c.round === 2 && (
+        <p className="text-[11px] text-gold">On appeal: a new jury, with nobody from the first, decides the case.</p>
+      )}
 
       <p className="text-sm text-white">
         {isChallenger ? `You say ${claimText(c.type).replace(/^says /, '')}` : `The challenger ${claimText(c.type)}`}
@@ -245,12 +288,12 @@ function CaseSummary({ c, me, juror }: { c: CaseHeader; me: string; juror: Juror
         {juror ? (
           <div>
             <div className="text-muted mb-0.5">Your juror stake</div>
-            <div className="text-white">{displayPoints(juror.stakeAmount)} pts (5%)</div>
+            <div className="text-white">{displayPoints(juror.stake)} pts</div>
           </div>
         ) : (
           <div>
             <div className="text-muted mb-0.5">Filed</div>
-            <div className="text-white">{timeAgo(c.createdAt)}</div>
+            <div className="text-white">{timeAgo(c.filedAt)}</div>
           </div>
         )}
       </div>
@@ -357,7 +400,7 @@ function ExampleTag() {
 function FiledBody({ c, me }: { c: CaseHeader; me: string }) {
   return (
     <p className="text-xs text-muted leading-relaxed">
-      Filed {new Date(c.createdAt * 1000).toLocaleString()}.{' '}
+      Filed {new Date(c.filedAt * 1000).toLocaleString()}.{' '}
       {me === c.challengerId ? 'You' : 'The challenger'} staked {displayPoints(c.challengerStake)} points.
     </p>
   );
@@ -400,7 +443,7 @@ function RespondBody({
           {isChallenger ? 'Add evidence' : 'Write your response'}
         </button>
       )}
-      {isChallenger && c.status === 'arbitration_open' && (
+      {isChallenger && c.status === 'arbitration' && (
         <div>
           <button
             onClick={() => onAct('withdraw')}
@@ -439,7 +482,12 @@ function JuryList({ jurors }: { jurors: JurorLine[] }) {
   );
 }
 
-function jurorStatus(vote: string | null): { status: string; tone: 'muted' | 'teal' | 'red' } {
+/** A seat's vote as shown: the revealed vote, "sealed" once committed, else nothing yet. */
+function seatVote(j: JurorRow): 'human' | 'not_human' | 'sealed' | null {
+  return j.vote ?? (j.committed ? 'sealed' : null);
+}
+
+function jurorStatus(vote: 'human' | 'not_human' | 'sealed' | null): { status: string; tone: 'muted' | 'teal' | 'red' } {
   if (vote === 'human') return { status: 'Voted human', tone: 'teal' };
   if (vote === 'not_human') return { status: 'Voted not human', tone: 'red' };
   if (vote === 'sealed') return { status: 'Voted (sealed)', tone: 'muted' };
@@ -454,13 +502,13 @@ function JuryBody({ state, progress, jury, me }: { state: StepState; progress: C
     return (
       <div>
         <ExampleTag />
-        <p className="text-xs text-muted mb-2">3 jurors seated. Each staked 5% of their savings.</p>
+        <p className="text-xs text-muted mb-2">3 jurors seated. Each staked 5% of their savings (at least 1,440 points).</p>
         <JuryList jurors={EXAMPLE_JURORS.map((id) => ({ id, status: 'Seated', tone: 'muted' as const }))} />
       </div>
     );
   }
   if (jury.length === 0) {
-    return <p className="text-xs text-muted">Waiting for jurors. They are drawn at the next daily reset.</p>;
+    return <p className="text-xs text-muted">Waiting for jurors. They are drawn from a block a few seconds from now.</p>;
   }
   return (
     <div>
@@ -486,7 +534,7 @@ function VoteBody({
     return (
       <div>
         <ExampleTag />
-        <p className="text-xs text-muted mb-2">2 of 3 jurors have voted. Votes stay sealed until all 3 are in.</p>
+        <p className="text-xs text-muted mb-2">2 of 3 jurors have voted. Each vote stays sealed until that juror reveals it.</p>
         <JuryList
           jurors={[
             { id: EXAMPLE_JURORS[0], ...jurorStatus('sealed') },
@@ -497,21 +545,22 @@ function VoteBody({
       </div>
     );
   }
-  const voted = jury.filter((j) => j.vote !== null).length;
-  const canVote = state === 'now' && myJurorRow !== null && myJurorRow.vote === null && c.verdict === null;
+  const voted = jury.filter((j) => j.committed).length;
+  const canSeal = state === 'now' && c.status === 'voting' && myJurorRow !== null && !myJurorRow.committed;
+  const canReveal = state === 'now' && c.status === 'revealing' && myJurorRow !== null && myJurorRow.committed && !myJurorRow.revealed;
   return (
     <div className="space-y-3">
-      {canVote && myJurorRow && (
+      {canSeal && myJurorRow && (
         <div className="rounded-lg border-2 border-gold/40 bg-gold/5 p-4 space-y-3">
           <div>
             <p className="text-sm font-semibold text-white">Your vote</p>
             <p className="text-xs text-muted mt-1 leading-relaxed">
-              Read the challenger&apos;s evidence and the defendant&apos;s side below first. Your vote stays sealed until every juror
-              has voted.
-              {c.votingDeadline ? (
+              Read the challenger&apos;s evidence and the defendant&apos;s side below first. Your vote is sealed: nobody can read it
+              until you reveal it after voting closes.
+              {c.commitDeadline ? (
                 <>
-                  {' '}Vote by <span className="text-gold">{shortDate(c.votingDeadline)}</span> or you lose your{' '}
-                  {displayPoints(myJurorRow.stakeAmount)} point stake.
+                  {' '}Vote by <span className="text-gold">{shortDate(c.commitDeadline)}</span> or you lose your{' '}
+                  {displayPoints(myJurorRow.stake)} point stake.
                 </>
               ) : null}
             </p>
@@ -534,13 +583,41 @@ function VoteBody({
           </div>
         </div>
       )}
-      {myJurorRow && myJurorRow.vote !== null && !votesRevealed && (
-        <p className="text-xs text-teal">You voted. Your vote is sealed until every juror has voted.</p>
+      {canReveal && myJurorRow && (
+        <div className="rounded-lg border-2 border-gold/40 bg-gold/5 p-4 space-y-3">
+          <div>
+            <p className="text-sm font-semibold text-white">Reveal your vote</p>
+            <p className="text-xs text-muted mt-1 leading-relaxed">
+              Voting has closed. Reveal the vote you sealed so it counts.
+              {c.revealDeadline ? (
+                <>
+                  {' '}Reveal by <span className="text-gold">{shortDate(c.revealDeadline)}</span> or you lose your{' '}
+                  {displayPoints(myJurorRow.stake)} point stake.
+                </>
+              ) : null}
+            </p>
+          </div>
+          <button
+            onClick={() => onAct('reveal')}
+            disabled={busy === 'reveal'}
+            className="w-full py-2.5 rounded-lg text-sm font-medium bg-gold/20 text-gold hover:bg-gold/30 disabled:opacity-50"
+          >
+            {busy === 'reveal' ? 'Revealing…' : 'Reveal my vote'}
+          </button>
+        </div>
+      )}
+      {myJurorRow && myJurorRow.committed && !myJurorRow.revealed && c.status === 'voting' && (
+        <p className="text-xs text-teal">
+          Your vote is sealed. Come back to reveal it once voting closes{c.commitDeadline ? ` (by ${shortDate(c.commitDeadline)} at the latest)` : ''}.
+        </p>
+      )}
+      {myJurorRow && myJurorRow.revealed && myJurorRow.vote && (
+        <p className="text-xs text-teal">You revealed your vote: {myJurorRow.vote === 'human' ? 'human' : 'not human'}.</p>
       )}
       <p className="text-xs text-muted">
-        {voted} of {jury.length} jurors have voted. {votesRevealed ? 'All votes are in and shown.' : 'Votes stay sealed until all are in.'}
+        {voted} of {jury.length} jurors have voted. {votesRevealed ? 'Every vote is revealed.' : 'Each vote stays sealed until that juror reveals it.'}
       </p>
-      <JuryList jurors={jury.map((j) => ({ id: j.jurorAccountId, ...jurorStatus(j.vote), you: j.jurorAccountId === me }))} />
+      <JuryList jurors={jury.map((j) => ({ id: j.jurorAccountId, ...jurorStatus(seatVote(j)), you: j.jurorAccountId === me }))} />
     </div>
   );
 }
@@ -554,7 +631,8 @@ function VerdictBody({
   busy: Busy;
   onAct: (kind: Exclude<Busy, null>) => void;
 }) {
-  if (state === 'later' || state === 'skipped' || !c.verdict) {
+  const verdict = caseVerdict(c);
+  if (state === 'later' || state === 'skipped' || !verdict) {
     return (
       <div className="space-y-2">
         <ExampleTag />
@@ -570,7 +648,7 @@ function VerdictBody({
       </div>
     );
   }
-  const human = c.verdict === 'innocent';
+  const human = verdict === 'innocent';
   const losingParty = human ? c.challengerId : c.defendantId;
   return (
     <div className="space-y-2">
@@ -579,14 +657,21 @@ function VerdictBody({
         <p className={`text-lg font-semibold ${human ? 'text-teal' : 'text-red'}`}>{human ? 'Human' : 'Not human'}</p>
         {state === 'now' && <p className="text-[11px] text-muted mt-1">Final after the 7-day appeal window. Nothing moves until then.</p>}
       </div>
-      {state === 'now' && c.status === 'verdict_pending' && me === losingParty && (
-        <button
-          onClick={() => onAct('appeal')}
-          disabled={busy === 'appeal'}
-          className="w-full py-2 bg-gold/20 text-gold rounded-lg text-sm hover:bg-gold/30 transition-colors disabled:opacity-50"
-        >
-          {busy === 'appeal' ? 'Sending…' : 'Appeal to a new jury'}
-        </button>
+      {state === 'now' && c.status === 'verdict_pending' && c.round === 1 && me === losingParty && (
+        <div>
+          <button
+            onClick={() => onAct('appeal')}
+            disabled={busy === 'appeal'}
+            className="w-full py-2 bg-gold/20 text-gold rounded-lg text-sm hover:bg-gold/30 transition-colors disabled:opacity-50"
+          >
+            {busy === 'appeal' ? 'Sending…' : 'Appeal to a new jury'}
+          </button>
+          <p className="text-[11px] text-muted mt-1.5">
+            {me === c.challengerId
+              ? `You stake ${c.challengerStakePercent}% of your savings again. A new jury of the same size, with nobody from the first, decides. One appeal per case.`
+              : 'Free for the defendant. A new jury of the same size, with nobody from the first, decides. One appeal per case.'}
+          </p>
+        </div>
       )}
     </div>
   );
@@ -594,7 +679,7 @@ function VerdictBody({
 
 function OutcomeCards({ c, seat, myJurorRow }: { c: CaseHeader; seat: CourtSeat; myJurorRow: JurorRow | null }) {
   const stake = displayPoints(c.challengerStake);
-  const jurorStake = myJurorRow ? displayPoints(myJurorRow.stakeAmount) : null;
+  const jurorStake = myJurorRow ? displayPoints(myJurorRow.stake) : null;
   const notHuman =
     seat === 'challenger'
       ? `You get your ${stake} points back plus 20% of the account's savings.`
@@ -622,7 +707,8 @@ function OutcomeCards({ c, seat, myJurorRow }: { c: CaseHeader; seat: CourtSeat;
 }
 
 function FinalBody({ state, c, seat, myJurorRow }: { state: StepState; c: CaseHeader; seat: CourtSeat; myJurorRow: JurorRow | null }) {
-  if (state !== 'done' || !c.verdict) {
+  const verdict = caseVerdict(c);
+  if (state !== 'done' || !verdict) {
     return (
       <div>
         <ExampleTag />
@@ -630,7 +716,7 @@ function FinalBody({ state, c, seat, myJurorRow }: { state: StepState; c: CaseHe
       </div>
     );
   }
-  const human = c.verdict === 'innocent';
+  const human = verdict === 'innocent';
   return (
     <p className={`text-sm ${human ? 'text-teal' : 'text-red'}`}>
       {human ? 'Found human. The freeze is lifted and the case is closed.' : 'Found not human. The account is closed.'}
@@ -748,10 +834,8 @@ function ComposeResponse({
     setErr(null);
     setPosting(true);
     try {
-      const payload: { text: string; attachments?: Array<{ name: string; hash: string }>; offers?: Offer[] } = { text: text.trim() };
-      if (ready.length > 0) payload.attachments = ready.map((f) => ({ name: f.name, hash: f.hash }));
-      if (offers.length > 0) payload.offers = offers;
-      const r = await api.submitCaseArgument(caseId, wallet, payload);
+      const attachments = ready.map((f) => ({ name: f.name, hash: f.hash }));
+      const r = await api.submitCaseArgument(caseId, wallet, { text: text.trim(), attachments, offers });
       if (r.success) {
         setText('');
         setFiles([]);

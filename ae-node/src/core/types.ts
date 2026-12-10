@@ -10,6 +10,7 @@ import type { PanelOperation } from '../verification/panel-operation.js';
 import type { TaggingOperation } from '../tagging/tagging-operation.js';
 import type { EquivocationEvidence } from './consensus/vote-aggregator.js';
 import type { ParamChange } from './consensus/param-change.js';
+import type { CourtOperation } from '../court/court-operation.js';
 
 export type AccountType = 'individual' | 'company' | 'government' | 'ai_bot';
 export type PointType = 'active' | 'supportive' | 'ambient' | 'earned';
@@ -44,7 +45,6 @@ export interface Account {
    * still includes this account until it's manually deactivated).
    */
   inheritance: AccountInheritance | null;
-  isEscrowed: boolean;
 }
 
 export interface AccountInheritance {
@@ -235,6 +235,14 @@ export interface Block {
    * genesis carries one; null/absent only on genesis and legacy test blocks.
    */
   parentStateRoot?: string | null;
+
+  /**
+   * Signed court operations carried by this block (schema v30): filings,
+   * arguments, withdrawals, trial demands, sealed votes and reveals, appeals
+   * (court/court-operation.ts). Applied in shipped order after double-sign
+   * evidence. Optional and null/absent when none.
+   */
+  courtOperations?: CourtOperation[] | null;
 }
 
 export interface RebaseEvent {

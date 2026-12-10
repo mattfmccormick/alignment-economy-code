@@ -22,9 +22,6 @@ import { initializeSchema } from '../src/db/schema.js';
 import { seedParams } from '../src/config/params.js';
 import { createAccount, getAccount, updateBalance } from '../src/core/account.js';
 import { registerMiner, setMinerTier } from '../src/mining/registration.js';
-import {
-  fileChallenge, escalateToFull, selectJury, submitVote, resolveVerdict, expireCourtDeadlines, getCase,
-} from '../src/court/court.js';
 import { verificationStore } from '../src/verification/panel.js';
 import {
   signPanelCreate, signPanelScore, applyPanelOperation, derivePanelId,
@@ -72,48 +69,7 @@ function scoreOp(m: ReturnType<typeof miner>, panelId: string, score: number) {
   });
 }
 
-describe('court: a verdict resolves exactly once', () => {
-  let db: DatabaseSync;
-  beforeEach(() => { db = freshDb(); });
-
-  it('a second resolveVerdict is rejected, and the settlement runs exactly once', () => {
-    const defendant = createAccount(db, 'individual', 1, 80);
-    updateBalance(db, defendant.account.id, 'earned_balance', pts(10_000));
-    const challenger = miner(db, 1, 10_000);
-    for (let i = 0; i < 13; i++) miner(db, 2, 5_000);
-
-    const c = fileChallenge(db, challenger.accountId, defendant.account.id, 'not_human', 10);
-    escalateToFull(db, c.id);
-    const jurors = selectJury(db, c.id, 'idem');
-    for (const j of jurors) submitVote(db, c.id, j, 'not_human');
-
-    const ids = [challenger.accountId, defendant.account.id];
-    const snap = () => ids.map((id) => {
-      const a = getAccount(db, id)!;
-      return `${id}:${a.earnedBalance}:${a.lockedBalance}:${a.isActive}`;
-    });
-
-    assert.equal(resolveVerdict(db, c.id), 'guilty');
-    assert.equal(getCase(db, c.id)!.status, 'verdict_pending');
-    const pending = snap();
-
-    assert.throws(() => resolveVerdict(db, c.id), /already resolved/i);
-    assert.deepEqual(snap(), pending, 'a rejected re-resolve must not move a single point');
-
-    // The appeal window closes; the sweep settles the case once.
-    const settleAt = Math.floor(Date.now() / 1000) + 8 * 86400;
-    assert.deepEqual(expireCourtDeadlines(db, settleAt).settled, [c.id]);
-    assert.equal(getCase(db, c.id)!.status, 'court_verdict');
-    const settled = snap();
-    assert.notDeepEqual(settled, pending, 'the settlement itself moved the money');
-
-    // Neither a retried resolve nor another sweep settles it again.
-    assert.throws(() => resolveVerdict(db, c.id), /already resolved/i);
-    assert.deepEqual(expireCourtDeadlines(db, settleAt + 86400).settled, []);
-    assert.deepEqual(snap(), settled, 'no second burn, no second bounty');
-    db.close();
-  });
-});
+// The court's single settlement is covered by tests/court-chain-verdict.test.ts.
 
 describe('verification panels: scores are whole, and final', () => {
   // Panels run through the on-chain lane (verification/panel-operation.ts):

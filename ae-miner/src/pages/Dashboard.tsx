@@ -70,7 +70,10 @@ export default function Dashboard() {
       );
     }
     if (juryRes.status === 'fulfilled' && juryRes.value.success) {
-      setVotesDue(juryRes.value.data.assignments.filter((a) => !a.myVote && !a.verdict).length);
+      // A vote to seal, or a sealed vote to reveal.
+      setVotesDue(
+        juryRes.value.data.filter((a) => (a.status === 'voting' && !a.committed) || (a.status === 'revealing' && a.committed && !a.revealed)).length,
+      );
     }
     setLoading(false);
     return isMiner;

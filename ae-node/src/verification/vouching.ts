@@ -17,6 +17,7 @@ import { NotFoundError, ValidationError, InsufficientBalanceError } from '../cor
 import { getPolicy } from './policy.js';
 import { verificationStore } from './panel.js';
 import type { Vouch } from './types.js';
+import { isFrozen } from '../court/freeze.js';
 
 export function getActiveVouchesForAccount(db: DatabaseSync, accountId: string): Vouch[] {
   return verificationStore(db).findActiveVouchesForAccount(accountId);
@@ -50,7 +51,9 @@ export function createVouch(
   if (!vouched) throw new NotFoundError(`Vouched account not found: ${vouchedId}`);
 
   if (voucherId === vouchedId) throw new ValidationError('Cannot vouch for yourself', 'SELF_VOUCH');
-  if (voucher.isEscrowed) throw new ValidationError('Cannot create vouches while account is escrowed', 'ACCOUNT_ESCROWED');
+  if (isFrozen(db, voucherId)) {
+    throw new ValidationError('Cannot create vouches while the account is escrowed (frozen by a court case)', 'ACCOUNT_ESCROWED');
+  }
 
   if (stakePercent <= 0 || stakePercent > 100) {
     throw new ValidationError(`stakePercent must be between 0 (exclusive) and 100 (inclusive), got ${stakePercent}`, 'INVALID_STAKE_PERCENT');
@@ -100,7 +103,15 @@ export function createVouch(
   };
 }
 
-export function withdrawVouch(db: DatabaseSync, vouchId: string, nowOverride?: number): void {
+export function withdrawVouch(
+  db: DatabaseSync,
+  vouchId: string,
+  nowOverride?: number,
+  // keepLocked: end the vouch (and its score effect) but leave the stake
+  // locked; the court holds it with an open case against the vouched account
+  // (verification/vouch-operation.ts, court/case-apply.ts holdVouchStake).
+  opts: { keepLocked?: boolean } = {},
+): void {
   const verif = verificationStore(db);
   const vouch = verif.findActiveVouchById(vouchId);
   if (!vouch) throw new NotFoundError(`Active vouch not found: ${vouchId}`);
@@ -153,11 +164,13 @@ export function withdrawVouch(db: DatabaseSync, vouchId: string, nowOverride?: n
   const newPercentHuman = vouched ? Math.max(0, vouched.percentHuman - scoreDrop) : 0;
 
   runTransaction(db, () => {
-    const newEarned = voucher.earnedBalance + unlockAmount;
-    const newLocked = voucher.lockedBalance - unlockAmount;
-    updateBalance(db, vouch.voucherId, 'earned_balance', newEarned);
-    updateBalance(db, vouch.voucherId, 'locked_balance', newLocked);
-    recordLog(db, vouch.voucherId, 'vouch_unlock', 'earned', unlockAmount, voucher.earnedBalance, newEarned, vouchId, now);
+    if (!opts.keepLocked) {
+      const newEarned = voucher.earnedBalance + unlockAmount;
+      const newLocked = voucher.lockedBalance - unlockAmount;
+      updateBalance(db, vouch.voucherId, 'earned_balance', newEarned);
+      updateBalance(db, vouch.voucherId, 'locked_balance', newLocked);
+      recordLog(db, vouch.voucherId, 'vouch_unlock', 'earned', unlockAmount, voucher.earnedBalance, newEarned, vouchId, now);
+    }
 
     // Clamped at 0 rather than allowed to go negative: percentHuman is a
     // 0-100 multiplier on spending, and a negative one has no meaning.
@@ -195,13 +208,6 @@ export function burnVouch(db: DatabaseSync, vouchId: string): void {
     // the voucher something the network does not hand straight back.
     verif.markVouchInactive(vouchId, now);
   });
-}
-
-export function burnAllVouchesOnAccount(db: DatabaseSync, accountId: string): void {
-  const vouches = getActiveVouchesForAccount(db, accountId);
-  for (const vouch of vouches) {
-    burnVouch(db, vouch.id);
-  }
 }
 
 /**

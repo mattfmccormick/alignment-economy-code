@@ -99,6 +99,14 @@ import {
   MAX_PARAM_CHANGES_PER_BLOCK,
   type ParamChange,
 } from '../core/consensus/param-change.js';
+import {
+  chainBinding,
+  computeCourtOperationsHash,
+  courtOperationShapeProblem,
+  verifyCourtOperation,
+  MAX_COURT_OPS_PER_BLOCK,
+  type CourtOperation,
+} from '../court/court-operation.js';
 
 /**
  * Wire shape of a single transaction inside a block payload. bigint fields
@@ -242,6 +250,12 @@ export interface IncomingBlockPayload {
    * approvals, stake and bounds checked at apply, where a failure skips.
    */
   paramChanges?: ParamChange[];
+  /**
+   * Signed court operations (schema v27). Shape and signatures checked here
+   * (a bad one rejects the block); whether each fits chain state is checked at
+   * apply, where a misfit skips.
+   */
+  courtOperations?: CourtOperation[];
 }
 
 export interface ValidationResult {
@@ -694,6 +708,22 @@ function checkBlockOperationSignaturesInner(
     }
   }
 
+  // Court operations: signed by op.accountId over bytes that name this
+  // network and this genesis block (court/court-operation.ts).
+  if (payload.courtOperations && payload.courtOperations.length > 0) {
+    const binding = chainBinding(db);
+    for (let i = 0; i < payload.courtOperations.length; i++) {
+      const op = payload.courtOperations[i];
+      const account = typeof op?.accountId === 'string' ? signerKey(op.accountId) : null;
+      if (!account) {
+        return { valid: false, error: `courtOperations[${i}] is not signed by a known account` };
+      }
+      if (!verifyCourtOperation(op, account, binding)) {
+        return { valid: false, error: `courtOperations[${i}] signature does not verify against ${op.accountId}` };
+      }
+    }
+  }
+
   return { valid: true };
 }
 
@@ -746,6 +776,7 @@ export function payloadToBlock(payload: IncomingBlockPayload): Block {
     evidence: payload.evidence && payload.evidence.length > 0 ? payload.evidence : null,
     paramChanges: payload.paramChanges && payload.paramChanges.length > 0 ? payload.paramChanges : null,
     parentStateRoot: typeof payload.parentStateRoot === 'string' ? payload.parentStateRoot : null,
+    courtOperations: payload.courtOperations && payload.courtOperations.length > 0 ? payload.courtOperations : null,
   };
 }
 
@@ -792,7 +823,37 @@ const OPERATION_LANES = [
   'minerOperations',
   'panelOperations',
   'taggingOperations',
+  'courtOperations',
 ] as const;
+
+/**
+ * Block-level court rules, on the payload alone (so every node agrees): at
+ * most MAX_COURT_OPS_PER_BLOCK operations, each signature once, and the
+ * same-block freeze rule. Payments apply before court operations in a block,
+ * so without this a defendant who saw a filing in gossip could race an earned
+ * payment into the very block that files against it. The freeze holds from
+ * the filing block on (court/freeze.ts).
+ */
+function courtLaneProblem(payload: IncomingBlockPayload): string | null {
+  const ops = payload.courtOperations;
+  if (!Array.isArray(ops) || ops.length === 0) return null;
+  if (ops.length > MAX_COURT_OPS_PER_BLOCK) {
+    return `courtOperations carries ${ops.length} entries, more than ${MAX_COURT_OPS_PER_BLOCK}`;
+  }
+  const sigs = new Set<string>();
+  const defendants = new Set<string>();
+  for (const op of ops) {
+    if (sigs.has(op.signature)) return 'courtOperations repeats an operation';
+    sigs.add(op.signature);
+    if (op.type === 'court_file') defendants.add(op.defendantId);
+  }
+  for (const tx of payload.transactions ?? []) {
+    if (tx && tx.pointType === 'earned' && defendants.has(tx.from)) {
+      return `block files a court case against ${tx.from} and also carries an earned payment from it`;
+    }
+  }
+  return null;
+}
 
 function checkOperationListShapes(payload: IncomingBlockPayload): ValidationResult {
   const p = payload as unknown as Record<string, unknown>;
@@ -819,10 +880,14 @@ function checkOperationListShapes(payload: IncomingBlockPayload): ValidationResu
           ? panelOperationShapeProblem(op)
           : lane === 'taggingOperations'
             ? taggingOperationShapeProblem(op)
-            : null;
+            : lane === 'courtOperations'
+              ? courtOperationShapeProblem(op)
+              : null;
       if (problem) return { valid: false, error: `${lane}[${i}]: ${problem}` };
     }
   }
+  const court = courtLaneProblem(payload);
+  if (court) return { valid: false, error: court };
   const regs = p.accountRegistrations;
   if (regs !== undefined && regs !== null) {
     if (!Array.isArray(regs)) return { valid: false, error: 'accountRegistrations must be an array' };
@@ -926,6 +991,8 @@ function checkBlockContentIntegrityInner(
   if (parentStateRoot !== null && (typeof parentStateRoot !== 'string' || !/^[0-9a-f]{64}$/.test(parentStateRoot))) {
     return { valid: false, error: 'parentStateRoot is not a 64-character lowercase hex digest' };
   }
+  const courtOperationsHash =
+    payload.courtOperations && payload.courtOperations.length > 0 ? computeCourtOperationsHash(payload.courtOperations) : null;
   const expectedHash = computeBlockHash(
     payload.number,
     payload.previousHash,
@@ -942,6 +1009,7 @@ function checkBlockContentIntegrityInner(
     evidenceListHash,
     paramChangesHash,
     parentStateRoot,
+    courtOperationsHash,
   );
   if (payload.hash !== expectedHash) {
     return {

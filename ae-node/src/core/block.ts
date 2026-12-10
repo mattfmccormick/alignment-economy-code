@@ -117,6 +117,10 @@ export function computeBlockHash(
   // ever stand in its place; null (genesis, legacy test blocks) adds nothing,
   // so those hash exactly as before. Every block after genesis must carry one.
   parentStateRoot: string | null = null,
+  // Appended after the state root, and tagged "|co:" like it, so no other
+  // lane's digest can stand in its place: signed court operations (schema
+  // v30, court/court-operation.ts). null when none adds nothing.
+  courtOperationsHash: string | null = null,
 ): string {
   const certPart = prevCommitCertHash ?? '';
   const changesPart = validatorChangesHash ?? '';
@@ -128,8 +132,9 @@ export function computeBlockHash(
   const evidencePart = evidenceHash ?? '';
   const paramPart = paramChangesHash ?? '';
   const stateRootPart = parentStateRoot ? `|sr:${parentStateRoot}` : '';
+  const courtPart = courtOperationsHash ? `|co:${courtOperationsHash}` : '';
   return sha256(
-    `${number}${previousHash}${timestamp}${merkleRoot}${day}${certPart}${changesPart}${registrationsPart}${vouchPart}${minerPart}${panelPart}${taggingPart}${evidencePart}${paramPart}${stateRootPart}`,
+    `${number}${previousHash}${timestamp}${merkleRoot}${day}${certPart}${changesPart}${registrationsPart}${vouchPart}${minerPart}${panelPart}${taggingPart}${evidencePart}${paramPart}${stateRootPart}${courtPart}`,
   );
 }
 

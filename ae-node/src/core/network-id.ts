@@ -137,4 +137,11 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
 // certificates hash canonically (typed JSON, strict shape: new
 // prevCommitCertHash bytes), and votes, proposals and certificates with loose
 // field types are refused.
-export const CHAIN_RULES_VERSION = '2026-12-09.7';
+// 2026-12-09.8: the court runs on chain. Court operations ride a new block lane
+// (folded into the block hash after the state root, tagged "|co:", signed over
+// the chain domain of core/chain-domain.ts, with a day's validity), deadlines
+// run from block timestamps, juries are drawn from a later block's hash, votes
+// are sealed then revealed, and one settlement moves every point of a case. A
+// defendant's savings are frozen from the filing block on. The court tables
+// join the state root (core/state-root.ts).
+export const CHAIN_RULES_VERSION = '2026-12-09.8';

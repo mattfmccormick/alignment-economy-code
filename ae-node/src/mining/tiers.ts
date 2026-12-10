@@ -24,26 +24,21 @@
 // computed different tiers the moment anyone used it. Uptime was only ever
 // meant as a "this node is online" rule, which says nothing about whether a
 // miner verifies people well, and juries no longer depend on tier at all
-// (court/court.ts selectJury seats verified humans).
+// (court/jury.ts seats verified humans).
 //
 // Where each input comes from
 // ---------------------------
 //   percentHuman, bootstrap flag, the miner set and current tier: chain-applied
 //     (panel, vouch and miner operation lanes, plus this evaluation itself).
-//     One exception: a final guilty verdict can demote a Tier 2 miner
-//     (court/court.ts applyAccuracyImpact), and the court is node-local.
-//   jury attendance and jury accuracy (miner_jury_service), and verification
-//     accuracy and assignment completion (miner_verification_assignments):
-//     written by the court (recordJuryService, applyAccuracyImpact), which is
-//     still node-local. They agree across nodes today only because a network
-//     with more than one active validator refuses new court cases
-//     (COURT_NOT_ON_CHAIN in court/court.ts), so on such a network every node
-//     holds the same (empty) court records. When the court moves on chain these
-//     tables must be written by that chain path, never by a route. The legacy
-//     FIFO queue (mining/fifo-queue.ts assignMinersToPanel) also writes
-//     assignments, but nothing in production calls it since panels moved on
-//     chain (verification/panel-operation.ts), and the day cycle's deadline
-//     sweep (expireOverdueAssignments) only marks rows already there.
+//   jury attendance and jury accuracy (miner_jury_service): written by the
+//     on-chain court's settlement (court/settlement.ts) while a committed block
+//     applies, with ids derived from the case, round and miner, so every node
+//     holds the same rows. Verification accuracy and assignment completion
+//     (miner_verification_assignments): the legacy FIFO queue
+//     (mining/fifo-queue.ts assignMinersToPanel) writes assignments, but nothing
+//     in production calls it since panels moved on chain
+//     (verification/panel-operation.ts), and the day cycle's deadline sweep
+//     (expireOverdueAssignments) only marks rows already there.
 //   thresholds: protocol_params. Every node seeds the same defaults; a node
 //     whose operator edits a param by hand computes different tiers (params
 //     have no on-chain governance yet).
@@ -59,7 +54,6 @@ import { getParam, getNumberParam } from '../config/params.js';
 import { getAccount } from '../core/account.js';
 import { NotFoundError } from '../core/errors.js';
 import { runSavepoint, isLocalDatabaseFailure, LocalDatabaseFailure } from '../db/connection.js';
-import { courtRunsOnThisNetwork } from '../court/court.js';
 import { getMiner, setMinerTier, deactivateMiner, getActiveMiners, miningStore } from './registration.js';
 import { getCompositeAccuracy, getJuryAttendanceRate, getCompletedAssignments } from './accuracy.js';
 import { logger } from '../node/logger.js';
@@ -135,14 +129,10 @@ export function evaluateMinerTier(
   const tier2AccuracyThreshold = getNumberParam(db, 'mining.tier2_accuracy_threshold') * 100;
   const juryAttendanceRequired = getParam<number>(db, 'mining.tier2_jury_attendance_required');
 
-  // Court-written inputs: see the header. The court tables are node-local, so
-  // on a network with more than one validator they are ignored (read as "no
-  // record yet") rather than letting one node's leftover single-validator
-  // cases change tiers, and with them the fee split, on that node alone.
-  const courtInputsTrusted = courtRunsOnThisNetwork(db);
-  const compositeAccuracy = courtInputsTrusted ? getCompositeAccuracy(db, minerId) : 100;
-  const juryAttendance = courtInputsTrusted ? getJuryAttendanceRate(db, minerId) : 1;
-  const assignments = courtInputsTrusted ? getCompletedAssignments(db, minerId) : { completed: 0, total: 0 };
+  // Court-written inputs come from chain apply only (see the header).
+  const compositeAccuracy = getCompositeAccuracy(db, minerId);
+  const juryAttendance = getJuryAttendanceRate(db, minerId);
+  const assignments = getCompletedAssignments(db, minerId);
   const allAssignmentsComplete = assignments.total === 0 || assignments.completed === assignments.total;
 
   const metrics = {

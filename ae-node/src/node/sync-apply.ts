@@ -104,7 +104,7 @@ export function applySyncedBlock(
     if (validatorSet) {
       store.saveValidatorSnapshot(block.number, validatorSet.listAll());
     }
-    // Validator changes, evidence, vouches, miners, panels and tags, in the
+    // Validator changes, evidence, vouches, miners, panels, tags and court ops, in the
     // fixed protocol order and through the same helper as the live commit
     // path, so a syncing node skips exactly the operations the live nodes
     // skipped.
@@ -117,6 +117,7 @@ export function applySyncedBlock(
         minerOperations: payload.minerOperations ?? [],
         panelOperations: payload.panelOperations ?? [],
         taggingOperations: payload.taggingOperations ?? [],
+        courtOperations: payload.courtOperations ?? [],
         parentCertificate: parentCert ?? null,
       },
       block.timestamp,
