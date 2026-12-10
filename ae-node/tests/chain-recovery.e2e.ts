@@ -23,7 +23,7 @@ import http from 'node:http';
 
 import { AENodeRunner } from '../src/node/runner.js';
 import { buildGenesisSet, type ValidatorKeystore } from '../src/node/genesis-init.js';
-import { validateGenesisSpec } from '../src/node/genesis-config.js';
+import { genesisBlockHash, validateGenesisSpec } from '../src/node/genesis-config.js';
 import { SMALL_NETWORK_PARAMS } from '../src/node/solo-network.js';
 import { getParam } from '../src/config/params.js';
 import { getAccount } from '../src/core/account.js';
@@ -203,14 +203,20 @@ describe('recovering a stopped chain from a continuation genesis', () => {
     );
     assert.equal(minerRes.status, 200, JSON.stringify(minerRes.data));
 
-    const proposalId = newProposalId();
-    const change: ParamChange = {
-      proposalId,
+    // What every approval signs: this network and genesis, the change, the
+    // value it replaces, and the last block it may apply in.
+    const what = {
+      proposalId: newProposalId(),
       key: 'mining.panel_size',
       value: 5,
+      previousValue: getParam(r1.getDb(), 'mining.panel_size'),
+      expiresAtHeight: head(r1) + 1000,
+    };
+    const change: ParamChange = {
+      ...what,
       approvals: set.keystores.map((ks) => ({
         validatorAccountId: ks.accountId,
-        signature: signParamApproval({ networkId: NETWORK, proposalId, key: 'mining.panel_size', value: 5 }, ks.account.privateKey),
+        signature: signParamApproval({ networkId: NETWORK, genesisHash: genesisBlockHash(spec), ...what }, ks.account.privateKey),
       })),
     };
     const paramRes = await postJson(r1.getApiPort(), '/api/v1/governance/param-changes', { change });

@@ -9,7 +9,7 @@
 // balance, a verification score, a vouch, a miner, a param or a validator
 // shows up as a different root.
 //
-// How it is enforced (since CHAIN_RULES_VERSION 2026-12-09.4)
+// How it is enforced (since CHAIN_RULES_VERSION 2026-12-09.5)
 // ------------------------------------------------------------
 // Block N carries `parentStateRoot`, the root of the state after block N-1
 // applied (its day cycle included), and the root is folded into block N's
@@ -237,6 +237,14 @@ export const STATE_TABLES: readonly StateTableSpec[] = [
     orderBy: ['id'],
     where: "status = 'active'",
     why: 'Same as supportive_tags.',
+  },
+  {
+    table: 'validator_unbonding',
+    columns: ['account_id', 'amount', 'started_height', 'reason'],
+    orderBy: ['account_id', 'started_height', 'reason'],
+    why:
+      'Stake of validators that left the set, still locked and slashable for the evidence window. Written and ' +
+      'released only by block apply.',
   },
 ];
 

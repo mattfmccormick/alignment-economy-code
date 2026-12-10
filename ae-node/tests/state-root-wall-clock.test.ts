@@ -20,12 +20,12 @@ import assert from 'node:assert/strict';
 import { blockStore } from '../src/core/block.js';
 import { computeStateRoot, computeStateTableDigests, firstDifferingTable } from '../src/core/state-root.js';
 import { applySyncedBlock } from '../src/node/sync-apply.js';
+import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
 import type { CommitCertificate } from '../src/core/consensus/commit-certificate.js';
 import { signVouchCreate } from '../src/verification/vouch-operation.js';
 import { signMinerRegister } from '../src/mining/miner-operation.js';
 import { signPanelCreate, signPanelScore, derivePanelId } from '../src/verification/panel-operation.js';
 import { signProductRegister, signSupportiveSubmit, deriveProductId } from '../src/tagging/tagging-operation.js';
-import { newProposalId, signParamApproval, type ParamChange } from '../src/core/consensus/param-change.js';
 import { getParam } from '../src/config/params.js';
 import { nextCycleAtUtc } from '../src/core/day-cycle.js';
 import type { IncomingBlockPayload } from '../src/network/block-validator.js';
@@ -35,6 +35,7 @@ import {
   certificateFromAll,
   nextStateChainBlock,
   signedPayment,
+  paramChangeFromAll,
   type Lanes,
 } from './helpers/state-chain.js';
 
@@ -72,10 +73,10 @@ describe('state root and the wall clock', () => {
     /** Build the next block on A (with A's root) and apply it on both nodes. */
     const step = (timestamp: number, lanes: Lanes) => {
       const payload = atClock(clockA + (timestamp - t0) * 1000, () => nextStateChainBlock(a, timestamp, lanes, prevCert));
-      atClock(clockA + (timestamp - t0) * 1000, () => applySyncedBlock(a, payload, null));
+      atClock(clockA + (timestamp - t0) * 1000, () => applySyncedBlock(a, payload, new SqliteValidatorSet(a)));
       // B's sync path checks the block's parent root against B's own state
       // before applying: this throws, naming the table, on any difference.
-      atClock(clockB + (timestamp - t0) * 1000, () => applySyncedBlock(b, payload, null));
+      atClock(clockB + (timestamp - t0) * 1000, () => applySyncedBlock(b, payload, new SqliteValidatorSet(b)));
       blocks.push(payload);
       prevCert = certificateFromAll(keystores, payload.number, payload.hash, timestamp);
       const ra = blockStore(a).findStateRoot(payload.number);
@@ -110,16 +111,7 @@ describe('state root and the wall clock', () => {
       timestamp: t1 + 12,
       accountPrivateKey: alice.priv,
     });
-    const proposalId = newProposalId();
-    const change: ParamChange = {
-      proposalId,
-      key: 'mining.panel_size',
-      value: 5,
-      approvals: keystores.map((ks) => ({
-        validatorAccountId: ks.accountId,
-        signature: signParamApproval({ networkId: NETWORK, proposalId, key: 'mining.panel_size', value: 5 }, ks.account.privateKey),
-      })),
-    };
+    const change = paramChangeFromAll(a, NETWORK, keystores, 'mining.panel_size', 5);
     step(t1 + 20, { panelOperations: [panel], taggingOperations: [product], paramChanges: [change] });
 
     // 4. A panel score from the new miner, and a supportive tag for today.

@@ -60,11 +60,13 @@ height must show the same `stateRoot`. If they do not, stop here: one of the
 databases was changed by hand, and the `tables` list in the same answer shows
 which part differs.
 
-## Step 2: stop that node
+## Step 2: everyone stops their old node
 
-Stop the node you will export from (close its window, or Ctrl+C). The export
-also works on a running node, because it only reads, but stopping first is
-simplest.
+Every surviving operator stops their node now (close its window, or Ctrl+C),
+before the file is made, and does not start the old one again. The new chain
+only accepts double-sign evidence about votes signed after its own genesis
+time, which is the moment of the export; an old node left running keeps
+signing votes for the old chain after that.
 
 ## Step 3: export
 
@@ -142,8 +144,8 @@ Everything in the state fingerprint:
 - miners and their tiers
 - registered products and spaces, and today's open tags
 - protocol settings and their change history
-- validators, jail terms, and the counters that stop old signed requests from
-  being replayed
+- validators, jail terms, stake still unbonding after a validator left, and
+  the counters that stop old signed requests from being replayed
 - the day counter and where the daily cycle was
 
 If the chain was stopped across a daily boundary (08:59 UTC), the new chain's
@@ -157,6 +159,8 @@ does when it comes back after being offline.
 - Things each node keeps for itself: contacts, recurring transfers, vouch
   requests, uploaded evidence files, and court cases (the court runs on each
   node for now, not on the chain).
+- Double-sign cases about the old chain. The new chain only judges votes signed
+  after its own genesis, so nobody can use a validator's old votes against it.
 
 ## Why the network id has to change
 

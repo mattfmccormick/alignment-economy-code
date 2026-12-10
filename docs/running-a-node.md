@@ -318,7 +318,7 @@ so the machine keeps its own identity.
 
 This is operator-assisted, the same model as Bitcoin's `assumeutxo` and
 Solana's snapshot download, not trustless peer-to-peer state sync. Since chain
-rules 2026-12-09.4 every block carries the state root of the state it builds
+rules 2026-12-09.5 every block carries the state root of the state it builds
 on, so a node started from a snapshot that differs from the network stops at
 the first block it tries to sync, naming the table. Cross-checking peers is
 still worth doing: it catches a bad file before you start instead of after.
@@ -408,7 +408,8 @@ extra proposer, but do not treat it as redundancy: it is not.
 
 **A validator whose machine dies for good.** With four or more validators the
 rest keep making blocks, and once the missing one has signed nothing for long
-enough it is taken out of the set automatically, stake returned, no penalty
+enough it is taken out of the set automatically, with no penalty; its stake
+comes back once the double-sign evidence window has passed
 (`core/consensus/validator-liveness.ts`). With two or three, blocks stop, so
 that removal can never happen: the chain has to be restarted from its last
 state with the missing validator dropped. See

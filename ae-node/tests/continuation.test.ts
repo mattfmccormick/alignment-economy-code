@@ -28,8 +28,11 @@ import {
 import type { CommitCertificate } from '../src/core/consensus/commit-certificate.js';
 import { signVouchCreate } from '../src/verification/vouch-operation.js';
 import { signMinerRegister } from '../src/mining/miner-operation.js';
-import { newProposalId, signParamApproval, type ParamChange } from '../src/core/consensus/param-change.js';
 import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
+import { recordStateRoot } from '../src/core/state-root.js';
+import { evidenceProblem } from '../src/core/consensus/equivocation-evidence.js';
+import { signVote } from '../src/core/consensus/votes.js';
+import { registeredParamKeys } from '../src/config/governance.js';
 import type { ValidatorKeystore } from '../src/node/genesis-init.js';
 import {
   stateChainNetwork,
@@ -37,6 +40,7 @@ import {
   certificateFromAll,
   nextStateChainBlock,
   signedPayment,
+  paramChangeFromAll,
   type Lanes,
   type Member,
 } from './helpers/state-chain.js';
@@ -59,7 +63,7 @@ before(() => {
   let prevCert: CommitCertificate | null = null;
   const step = (ts: number, lanes: Lanes) => {
     const p = nextStateChainBlock(source, ts, lanes, prevCert);
-    applySyncedBlock(source, p, null);
+    applySyncedBlock(source, p, new SqliteValidatorSet(source));
     prevCert = certificateFromAll(keystores, p.number, p.hash, ts);
     headTimestamp = ts;
   };
@@ -73,16 +77,7 @@ before(() => {
     ],
     minerOperations: [signMinerRegister({ accountId: v2.accountId, timestamp: t0 + 2, accountPrivateKey: v2.account.privateKey })],
   });
-  const proposalId = newProposalId();
-  const change: ParamChange = {
-    proposalId,
-    key: 'mining.panel_size',
-    value: 5,
-    approvals: keystores.map((ks) => ({
-      validatorAccountId: ks.accountId,
-      signature: signParamApproval({ networkId: OLD, proposalId, key: 'mining.panel_size', value: 5 }, ks.account.privateKey),
-    })),
-  };
+  const change = paramChangeFromAll(source, OLD, keystores, 'mining.panel_size', 5);
   step(t0 + 10, { paramChanges: [change] });
   step(t0 + 15, {});
 });
@@ -173,8 +168,8 @@ describe('continuation genesis', () => {
     for (let i = 1; i <= 3; i++) {
       const ts = spec.genesisTimestamp + i * 5;
       const p = nextStateChainBlock(a, ts, {}, prevCert);
-      applySyncedBlock(a, p, null);
-      applySyncedBlock(b, p, null);
+      applySyncedBlock(a, p, new SqliteValidatorSet(a));
+      applySyncedBlock(b, p, new SqliteValidatorSet(b));
       prevCert = certificateFromAll(survivors, p.number, p.hash, ts);
       assert.equal(blockStore(a).findStateRoot(i), blockStore(b).findStateRoot(i));
     }
@@ -230,6 +225,89 @@ describe('continuation genesis', () => {
       r.continuation.validators = [];
     });
     assert.throws(() => validateGenesisSpec(none), /at least one validator/);
+  });
+
+  it('carries the full settings map like every genesis file, and refuses one that disagrees with the carried rows', () => {
+    const spec = exportAt();
+    assert.deepEqual(Object.keys(spec.protocolParams).sort(), [...registeredParamKeys()].sort());
+    assert.equal(spec.protocolParams['mining.panel_size'], 5, 'the setting the old chain ended with');
+    assert.equal(viaFile(spec).protocolParams!['mining.panel_size'], 5);
+
+    const changed = edited(spec, (r) => {
+      r.protocolParams['mining.panel_size'] = 7;
+    });
+    assert.throws(() => validateGenesisSpec(changed), /does not match the stopped chain's setting/);
+    const missing = edited(spec, (r) => {
+      delete r.protocolParams;
+    });
+    assert.throws(() => validateGenesisSpec(missing), /no protocolParams/);
+  });
+
+  it('keeps what is left of jail terms and unbonding windows, counted from the new genesis', () => {
+    const t0 = Math.floor(Date.now() / 1000);
+    const net = stateChainNetwork({ networkId: OLD, genesisTimestamp: t0 - 60, validatorCount: 2 });
+    const db = openStateChainNode(net.spec);
+    for (let i = 1; i <= 3; i++) {
+      applySyncedBlock(db, nextStateChainBlock(db, t0 + i, {}, null), new SqliteValidatorSet(db));
+    }
+    // Rows block apply would have written on the old chain (here by hand,
+    // with the head's root re-recorded so the export accepts them).
+    db.prepare(
+      "INSERT INTO validator_unbonding (account_id, amount, started_height, reason) VALUES (?, '100', 2, 'deregister')",
+    ).run(alice.id);
+    db.prepare(
+      "INSERT INTO validator_jail (account_id, jailed_at_height, jailed_until_height, reason) VALUES (?, 2, 10, 'downtime')",
+    ).run(alice.id);
+    recordStateRoot(db, 3);
+    const spec = viaFile(buildContinuationSpec(db, { height: 3, networkId: NEW, genesisTimestamp: t0 + 10 }));
+    const fresh = openStateChainNode(spec);
+    const unbond = fresh.prepare('SELECT started_height FROM validator_unbonding').get() as { started_height: number };
+    assert.equal(unbond.started_height, -1, 'started one block before the old head, which is height 0 here');
+    const jail = fresh.prepare('SELECT jailed_at_height, jailed_until_height FROM validator_jail').get() as {
+      jailed_at_height: number;
+      jailed_until_height: number;
+    };
+    assert.deepEqual({ ...jail }, { jailed_at_height: 0, jailed_until_height: 7 }, 'seven blocks of the term were left');
+    db.close();
+    fresh.close();
+  });
+
+  it('refuses double-sign evidence made from an old-chain vote and a new-chain vote at the same height', () => {
+    // Heights start again at 0 and votes do not name their chain, so every
+    // validator's old precommit at height 1 conflicts with its new one.
+    const spec = viaFile(exportAt());
+    const fresh = openStateChainNode(spec);
+    let prevCert: CommitCertificate | null = null;
+    for (let i = 1; i <= 3; i++) {
+      const ts = spec.genesisTimestamp + i * 5;
+      const p = nextStateChainBlock(fresh, ts, {}, prevCert);
+      applySyncedBlock(fresh, p, new SqliteValidatorSet(fresh));
+      prevCert = certificateFromAll(keystores, p.number, p.hash, ts);
+    }
+    const v1 = keystores[0];
+    const vote = (blockHash: string, at: number) =>
+      signVote({
+        kind: 'precommit',
+        height: 1,
+        round: 0,
+        blockHash,
+        validatorAccountId: v1.accountId,
+        validatorPublicKey: v1.publicKey,
+        validatorSecretKey: v1.secretKey,
+        now: at,
+      });
+    const oldCert = blockStore(source).findCommitCertificate(1)!;
+    const oldVote = oldCert.precommits.find((v) => v.validatorAccountId === v1.accountId)!;
+    const newVote = vote(blockStore(fresh).findByNumber(1)!.hash, spec.genesisTimestamp + 5);
+    assert.match(
+      evidenceProblem(fresh, { first: oldVote, second: newVote }, 3) ?? '',
+      /before this chain's genesis/,
+      'an honest validator is not slashed for having validated the old chain',
+    );
+    // A real double-sign on the new chain is still evidence.
+    const other = vote('ab'.repeat(32), spec.genesisTimestamp + 6);
+    assert.equal(evidenceProblem(fresh, { first: newVote, second: other }, 3), null);
+    fresh.close();
   });
 
   it('names the new network after the old one unless told otherwise', () => {

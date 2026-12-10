@@ -285,7 +285,7 @@ describe('Phase 41: Slashing pipeline', () => {
     // Second slash is a no-op
     const r2 = slashValidator(env.db, env.accountId, evidence);
     assert.equal(r2.slashed, false);
-    assert.match(r2.reason ?? '', /already inactive/);
+    assert.match(r2.reason ?? '', /already out of the active set/);
 
     // No double-burn
     assert.equal(getAccount(env.db, env.accountId)!.lockedBalance, 0n);

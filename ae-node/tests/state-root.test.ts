@@ -3,7 +3,7 @@
 // Why this exists
 // ---------------
 // Blocks commit to their transactions via merkleRoot; the state root commits
-// to the state those transactions produce (since chain rules 2026-12-09.4 each
+// to the state those transactions produce (since chain rules 2026-12-09.5 each
 // block carries its parent's root in its hash, see core/state-root.ts).
 //
 // Before it existed, two nodes could disagree about every balance on the

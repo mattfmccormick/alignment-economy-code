@@ -19,7 +19,9 @@
 //
 // What is carried: everything in the state root (balances, verification
 // scores, vouches, miners, panels, products, spaces, open tags, params,
-// validators, jail, applied evidence, replay counters). What is not: block
+// validators, jail, unbonding stakes, applied evidence, replay counters). Like
+// every genesis file it also lists the full settings map (protocolParams),
+// which must equal the carried protocol_params rows. What is not: block
 // and transaction history, and node-local data (contacts, pending queues,
 // uploaded evidence files, the node-local court's records).
 //
@@ -32,7 +34,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { deriveAccountId } from '../core/crypto.js';
 import { getLatestBlock } from '../core/block.js';
 import { readStoredNetworkId } from '../core/network-id.js';
-import { deregisterValidator } from '../core/consensus/registration.js';
+import { SqliteValidatorSet } from '../core/consensus/SqliteValidatorSet.js';
+import { getAccount, updateBalance } from '../core/account.js';
+import { recordLog } from '../core/transaction.js';
+import { canonicalParamJson, registeredParamKeys } from '../config/governance.js';
 import {
   STATE_TABLES,
   STATE_ROOT_VERSION,
@@ -276,7 +281,63 @@ export interface ContinuationGenesisSpec {
   genesisTimestamp: number;
   genesisDay: number;
   accounts: [];
+  /**
+   * The full settings map, as every genesis file carries: exactly the carried
+   * protocol_params rows, parsed. Redundant with the carried state on purpose,
+   * so the file reads like any other genesis and the loader's full-map check
+   * applies to it too.
+   */
+  protocolParams: Record<string, unknown>;
   continuation: ContinuationSpec;
+}
+
+/**
+ * The settings the carried protocol_params rows hold, key to parsed value:
+ * the registered protocol parameters only. The table also holds chain
+ * bookkeeping that is not a setting (the day cycle's next boundary,
+ * cycle.next_cycle_at_utc); that travels in the carried rows, not in the map.
+ */
+function carriedParams(c: ContinuationSpec): Record<string, unknown> | string {
+  const registered = new Set(registeredParamKeys());
+  const t = c.state.protocol_params;
+  const k = t.columns.indexOf('key');
+  const v = t.columns.indexOf('value');
+  if (k < 0 || v < 0) return 'continuation.state.protocol_params has no key/value columns';
+  const out: Record<string, unknown> = {};
+  for (const row of t.rows) {
+    if (typeof row[k] !== 'string' || typeof row[v] !== 'string') {
+      return 'continuation.state.protocol_params holds a row whose key or value is not text';
+    }
+    if (!registered.has(row[k] as string)) continue;
+    try {
+      out[row[k] as string] = JSON.parse(row[v] as string);
+    } catch {
+      return `continuation.state.protocol_params.${String(row[k])} is not valid JSON`;
+    }
+  }
+  return out;
+}
+
+/**
+ * Why a continuation's `protocolParams` map is not exactly its carried
+ * protocol_params rows, or null when it is. The rows are what the node runs
+ * under (and what the state root covers); the map must not say otherwise.
+ */
+export function continuationParamsMismatch(c: ContinuationSpec, params: Record<string, unknown>): string | null {
+  const carried = carriedParams(c);
+  if (typeof carried === 'string') return carried;
+  const keys = new Set([...Object.keys(carried), ...Object.keys(params)]);
+  for (const key of [...keys].sort()) {
+    const a = key in carried ? canonicalParamJson(carried[key]) : undefined;
+    const b = key in params ? canonicalParamJson(params[key]) : undefined;
+    if (a !== b) {
+      return (
+        `protocolParams.${key} (${b ?? 'missing'}) does not match the stopped chain's setting (${a ?? 'missing'}). ` +
+        'A continuation starts with the settings the old chain ended with; change them on the new chain the normal way.'
+      );
+    }
+  }
+  return null;
 }
 
 /**
@@ -352,12 +413,21 @@ export function buildContinuationSpec(db: DatabaseSync, opts: BuildContinuationO
   const day = (db.prepare('SELECT current_day FROM day_cycle_state WHERE id = 1').get() as { current_day: number } | undefined)
     ?.current_day;
 
+  // The full settings map every genesis file carries, read from the rows
+  // being carried (registered settings only; see carriedParams).
+  const registered = new Set(registeredParamKeys());
+  const protocolParams: Record<string, unknown> = {};
+  for (const r of db.prepare('SELECT key, value FROM protocol_params ORDER BY key').all() as Array<{ key: string; value: string }>) {
+    if (registered.has(r.key)) protocolParams[r.key] = JSON.parse(r.value);
+  }
+
   return {
     version: 2,
     networkId,
     genesisTimestamp,
     genesisDay: typeof day === 'number' ? day : 0,
     accounts: [],
+    protocolParams,
     continuation: {
       format: CONTINUATION_FORMAT,
       previous: {
@@ -445,21 +515,47 @@ export function importContinuationState(db: DatabaseSync, c: ContinuationSpec, g
     }
   }
   const keep = new Set(c.validators.map((v) => v.accountId));
+  const set = new SqliteValidatorSet(db);
   for (const v of active) {
     if (keep.has(v.account_id)) continue;
-    // Removed by the operators: stake back to earned, no penalty. The same
-    // timestamp on every node keeps the rows identical.
-    deregisterValidator(db, { accountId: v.account_id, now: genesisTimestamp });
+    // Removed by the operators: stake straight back to earned, no penalty and
+    // no unbonding wait. Unbonding exists so double-sign evidence can still
+    // reach a departed validator's stake, and none can here: evidence is
+    // checked against this chain's own validator records, which start at this
+    // genesis, and votes signed before it are refused (equivocation-evidence.ts).
+    // The genesis timestamp on every node keeps the rows identical.
+    set.markInactive(v.account_id, genesisTimestamp);
+    const account = getAccount(db, v.account_id);
+    if (!account) continue;
+    const stake = BigInt(v.stake);
+    const unlock = account.lockedBalance < stake ? account.lockedBalance : stake;
+    if (unlock <= 0n) continue;
+    updateBalance(db, v.account_id, 'locked_balance', account.lockedBalance - unlock);
+    updateBalance(db, v.account_id, 'earned_balance', account.earnedBalance + unlock);
+    recordLog(
+      db,
+      v.account_id,
+      'vouch_unlock',
+      'earned',
+      unlock,
+      account.earnedBalance,
+      account.earnedBalance + unlock,
+      `validator-dropped-at-continuation:${c.previous.networkId}:${c.previous.height}`,
+      genesisTimestamp,
+    );
   }
 
   // 5. Height-based records restart with the new chain, whose heights start
   // again at 0. Liveness starts fresh for everyone (the first block records
-  // each active validator), and jail terms keep only what is left of them.
+  // each active validator); jail terms and unbonding windows keep only what is
+  // left of them, as if the old chain had carried on (its height H is this
+  // chain's 0).
   db.exec('DELETE FROM validator_liveness');
   db.prepare('UPDATE validator_jail SET jailed_at_height = 0, jailed_until_height = jailed_until_height - ?').run(
     c.previous.height,
   );
   db.exec('DELETE FROM validator_jail WHERE jailed_until_height <= 0');
+  db.prepare('UPDATE validator_unbonding SET started_height = started_height - ?').run(c.previous.height);
 }
 
 // ── File format ─────────────────────────────────────────────────────────
@@ -496,6 +592,10 @@ export function formatContinuationSpec(spec: ContinuationGenesisSpec): string {
   out.push(`  "genesisTimestamp": ${j(spec.genesisTimestamp)},`);
   out.push(`  "genesisDay": ${j(spec.genesisDay)},`);
   out.push('  "accounts": [],');
+  out.push('  "protocolParams": {');
+  const keys = Object.keys(spec.protocolParams).sort();
+  keys.forEach((k, i) => out.push(`    ${j(k)}: ${j(spec.protocolParams[k])}${i < keys.length - 1 ? ',' : ''}`));
+  out.push('  },');
   out.push('  "continuation": {');
   out.push(`    "format": ${j(c.format)},`);
   out.push('    "previous": {');

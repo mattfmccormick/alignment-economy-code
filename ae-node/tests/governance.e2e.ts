@@ -18,6 +18,7 @@ import http from 'node:http';
 
 import { AENodeRunner } from '../src/node/runner.js';
 import { buildGenesisSet, writeGenesisSet, type BuildGenesisSetResult } from '../src/node/genesis-init.js';
+import { genesisBlockHash } from '../src/node/genesis-config.js';
 import { getParam, listParamChanges } from '../src/config/params.js';
 import { newProposalId, signParamApproval, type ParamChange } from '../src/core/consensus/param-change.js';
 import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
@@ -136,14 +137,21 @@ describe('on-chain governance and punishment, two real nodes', () => {
   it('an approved parameter change posted to one node applies on both at commit', async () => {
     const { set, a, b } = await startPair();
     const proposalId = newProposalId();
-    const change: ParamChange = {
+    // What every approval signs: this network and genesis, the change, the
+    // value it replaces, and the last block it may apply in.
+    const what = {
       proposalId,
       key: 'mining.panel_size',
       value: 5,
+      previousValue: 3,
+      expiresAtHeight: (getLatestBlock(a.getDb())?.number ?? 0) + 1000,
+    };
+    const change: ParamChange = {
+      ...what,
       approvals: set.keystores.map((ks) => ({
         validatorAccountId: ks.accountId,
         signature: signParamApproval(
-          { networkId: NETWORK, proposalId, key: 'mining.panel_size', value: 5 },
+          { networkId: NETWORK, genesisHash: genesisBlockHash(set.spec), ...what },
           ks.account.privateKey,
         ),
       })),

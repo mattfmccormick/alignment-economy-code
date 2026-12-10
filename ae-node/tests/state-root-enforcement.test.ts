@@ -214,3 +214,18 @@ describe('state root in the block hash', () => {
     assert.match(r.error ?? '', /parentStateRoot is not a 64-character lowercase hex digest/);
   });
 });
+
+describe('schema v28 migration', () => {
+  it('adds blocks.parent_state_root to a v27 database', async () => {
+    const { DatabaseSync } = await import('node:sqlite');
+    const { initializeSchema } = await import('../src/db/schema.js');
+    const db = new DatabaseSync(':memory:');
+    initializeSchema(db);
+    db.exec('ALTER TABLE blocks DROP COLUMN parent_state_root; UPDATE schema_version SET version = 27');
+    initializeSchema(db);
+    const cols = (db.prepare('PRAGMA table_info(blocks)').all() as Array<{ name: string }>).map((c) => c.name);
+    assert.ok(cols.includes('parent_state_root'));
+    assert.equal((db.prepare('SELECT version FROM schema_version').get() as { version: number }).version, 28);
+    db.close();
+  });
+});

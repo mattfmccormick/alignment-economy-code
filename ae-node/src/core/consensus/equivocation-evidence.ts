@@ -28,7 +28,8 @@ import type { EquivocationEvidence } from './vote-aggregator.js';
 import { verifyEquivocationEvidence, slashValidator } from './slashing.js';
 import { SqliteBlockStore } from '../stores/SqliteBlockStore.js';
 import { SqliteValidatorSet } from './SqliteValidatorSet.js';
-import { getParam } from '../../config/params.js';
+import { getNumberParam } from '../../config/params.js';
+import { unbondingWindowBlocks } from './unbonding.js';
 import { jailValidator } from './jail.js';
 import { logger } from '../../node/logger.js';
 
@@ -115,9 +116,10 @@ export function computeEvidenceListHash(list: EquivocationEvidence[]): string {
   );
 }
 
+// The same window unbonding.ts keeps a departed validator's stake locked for;
+// both read it through unbondingWindowBlocks so they can never disagree.
 function maxEvidenceAge(db: DatabaseSync): number {
-  const raw = getParam<number>(db, 'consensus.evidence_max_age_blocks');
-  return typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.floor(raw)) : 0;
+  return unbondingWindowBlocks(db);
 }
 
 export function isEvidenceApplied(db: DatabaseSync, hash: string): boolean {
@@ -130,9 +132,36 @@ interface EvidenceVerdict {
   keyAtHeight?: string;
 }
 
+/**
+ * A vote signed before this chain's genesis is not about this chain.
+ *
+ * Votes do not name the chain they were cast on. A chain restarted from a
+ * stopped one's state (node/continuation.ts) keeps the same validators and
+ * starts its heights again at 0, so every honest validator's old precommit at
+ * height h would pair with its new precommit at height h into what looks like
+ * a double-sign, and anyone holding the old chain's certificates could slash
+ * the whole new validator set. The old chain's votes were all signed before
+ * the new genesis time (chain:export refuses a genesis time earlier than the
+ * stopped chain's last block), so refusing them here closes that. On any chain
+ * an honest vote is signed after genesis anyway. Both inputs are chain data
+ * (the genesis block and the signed vote timestamps), so every node agrees.
+ */
+function preGenesisVoteProblem(db: DatabaseSync, ev: EquivocationEvidence): string | null {
+  const genesis = new SqliteBlockStore(db).findByNumber(0);
+  if (!genesis) return null;
+  for (const v of [ev.first, ev.second]) {
+    if (v.timestamp < genesis.timestamp) {
+      return `a vote in the evidence was signed at ${v.timestamp}, before this chain's genesis (${genesis.timestamp})`;
+    }
+  }
+  return null;
+}
+
 function checkEvidence(db: DatabaseSync, ev: EquivocationEvidence, blockHeight: number): EvidenceVerdict {
   const shape = evidenceShapeProblem(ev);
   if (shape) return { problem: shape };
+  const preGenesis = preGenesisVoteProblem(db, ev);
+  if (preGenesis) return { problem: preGenesis };
   const height = ev.first.height;
   if (height >= blockHeight) {
     return { problem: `evidence is for height ${height}, which is not before block ${blockHeight}` };
@@ -178,6 +207,8 @@ function headHeight(db: DatabaseSync): number {
 export function evidenceAdmissionProblem(db: DatabaseSync, ev: EquivocationEvidence): string | null {
   const shape = evidenceShapeProblem(ev);
   if (shape) return shape;
+  const preGenesis = preGenesisVoteProblem(db, ev);
+  if (preGenesis) return preGenesis;
   const next = headHeight(db) + 1;
   const height = ev.first.height;
   if (height < next) return evidenceProblem(db, ev, next);
@@ -195,8 +226,9 @@ export function evidenceAdmissionProblem(db: DatabaseSync, ev: EquivocationEvide
  * Apply one piece of evidence from a committed block: slash a share of the
  * validator's stake into the fee pool, remove it from the active set (never
  * the last one), jail it, and record the offense so it is never punished
- * twice. A validator already out of the set is not slashed again, but is
- * still jailed so it cannot come straight back.
+ * twice. A validator that already left the set is slashed from the stake it
+ * still has unbonding from the offense height (unbonding.ts), and is jailed
+ * either way so it cannot come straight back.
  *
  * Skips (returns false, never throws) when the evidence fails a check, so
  * every node skips it the same way.
@@ -216,7 +248,7 @@ export function applyEquivocationEvidence(
   const result = slashValidator(db, accountId, ev, {
     now: blockTimestamp,
     height: blockHeight,
-    slashPercent: getParam<number>(db, 'consensus.double_sign_slash_percent'),
+    slashPercent: getNumberParam(db, 'consensus.double_sign_slash_percent'),
     keyAtEvidenceHeight: keyAtHeight,
   });
   const releasedAt = jailValidator(db, accountId, blockHeight, 'double_sign');
@@ -235,7 +267,7 @@ export function applyEquivocationEvidence(
     'bft',
     `Validator ${accountId.slice(0, 12)}… double-signed at height ${ev.first.height} (${ev.first.kind}, round ${ev.first.round}). ` +
       (result.slashed
-        ? `Slashed ${result.burnedAmount} into the fee pool${result.removed ? ' and removed from the active set' : ' (kept: it is the last validator)'}. `
+        ? `Slashed ${result.burnedAmount} into the fee pool${result.removed ? ' and removed from the active set' : ''}. `
         : `Not slashed (${result.reason}). `) +
       `Jailed until block ${releasedAt}.`,
   );

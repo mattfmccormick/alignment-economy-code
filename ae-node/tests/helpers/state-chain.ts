@@ -10,7 +10,8 @@ import { applyGenesisSpec, validateGenesisSpec, type GenesisSpec } from '../../s
 import { buildGenesisSet, type ValidatorKeystore } from '../../src/node/genesis-init.js';
 import { SMALL_NETWORK_PARAMS } from '../../src/node/solo-network.js';
 import { bindNetworkId } from '../../src/core/network-id.js';
-import { computeBlockHash, computeMerkleRoot, getLatestBlock } from '../../src/core/block.js';
+import { computeBlockHash, computeMerkleRoot, getBlock, getLatestBlock } from '../../src/core/block.js';
+import { getParam } from '../../src/config/params.js';
 import { generateKeyPair, deriveAccountId, signTransactionPayload } from '../../src/core/crypto.js';
 import { processTransaction } from '../../src/core/transaction.js';
 import { runTransaction } from '../../src/db/connection.js';
@@ -22,7 +23,12 @@ import { computeVouchOperationsHash, type VouchOperation } from '../../src/verif
 import { computeMinerOperationsHash, type MinerOperation } from '../../src/mining/miner-operation.js';
 import { computePanelOperationsHash, type PanelOperation } from '../../src/verification/panel-operation.js';
 import { computeTaggingOperationsHash, type TaggingOperation } from '../../src/tagging/tagging-operation.js';
-import { computeParamChangesHash, type ParamChange } from '../../src/core/consensus/param-change.js';
+import {
+  computeParamChangesHash,
+  newProposalId,
+  signParamApproval,
+  type ParamChange,
+} from '../../src/core/consensus/param-change.js';
 import type { IncomingBlockPayload, WireTransaction } from '../../src/network/block-validator.js';
 
 export interface Member {
@@ -221,4 +227,33 @@ export function signedPayment(
     if (err !== rollback) throw err;
   }
   return wire!;
+}
+
+/**
+ * A parameter change approved by every validator in `keystores`, against
+ * `db`'s chain as it stands: its genesis, the value in force now, and an
+ * expiry well past the head.
+ */
+export function paramChangeFromAll(
+  db: DatabaseSync,
+  networkId: string,
+  keystores: ValidatorKeystore[],
+  key: string,
+  value: unknown,
+): ParamChange {
+  const what = {
+    proposalId: newProposalId(),
+    key,
+    value,
+    previousValue: getParam(db, key),
+    expiresAtHeight: getLatestBlock(db)!.number + 1000,
+  };
+  const genesisHash = getBlock(db, 0)!.hash;
+  return {
+    ...what,
+    approvals: keystores.map((ks) => ({
+      validatorAccountId: ks.accountId,
+      signature: signParamApproval({ networkId, genesisHash, ...what }, ks.account.privateKey),
+    })),
+  };
 }

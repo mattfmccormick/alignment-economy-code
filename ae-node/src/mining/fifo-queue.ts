@@ -20,7 +20,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { v4 as uuid } from 'uuid';
 import { getActiveMiners, miningStore } from './registration.js';
 import { transactionStore } from '../core/transaction.js';
-import { getParam } from '../config/params.js';
+import { getNumberParam } from '../config/params.js';
 import { logger } from '../node/logger.js';
 
 export interface QueueEntry {
@@ -38,8 +38,8 @@ export function assignMinersToPanel(
   panelId: string,
   accountId: string,
 ): string[] {
-  const panelSize = getParam<number>(db, 'mining.panel_size');
-  const deadlineHours = getParam<number>(db, 'mining.verification_deadline_hours');
+  const panelSize = getNumberParam(db, 'mining.panel_size');
+  const deadlineHours = getNumberParam(db, 'mining.verification_deadline_hours');
   const now = Math.floor(Date.now() / 1000);
   const deadline = now + deadlineHours * 3600;
 
