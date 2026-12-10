@@ -15,6 +15,8 @@ import {
 import {
   verifyPanelOperation,
   enqueuePanelOperation,
+  panelAdmissionProblem,
+  panelOperationShapeProblem,
   type PanelOperation,
 } from '../verification/panel-operation.js';
 import {
@@ -24,6 +26,7 @@ import {
   type TaggingOperation,
 } from '../tagging/tagging-operation.js';
 import { getAccount } from '../core/account.js';
+import { chainDomain } from '../core/chain-domain.js';
 import { paramChangeProblem, enqueueParamChange, type ParamChange } from '../core/consensus/param-change.js';
 import {
   evidenceAdmissionProblem,
@@ -126,7 +129,7 @@ export class AENode {
     // Every gossip listener below gets a relay callback (peer.ts RelayFn) and
     // calls it only after the item was accepted into this node's queue, so a
     // node passes on what it checked and nothing else.
-    this.peerManager.on('transaction:received', (txData: unknown, _senderId?: unknown, relay?: () => void) => {
+    this.peerManager.on('transaction:received', (txData: unknown, _senderId?: unknown, _senderPublicKey?: unknown, relay?: () => void) => {
       const tx = txData as Partial<WireTransaction>;
       const wire = {
         id: String(tx.id ?? ''),
@@ -171,9 +174,18 @@ export class AENode {
     // Wired here (constructor, not start()) for the same reason tx gossip is:
     // tests that supply their own WebSocket server need the listener live
     // without calling start().
-    this.peerManager.on('account:received', (data: unknown, _senderId?: unknown, relay?: () => void) => {
+    this.peerManager.on('account:received', (data: unknown, _senderId?: unknown, senderPublicKey?: unknown, relay?: () => void) => {
       try {
-        if (submitAccountRegistration(this.db, data) === 'queued') {
+        // Remember which peer sent it: one peer gets a bounded share of the
+        // queue, and this node's blocks take its own users first. Keyed on the
+        // sender's public key, which peer.ts authenticated on its connection
+        // (the sender id in a message is only the sender's own claim); without
+        // one the registration shares a single bucket.
+        const source =
+          typeof senderPublicKey === 'string' && /^[0-9a-f]{64}$/.test(senderPublicKey)
+            ? (`peer:${senderPublicKey}` as const)
+            : 'peer:unknown';
+        if (submitAccountRegistration(this.db, data, source) === 'queued') {
           relay?.();
           const id = String((data as { accountId?: unknown })?.accountId ?? '?');
           logger.info('p2p', `Queued gossiped account registration ${id.slice(0, 12)}…`);
@@ -192,12 +204,12 @@ export class AENode {
     // (do not apply on receipt - it applies deterministically at block commit).
     // This lets the next proposer, whoever it is, include the op, instead of it
     // waiting for the submitting node's own turn to propose.
-    this.peerManager.on('miner_op:received', (data: unknown, _senderId?: unknown, relay?: () => void) => {
+    this.peerManager.on('miner_op:received', (data: unknown, _senderId?: unknown, _senderPublicKey?: unknown, relay?: () => void) => {
       try {
         const op = data as MinerOperation;
         const acct = op?.accountId ? getAccount(this.db, op.accountId) : null;
         if (!acct) return;
-        if (!verifyMinerOperation(op, acct.publicKey)) {
+        if (!verifyMinerOperation(op, acct.publicKey, chainDomain(this.db))) {
           logger.warn('p2p', 'Rejected gossiped miner op: signature does not verify');
           return;
         }
@@ -209,12 +221,12 @@ export class AENode {
       }
     });
 
-    this.peerManager.on('vouch_op:received', (data: unknown, _senderId?: unknown, relay?: () => void) => {
+    this.peerManager.on('vouch_op:received', (data: unknown, _senderId?: unknown, _senderPublicKey?: unknown, relay?: () => void) => {
       try {
         const op = data as VouchOperation;
         const voucher = op?.voucherId ? getAccount(this.db, op.voucherId) : null;
         if (!voucher) return;
-        if (!verifyVouchOperation(op, voucher.publicKey)) {
+        if (!verifyVouchOperation(op, voucher.publicKey, chainDomain(this.db))) {
           logger.warn('p2p', 'Rejected gossiped vouch op: signature does not verify');
           return;
         }
@@ -226,16 +238,28 @@ export class AENode {
       }
     });
 
-    this.peerManager.on('panel_op:received', (data: unknown, _senderId?: unknown, relay?: () => void) => {
+    // Gossiped panel ops meet the same rules as ones sent to this node's API
+    // (panel-operation.ts panelOperationProblem: an individual, one open
+    // review, an open panel to score, a day's validity) plus this node's queue
+    // bounds, all checked before the signature, the one expensive step. Before
+    // this only the signature was checked, so a peer could queue requests the
+    // API would refuse and fill the queue with them.
+    this.peerManager.on('panel_op:received', (data: unknown, _senderId?: unknown, _senderPublicKey?: unknown, relay?: () => void) => {
       try {
         const op = data as PanelOperation;
-        const acct = op?.accountId ? getAccount(this.db, op.accountId) : null;
+        if (panelOperationShapeProblem(op) !== null) return;
+        const acct = getAccount(this.db, op.accountId);
         if (!acct) return;
-        if (!verifyPanelOperation(op, acct.publicKey)) {
+        const problem = panelAdmissionProblem(this.db, op);
+        if (problem) {
+          logger.warn('p2p', `Rejected gossiped panel op (${op.type}): ${problem}`);
+          return;
+        }
+        if (!verifyPanelOperation(op, acct.publicKey, chainDomain(this.db))) {
           logger.warn('p2p', 'Rejected gossiped panel op: signature does not verify');
           return;
         }
-        enqueuePanelOperation(this.db, op);
+        if (enqueuePanelOperation(this.db, op) === 0) return; // already queued
         relay?.();
         logger.info('p2p', `Queued gossiped panel op (${op.type}) from ${op.accountId.slice(0, 12)}…`);
       } catch (err) {
@@ -243,12 +267,12 @@ export class AENode {
       }
     });
 
-    this.peerManager.on('tagging_op:received', (data: unknown, _senderId?: unknown, relay?: () => void) => {
+    this.peerManager.on('tagging_op:received', (data: unknown, _senderId?: unknown, _senderPublicKey?: unknown, relay?: () => void) => {
       try {
         const op = data as TaggingOperation;
         const acct = op?.accountId ? getAccount(this.db, op.accountId) : null;
         if (!acct) return;
-        if (!verifyTaggingOperation(op, acct.publicKey)) {
+        if (!verifyTaggingOperation(op, acct.publicKey, chainDomain(this.db))) {
           logger.warn('p2p', 'Rejected gossiped tagging op: signature does not verify');
           return;
         }
@@ -270,7 +294,7 @@ export class AENode {
     // Approved parameter changes: check shape, approvals and stake against
     // this node's chain state before queueing, so a peer cannot fill the
     // queue with bundles that would only be skipped.
-    this.peerManager.on('param_change:received', (data: unknown, _senderId?: unknown, relay?: () => void) => {
+    this.peerManager.on('param_change:received', (data: unknown, _senderId?: unknown, _senderPublicKey?: unknown, relay?: () => void) => {
       try {
         const change = data as ParamChange;
         const problem = paramChangeProblem(this.db, change);
@@ -289,7 +313,7 @@ export class AENode {
 
     // Double-sign evidence: verify both votes against the validator's key
     // before queueing it for a block.
-    this.peerManager.on('evidence:received', (data: unknown, _senderId?: unknown, relay?: () => void) => {
+    this.peerManager.on('evidence:received', (data: unknown, _senderId?: unknown, _senderPublicKey?: unknown, relay?: () => void) => {
       try {
         const ev = data as EquivocationEvidence;
         const problem = evidenceAdmissionProblem(this.db, ev);

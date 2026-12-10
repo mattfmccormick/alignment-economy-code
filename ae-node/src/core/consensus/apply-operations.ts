@@ -38,6 +38,7 @@ import { runSavepoint, isLocalDatabaseFailure, LocalDatabaseFailure } from '../.
 import { logger } from '../../node/logger.js';
 import {
   applyAccountRegistration,
+  requiredRegistrationPowBits,
   maxRegistrationsPerBlock,
   type AccountRegistration,
 } from '../account-registration.js';
@@ -46,9 +47,15 @@ import { applyValidatorLiveness } from './validator-liveness.js';
 import type { CommitCertificate } from './commit-certificate.js';
 import { applyEquivocationEvidence, type EquivocationEvidence } from './equivocation-evidence.js';
 import { applyParamChange, type ParamChange } from './param-change.js';
+import { releaseMaturedUnbonding } from './unbonding.js';
 import { applyVouchOperation, type VouchOperation } from '../../verification/vouch-operation.js';
 import { applyMinerOperation, type MinerOperation } from '../../mining/miner-operation.js';
-import { applyPanelOperation, expireOverduePanels, type PanelOperation } from '../../verification/panel-operation.js';
+import {
+  applyPanelOperation,
+  expireOverduePanels,
+  MAX_PANEL_CREATES_PER_BLOCK,
+  type PanelOperation,
+} from '../../verification/panel-operation.js';
 import { purgeEvidenceAfterBlock } from '../../verification/evidence-files.js';
 import {
   applyTaggingOperation,
@@ -65,6 +72,7 @@ export type OperationLane =
   | 'tagging'
   | 'validator_liveness'
   | 'evidence'
+  | 'validator_unbonding'
   | 'param_change';
 
 /**
@@ -122,24 +130,23 @@ function shortRef(op: unknown): string {
 }
 
 /**
- * Delete evidence files this node hosts for panels that are now over
+ * Delete evidence files this node hosts for the panels this block closed
  * (verification/evidence-files.ts). A local side effect, not consensus: it
- * writes only the node-local evidence_files table, which no block, state root
- * or vote reads, so nodes with different files still agree on everything else.
- * Runs in its own savepoint so a failure undoes only the cleanup; a failure of
- * this machine's database still halts, same as every other step.
+ * writes only the separate evidence database, which no block, state root or
+ * vote reads, so nodes with different files still agree on everything else.
+ * Driven by the block's own closures (never a scan of every panel) and free
+ * when this node holds no files. A failure here, the evidence disk full
+ * included, is logged and never stops the chain: the files are retried by the
+ * orphan sweep.
  */
-function purgeLocalEvidence(db: DatabaseSync, blockTimestampSec: number, height: number): void {
+function purgeLocalEvidence(db: DatabaseSync, closedPanelIds: string[], blockTimestampSec: number, height: number): void {
   try {
-    runSavepoint(db, () => purgeEvidenceAfterBlock(db, blockTimestampSec), () => {
-      throw new LocalDatabaseFailure('could not roll back a failed evidence cleanup; the database cannot continue safely');
-    });
+    purgeEvidenceAfterBlock(db, closedPanelIds, blockTimestampSec);
   } catch (err) {
-    if (isLocalDatabaseFailure(err)) throw err;
     logger.warn(
       'evidence',
       `Could not delete closed-review evidence files after block ${height}: ` +
-        `${err instanceof Error ? err.message : String(err)}. Retried after the next block.`,
+        `${err instanceof Error ? err.message : String(err)}. The orphan sweep retries them within a minute.`,
     );
   }
 }
@@ -162,11 +169,15 @@ export function applyBlockAccountRegistrations(
   height: number,
 ): void {
   const list = asList(regs);
+  if (list.length === 0) return;
   const cap = maxRegistrationsPerBlock(db);
+  // The difficulty for this block, read once before any of its registrations
+  // is written (block validation reads it at the same point).
+  const powBits = requiredRegistrationPowBits(db, blockTimestampSec);
   list.forEach((reg, i) => {
     applyOrSkip(db, 'account_registration', () => `account ${String(reg?.accountId).slice(0, 12)}`, height, () => {
       if (i >= cap) throw new Error(`past the cap of ${cap} account registrations per block`);
-      return applyAccountRegistration(db, reg, blockTimestampSec);
+      return applyAccountRegistration(db, reg, blockTimestampSec, powBits);
     });
   });
 }
@@ -205,6 +216,12 @@ export interface BlockOperations {
  *   7. validator liveness: who signed the parent block, and removal of any
  *      validator silent for a full day (after the block's own validator
  *      changes, so a validator that deregistered here is not also removed)
+ *   8. unbonding release: stake of validators that left the set more than
+ *      consensus.evidence_max_age_blocks ago goes back to earned
+ *      (unbonding.ts). Any order would do (evidence that could still slash a
+ *      record and the release of that record can never both apply in one
+ *      block), but last reads plainly: nothing is released in the block that
+ *      could still have slashed it.
  *
  * Protocol parameter changes are not here: they go through
  * applyBlockParamChanges after the block's fee distribution.
@@ -235,13 +252,27 @@ export function applyBlockOperations(
   for (const op of asList(ops.minerOperations)) {
     applyOrSkip(db, 'miner', () => shortRef(op), height, () => applyMinerOperation(db, op, blockTimestampSec));
   }
+  // Panels this block closes (completed, withdrawn, expired): their evidence
+  // files on this node go once the lane has applied.
+  const closedPanels: string[] = [];
+  let panelCreates = 0;
   for (const op of asList(ops.panelOperations)) {
-    applyOrSkip(db, 'panel', () => shortRef(op), height, () => applyPanelOperation(db, op, blockTimestampSec));
+    // Block validation refuses a block over the create cap; past it this
+    // still skips, identically on every node, in case one ever commits.
+    const isCreate = (op as { type?: unknown } | null)?.type === 'panel_create';
+    const overCap = isCreate && ++panelCreates > MAX_PANEL_CREATES_PER_BLOCK;
+    applyOrSkip(db, 'panel', () => shortRef(op), height, () => {
+      if (overCap) throw new Error(`past the cap of ${MAX_PANEL_CREATES_PER_BLOCK} verification requests per block`);
+      const closed = applyPanelOperation(db, op, blockTimestampSec);
+      if (closed) closedPanels.push(closed);
+    });
   }
   // Every block, not only blocks carrying panel ops: a panel's deadline passes
   // with the clock, so the first block past it closes the panel on every node.
-  applyOrSkip(db, 'panel', 'panel deadline sweep', height, () => expireOverduePanels(db, blockTimestampSec));
-  purgeLocalEvidence(db, blockTimestampSec, height);
+  applyOrSkip(db, 'panel', 'panel deadline sweep', height, () => {
+    closedPanels.push(...expireOverduePanels(db, blockTimestampSec));
+  });
+  purgeLocalEvidence(db, closedPanels, blockTimestampSec, height);
   for (const op of orderTaggingOperationsForApply(asList(ops.taggingOperations))) {
     applyOrSkip(db, 'tagging', () => shortRef(op), height, () => applyTaggingOperation(db, op, blockTimestampSec));
   }
@@ -251,14 +282,25 @@ export function applyBlockOperations(
       applyValidatorLiveness(db, cert, height, blockTimestampSec),
     );
   }
+  // Every block: an unbonding window ends with the chain's height, not with
+  // anything a block carries.
+  applyOrSkip(db, 'validator_unbonding', 'unbonding release', height, () =>
+    releaseMaturedUnbonding(db, height, blockTimestampSec),
+  );
 }
 
 /**
- * Apply a block's protocol parameter changes. The very last thing a block
- * does (after every operation lane and the fee distribution, in both the live
- * commit path and catch-up sync), so nothing in the block runs under a value
- * the block itself changed, and approvals are counted against the validator
- * set as the block leaves it (after any slashing or removal in it).
+ * Apply a block's protocol parameter changes. Runs after every operation lane
+ * and the fee distribution, in both the live commit path and catch-up sync, so
+ * none of them runs under a value the block itself changed. The chain-driven
+ * day cycle runs AFTER this step on both paths, so a day boundary in the same
+ * block already uses the new value.
+ *
+ * Approvals are counted against the validator set of the PARENT block (the
+ * set that signed this block, recorded before any of this block's validator
+ * changes, evidence or removals), never the set as this block leaves it: an
+ * account that registers in this block cannot approve a change in it. See
+ * param-change.ts.
  */
 export function applyBlockParamChanges(
   db: DatabaseSync,

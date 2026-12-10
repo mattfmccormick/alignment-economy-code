@@ -12,6 +12,7 @@ import {
   type VouchOperation,
 } from '../../verification/vouch-operation.js';
 import { getAccount } from '../../core/account.js';
+import { chainDomain } from '../../core/chain-domain.js';
 import {
   enqueueMinerOperation,
   verifyMinerOperation,
@@ -69,7 +70,7 @@ export function minerRoutes(
         error: { code: 'ACCOUNT_MISMATCH', message: 'op.accountId does not match the authenticated account' },
       });
     }
-    if (!verifyMinerOperation(op, account.publicKey)) {
+    if (!verifyMinerOperation(op, account.publicKey, chainDomain(db))) {
       return res.status(401).json({
         success: false,
         error: { code: 'INVALID_OP_SIGNATURE', message: 'miner operation signature does not verify' },
@@ -83,7 +84,7 @@ export function minerRoutes(
     minerOpBroadcaster?.(op);
     return res.json({
       success: true,
-      data: { status: 'pending', minerId: deriveMinerId(op) },
+      data: { status: 'pending', minerId: deriveMinerId(op, chainDomain(db)) },
       meta: { timestamp: Math.floor(Date.now() / 1000) },
     });
   });
@@ -161,7 +162,7 @@ export function minerRoutes(
     if (!voucher) {
       return res.status(404).json({ success: false, error: { code: 'ACCOUNT_NOT_FOUND', message: 'voucher not found' } });
     }
-    if (!verifyVouchOperation(op, voucher.publicKey)) {
+    if (!verifyVouchOperation(op, voucher.publicKey, chainDomain(db))) {
       return res.status(401).json({
         success: false,
         error: { code: 'INVALID_OP_SIGNATURE', message: 'vouch operation signature does not verify' },
@@ -175,7 +176,7 @@ export function minerRoutes(
     vouchOpBroadcaster?.(op);
     return res.json({
       success: true,
-      data: { status: 'pending', vouchId: deriveVouchId(op) },
+      data: { status: 'pending', vouchId: deriveVouchId(op, chainDomain(db)) },
       meta: { timestamp: Math.floor(Date.now() / 1000) },
     });
   });
@@ -233,7 +234,7 @@ export function minerRoutes(
       });
     }
     const voucherAcct = getAccount(db, accountId);
-    if (!voucherAcct || !verifyVouchOperation(op, voucherAcct.publicKey)) {
+    if (!voucherAcct || !verifyVouchOperation(op, voucherAcct.publicKey, chainDomain(db))) {
       return res.status(401).json({
         success: false,
         error: { code: 'INVALID_OP_SIGNATURE', message: 'vouch operation signature does not verify' },

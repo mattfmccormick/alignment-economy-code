@@ -22,6 +22,7 @@ import {
   signRequest,
   signTransactionPayload,
   signVouchCreate,
+  type ChainDomain,
 } from './signing.js';
 import {
   DEFAULT_REGISTRATION_POW_BITS,
@@ -61,6 +62,7 @@ export class AlignmentEconomyClient {
   }
 
   private networkIdPromise: Promise<string> | null = null;
+  private chainDomainPromise: Promise<ChainDomain> | null = null;
 
   private async request<T>(method: string, path: string, body?: unknown, extraHeaders?: Record<string, string>): Promise<T> {
     const init: RequestInit = {
@@ -120,9 +122,35 @@ export class AlignmentEconomyClient {
     return this.networkIdPromise;
   }
 
-  /** Forget the cached network id, for example after pointing at another node. */
+  /** Forget the cached network id and chain, for example after pointing at another node. */
   resetNetworkId(): void {
     this.networkIdPromise = null;
+    this.chainDomainPromise = null;
+  }
+
+  /**
+   * The chain this node is on: its network id and genesis block hash (GET
+   * /status), cached after the first read. Every operation that rides a block
+   * (vouches included) and every account registration is signed over both.
+   */
+  async getChainDomain(): Promise<ChainDomain> {
+    if (!this.chainDomainPromise) {
+      this.chainDomainPromise = this.request<{ networkId?: string; genesisHash?: string }>('GET', '/status').then(
+        (status) => {
+          if (typeof status.networkId !== 'string' || status.networkId.length === 0) {
+            throw new SDKError('Node did not report a network id on /status', 'NETWORK_ID_UNAVAILABLE', 0);
+          }
+          if (typeof status.genesisHash !== 'string' || status.genesisHash.length === 0) {
+            throw new SDKError('Node did not report a genesis hash on /status', 'GENESIS_HASH_UNAVAILABLE', 0);
+          }
+          return { networkId: status.networkId, genesisHash: status.genesisHash };
+        },
+      );
+      this.chainDomainPromise.catch(() => {
+        this.chainDomainPromise = null;
+      });
+    }
+    return this.chainDomainPromise;
   }
 
   /**
@@ -205,10 +233,11 @@ export class AlignmentEconomyClient {
     } catch (err) {
       if (!(err instanceof SDKError && err.code === 'NOT_FOUND')) throw err;
     }
+    // Fresh status every time: the difficulty rises in a busy hour.
     const status = await this.getStatus();
     const rules = (status as { accountRegistration?: { powBits?: number } }).accountRegistration;
     const reg = await signAccountRegistration({
-      networkId: await this.getNetworkId(),
+      domain: await this.getChainDomain(),
       publicKey,
       privateKey,
       type,
@@ -430,7 +459,14 @@ export class AlignmentEconomyClient {
     stakePercent: number;
   }): Promise<{ status: string; vouchId: string }> {
     const timestamp = Math.floor(Date.now() / 1000);
-    const op = signVouchCreate(opts.voucherId, opts.vouchedId, opts.stakePercent, timestamp, opts.voucherPrivateKey);
+    const op = signVouchCreate(
+      opts.voucherId,
+      opts.vouchedId,
+      opts.stakePercent,
+      timestamp,
+      opts.voucherPrivateKey,
+      await this.getChainDomain(),
+    );
     return this.signedRequest('POST', '/miners/vouches', { accountId: opts.voucherId, privateKey: opts.voucherPrivateKey }, { op });
   }
 

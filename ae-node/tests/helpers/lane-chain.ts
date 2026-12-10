@@ -8,7 +8,11 @@
 // Each block is first checked with checkBlockContentIntegrity (so the new
 // lanes really are folded into the hash and shape-checked), then applied on
 // every node in the order BftBlockProducer.onCommit uses: insert, snapshot
-// the validator set, operation lanes, fee distribution, parameter changes.
+// the validator set, operation lanes, fee distribution, parameter changes,
+// and (when asked) the day cycle.
+//
+// A parent certificate given in the lanes feeds the liveness lane only; it is
+// not folded into the hash here (no test needs a real one).
 
 import { DatabaseSync } from 'node:sqlite';
 import { initializeSchema } from '../../src/db/schema.js';
@@ -23,6 +27,12 @@ import {
   applyBlockParamChanges,
 } from '../../src/core/consensus/apply-operations.js';
 import { commitBlockSideEffects } from '../../src/mining/rewards.js';
+import { applyChainDayCycle } from '../../src/core/day-cycle.js';
+import { computeVouchOperationsHash, type VouchOperation } from '../../src/verification/vouch-operation.js';
+import { computeMinerOperationsHash, type MinerOperation } from '../../src/mining/miner-operation.js';
+import { computePanelOperationsHash, type PanelOperation } from '../../src/verification/panel-operation.js';
+import { computeTaggingOperationsHash, type TaggingOperation } from '../../src/tagging/tagging-operation.js';
+import type { CommitCertificate } from '../../src/core/consensus/commit-certificate.js';
 import {
   checkBlockContentIntegrity,
   payloadToBlock,
@@ -92,18 +102,30 @@ export interface Lanes {
   validatorChanges?: ValidatorChange[];
   evidence?: EquivocationEvidence[];
   paramChanges?: ParamChange[];
+  vouchOperations?: VouchOperation[];
+  minerOperations?: MinerOperation[];
+  panelOperations?: PanelOperation[];
+  taggingOperations?: TaggingOperation[];
+  /** Fed to the liveness lane only (not hashed). */
+  parentCertificate?: CommitCertificate;
+  /** Block timestamp; defaults to the parent's plus 10 seconds. */
+  timestamp?: number;
 }
 
 /** Build the next block's payload on top of `db`'s head, hash included. */
 export function buildPayload(db: DatabaseSync, lanes: Lanes = {}): IncomingBlockPayload {
   const prev = getLatestBlock(db)!;
   const number = prev.number + 1;
-  const timestamp = prev.timestamp + 10;
+  const timestamp = lanes.timestamp ?? prev.timestamp + 10;
   const merkleRoot = computeMerkleRoot([]);
   const day = prev.day;
   const vc = lanes.validatorChanges ?? [];
   const ev = lanes.evidence ?? [];
   const pc = lanes.paramChanges ?? [];
+  const vo = lanes.vouchOperations ?? [];
+  const mo = lanes.minerOperations ?? [];
+  const po = lanes.panelOperations ?? [];
+  const to = lanes.taggingOperations ?? [];
   const hash = computeBlockHash(
     number,
     prev.hash,
@@ -113,10 +135,10 @@ export function buildPayload(db: DatabaseSync, lanes: Lanes = {}): IncomingBlock
     null,
     vc.length > 0 ? computeValidatorChangesHash(vc) : null,
     null,
-    null,
-    null,
-    null,
-    null,
+    vo.length > 0 ? computeVouchOperationsHash(vo) : null,
+    mo.length > 0 ? computeMinerOperationsHash(mo) : null,
+    po.length > 0 ? computePanelOperationsHash(po) : null,
+    to.length > 0 ? computeTaggingOperationsHash(to) : null,
     ev.length > 0 ? computeEvidenceListHash(ev) : null,
     pc.length > 0 ? computeParamChangesHash(pc) : null,
   );
@@ -134,34 +156,56 @@ export function buildPayload(db: DatabaseSync, lanes: Lanes = {}): IncomingBlock
     ...(vc.length > 0 ? { validatorChanges: vc } : {}),
     ...(ev.length > 0 ? { evidence: ev } : {}),
     ...(pc.length > 0 ? { paramChanges: pc } : {}),
-  };
+    ...(vo.length > 0 ? { vouchOperations: vo } : {}),
+    ...(mo.length > 0 ? { minerOperations: mo } : {}),
+    ...(po.length > 0 ? { panelOperations: po } : {}),
+    ...(to.length > 0 ? { taggingOperations: to } : {}),
+    ...(lanes.parentCertificate ? { parentCertificateForTest: lanes.parentCertificate } : {}),
+  } as IncomingBlockPayload;
+}
+
+export interface ApplyOptions {
+  /** Throw after everything applied, inside the transaction (rollback test). */
+  failAfter?: boolean;
+  /** Run the chain day cycle after the param changes, as the commit path does. */
+  dayCycle?: boolean;
 }
 
 /** Apply a payload exactly as the commit path does. Throws if its contents do not match its hash. */
-export function applyPayload(db: DatabaseSync, payload: IncomingBlockPayload, opts: { failAfter?: boolean } = {}): void {
+export function applyPayload(db: DatabaseSync, payload: IncomingBlockPayload, opts: ApplyOptions = {}): void {
   const integrity = checkBlockContentIntegrity(payload);
   if (!integrity.valid) throw new Error(`block refused: ${integrity.error}`);
   const block = payloadToBlock(payload);
+  const cert = (payload as { parentCertificateForTest?: CommitCertificate }).parentCertificateForTest ?? null;
   runTransaction(db, () => {
     const store = blockStore(db);
     store.insert(block, false);
     store.saveValidatorSnapshot(block.number, new SqliteValidatorSet(db).listAll());
     applyBlockOperations(
       db,
-      { validatorChanges: payload.validatorChanges ?? [], evidence: payload.evidence ?? [] },
+      {
+        validatorChanges: payload.validatorChanges ?? [],
+        evidence: payload.evidence ?? [],
+        vouchOperations: payload.vouchOperations ?? [],
+        minerOperations: payload.minerOperations ?? [],
+        panelOperations: payload.panelOperations ?? [],
+        taggingOperations: payload.taggingOperations ?? [],
+        parentCertificate: cert,
+      },
       block.timestamp,
       block.number,
     );
     commitBlockSideEffects(db, block.number, block.hash, block.timestamp);
     applyBlockParamChanges(db, payload.paramChanges ?? [], block.timestamp, block.number);
+    if (opts.dayCycle) applyChainDayCycle(db, block.timestamp);
     if (opts.failAfter) throw new Error('simulated failure after the block applied');
   });
 }
 
 /** Build one block on the first node and apply it on every node. Returns the payload. */
-export function commitOnAll(dbs: DatabaseSync[], lanes: Lanes = {}): IncomingBlockPayload {
+export function commitOnAll(dbs: DatabaseSync[], lanes: Lanes = {}, opts: ApplyOptions = {}): IncomingBlockPayload {
   const payload = buildPayload(dbs[0], lanes);
-  for (const db of dbs) applyPayload(db, payload);
+  for (const db of dbs) applyPayload(db, payload, opts);
   return payload;
 }
 
@@ -199,6 +243,7 @@ export function consensusState(db: DatabaseSync): unknown {
       .all(),
     evidence: db.prepare('SELECT * FROM applied_evidence ORDER BY evidence_hash').all(),
     jail: db.prepare('SELECT * FROM validator_jail ORDER BY account_id').all(),
+    unbonding: db.prepare('SELECT * FROM validator_unbonding ORDER BY account_id, started_height, reason').all(),
     feePool: db.prepare('SELECT current_balance FROM fee_pool WHERE id = 1').get(),
   };
 }

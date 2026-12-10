@@ -10,12 +10,20 @@
 //   1. verifyEquivocationEvidence: the two votes really are a slashable
 //      double-sign. Pure, needs nothing but the votes.
 //   2. slashValidator: in the block's transaction, take
-//      `consensus.double_sign_slash_percent` of the validator's locked stake
-//      into the fee pool (so total supply is conserved, the same rule the
-//      court's burns follow), then take the validator out of the active set
-//      and unlock whatever stake is left. The last active validator is never
-//      removed: with no validators nobody can sign the block that would add
-//      one back.
+//      `consensus.double_sign_slash_percent` of every stake that was bonded
+//      when the offense happened: the active stake if the validator has been
+//      in the set ever since, and every unbonding record that started at or
+//      after the offense height (unbonding.ts). The amount goes into the fee
+//      pool (so total supply is conserved, the same rule the court's burns
+//      follow). An active validator is then taken out of the set and what is
+//      left of its stake stays locked until the evidence window passes, but
+//      is not slashed again: stake is slashed for double-signing once (see
+//      unbonding.ts). The last active validator is never removed: with no
+//      validators nobody can sign the block that would add one back.
+//
+// Leaving the set is not a way out. Before unbonding existed, a validator that
+// deregistered in block H, double-signed during H and had its stake back by
+// the time the evidence landed lost nothing.
 //
 // Deterministic: every input comes from the block (its height and timestamp)
 // and chain state. No wall clock, no random ids.
@@ -29,6 +37,7 @@ import { SqliteValidatorSet } from './SqliteValidatorSet.js';
 import { verifyVote, voteId, DEFAULT_CHAIN_DOMAIN } from './votes.js';
 import { chainDomainFor } from './chain-domain.js';
 import type { EquivocationEvidence } from './vote-aggregator.js';
+import { slashUnbonding, startUnbonding } from './unbonding.js';
 
 export interface VerifyEvidenceResult {
   valid: boolean;
@@ -99,7 +108,11 @@ export function verifyEquivocationEvidence(
 export interface SlashOptions {
   /** Timestamp for the audit log and the removal. Block timestamp on the apply path. */
   now?: number;
-  /** Height of the block applying the slash; makes the audit reference identical on every node. */
+  /**
+   * Height of the block applying the slash; makes the audit reference identical
+   * on every node, and is where the unbonding of any remaining stake starts.
+   * Left out, the block after this node's head.
+   */
   height?: number;
   /** Share of the validator's stake to slash, 0-100. Default 100. */
   slashPercent?: number;
@@ -118,22 +131,59 @@ export interface SlashResult {
   reason?: string;
   /** When slashed: the amount taken from the stake and moved into the fee pool. */
   burnedAmount?: bigint;
-  /** When slashed: whether the validator left the active set (false only for the last validator). */
+  /**
+   * When slashed: whether this slash took the validator out of the active set
+   * (false for the last validator, and for one that had already left).
+   */
   removed?: boolean;
+}
+
+/**
+ * Has `accountId` been out of the active set at any height after `height`?
+ * Read from the validator-set record the chain keeps (a snapshot is stored at
+ * every height where the set changed, before that block's own changes). If so,
+ * its current active stake, if any, was bonded after `height` and an offense
+ * at `height` does not touch it: the stake that was at risk then is in an
+ * unbonding record instead.
+ */
+function leftSetSince(db: DatabaseSync, accountId: string, height: number): boolean {
+  const rows = db
+    .prepare('SELECT validator_snapshot FROM blocks WHERE number > ? AND validator_snapshot IS NOT NULL ORDER BY number')
+    .all(height) as Array<{ validator_snapshot: string }>;
+  for (const row of rows) {
+    let set: Array<{ accountId?: unknown; isActive?: unknown }>;
+    try {
+      set = JSON.parse(row.validator_snapshot) as Array<{ accountId?: unknown; isActive?: unknown }>;
+    } catch {
+      continue;
+    }
+    const v = Array.isArray(set) ? set.find((x) => x?.accountId === accountId) : undefined;
+    if (!v || v.isActive !== true) return true;
+  }
+  return false;
+}
+
+function nextBlockHeight(db: DatabaseSync): number {
+  const row = db.prepare('SELECT MAX(number) AS n FROM blocks').get() as { n: number | null } | undefined;
+  return (row?.n ?? 0) + 1;
 }
 
 /**
  * Slash a validator for proven equivocation.
  *
- * Atomic. Takes `slashPercent` of the recorded stake (capped at what is
- * actually locked) out of the locked balance and into the fee pool. Then, if
- * another validator remains active, marks this one inactive and unlocks the
- * rest of its stake to its earned balance; the last active validator stays,
- * with its recorded stake reduced by the slash.
+ * Atomic. Takes `slashPercent` of every stake that was bonded at the offense
+ * height and has not been slashed for double-signing already (the active
+ * stake, when the validator has been in the set ever since, plus each
+ * unbonding record that started at or after it), capped at what is actually
+ * locked, out of the locked balance and into the fee pool. Then, if
+ * the validator is active and another validator remains, marks it inactive and
+ * starts the unbonding of the rest of its active stake; the last active
+ * validator stays, with its recorded stake reduced by the slash.
  *
  * Returns { slashed: false } with a reason, changing nothing, when the
- * evidence does not verify, names someone else, or the validator is not
- * active (already removed: nothing to take, and no double punishment).
+ * evidence does not verify, names someone else, or nothing bonded at the
+ * offense height is left to take (already slashed, or its unbonding already
+ * released after the evidence window).
  */
 export function slashValidator(
   db: DatabaseSync,
@@ -155,9 +205,6 @@ export function slashValidator(
   if (!validator) {
     return { slashed: false, reason: `validator not registered: ${accountId}` };
   }
-  if (!validator.isActive) {
-    return { slashed: false, reason: 'already inactive' };
-  }
   const expectedKey = opts.keyAtEvidenceHeight ?? validator.nodePublicKey;
   if (expectedKey !== evidence.first.validatorPublicKey) {
     return {
@@ -175,15 +222,23 @@ export function slashValidator(
   // clamp, and work in basis points to keep the arithmetic in bigint.
   const pct = opts.slashPercent ?? 100;
   const basisPoints = BigInt(Math.round(Math.min(100, Math.max(0, Number.isFinite(pct) ? pct : 100)) * 100));
-  let slash = (validator.stake * basisPoints) / 10_000n;
-  if (slash > account.lockedBalance) slash = account.lockedBalance;
-  if (slash < 0n) slash = 0n;
+  const offenseHeight = evidence.first.height;
 
-  const removing = validatorSet.activeCount() > 1;
+  // The active stake counts only if it was the stake bonded at the offense.
+  const activeAtRisk = validator.isActive && !leftSetSince(db, accountId, offenseHeight);
+  let fromActive = activeAtRisk ? (validator.stake * basisPoints) / 10_000n : 0n;
+  if (fromActive > account.lockedBalance) fromActive = account.lockedBalance;
+  if (fromActive < 0n) fromActive = 0n;
+
+  const removing = validator.isActive && validatorSet.activeCount() > 1;
   const now = opts.now ?? Math.floor(Date.now() / 1000);
+  const height = opts.height ?? nextBlockHeight(db);
   const ref = `${accountId}:${opts.height ?? now}`;
 
+  let slash = 0n;
   runTransaction(db, () => {
+    const fromUnbonding = slashUnbonding(db, accountId, offenseHeight, basisPoints, account.lockedBalance - fromActive);
+    slash = fromActive + fromUnbonding;
     const lockedAfterSlash = account.lockedBalance - slash;
     if (slash > 0n) {
       updateBalance(db, accountId, 'locked_balance', lockedAfterSlash);
@@ -193,23 +248,26 @@ export function slashValidator(
       recordLog(db, accountId, 'court_burn', 'earned', slash, account.lockedBalance, lockedAfterSlash, `slash:${ref}`, now);
     }
     if (removing) {
-      // What is left of the stake goes back to earned, as on any removal.
-      const remaining = validator.stake - slash;
-      const unlock = remaining <= 0n ? 0n : remaining > lockedAfterSlash ? lockedAfterSlash : remaining;
+      // What is left of the active stake stays locked until the evidence
+      // window passes. If this offense was committed with that stake, it has
+      // now been slashed and is not slashed again ('slashed'). If the offense
+      // predates the current seat (it left and came back), the seat's stake
+      // was untouched and stays slashable for anything done in that seat
+      // ('removed').
+      const remaining = validator.stake - fromActive;
+      const bonded = remaining <= 0n ? 0n : remaining > lockedAfterSlash ? lockedAfterSlash : remaining;
       validatorSet.markInactive(accountId, now);
       db.prepare('DELETE FROM validator_liveness WHERE account_id = ?').run(accountId);
-      if (unlock > 0n) {
-        const newEarned = account.earnedBalance + unlock;
-        updateBalance(db, accountId, 'earned_balance', newEarned);
-        updateBalance(db, accountId, 'locked_balance', lockedAfterSlash - unlock);
-        recordLog(db, accountId, 'vouch_unlock', 'earned', unlock, account.earnedBalance, newEarned, `slash-removal:${ref}`, now);
-      }
-    } else {
+      startUnbonding(db, accountId, bonded, height, activeAtRisk ? 'slashed' : 'removed');
+    } else if (validator.isActive && fromActive > 0n) {
       // The last validator keeps the chain alive; it keeps only the stake the
       // slash left it.
-      db.prepare('UPDATE validators SET stake = ? WHERE account_id = ?').run((validator.stake - slash).toString(), accountId);
+      db.prepare('UPDATE validators SET stake = ? WHERE account_id = ?').run((validator.stake - fromActive).toString(), accountId);
     }
   });
 
+  if (!validator.isActive && slash === 0n) {
+    return { slashed: false, reason: 'already out of the active set, with nothing bonded from that height left to take' };
+  }
   return { slashed: true, burnedAmount: slash, removed: removing };
 }

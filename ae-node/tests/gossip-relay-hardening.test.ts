@@ -93,7 +93,7 @@ describe('gossip is relayed only after the handler accepted it', () => {
 
   it('an accepted item is relayed once, however many times the callback runs, and not back to its sender', () => {
     const { pm, sender, other, deliver } = wired();
-    pm.on('vouch_op:received', (_d: unknown, _s: string, relay: () => void) => {
+    pm.on('vouch_op:received', (_d: unknown, _s: string, _k: string, relay: () => void) => {
       relay();
       relay();
     });
@@ -102,7 +102,7 @@ describe('gossip is relayed only after the handler accepted it', () => {
     assert.equal(sender.ws.sent.length, 0);
   });
 
-  it('applies to every operation type, payments and blocks', () => {
+  it('applies to every operation type, payments and blocks, and names the authenticated sender key', () => {
     const cases: Array<[NetworkMessage['type'], string, unknown]> = [
       ['new_transaction', 'transaction:received', { id: 't1' }],
       ['new_account', 'account:received', { accountId: 'a1' }],
@@ -115,12 +115,17 @@ describe('gossip is relayed only after the handler accepted it', () => {
       ['new_block', 'block:received', candidatePayload({ number: 1, previousHash: '00'.repeat(32) })],
     ];
     for (const [type, event, data] of cases) {
-      const { pm, other, deliver } = wired();
+      const { pm, sender, other, deliver } = wired();
       let relayFn: (() => void) | undefined;
+      let senderKey: unknown;
       pm.on(event, (...args: unknown[]) => {
         relayFn = args.find((a) => typeof a === 'function') as () => void;
+        senderKey = args[2];
       });
       deliver(type, data);
+      // The key the connection authenticated, so listeners can key per-peer
+      // quotas on it (the sender id is only the sender's claim).
+      assert.equal(senderKey, sender.identity.publicKey, `${type}: the listener gets the sender key`);
       assert.equal(typeof relayFn, 'function', `${type}: the listener gets a relay callback`);
       assert.equal(other.ws.sent.length, 0, `${type}: nothing relayed before acceptance`);
       relayFn!();
@@ -267,24 +272,36 @@ describe('the node relays a gossiped item only once it is queued', () => {
     const reg = testRegistration(db);
     const other = testRegistration(db);
     let relayed = 0;
-    n.peerManager.emit('account:received', { ...reg, signature: other.signature }, 'peer-1', () => relayed++);
+    n.peerManager.emit('account:received', { ...reg, signature: other.signature }, 'peer-1', undefined, () => relayed++);
     assert.equal(relayed, 0);
-    n.peerManager.emit('account:received', reg, 'peer-1', () => relayed++);
+    n.peerManager.emit('account:received', reg, 'peer-1', undefined, () => relayed++);
     assert.equal(isAccountRegistrationPending(db, reg.accountId), true);
     assert.equal(relayed, 1);
+  });
+
+  it("a gossiped registration counts against the sender's authenticated key", () => {
+    const { db, node: n } = node();
+    const reg = testRegistration(db);
+    const key = 'ab'.repeat(32);
+    n.peerManager.emit('account:received', reg, 'any-claimed-id', key, () => {});
+    const row = db.prepare('SELECT source FROM pending_account_registrations WHERE account_id = ?').get(reg.accountId) as
+      | { source: string }
+      | undefined;
+    assert.equal(row?.source, `peer:${key}`);
   });
 
   it('an unapproved parameter change and evidence that does not verify are not relayed', () => {
     const { node: n } = node();
     let relayed = 0;
-    n.peerManager.emit('param_change:received', { proposalId: 'prop-1', key: 'fee', value: 1 }, 'peer-1', () => relayed++);
+    n.peerManager.emit('param_change:received', { proposalId: 'prop-1', key: 'fee', value: 1 }, 'peer-1', undefined, () => relayed++);
     n.peerManager.emit(
       'evidence:received',
       { first: { kind: 'prevote', height: 1 }, second: { kind: 'prevote', height: 1 } },
       'peer-1',
+      undefined,
       () => relayed++,
     );
-    n.peerManager.emit('transaction:received', { id: 'junk' }, 'peer-1', () => relayed++);
+    n.peerManager.emit('transaction:received', { id: 'junk' }, 'peer-1', undefined, () => relayed++);
     assert.equal(relayed, 0);
   });
 });

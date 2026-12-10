@@ -35,6 +35,7 @@ vi.mock('../lib/crypto', () => ({
     accountId: string,
     timestamp: number,
     _privateKey: string,
+    _domain: unknown,
     evidence?: { hashes: string[]; host: string },
   ) => ({
     type: 'panel_create',
@@ -71,6 +72,7 @@ vi.mock('../lib/hash', () => ({ hashFileSHA256: vi.fn() }));
 vi.mock('../lib/websocket', () => ({ wsClient: { on: vi.fn(() => () => {}) } }));
 
 vi.mock('../lib/api', () => ({
+  getChainDomain: vi.fn(async () => ({ networkId: 'ae-test', genesisHash: 'g'.repeat(64) })),
   api: {
     getAccountPanels: vi.fn(),
     getVouches: vi.fn(),
@@ -485,11 +487,11 @@ describe('Verify evidence photos and video', () => {
         }],
       },
     });
-    mockApi.withdrawPanel.mockResolvedValue({ success: true, data: { status: 'pending', panelId: 'p-open', deletedFiles: 1 } });
+    mockApi.withdrawPanel.mockResolvedValue({ success: true, data: { status: 'pending', panelId: 'p-open', filesToDelete: 1 } });
 
     render(<Verify />);
     fireEvent.click(await screen.findByRole('button', { name: 'Withdraw my review' }));
-    expect(screen.getByText(/Your photos and video are deleted/)).toBeTruthy();
+    expect(screen.getByText(/Your photos and video are deleted once the network records it/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Yes, withdraw' }));
 
     await waitFor(() => expect(mockApi.withdrawPanel).toHaveBeenCalledTimes(1));

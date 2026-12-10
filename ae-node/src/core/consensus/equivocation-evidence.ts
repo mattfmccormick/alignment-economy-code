@@ -29,7 +29,8 @@ import { verifyEquivocationEvidence, slashValidator } from './slashing.js';
 import { SqliteBlockStore } from '../stores/SqliteBlockStore.js';
 import { SqliteValidatorSet } from './SqliteValidatorSet.js';
 import { chainDomainFor } from './chain-domain.js';
-import { getParam } from '../../config/params.js';
+import { getNumberParam } from '../../config/params.js';
+import { unbondingWindowBlocks } from './unbonding.js';
 import { jailValidator } from './jail.js';
 import { logger } from '../../node/logger.js';
 
@@ -116,9 +117,10 @@ export function computeEvidenceListHash(list: EquivocationEvidence[]): string {
   );
 }
 
+// The same window unbonding.ts keeps a departed validator's stake locked for;
+// both read it through unbondingWindowBlocks so they can never disagree.
 function maxEvidenceAge(db: DatabaseSync): number {
-  const raw = getParam<number>(db, 'consensus.evidence_max_age_blocks');
-  return typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.floor(raw)) : 0;
+  return unbondingWindowBlocks(db);
 }
 
 export function isEvidenceApplied(db: DatabaseSync, hash: string): boolean {
@@ -196,8 +198,9 @@ export function evidenceAdmissionProblem(db: DatabaseSync, ev: EquivocationEvide
  * Apply one piece of evidence from a committed block: slash a share of the
  * validator's stake into the fee pool, remove it from the active set (never
  * the last one), jail it, and record the offense so it is never punished
- * twice. A validator already out of the set is not slashed again, but is
- * still jailed so it cannot come straight back.
+ * twice. A validator that already left the set is slashed from the stake it
+ * still has unbonding from the offense height (unbonding.ts), and is jailed
+ * either way so it cannot come straight back.
  *
  * Skips (returns false, never throws) when the evidence fails a check, so
  * every node skips it the same way.
@@ -217,7 +220,7 @@ export function applyEquivocationEvidence(
   const result = slashValidator(db, accountId, ev, {
     now: blockTimestamp,
     height: blockHeight,
-    slashPercent: getParam<number>(db, 'consensus.double_sign_slash_percent'),
+    slashPercent: getNumberParam(db, 'consensus.double_sign_slash_percent'),
     keyAtEvidenceHeight: keyAtHeight,
   });
   const releasedAt = jailValidator(db, accountId, blockHeight, 'double_sign');
@@ -236,7 +239,7 @@ export function applyEquivocationEvidence(
     'bft',
     `Validator ${accountId.slice(0, 12)}… double-signed at height ${ev.first.height} (${ev.first.kind}, round ${ev.first.round}). ` +
       (result.slashed
-        ? `Slashed ${result.burnedAmount} into the fee pool${result.removed ? ' and removed from the active set' : ' (kept: it is the last validator)'}. `
+        ? `Slashed ${result.burnedAmount} into the fee pool${result.removed ? ' and removed from the active set' : ''}. `
         : `Not slashed (${result.reason}). `) +
       `Jailed until block ${releasedAt}.`,
   );

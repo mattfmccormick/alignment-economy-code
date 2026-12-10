@@ -31,6 +31,8 @@ import {
   registrationPowZeroBits,
   signAccountRegistration,
   accountRegistrationSigningString,
+  registrationSignatureHash,
+  chainOpSigningString,
   type KeyPair,
 } from '../src/index.js';
 
@@ -157,19 +159,29 @@ describe('SDK v0.1 smoke', () => {
   it('the node refuses a registration with too little work or a borrowed signature', async () => {
     const { SDKError } = await import('../src/index.js');
     const client = new AlignmentEconomyClient({ baseUrl });
-    const networkId = await client.getNetworkId();
+    const domain = await client.getChainDomain();
+    const { networkId } = domain;
+    const powBits = ((await client.getStatus()) as any).accountRegistration.powBits as number;
     const mine = generateKeyPair();
     const theirs = generateKeyPair();
-    const reg = await signAccountRegistration({ networkId, publicKey: mine.publicKey, privateKey: mine.privateKey, powBits: 20 });
+    const reg = await signAccountRegistration({ domain, publicKey: mine.publicKey, privateKey: mine.privateKey, powBits });
     let weak = 0;
-    while (registrationPowZeroBits(networkId, mine.publicKey, weak) >= 4) weak++;
+    while (registrationPowZeroBits(networkId, mine.publicKey, reg.signature, weak) >= 4) weak++;
     await assert.rejects(
       () => client.submitAccountRegistration({ ...reg, nonce: weak }),
       (err: unknown) => err instanceof SDKError && err.httpStatus === 400 && err.code === 'INVALID_POW',
     );
-    const borrowed = await signAccountRegistration({ networkId, publicKey: theirs.publicKey, privateKey: theirs.privateKey, powBits: 8 });
+    const borrowed = await signAccountRegistration({ domain, publicKey: theirs.publicKey, privateKey: theirs.privateKey, powBits: 8 });
+    // The proof of work covers the signature, so a swapped signature without
+    // fresh work is refused before the node spends anything checking it.
     await assert.rejects(
       () => client.submitAccountRegistration({ ...reg, signature: borrowed.signature }),
+      (err: unknown) => err instanceof SDKError && err.httpStatus === 400 && err.code === 'INVALID_POW',
+    );
+    // With fresh work over the borrowed signature it gets as far as the signature check.
+    const nonce = await findRegistrationNonce(networkId, mine.publicKey, borrowed.signature, powBits);
+    await assert.rejects(
+      () => client.submitAccountRegistration({ ...reg, signature: borrowed.signature, nonce }),
       (err: unknown) => err instanceof SDKError && err.httpStatus === 400 && err.code === 'INVALID_SIGNATURE',
     );
   });
@@ -185,15 +197,25 @@ describe('SDK v0.1 smoke', () => {
 
   it('registration bytes match the vectors shared with ae-node and the apps', async () => {
     // Same vector as ae-app/src/lib/registration.test.ts (computed by ae-node).
-    assert.equal(await findRegistrationNonce('ae-local', 'ab'.repeat(1952), 12), 1250);
     assert.equal(
-      accountRegistrationSigningString({ networkId: 'ae-local', accountId: 'x', type: 'individual' }),
-      'ae-account-register-v1\nae-local\nx\nindividual',
+      registrationSignatureHash('cd'.repeat(3309)),
+      'a7caa9d70729411839f52607ae2f7267a01f53d7c84e0872111e162041928a6b',
+    );
+    assert.equal(await findRegistrationNonce('ae-local', 'ab'.repeat(1952), 'cd'.repeat(3309), 12), 366);
+    assert.equal(
+      accountRegistrationSigningString({ networkId: 'ae-local', genesisHash: 'g0', accountId: 'x', type: 'individual' }),
+      'ae-account-register-v2\nae-local\ng0\nx\nindividual',
     );
     const kp = generateKeyPair();
-    const reg = await signAccountRegistration({ networkId: 'ae-test', publicKey: kp.publicKey, privateKey: kp.privateKey, powBits: 8 });
-    const msg = new TextEncoder().encode(accountRegistrationSigningString({ networkId: 'ae-test', accountId: reg.accountId, type: 'individual' }));
+    const domain = { networkId: 'ae-test', genesisHash: 'f'.repeat(64) };
+    const reg = await signAccountRegistration({ domain, publicKey: kp.publicKey, privateKey: kp.privateKey, powBits: 8 });
+    const msg = new TextEncoder().encode(accountRegistrationSigningString({ ...domain, accountId: reg.accountId, type: 'individual' }));
     assert.equal(ml_dsa65.verify(hexToBytes(reg.signature), msg, hexToBytes(kp.publicKey)), true);
+    assert.ok(registrationPowZeroBits('ae-test', kp.publicKey, reg.signature, reg.nonce) >= 8, 'the work covers the signature');
+    assert.equal(
+      chainOpSigningString(domain, 'vouch_create|a|b|5|1'),
+      `ae-chain-op-v1\nae-test\n${'f'.repeat(64)}\nvouch_create|a|b|5|1`,
+    );
   });
 
   it('client.getNetworkStatus returns the expected fields', async () => {

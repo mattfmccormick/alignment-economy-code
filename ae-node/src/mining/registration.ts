@@ -9,7 +9,7 @@ import { v4 as uuid } from 'uuid';
 import { getAccount } from '../core/account.js';
 import { sha256 } from '../core/crypto.js';
 import { NotFoundError, ValidationError, ConflictError } from '../core/errors.js';
-import { getParam } from '../config/params.js';
+import { getNumberParam } from '../config/params.js';
 import { SqliteMiningStore } from '../core/stores/SqliteMiningStore.js';
 import type { IMiningStore } from '../core/stores/IMiningStore.js';
 import type { Miner } from './types.js';
@@ -51,7 +51,7 @@ export function checkMinerRegistration(db: DatabaseSync, accountId: string): { c
   // Exempting a small window instead lets a network seat enough reviewers to
   // run its first genuine panel, after which the floor applies normally. The
   // count is a governed parameter so an operator can tighten it.
-  const bootstrapCount = getParam<number>(db, 'mining.bootstrap_miner_count');
+  const bootstrapCount = getNumberParam(db, 'mining.bootstrap_miner_count');
   const active = store.countActiveMiners();
   if (active >= bootstrapCount && acct.percentHuman < 50) {
     return {

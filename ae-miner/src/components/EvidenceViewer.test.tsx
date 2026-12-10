@@ -69,6 +69,21 @@ describe('EvidenceViewer', () => {
     expect(await screen.findByText('This review is closed, so its files are no longer shared.')).toBeTruthy();
   });
 
+  it('names the computer the files come from', async () => {
+    const fetchFile = vi.fn(async (): Promise<EvidenceFetchResult> => ({ ok: false, reason: 'missing', message: 'gone' }));
+    render(<EvidenceViewer panelId="p1" hashes={['d'.repeat(64)]} host={HOST} signer={signer} fetchFile={fetchFile} />);
+    expect(screen.getByText('node.example.org')).toBeTruthy();
+  });
+
+  it('refuses an address that is not plain http or https, and fetches nothing', () => {
+    const fetchFile = vi.fn();
+    render(
+      <EvidenceViewer panelId="p1" hashes={['e'.repeat(64)]} host="javascript:alert(1)" signer={signer} fetchFile={fetchFile} />,
+    );
+    expect(screen.getByText(/not a plain web address/)).toBeTruthy();
+    expect(fetchFile).not.toHaveBeenCalled();
+  });
+
   it('says so when the applicant added no files, and fetches nothing', () => {
     const fetchFile = vi.fn();
     render(<EvidenceViewer panelId="p1" hashes={[]} host={null} signer={signer} fetchFile={fetchFile} />);

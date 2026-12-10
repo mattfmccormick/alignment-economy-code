@@ -12,7 +12,7 @@
 // block lane skips one that slips through.
 
 import type { DatabaseSync } from 'node:sqlite';
-import { getParam } from '../../config/params.js';
+import { getNumberParam } from '../../config/params.js';
 
 export type JailReason = 'double_sign' | 'downtime';
 
@@ -26,10 +26,8 @@ export interface JailRecord {
 
 /** The jail length in force, as a whole number of blocks (never negative). */
 export function jailBlocks(db: DatabaseSync): number {
-  const raw = getParam<number>(db, 'consensus.jail_blocks');
-  // A genesis file may set a bounded param outside its range; never let that
-  // turn into a negative or fractional height.
-  return typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.floor(raw)) : 0;
+  // Clamped to a whole number in range, so never a negative or fractional height.
+  return getNumberParam(db, 'consensus.jail_blocks');
 }
 
 /**

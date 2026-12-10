@@ -106,6 +106,11 @@ export interface PeerManagerOptions {
  * passes the item on to our other peers; only the first call does anything.
  * A listener calls it once it has accepted the item (queued, stashed): a node
  * that refuses something no longer spreads it.
+ *
+ * Every gossip event is emitted as (data, senderId, senderPublicKey, relay).
+ * senderId is the sender's own claim; senderPublicKey is the node key this
+ * connection authenticated in its handshake (isAuthenticatedSender), so it is
+ * what listeners key per-peer quotas and limits on.
  */
 export type RelayFn = () => void;
 
@@ -505,7 +510,7 @@ export class PeerManager extends EventEmitter {
         // real one) and relayed once the node has recorded it as pending.
         if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
         if (!this.markSeenAndAccept(this.seenTx, this.contentKey(msg.data), 5000)) return;
-        this.emit('transaction:received', msg.data, msg.senderId, this.relayOnce('new_transaction', msg));
+        this.emit('transaction:received', msg.data, msg.senderId, msg.publicKey, this.relayOnce('new_transaction', msg));
         break;
       }
       case 'new_account': {
@@ -518,7 +523,7 @@ export class PeerManager extends EventEmitter {
         // signature and queued it (the relay callback).
         if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
         if (!this.markSeenAndAccept(this.seenAccounts, this.contentKey(msg.data), 5000)) return;
-        this.emit('account:received', msg.data, msg.senderId, this.relayOnce('new_account', msg));
+        this.emit('account:received', msg.data, msg.senderId, msg.publicKey, this.relayOnce('new_account', msg));
         break;
       }
       case 'new_miner_op': {
@@ -526,7 +531,7 @@ export class PeerManager extends EventEmitter {
         // relayed only once the handler verified and queued it.
         if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
         if (!this.markSeenAndAccept(this.seenMinerOps, this.contentKey(msg.data), 5000)) return;
-        this.emit('miner_op:received', msg.data, msg.senderId, this.relayOnce('new_miner_op', msg));
+        this.emit('miner_op:received', msg.data, msg.senderId, msg.publicKey, this.relayOnce('new_miner_op', msg));
         break;
       }
       case 'new_panel_op': {
@@ -536,7 +541,7 @@ export class PeerManager extends EventEmitter {
         // the handler queued it.
         if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
         if (!this.markSeenAndAccept(this.seenPanelOps, this.contentKey(msg.data), 5000)) return;
-        this.emit('panel_op:received', msg.data, msg.senderId, this.relayOnce('new_panel_op', msg));
+        this.emit('panel_op:received', msg.data, msg.senderId, msg.publicKey, this.relayOnce('new_panel_op', msg));
         break;
       }
       case 'new_tagging_op': {
@@ -546,7 +551,7 @@ export class PeerManager extends EventEmitter {
         // handler queued it.
         if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
         if (!this.markSeenAndAccept(this.seenTaggingOps, this.contentKey(msg.data), 5000)) return;
-        this.emit('tagging_op:received', msg.data, msg.senderId, this.relayOnce('new_tagging_op', msg));
+        this.emit('tagging_op:received', msg.data, msg.senderId, msg.publicKey, this.relayOnce('new_tagging_op', msg));
         break;
       }
       case 'new_param_change': {
@@ -559,7 +564,7 @@ export class PeerManager extends EventEmitter {
         const change = msg.data as { proposalId?: unknown };
         if (typeof change?.proposalId !== 'string' || !change.proposalId) return;
         if (!this.markSeenAndAccept(this.seenParamChanges, this.contentKey(msg.data), 1000)) return;
-        this.emit('param_change:received', msg.data, msg.senderId, this.relayOnce('new_param_change', msg));
+        this.emit('param_change:received', msg.data, msg.senderId, msg.publicKey, this.relayOnce('new_param_change', msg));
         break;
       }
       case 'new_evidence': {
@@ -572,7 +577,7 @@ export class PeerManager extends EventEmitter {
         const first = (msg.data as { first?: Record<string, unknown> })?.first;
         if (!first || typeof first !== 'object') return;
         if (!this.markSeenAndAccept(this.seenEvidence, this.contentKey(msg.data), 1000)) return;
-        this.emit('evidence:received', msg.data, msg.senderId, this.relayOnce('new_evidence', msg));
+        this.emit('evidence:received', msg.data, msg.senderId, msg.publicKey, this.relayOnce('new_evidence', msg));
         break;
       }
       case 'new_vouch_op': {
@@ -583,7 +588,7 @@ export class PeerManager extends EventEmitter {
         // Deduped on content, relayed once the handler verified and queued it.
         if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
         if (!this.markSeenAndAccept(this.seenVouchOps, this.contentKey(msg.data), 5000)) return;
-        this.emit('vouch_op:received', msg.data, msg.senderId, this.relayOnce('new_vouch_op', msg));
+        this.emit('vouch_op:received', msg.data, msg.senderId, msg.publicKey, this.relayOnce('new_vouch_op', msg));
         break;
       }
       case 'get_blocks': {

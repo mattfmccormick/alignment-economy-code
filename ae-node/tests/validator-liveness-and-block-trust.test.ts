@@ -29,6 +29,7 @@ import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js'
 import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
 import { registerValidator } from '../src/core/consensus/registration.js';
 import { getJail } from '../src/core/consensus/jail.js';
+import { listUnbonding, releaseMaturedUnbonding, unbondingWindowBlocks } from '../src/core/consensus/unbonding.js';
 import {
   applyValidatorLiveness,
   OFFLINE_REMOVAL_AFTER_SEC,
@@ -117,7 +118,7 @@ function certSignedBy(height: number, signers: Handle[]): CommitCertificate {
 const T0 = 1_700_000_000;
 
 describe('offline validator removal', () => {
-  it('removes a validator unseen for a day and 500+ blocks, unlocking its stake', () => {
+  it('removes a validator unseen for a day and 500+ blocks; its stake unbonds, with no penalty', () => {
     const db = freshDb();
     const vals = seatValidators(db, 4);
     const [a, b, c, gone] = vals;
@@ -140,8 +141,18 @@ describe('offline validator removal', () => {
     assert.deepEqual(removed, [gone.accountId]);
     assert.equal(set.findByAccountId(gone.accountId)!.isActive, false);
     assert.equal(set.activeCount(), 3);
-    const acct = getAccount(db, gone.accountId)!;
-    assert.equal(acct.lockedBalance, 0n, 'stake unlocked');
+    // Going quiet is not a way to get the stake back early: it stays locked,
+    // and slashable, for the evidence window.
+    let acct = getAccount(db, gone.accountId)!;
+    assert.equal(acct.lockedBalance, pts(200), 'stake still locked while it unbonds');
+    assert.equal(acct.earnedBalance, pts(300));
+    assert.deepEqual(
+      listUnbonding(db, gone.accountId).map((u) => [u.amount, u.startedHeight, u.reason]),
+      [[pts(200), height + 1, 'offline']],
+    );
+    releaseMaturedUnbonding(db, height + 1 + unbondingWindowBlocks(db) + 1, T0 + 999_999);
+    acct = getAccount(db, gone.accountId)!;
+    assert.equal(acct.lockedBalance, 0n, 'unlocked after the window');
     assert.equal(acct.earnedBalance, pts(500), 'no penalty');
   });
 
@@ -436,7 +447,10 @@ describe('old signed validator and miner changes cannot be replayed', () => {
     assert.equal(set.findByAccountId(s.id)!.isActive, false);
     commit(db, { validatorChanges: [reg] }, T0 + 20); // the replay
     assert.equal(set.findByAccountId(s.id)!.isActive, false, 'old register must not re-seat it');
-    assert.equal(getAccount(db, s.id)!.lockedBalance, 0n, 'and must not lock its funds');
+    // Only the first seat's stake is locked (still unbonding); the replay
+    // locked nothing more.
+    assert.equal(getAccount(db, s.id)!.lockedBalance, pts(200), 'and must not lock more of its funds');
+    assert.equal(getAccount(db, s.id)!.earnedBalance, pts(300));
   });
 
   it('a change signed more than a day before the block is skipped', () => {
@@ -457,8 +471,8 @@ describe('old signed validator and miner changes cannot be replayed', () => {
   it('a miner sign-up replayed after signing off is skipped', () => {
     const db = freshDb();
     const s = signer(db);
-    const reg = signMinerRegister({ accountId: s.id, timestamp: T0, accountPrivateKey: s.priv });
-    const dereg = signMinerDeregister({ accountId: s.id, timestamp: T0 + 10, accountPrivateKey: s.priv });
+    const reg = signMinerRegister({ domain: chainDomain(db), accountId: s.id, timestamp: T0, accountPrivateKey: s.priv });
+    const dereg = signMinerDeregister({ domain: chainDomain(db), accountId: s.id, timestamp: T0 + 10, accountPrivateKey: s.priv });
     commit(db, { minerOperations: [reg] }, T0 + 5);
     assert.ok(getMinerByAccount(db, s.id));
     commit(db, { minerOperations: [dereg] }, T0 + 15);
@@ -487,7 +501,7 @@ describe('block hashes commit to signatures and order', () => {
     lowerRegistrationPow(db);
     const kp = generateKeyPair();
     const id = deriveAccountIdFor(kp.publicKey);
-    const op = signMinerRegister({ accountId: id, timestamp: T0, accountPrivateKey: kp.privateKey });
+    const op = signMinerRegister({ domain: chainDomain(db), accountId: id, timestamp: T0, accountPrivateKey: kp.privateKey });
     const base = { number: 1, day: 1, timestamp: T0, previousHash: 'x', hash: 'y', merkleRoot: 'z', transactionCount: 0, rebaseEvent: null } as unknown as IncomingBlockPayload;
     assert.equal(checkBlockOperationSignatures(db, { ...base, minerOperations: [op] }).valid, false, 'unknown signer');
     const withReg = {
@@ -549,7 +563,7 @@ describe('malformed blocks and operations cannot stop the chain', () => {
     const db = freshDb();
     const voucher = signer(db);
     const vouched = signer(db);
-    const op = signVouchCreate({
+    const op = signVouchCreate({ domain: chainDomain(db),
       voucherId: voucher.id,
       vouchedId: vouched.id,
       stakePercent: 5,
@@ -595,11 +609,11 @@ describe('tag submissions cannot be replayed', () => {
     const db = freshDb();
     const t = signer(db);
     const maker = signer(db);
-    const product = signProductRegister({ accountId: maker.id, name: 'chair', category: 'furniture', timestamp: T0, accountPrivateKey: maker.priv });
+    const product = signProductRegister({ domain: chainDomain(db), accountId: maker.id, name: 'chair', category: 'furniture', timestamp: T0, accountPrivateKey: maker.priv });
     commit(db, { taggingOperations: [product] }, T0 + 1);
-    const productId = deriveProductId(product);
-    const older = signSupportiveSubmit({ accountId: t.id, day: 1, tags: [{ productId, minutesUsed: 60 }], timestamp: T0 + 10, accountPrivateKey: t.priv });
-    const newer = signSupportiveSubmit({ accountId: t.id, day: 1, tags: [{ productId, minutesUsed: 120 }], timestamp: T0 + 20, accountPrivateKey: t.priv });
+    const productId = deriveProductId(product, chainDomain(db));
+    const older = signSupportiveSubmit({ domain: chainDomain(db), accountId: t.id, day: 1, tags: [{ productId, minutesUsed: 60 }], timestamp: T0 + 10, accountPrivateKey: t.priv });
+    const newer = signSupportiveSubmit({ domain: chainDomain(db), accountId: t.id, day: 1, tags: [{ productId, minutesUsed: 120 }], timestamp: T0 + 20, accountPrivateKey: t.priv });
     commit(db, { taggingOperations: [newer] }, T0 + 21);
     commit(db, { taggingOperations: [older] }, T0 + 30);
     const rows = db.prepare('SELECT minutes_used FROM supportive_tags WHERE account_id = ? AND day = 1').all(t.id) as Array<{ minutes_used: number }>;
@@ -632,3 +646,4 @@ import {
   OFFLINE_REMOVAL_MAX_BLOCKS,
 } from '../src/core/consensus/validator-liveness.js';
 import { deriveAccountId as deriveAccountIdFor } from '../src/core/crypto.js';
+import { chainDomain } from '../src/core/chain-domain.js';

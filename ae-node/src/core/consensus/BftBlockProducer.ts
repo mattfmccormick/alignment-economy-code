@@ -1630,8 +1630,10 @@ export class BftBlockProducer {
         // the same balances.
         commitBlockSideEffects(this.db, block.number, block.hash, block.timestamp);
 
-        // Parameter changes last of all, so nothing in this block ran under a
-        // value the block itself changed. Same position in catch-up sync.
+        // Parameter changes after every operation lane and the fee
+        // distribution, so none of them ran under a value the block itself
+        // changed. The day cycle below runs after this and does see the new
+        // value. Same position in catch-up sync.
         applyBlockParamChanges(this.db, paramChanges, block.timestamp, height);
 
         // Clear pending payments that can no longer go into any block, so a

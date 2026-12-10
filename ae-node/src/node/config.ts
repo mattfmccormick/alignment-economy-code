@@ -58,6 +58,19 @@ export interface AENodeConfig {
   // Database
   dbPath: string;
 
+  /**
+   * Where this node keeps evidence files (applicants' photos and video) it
+   * hosts for verification reviews: a SQLite file of its own, never the
+   * database above. Default: next to it, "<name>-evidence.db". Put it on
+   * another disk if you like. Env AE_EVIDENCE_DB_PATH.
+   */
+  evidenceDbPath?: string;
+  /**
+   * Most megabytes of evidence files this node stores; past it, uploads are
+   * refused with a plain message. Default 2048 (2 GB). Env AE_EVIDENCE_QUOTA_MB.
+   */
+  evidenceQuotaMb?: number;
+
   // P2P node identity (Ed25519 keypair). Defaults to node-key.json next to the DB.
   nodeKeyPath?: string;
 
@@ -176,6 +189,12 @@ const DEFAULT_CONFIG: AENodeConfig = {
   logLevel: 'info',
 };
 
+/** A positive number from an env string or a config value, else undefined. */
+function positiveNumber(v: unknown): number | undefined {
+  const n = typeof v === 'string' ? Number(v) : v;
+  return typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : undefined;
+}
+
 /** Parse seed nodes from comma-separated string: "host1:port1,host2:port2" */
 function parseSeedNodes(str: string): Array<{ host: string; port: number }> {
   if (!str.trim()) return [];
@@ -246,6 +265,8 @@ export function loadConfig(configPath?: string): AENodeConfig {
       fileConfig.dbPath ??
       (genesisConfigPath ? DEFAULT_CONFIG.dbPath : DEFAULT_SOLO_DB_PATH),
     nodeKeyPath: process.env.AE_NODE_KEY_PATH ?? fileConfig.nodeKeyPath,
+    evidenceDbPath: process.env.AE_EVIDENCE_DB_PATH ?? fileConfig.evidenceDbPath,
+    evidenceQuotaMb: positiveNumber(process.env.AE_EVIDENCE_QUOTA_MB) ?? positiveNumber(fileConfig.evidenceQuotaMb),
     genesisConfigPath,
     bftLocalAccountId: process.env.AE_BFT_LOCAL_ACCOUNT_ID ?? fileConfig.bftLocalAccountId,
     bftStartupDelayMs: process.env.AE_BFT_STARTUP_DELAY_MS

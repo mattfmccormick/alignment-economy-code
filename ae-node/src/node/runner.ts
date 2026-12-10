@@ -62,11 +62,19 @@ import {
   removeAppliedTaggingOperations,
 } from '../tagging/tagging-operation.js';
 import { logger, setLogLevel } from './logger.js';
+import {
+  EVIDENCE_DEFAULT_QUOTA_BYTES,
+  EvidenceStore,
+  evidenceDbPathFor,
+  useEvidenceStore,
+} from '../verification/evidence-files.js';
 import type { AENodeConfig } from './config.js';
 
 export class AENodeRunner {
   private config: AENodeConfig;
   private db!: DatabaseSync;
+  /** This node's evidence files, in a database of their own (verification/evidence-files.ts). */
+  private evidenceStore: EvidenceStore | null = null;
   private p2pNode!: AENode;
   private nodeIdentity!: NodeIdentity;
   /** Where the node key lives; the validator's signing record sits next to it. */
@@ -160,6 +168,16 @@ export class AENodeRunner {
     this.db.exec('PRAGMA journal_mode = WAL');
     this.db.exec('PRAGMA foreign_keys = ON');
     initializeSchema(this.db);
+    // Evidence files live in their own database, never this one, so a full
+    // evidence disk can refuse uploads but never stop block apply.
+    const quotaBytes = this.config.evidenceQuotaMb
+      ? Math.floor(this.config.evidenceQuotaMb * 1024 * 1024)
+      : EVIDENCE_DEFAULT_QUOTA_BYTES;
+    this.evidenceStore =
+      this.config.dbPath === ':memory:' && !this.config.evidenceDbPath
+        ? EvidenceStore.inMemory(quotaBytes)
+        : EvidenceStore.openFile(this.config.evidenceDbPath ?? evidenceDbPathFor(this.config.dbPath), quotaBytes);
+    useEvidenceStore(this.db, this.evidenceStore);
     // No param seeding here: a network's params come from its genesis file
     // (applyGenesisSpec, below) and change only through approved on-chain
     // changes. A key with no row reads as its default.
@@ -480,8 +498,8 @@ export class AENodeRunner {
             // distribution the original proposer ran on its side.
             commitBlockSideEffects(this.db, block.number, block.hash, block.timestamp);
 
-            // Parameter changes last, exactly where the live commit path
-            // applies them.
+            // Parameter changes after the lanes and fees and before the day
+            // cycle, exactly where the live commit path applies them.
             applyBlockParamChanges(this.db, payload.paramChanges ?? [], block.timestamp, block.number);
             // Run the day cycle for this block exactly as the live commit
             // path does (BftBlockProducer.onCommit): same position, same
@@ -794,6 +812,7 @@ export class AENodeRunner {
     if (this.db) {
       this.db.close();
     }
+    this.evidenceStore?.close();
     logger.info('node', 'Shutdown complete');
   }
 

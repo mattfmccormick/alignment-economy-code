@@ -15,6 +15,28 @@ function bytesToHex(bytes: Uint8Array): string {
   return Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
+// ─── Which chain an operation is for ────────────────────────────────────
+//
+// Every operation that rides a block (vouches, miner sign-ups, verification
+// requests and scores, tags) is signed over the chain's network id AND its
+// genesis block hash, then the op's own canonical bytes:
+//   ae-chain-op-v1 \n networkId \n genesisHash \n canonical
+// Both come from GET /status (api.getChainDomain). Without them an op signed
+// for a test chain worked, letter for letter, on the real one. Must match
+// ae-node core/chain-domain.ts exactly.
+export interface ChainDomain {
+  networkId: string;
+  genesisHash: string;
+}
+
+export function chainOpSigningString(domain: ChainDomain, canonical: string): string {
+  return `ae-chain-op-v1\n${domain.networkId}\n${domain.genesisHash}\n${canonical}`;
+}
+
+function signOp(domain: ChainDomain, canonical: string, privateKeyHex: string): string {
+  return bytesToHex(ml_dsa65.sign(new TextEncoder().encode(chainOpSigningString(domain, canonical)), hexToBytes(privateKeyHex)));
+}
+
 // Vouch operations (audit #4/#16). A vouch rides the chain, so the client signs
 // a VouchOperation over its CANONICAL pipe-delimited bytes, byte-identical to
 // ae-node's verification/vouch-operation.ts canonicalBytesFor(). Raw ML-DSA
@@ -34,10 +56,11 @@ export function signVouchCreate(
   stakePercent: number,
   timestamp: number,
   privateKeyHex: string,
+  domain: ChainDomain,
 ): VouchOpCreate {
   const canonical = `vouch_create|${voucherId}|${vouchedId}|${stakePercent}|${timestamp}`;
-  const sig = ml_dsa65.sign(new TextEncoder().encode(canonical), hexToBytes(privateKeyHex));
-  return { type: 'vouch_create', voucherId, vouchedId, stakePercent, timestamp, signature: bytesToHex(sig) };
+  const signature = signOp(domain, canonical, privateKeyHex);
+  return { type: 'vouch_create', voucherId, vouchedId, stakePercent, timestamp, signature };
 }
 
 // Taking a stake back rides the chain too. POST /miners/vouches/:id/withdraw
@@ -56,20 +79,22 @@ export function signVouchWithdraw(
   vouchId: string,
   timestamp: number,
   privateKeyHex: string,
+  domain: ChainDomain,
 ): VouchOpWithdraw {
   const canonical = `vouch_withdraw|${voucherId}|${vouchId}|${timestamp}`;
-  const sig = ml_dsa65.sign(new TextEncoder().encode(canonical), hexToBytes(privateKeyHex));
-  return { type: 'vouch_withdraw', voucherId, vouchId, timestamp, signature: bytesToHex(sig) };
+  const signature = signOp(domain, canonical, privateKeyHex);
+  return { type: 'vouch_withdraw', voucherId, vouchId, timestamp, signature };
 }
 
 export function signMinerRegister(
   accountId: string,
   timestamp: number,
   privateKeyHex: string,
+  domain: ChainDomain,
 ): { type: 'miner_register'; accountId: string; timestamp: number; signature: string } {
   const canonical = `miner_register|${accountId}|${timestamp}`;
-  const sig = ml_dsa65.sign(new TextEncoder().encode(canonical), hexToBytes(privateKeyHex));
-  return { type: 'miner_register', accountId, timestamp, signature: bytesToHex(sig) };
+  const signature = signOp(domain, canonical, privateKeyHex);
+  return { type: 'miner_register', accountId, timestamp, signature };
 }
 
 export interface PanelCreateOp {
@@ -90,26 +115,29 @@ export function signPanelCreate(
   accountId: string,
   timestamp: number,
   privateKeyHex: string,
+  domain: ChainDomain,
   evidence: { hashes: string[]; host: string } = { hashes: [], host: '' },
 ): PanelCreateOp {
   const evidenceHashes = [...evidence.hashes].sort();
   const evidenceHost = evidenceHashes.length > 0 ? evidence.host : '';
   const canonical = `panel_create|${accountId}|${timestamp}|${evidenceHost}|${evidenceHashes.join(',')}`;
-  const sig = ml_dsa65.sign(new TextEncoder().encode(canonical), hexToBytes(privateKeyHex));
-  return { type: 'panel_create', accountId, evidenceHashes, evidenceHost, timestamp, signature: bytesToHex(sig) };
+  const signature = signOp(domain, canonical, privateKeyHex);
+  return { type: 'panel_create', accountId, evidenceHashes, evidenceHost, timestamp, signature };
 }
 
 // A signed panel_withdraw operation: the applicant takes back their own open
-// review. The node holding the files deletes them at once.
+// review. The node holding the files deletes them once the withdrawal is on
+// chain (until then miners may still be looking).
 export function signPanelWithdraw(
   accountId: string,
   panelId: string,
   timestamp: number,
   privateKeyHex: string,
+  domain: ChainDomain,
 ): { type: 'panel_withdraw'; accountId: string; panelId: string; timestamp: number; signature: string } {
   const canonical = `panel_withdraw|${accountId}|${panelId}|${timestamp}`;
-  const sig = ml_dsa65.sign(new TextEncoder().encode(canonical), hexToBytes(privateKeyHex));
-  return { type: 'panel_withdraw', accountId, panelId, timestamp, signature: bytesToHex(sig) };
+  const signature = signOp(domain, canonical, privateKeyHex);
+  return { type: 'panel_withdraw', accountId, panelId, timestamp, signature };
 }
 
 // ─── Tagging operations (audit #16) ─────────────────────────────────────────
@@ -131,6 +159,7 @@ export function signTagProductRegister(
   manufacturerId: string | null,
   timestamp: number,
   privateKeyHex: string,
+  domain: ChainDomain,
 ): {
   type: 'product_register';
   accountId: string;
@@ -143,8 +172,8 @@ export function signTagProductRegister(
   const canonical = JSON.stringify([
     'product_register', accountId, name, category, manufacturerId ?? null, timestamp,
   ]);
-  const sig = ml_dsa65.sign(new TextEncoder().encode(canonical), hexToBytes(privateKeyHex));
-  return { type: 'product_register', accountId, name, category, manufacturerId: manufacturerId ?? null, timestamp, signature: bytesToHex(sig) };
+  const signature = signOp(domain, canonical, privateKeyHex);
+  return { type: 'product_register', accountId, name, category, manufacturerId: manufacturerId ?? null, timestamp, signature };
 }
 
 export function signTagSpaceRegister(
@@ -156,6 +185,7 @@ export function signTagSpaceRegister(
   collectionRate: number,
   timestamp: number,
   privateKeyHex: string,
+  domain: ChainDomain,
 ): {
   type: 'space_register';
   accountId: string;
@@ -170,8 +200,8 @@ export function signTagSpaceRegister(
   const canonical = JSON.stringify([
     'space_register', accountId, name, spaceType, parentId ?? null, entityId ?? null, collectionRate, timestamp,
   ]);
-  const sig = ml_dsa65.sign(new TextEncoder().encode(canonical), hexToBytes(privateKeyHex));
-  return { type: 'space_register', accountId, name, spaceType, parentId: parentId ?? null, entityId: entityId ?? null, collectionRate, timestamp, signature: bytesToHex(sig) };
+  const signature = signOp(domain, canonical, privateKeyHex);
+  return { type: 'space_register', accountId, name, spaceType, parentId: parentId ?? null, entityId: entityId ?? null, collectionRate, timestamp, signature };
 }
 
 export function signTagSupportiveSubmit(
@@ -180,14 +210,15 @@ export function signTagSupportiveSubmit(
   tags: SupportiveTagEntry[],
   timestamp: number,
   privateKeyHex: string,
+  domain: ChainDomain,
 ): { type: 'supportive_tag_submit'; accountId: string; day: number; tags: SupportiveTagEntry[]; timestamp: number; signature: string } {
   const canonical = JSON.stringify([
     'supportive_tag_submit', accountId, day, tags.map((t) => [t.productId, t.minutesUsed]), timestamp,
   ]);
-  const sig = ml_dsa65.sign(new TextEncoder().encode(canonical), hexToBytes(privateKeyHex));
+  const signature = signOp(domain, canonical, privateKeyHex);
   // Only the two signed fields per entry: the node refuses any other field.
   const entries = tags.map((t) => ({ productId: t.productId, minutesUsed: t.minutesUsed }));
-  return { type: 'supportive_tag_submit', accountId, day, tags: entries, timestamp, signature: bytesToHex(sig) };
+  return { type: 'supportive_tag_submit', accountId, day, tags: entries, timestamp, signature };
 }
 
 export function signTagAmbientSubmit(
@@ -196,13 +227,14 @@ export function signTagAmbientSubmit(
   tags: AmbientTagEntry[],
   timestamp: number,
   privateKeyHex: string,
+  domain: ChainDomain,
 ): { type: 'ambient_tag_submit'; accountId: string; day: number; tags: AmbientTagEntry[]; timestamp: number; signature: string } {
   const canonical = JSON.stringify([
     'ambient_tag_submit', accountId, day, tags.map((t) => [t.spaceId, t.minutesOccupied]), timestamp,
   ]);
-  const sig = ml_dsa65.sign(new TextEncoder().encode(canonical), hexToBytes(privateKeyHex));
+  const signature = signOp(domain, canonical, privateKeyHex);
   const entries = tags.map((t) => ({ spaceId: t.spaceId, minutesOccupied: t.minutesOccupied }));
-  return { type: 'ambient_tag_submit', accountId, day, tags: entries, timestamp, signature: bytesToHex(sig) };
+  return { type: 'ambient_tag_submit', accountId, day, tags: entries, timestamp, signature };
 }
 
 // ─── Payment signatures (ae-tx-v2) ──────────────────────────────────────

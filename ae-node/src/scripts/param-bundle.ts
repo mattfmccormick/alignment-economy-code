@@ -6,11 +6,14 @@
  *   npm run param:bundle -- --out bundle.json approval-validator-1.json approval-validator-2.json
  *   npm run param:bundle -- --submit http://127.0.0.1:3000 approval-*.json
  *
- * Every approval must name the same network, proposal id, key and value (the
- * files `npm run param:approve` writes). Duplicate approvals from one
- * validator are dropped. The bundle applies on-chain only if the approving
- * validators hold more than 2/3 of active stake when the block carrying it
- * commits; the node checks that before queueing and says so if not.
+ * Every approval must name the same network, genesis, proposal id, key, new
+ * value, previous value and expiry height (the files `npm run param:approve`
+ * writes). Duplicate approvals from one validator are dropped. The bundle
+ * applies on-chain only if, when the block carrying it commits, the approvers
+ * are more than 2/3 of the validators that signed that block AND hold more
+ * than 2/3 of their stake, the setting still has the previous value, and the
+ * expiry height has not passed. The node checks all of that before queueing
+ * and says so if not.
  *
  * --submit POSTs the bundle to <node>/api/v1/governance/param-changes. The
  * node queues it for the next block and gossips it to its peers.
@@ -23,9 +26,12 @@ import { paramChangeShapeProblem, type ParamApproval, type ParamChange } from '.
 
 interface ApprovalFile {
   networkId: string;
+  genesisHash: string;
   proposalId: string;
   key: string;
   value: unknown;
+  previousValue: unknown;
+  expiresAtHeight: number;
   approval: ParamApproval;
 }
 
@@ -43,6 +49,14 @@ Options:
 function fail(message: string): never {
   console.error(`\n${message}\n`);
   process.exit(1);
+}
+
+function sameJson(a: unknown, b: unknown): boolean {
+  try {
+    return canonicalParamJson(a) === canonicalParamJson(b);
+  } catch {
+    return false;
+  }
 }
 
 async function main(): Promise<void> {
@@ -71,13 +85,15 @@ async function main(): Promise<void> {
   });
 
   const first = approvals[0].data;
-  const firstValue = canonicalParamJson(first.value);
   const byValidator = new Map<string, ParamApproval>();
   for (const { file, data } of approvals) {
     if (data.networkId !== first.networkId) fail(`${file} is for network ${data.networkId}, not ${first.networkId}.`);
+    if (data.genesisHash !== first.genesisHash) fail(`${file} is for a different genesis (${String(data.genesisHash).slice(0, 16)}…).`);
     if (data.proposalId !== first.proposalId) fail(`${file} approves proposal ${data.proposalId}, not ${first.proposalId}.`);
     if (data.key !== first.key) fail(`${file} approves ${data.key}, not ${first.key}.`);
-    if (canonicalParamJson(data.value) !== firstValue) fail(`${file} approves a different value for ${first.key}.`);
+    if (!sameJson(data.value, first.value)) fail(`${file} approves a different value for ${first.key}.`);
+    if (!sameJson(data.previousValue, first.previousValue)) fail(`${file} was made against a different current value of ${first.key}.`);
+    if (data.expiresAtHeight !== first.expiresAtHeight) fail(`${file} expires at block ${data.expiresAtHeight}, not ${first.expiresAtHeight}.`);
     const a = data.approval;
     if (!a || typeof a.validatorAccountId !== 'string' || typeof a.signature !== 'string') {
       fail(`${file} has no approval in it.`);
@@ -91,6 +107,8 @@ async function main(): Promise<void> {
     proposalId: first.proposalId,
     key: first.key,
     value: first.value,
+    previousValue: first.previousValue,
+    expiresAtHeight: first.expiresAtHeight,
     approvals: [...byValidator.values()].sort((x, y) =>
       x.validatorAccountId < y.validatorAccountId ? -1 : x.validatorAccountId > y.validatorAccountId ? 1 : 0,
     ),
@@ -99,9 +117,10 @@ async function main(): Promise<void> {
   if (shape) fail(`The combined bundle is not valid: ${shape}`);
 
   console.log('');
-  console.log(`  ${bundle.key} = ${JSON.stringify(bundle.value)}`);
-  console.log(`    network      ${first.networkId}`);
+  console.log(`  ${bundle.key}: ${JSON.stringify(bundle.previousValue)} -> ${JSON.stringify(bundle.value)}`);
+  console.log(`    network      ${first.networkId} (genesis ${String(first.genesisHash).slice(0, 16)}…)`);
   console.log(`    proposal id  ${bundle.proposalId}`);
+  console.log(`    valid until  block ${bundle.expiresAtHeight}`);
   console.log(`    approvals    ${bundle.approvals.length}`);
   if (out) {
     writeFileSync(resolve(out), JSON.stringify(bundle, null, 2) + '\n');

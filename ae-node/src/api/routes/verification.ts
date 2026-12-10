@@ -10,21 +10,25 @@ import { getEvidenceForAccount, submitEvidence } from '../../verification/eviden
 import { calculateScore } from '../../verification/scoring.js';
 import { getMinerByAccount } from '../../mining/registration.js';
 import { getAccount } from '../../core/account.js';
-import { runTransaction } from '../../db/connection.js';
+import { chainDomain } from '../../core/chain-domain.js';
 import {
   verifyPanelOperation,
   validatePanelOperationApplicable,
   panelOperationShapeProblem,
+  panelQueueProblem,
   enqueuePanelOperation,
   derivePanelId,
   deriveReviewId,
+  DUPLICATE_FILE_PROBLEM,
   type PanelOperation,
 } from '../../verification/panel-operation.js';
 import {
   EVIDENCE_MAX_APPLICATION_BYTES,
   attachDraftsToPanel,
-  deleteEvidenceForPanel,
+  detachFromPanel,
+  evidenceStoreFor,
   findDrafts,
+  listEvidenceForPanel,
 } from '../../verification/evidence-files.js';
 import { resolveEvidenceHost, type EvidenceHostConfig } from '../../verification/evidence-host.js';
 import { requestOrigin } from './evidence.js';
@@ -35,6 +39,14 @@ export function verificationRoutes(
   evidenceHost: EvidenceHostConfig = {},
 ): Router {
   const router = Router();
+
+  /** 503 when this node's panel queue cannot take the op (full, or too many from this account). */
+  function refuseIfQueueFull(op: PanelOperation, res: import('express').Response): boolean {
+    const full = panelQueueProblem(db, op);
+    if (!full) return false;
+    res.status(503).json({ success: false, error: { code: 'PANEL_QUEUE_FULL', message: full } });
+    return true;
+  }
 
   // ── PARTICIPANT-FACING ────────────────────────────────────────
 
@@ -79,19 +91,24 @@ export function verificationRoutes(
         res.status(400).json({ success: false, error: { code: 'INVALID_OP', message: shape } });
         return;
       }
-      if (!verifyPanelOperation(op, acct.publicKey)) {
+      if (!verifyPanelOperation(op, acct.publicKey, chainDomain(db))) {
         res.status(401).json({
           success: false,
           error: { code: 'INVALID_OP_SIGNATURE', message: 'panel operation signature does not verify' },
         });
         return;
       }
+      // The same rules every node applies at commit (panel-operation.ts
+      // panelOperationProblem), the duplicate-file rule included.
       const problem = validatePanelOperationApplicable(db, op);
       if (problem) {
-        res.status(400).json({ success: false, error: { code: 'OP_NOT_APPLICABLE', message: problem } });
+        const code = problem === DUPLICATE_FILE_PROBLEM ? 'DUPLICATE_CREDENTIAL' : 'OP_NOT_APPLICABLE';
+        res.status(code === 'DUPLICATE_CREDENTIAL' ? 409 : 400).json({ success: false, error: { code, message: problem } });
         return;
       }
-      const panelId = derivePanelId(op);
+      if (refuseIfQueueFull(op, res)) return;
+      const panelId = derivePanelId(op, chainDomain(db));
+      const store = evidenceStoreFor(db);
       if (op.evidenceHashes.length > 0) {
         const host = resolveEvidenceHost(db, evidenceHost, requestOrigin(req));
         if (!host.ok) {
@@ -108,7 +125,7 @@ export function verificationRoutes(
           });
           return;
         }
-        const { found, missing } = findDrafts(db, accountId, op.evidenceHashes);
+        const { found, missing } = findDrafts(store, accountId, op.evidenceHashes);
         if (missing.length > 0) {
           res.status(400).json({
             success: false,
@@ -126,24 +143,19 @@ export function verificationRoutes(
           });
           return;
         }
-        for (const h of op.evidenceHashes) {
-          if (verificationStore(db).findPanelAccountsByEvidenceHash(h, accountId).length > 0) {
-            res.status(409).json({
-              success: false,
-              error: { code: 'DUPLICATE_CREDENTIAL', message: 'One of these files was already used to verify another account.' },
-            });
-            return;
-          }
-        }
       }
-      // Queue the op and link the files in one step, so a failure cannot leave
-      // a queued request whose files are still loose drafts (or the reverse).
-      runTransaction(db, () => {
+      // Link the files, then queue the op. They live in two databases (files
+      // never share the consensus database), so if queueing fails the files go
+      // back to being drafts rather than sitting attached to nothing.
+      if (op.evidenceHashes.length > 0) {
+        attachDraftsToPanel(store, accountId, op.evidenceHashes, panelId, Math.floor(Date.now() / 1000), op.timestamp);
+      }
+      try {
         enqueuePanelOperation(db, op);
-        if (op.evidenceHashes.length > 0) {
-          attachDraftsToPanel(db, accountId, op.evidenceHashes, panelId, Math.floor(Date.now() / 1000));
-        }
-      });
+      } catch (err) {
+        if (op.evidenceHashes.length > 0) detachFromPanel(store, accountId, panelId);
+        throw err;
+      }
       panelOpBroadcaster?.(op);
       res.json({
         success: true,
@@ -155,9 +167,10 @@ export function verificationRoutes(
 
   // POST /verification/panels/:id/withdraw - the applicant takes back their own
   // open request. Carries a signed panel_withdraw op (payload.op) that closes
-  // the panel on every node at commit, so no score can count after it. Any
-  // evidence files this node holds for the panel are deleted right away; the
-  // files live only on the node they were uploaded to.
+  // the panel on every node at commit, so no score can count after it. The
+  // evidence files this node holds for the panel are deleted when that block
+  // applies here, not now: until then the panel is still open on chain and
+  // miners may still be reviewing it.
   router.post('/panels/:id/withdraw', authMiddleware(db), (req, res, next) => {
     try {
       const accountId = req.accountId!;
@@ -186,7 +199,7 @@ export function verificationRoutes(
         res.status(400).json({ success: false, error: { code: 'PANEL_MISMATCH', message: 'op.panelId does not match the URL' } });
         return;
       }
-      if (!verifyPanelOperation(op, acct.publicKey)) {
+      if (!verifyPanelOperation(op, acct.publicKey, chainDomain(db))) {
         res.status(401).json({
           success: false,
           error: { code: 'INVALID_OP_SIGNATURE', message: 'panel operation signature does not verify' },
@@ -198,15 +211,14 @@ export function verificationRoutes(
         res.status(400).json({ success: false, error: { code: 'OP_NOT_APPLICABLE', message: problem } });
         return;
       }
-      let deletedFiles = 0;
-      runTransaction(db, () => {
-        enqueuePanelOperation(db, op);
-        deletedFiles = deleteEvidenceForPanel(db, panelId);
-      });
+      if (refuseIfQueueFull(op, res)) return;
+      enqueuePanelOperation(db, op);
       panelOpBroadcaster?.(op);
       res.json({
         success: true,
-        data: { status: 'pending', panelId, deletedFiles },
+        // filesToDelete: how many files this node will delete once the
+        // withdrawal is on chain.
+        data: { status: 'pending', panelId, filesToDelete: listEvidenceForPanel(evidenceStoreFor(db), panelId).length },
         meta: { timestamp: Math.floor(Date.now() / 1000) },
       });
     } catch (e) { next(e); }
@@ -384,7 +396,7 @@ export function verificationRoutes(
         });
         return;
       }
-      if (!verifyPanelOperation(op, acct.publicKey)) {
+      if (!verifyPanelOperation(op, acct.publicKey, chainDomain(db))) {
         res.status(401).json({
           success: false,
           error: { code: 'INVALID_OP_SIGNATURE', message: 'panel operation signature does not verify' },
@@ -396,11 +408,12 @@ export function verificationRoutes(
         res.status(400).json({ success: false, error: { code: 'OP_NOT_APPLICABLE', message: problem } });
         return;
       }
+      if (refuseIfQueueFull(op, res)) return;
       enqueuePanelOperation(db, op);
       panelOpBroadcaster?.(op);
       res.json({
         success: true,
-        data: { status: 'pending', reviewId: deriveReviewId(op) },
+        data: { status: 'pending', reviewId: deriveReviewId(op, chainDomain(db)) },
         meta: { timestamp: Math.floor(Date.now() / 1000) },
       });
     } catch (e) { next(e); }
