@@ -70,6 +70,66 @@ export interface SyncState {
   syncPeer: string | null;
 }
 
+/**
+ * One block as a sync reply carries it: the block, its transaction ids and
+ * full transactions (for replay), the certificate for its parent, and its own
+ * certificate when this node holds one. The continuation file carries the
+ * stopped chain's last block in this same form (node/continuation.ts), so a
+ * node one block behind replays it exactly as catch-up sync would.
+ */
+export function syncBlockEntry(
+  db: DatabaseSync,
+  block: NonNullable<ReturnType<typeof getBlock>>,
+  txStore: SqliteTransactionStore = new SqliteTransactionStore(db),
+  bStore: ReturnType<typeof blockStore> = blockStore(db),
+): Record<string, unknown> {
+  const serialized = serializeBlock(block as unknown as Record<string, unknown>);
+  const txRows = txStore.findTransactionsByBlock(block.number);
+  const txIds = txRows.map((t) => t.id);
+  const transactions = txRows.map((t) => ({
+    id: t.id,
+    from: t.from,
+    to: t.to,
+    amount: t.amount,
+    fee: t.fee,
+    netAmount: t.netAmount,
+    pointType: t.pointType,
+    isInPerson: t.isInPerson,
+    // recipientIsHuman and receiverSignature are part of the SIGNED
+    // payload (core/transaction.ts:440-463) and, for in-person txs, are
+    // what the countersignature check needs. Omitting them here made a
+    // syncing node default them to false/null (runner.ts sync path uses
+    // `?? false` / `?? null`), so the replayed tx no longer matched its
+    // own signature or reproduced the merkle root, and the node wedged on
+    // the first block carrying such a tx. The live-gossip path
+    // (txRowToWire) already ships both.
+    recipientIsHuman: t.recipientIsHuman,
+    receiverSignature: t.receiverSignature,
+    memo: t.memo,
+    signature: t.signature,
+    timestamp: t.timestamp,
+  }));
+  // Block N's parentCertificate proves block N-1 was finalized.
+  // Block 1's parent is genesis (no cert) — left undefined so
+  // validateIncomingBlock skips the parent-cert check.
+  const parentCertificate =
+    block.number >= 2 ? (bStore.findCommitCertificate(block.number - 1) ?? undefined) : undefined;
+  // This block's own certificate, so the receiver can check it was
+  // finalized before applying it (see the blocks:received handler).
+  const commitCertificate = bStore.findCommitCertificate(block.number) ?? undefined;
+  // No validator-set snapshot: receivers verify certificates against their
+  // own snapshot for the height (validateIncomingBlock), never one a sender
+  // supplies, so it was only bytes (up to a few hundred KiB a block on a
+  // large set). Live gossip stopped sending it for the same reason.
+  return {
+    ...serialized,
+    txIds,
+    transactions,
+    parentCertificate,
+    commitCertificate,
+  };
+}
+
 export class ChainSync {
   private db: DatabaseSync;
   private peerManager: PeerManager;
@@ -488,66 +548,7 @@ export class ChainSync {
       for (let i = from; i <= to; i++) {
         const block = getBlock(this.db, i);
         if (!block) break; // no more blocks
-        const serialized = serializeBlock(block as unknown as Record<string, unknown>);
-        const txRows = txStore.findTransactionsByBlock(i);
-        const txIds = txRows.map((t) => t.id);
-        const transactions = txRows.map((t) => ({
-          id: t.id,
-          from: t.from,
-          to: t.to,
-          amount: t.amount,
-          fee: t.fee,
-          netAmount: t.netAmount,
-          pointType: t.pointType,
-          isInPerson: t.isInPerson,
-          // recipientIsHuman and receiverSignature are part of the SIGNED
-          // payload (core/transaction.ts:440-463) and, for in-person txs, are
-          // what the countersignature check needs. Omitting them here made a
-          // syncing node default them to false/null (runner.ts sync path uses
-          // `?? false` / `?? null`), so the replayed tx no longer matched its
-          // own signature or reproduced the merkle root, and the node wedged on
-          // the first block carrying such a tx. The live-gossip path
-          // (txRowToWire) already ships both.
-          recipientIsHuman: t.recipientIsHuman,
-          receiverSignature: t.receiverSignature,
-          memo: t.memo,
-          signature: t.signature,
-          timestamp: t.timestamp,
-        }));
-        // Block N's parentCertificate proves block N-1 was finalized.
-        // Block 1's parent is genesis (no cert) — left undefined so
-        // validateIncomingBlock skips the parent-cert check.
-        const parentCertificate =
-          i >= 2 ? (bStore.findCommitCertificate(i - 1) ?? undefined) : undefined;
-        // This block's own certificate, so the receiver can check it was
-        // finalized before applying it (see the blocks:received handler).
-        const commitCertificate = bStore.findCommitCertificate(i) ?? undefined;
-        // The validator-set snapshot from block N-1 — what signed the
-        // cert. Without this, slashed validators' old signatures fail
-        // to verify because their entries are inactive in the current set.
-        // bigint stake → string for JSON serialization, mirroring
-        // BftBlockProducer's live-gossip path. The receiver's
-        // validateIncomingBlock parses stake back to bigint via
-        // SnapshotValidatorSet. Without this, JSON.stringify throws
-        // "Do not know how to serialize a BigInt" the moment a sync reply
-        // includes any block N >= 2 (every one of which carries a snapshot),
-        // which silently broke catch-up sync for a restarted validator.
-        const parentValidatorSnapshotRaw =
-          i >= 2 ? (bStore.findValidatorSnapshot(i - 1) ?? undefined) : undefined;
-        const parentValidatorSnapshot = parentValidatorSnapshotRaw
-          ? parentValidatorSnapshotRaw.map((v) => ({
-              ...v,
-              stake: v.stake.toString() as unknown as bigint,
-            }))
-          : undefined;
-        const entry = {
-          ...serialized,
-          txIds,
-          transactions,
-          parentCertificate,
-          parentValidatorSnapshot,
-          commitCertificate,
-        };
+        const entry = syncBlockEntry(this.db, block, txStore, bStore);
         // Stop at the byte budget, but always send at least one block: the
         // largest valid block, with its certificates, fits in one message.
         const size = jsonBytes(entry) + 1;
