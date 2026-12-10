@@ -205,6 +205,24 @@ const ALLOWED_KEYS: Record<CourtOperationType, readonly string[]> = {
   court_appeal: ['type', 'accountId', 'timestamp', 'signature', 'caseId', 'stakePercent'],
 };
 
+/**
+ * Text the court stores: well-formed Unicode (no lone surrogate halves) and no
+ * control characters except tab, line feed and carriage return (and none at
+ * all in file names). Control characters serve no reader, and in JSON each
+ * one costs six bytes, so they would let a post outgrow its character limit
+ * on the wire.
+ */
+// eslint-disable-next-line no-control-regex
+const TEXT_FORBIDDEN_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+// eslint-disable-next-line no-control-regex
+const NAME_FORBIDDEN_RE = /[\u0000-\u001f\u007f-\u009f]/;
+
+function textProblem(v: unknown): string | null {
+  if (typeof v !== 'string' || v.length > MAX_ARGUMENT_CHARS) return `text must be at most ${MAX_ARGUMENT_CHARS} characters`;
+  if (TEXT_FORBIDDEN_RE.test(v)) return 'text may not contain control characters (other than tabs and line breaks) or broken characters';
+  return null;
+}
+
 function attachmentsProblem(raw: unknown): string | null {
   if (!Array.isArray(raw)) return 'attachments must be a list';
   if (raw.length > MAX_ATTACHMENTS) return `at most ${MAX_ATTACHMENTS} files per post`;
@@ -216,6 +234,7 @@ function attachmentsProblem(raw: unknown): string | null {
     if (typeof name !== 'string' || name.trim() !== name || name.length < 1 || name.length > 200) {
       return 'each file needs a trimmed name of 1 to 200 characters';
     }
+    if (NAME_FORBIDDEN_RE.test(name) || TEXT_FORBIDDEN_RE.test(name)) return 'file names may not contain control characters or broken characters';
     if (typeof hash !== 'string' || !HEX64_RE.test(hash)) return 'each file needs its SHA-256 fingerprint (64 lowercase hex)';
   }
   return null;
@@ -256,11 +275,13 @@ export function courtOperationShapeProblem(raw: unknown): string | null {
       }
       const p = percentProblem(op.stakePercent);
       if (p) return p;
-      if (typeof op.text !== 'string' || op.text.length > MAX_ARGUMENT_CHARS) return `text must be at most ${MAX_ARGUMENT_CHARS} characters`;
+      const t = textProblem(op.text);
+      if (t) return t;
       return attachmentsProblem(op.attachments);
     }
     case 'court_argue': {
-      if (typeof op.text !== 'string' || op.text.length > MAX_ARGUMENT_CHARS) return `text must be at most ${MAX_ARGUMENT_CHARS} characters`;
+      const t = textProblem(op.text);
+      if (t) return t;
       const a = attachmentsProblem(op.attachments);
       if (a) return a;
       if (!Array.isArray(op.offers) || op.offers.length > 2) return 'offers must be a list of call and/or in_person';
@@ -269,7 +290,7 @@ export function courtOperationShapeProblem(raw: unknown): string | null {
         if (typeof o !== 'string' || !OFFERS.has(o) || seen.has(o)) return 'offers must be a list of call and/or in_person, each once';
         seen.add(o);
       }
-      if (op.text.trim() === '' && (op.attachments as unknown[]).length === 0 && op.offers.length === 0) {
+      if ((op.text as string).trim() === '' && (op.attachments as unknown[]).length === 0 && op.offers.length === 0) {
         return 'an argument needs text, a file or an offer to meet';
       }
       return null;
@@ -367,8 +388,14 @@ export function courtOpWireBytes(op: CourtOperation): number {
   return Buffer.byteLength(JSON.stringify(op), 'utf8');
 }
 
-/** Wire bytes of court operations one block may carry, so a full lane stays far below the 8 MiB peer message cap. */
-export const MAX_COURT_LANE_BYTES = 1_000_000;
+/**
+ * Wire bytes of court operations one block may carry, so a full lane stays far
+ * below the 8 MiB peer message cap. A signed vote is about 7 KB (the ML-DSA-65
+ * signature is most of it), so 200 votes fit; the largest argument is about
+ * 30 KB, so about 65 of those do. The producer stops filling at this budget
+ * (court/admission.ts) and a block over it is refused (network/block-validator.ts).
+ */
+export const MAX_COURT_LANE_BYTES = 2_000_000;
 
 // ─── Persisted queue ───────────────────────────────────────────────────────
 

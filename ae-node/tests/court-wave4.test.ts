@@ -8,11 +8,14 @@ import type { DatabaseSync } from 'node:sqlite';
 import {
   computeCourtOperationsHash,
   courtOpContentKey,
+  courtOpWireBytes,
+  courtOperationShapeProblem,
   courtQueueProblem,
   enqueueCourtOperation,
   pageCourtQueue,
   pendingCourtOperationCount,
   removeStaleCourtOperations,
+  MAX_COURT_LANE_BYTES,
   MAX_PENDING_COURT_OPS_PER_PEER,
   type CourtOperation,
   type CourtOpFile,
@@ -24,6 +27,7 @@ import { eligibleJurors, jurySeed, MAX_JURY_DRAWS_PER_BLOCK } from '../src/court
 import { PRECISION } from '../src/core/constants.js';
 import { fileCase, seatJury, vote } from './helpers/court-case.js';
 import { registerMiner } from '../src/mining/registration.js';
+import { checkBlockContentIntegrity } from '../src/network/block-validator.js';
 import { getLatestBlock } from '../src/core/block.js';
 import { computeStateRoot } from '../src/core/state-root.js';
 import {
@@ -324,5 +328,52 @@ describe('13. protection after an innocent verdict', () => {
     commitCourt(nodes, { advance: 86_400 + 600 });
     assert.match(String(check('alice')), /protected from your challenges/);
     assert.equal(check(other), null);
+  });
+});
+
+describe('7. court messages stay small on the wire', () => {
+  const argue = (net: CourtNetwork, db: DatabaseSync, who: string, text: string, attachments: Array<{ name: string; hash: string }> = []) =>
+    net.sign(db, who, { type: 'court_argue', caseId: 'e'.repeat(40), text, attachments, offers: [] } as never);
+
+  it('text may not carry control characters or broken characters; tabs, line breaks and emoji are fine', () => {
+    const net = makeCourtNetwork();
+    const db = openCourtNode(net);
+    for (const bad of ['a\u0000b', 'esc \u001b[31m', 'del \u007f', 'half \ud83d alone', 'nel \u0085']) {
+      assert.match(String(courtOperationShapeProblem(argue(net, db, 'alice', bad))), /control characters|broken characters/, JSON.stringify(bad));
+    }
+    assert.equal(courtOperationShapeProblem(argue(net, db, 'alice', 'line one\nline two\r\n\tindented 😀')), null);
+    assert.match(String(courtOperationShapeProblem(argue(net, db, 'alice', 'see file', [{ name: 'a\nb.txt', hash: 'ab'.repeat(32) }]))), /file names/);
+  });
+
+  it(`a block whose court operations pass ${MAX_COURT_LANE_BYTES} bytes is refused, and the producer never builds one`, () => {
+    const net = makeCourtNetwork({ jurors: 13 });
+    const db = openCourtNode(net);
+    const big = '€'.repeat(4990); // about 15,000 bytes of text each
+    const caseId = openOn(net, [db]);
+    const ops: CourtOperation[] = [];
+    for (const who of ['alice', 'bob']) {
+      for (let k = 0; k < 50; k++) ops.push(net.sign(db, who, { type: 'court_argue', caseId, text: `${big} ${k}`, attachments: [], offers: [] } as never));
+    }
+    const bytes = ops.reduce((n, op) => n + courtOpWireBytes(op), 0);
+    assert.ok(bytes > MAX_COURT_LANE_BYTES && ops.length <= 200);
+    const result = checkBlockContentIntegrity(buildCourtPayload(db, { court: ops }));
+    assert.equal(result.valid, false);
+    assert.match(String(result.error), /bytes, more than/);
+    // The producer stops at the budget.
+    const now = getLatestBlock(db)!.timestamp + 10;
+    for (const op of ops) enqueueCourtOperation(db, op, now);
+    const picked = selectCourtOperationsForBlock(db, now);
+    assert.ok(picked.length > 0 && picked.length < ops.length);
+    assert.ok(picked.reduce((n, op) => n + courtOpWireBytes(op), 0) <= MAX_COURT_LANE_BYTES);
+    assert.equal(checkBlockContentIntegrity(buildCourtPayload(db, { court: picked })).valid, true);
+  });
+
+  it('a block may not carry one operation twice under two spellings of its signature', () => {
+    const net = makeCourtNetwork();
+    const db = openCourtNode(net);
+    const op = argue(net, db, 'alice', 'hello');
+    const result = checkBlockContentIntegrity(buildCourtPayload(db, { court: [op, { ...op, signature: op.signature + '00' }] }));
+    assert.equal(result.valid, false);
+    assert.match(String(result.error), /repeats an operation/);
   });
 });
