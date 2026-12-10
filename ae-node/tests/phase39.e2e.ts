@@ -37,6 +37,7 @@ import { registerValidator } from '../src/core/consensus/registration.js';
 import { BFTConsensus } from '../src/core/consensus/BFTConsensus.js';
 import { signVote } from '../src/core/consensus/votes.js';
 import { chainDomainFor } from '../src/core/consensus/chain-domain.js';
+import type { Block } from '../src/core/types.js';
 import {
   buildCommitCertificate,
   computeCertHash,
@@ -107,9 +108,15 @@ describe('Phase 39: Multi-block BFT catch-up sync', () => {
     // use 2/3+ but the wiring is identical.
     const validatorIdentity = generateNodeIdentity();
     const validatorAccountId = 'val-multi-sync';
-    const vrfPublicKey = Ed25519VrfProvider.generateKeyPair().publicKey;
+    // Every block after genesis carries its proposer's VRF proof, so keep the
+    // secret half to prove blocks 1-3 with.
+    const vrfKeys = Ed25519VrfProvider.generateKeyPair();
+    const vrfPublicKey = vrfKeys.publicKey;
+    const proposer = { accountId: validatorAccountId, vrfSecretKey: vrfKeys.secretKey };
 
-    function setupDb(): { db: DatabaseSync; set: SqliteValidatorSet } {
+    // The follower starts from the source's genesis block (a genesis made on
+    // its own would carry a different timestamp once a second ticks over).
+    function setupDb(genesis?: Block): { db: DatabaseSync; set: SqliteValidatorSet } {
       const db = freshDb();
       const acct = createAccount(db, 'individual', 1, 100);
       db.prepare('UPDATE accounts SET id = ? WHERE id = ?').run(
@@ -126,7 +133,8 @@ describe('Phase 39: Multi-block BFT catch-up sync', () => {
         vrfPublicKey,
         stake: pts(200),
       });
-      createGenesisBlock(db);
+      if (genesis) blockStore(db).insert(genesis, /* isGenesis */ true);
+      else createGenesisBlock(db);
       return { db, set: new SqliteValidatorSet(db) };
     }
 
@@ -160,23 +168,23 @@ describe('Phase 39: Multi-block BFT catch-up sync', () => {
     }
 
     // Block 1 (no parent cert — parent is genesis, hash uses null cert)
-    const block1 = createBlock(source.db, 1, []);
+    const block1 = createBlock(source.db, 1, [], null, null, proposer);
     const cert1 = buildCertFor(block1.hash, 1);
     sourceStore.saveCommitCertificate(1, cert1);
     // Block 2 — cert-in-block-hash promotion (Session 39): block 2's
     // canonical hash includes the hash of cert1, binding the parent cert
     // into chain history.
-    const block2 = createBlock(source.db, 1, [], null, computeCertHash(cert1));
+    const block2 = createBlock(source.db, 1, [], null, computeCertHash(cert1), proposer);
     const cert2 = buildCertFor(block2.hash, 2);
     sourceStore.saveCommitCertificate(2, cert2);
     // Block 3 — same pattern, binding cert2.
-    const block3 = createBlock(source.db, 1, [], null, computeCertHash(cert2));
+    const block3 = createBlock(source.db, 1, [], null, computeCertHash(cert2), proposer);
     sourceStore.saveCommitCertificate(3, buildCertFor(block3.hash, 3));
 
     assert.equal(getLatestBlock(source.db)!.number, 3);
 
     // ── FOLLOWER: just genesis ────────────────────────────────────────
-    const follower = setupDb();
+    const follower = setupDb(blockStore(source.db).findByNumber(0)!);
     dbs.push(follower.db);
 
     // ── PeerManagers ──────────────────────────────────────────────────
