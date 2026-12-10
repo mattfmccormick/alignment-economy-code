@@ -187,10 +187,14 @@ export class AENode {
           typeof senderPublicKey === 'string' && /^[0-9a-f]{64}$/.test(senderPublicKey)
             ? (`peer:${senderPublicKey}` as const)
             : 'peer:unknown';
-        if (submitAccountRegistration(this.db, data, source) === 'queued') {
+        const outcome = submitAccountRegistration(this.db, data, source);
+        // 'relayed': a fresh registration for an account whose first one
+        // waits here. Ours stays; this one travels on to nodes that missed
+        // the first (the wallet makes one when the first sits too long).
+        if (outcome === 'queued' || outcome === 'relayed') {
           relay?.();
           const id = String((data as { accountId?: unknown })?.accountId ?? '?');
-          logger.info('p2p', `Queued gossiped account registration ${id.slice(0, 12)}…`);
+          logger.info('p2p', `${outcome === 'queued' ? 'Queued' : 'Passed on'} gossiped account registration ${id.slice(0, 12)}…`);
         }
       } catch (err) {
         // A malformed or forged registration is the sender's problem, not
@@ -263,14 +267,20 @@ export class AENode {
     // review, an open panel to score, a day's validity) plus this node's queue
     // bounds, all checked before the signature, the one expensive step. Before
     // this only the signature was checked, so a peer could queue requests the
-    // API would refuse and fill the queue with them.
-    this.peerManager.on('panel_op:received', (data: unknown, _senderId?: unknown, _senderPublicKey?: unknown, relay?: () => void) => {
+    // API would refuse and fill the queue with them. Each peer's requests count
+    // against its own share, keyed on the public key peer.ts authenticated (as
+    // for registrations), and this node's own users go first at drain.
+    this.peerManager.on('panel_op:received', (data: unknown, _senderId?: unknown, senderPublicKey?: unknown, relay?: () => void) => {
       try {
         const op = data as PanelOperation;
         if (panelOperationShapeProblem(op) !== null) return;
         const acct = getAccount(this.db, op.accountId);
         if (!acct) return;
-        const problem = panelAdmissionProblem(this.db, op);
+        const source =
+          typeof senderPublicKey === 'string' && /^[0-9a-f]{64}$/.test(senderPublicKey)
+            ? (`peer:${senderPublicKey}` as const)
+            : 'peer:unknown';
+        const problem = panelAdmissionProblem(this.db, op, undefined, source);
         if (problem) {
           logger.warn('p2p', `Rejected gossiped panel op (${op.type}): ${problem}`);
           return;
@@ -279,7 +289,7 @@ export class AENode {
           logger.warn('p2p', 'Rejected gossiped panel op: signature does not verify');
           return;
         }
-        if (enqueuePanelOperation(this.db, op) === 0) return; // already queued
+        if (enqueuePanelOperation(this.db, op, source) === 0) return; // already queued
         relay?.();
         logger.info('p2p', `Queued gossiped panel op (${op.type}) from ${op.accountId.slice(0, 12)}…`);
       } catch (err) {

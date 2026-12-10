@@ -867,7 +867,8 @@ describe('schema v27 migration', () => {
     db.exec('DROP TABLE validator_unbonding; UPDATE schema_version SET version = 26');
     initializeSchema(db);
     const cols = (db.prepare('PRAGMA table_info(validator_unbonding)').all() as Array<{ name: string }>).map((c) => c.name);
-    assert.deepEqual(cols.sort(), ['account_id', 'amount', 'reason', 'started_height']);
+    // bonded_height comes with the v31 migration (the seat's start, for the slash).
+    assert.deepEqual(cols.sort(), ['account_id', 'amount', 'bonded_height', 'reason', 'started_height']);
     assert.equal((db.prepare('SELECT version FROM schema_version').get() as { version: number }).version, SCHEMA_VERSION);
   });
 });

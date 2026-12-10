@@ -21,6 +21,7 @@ import {
 } from '../core/consensus/validator-change.js';
 import {
   drainAccountRegistrations,
+  maintainAccountRegistrationQueue,
   removeAppliedAccountRegistrations,
 } from '../core/account-registration.js';
 import {
@@ -65,6 +66,9 @@ import {
 } from '../verification/evidence-files.js';
 import type { AENodeConfig } from './config.js';
 
+/** How often every node re-checks its account registration queue. */
+const REGISTRATION_QUEUE_CHECK_MS = 60_000;
+
 export class AENodeRunner {
   private config: AENodeConfig;
   private db!: DatabaseSync;
@@ -103,6 +107,8 @@ export class AENodeRunner {
    * never cleared at runtime: sync stops trying until the node is rebuilt.
    */
   private syncStoppedForStateRoot = false;
+  /** The once-a-minute re-check of the account registration queue (checkRegistrationQueue). */
+  private registrationQueueTimer: ReturnType<typeof setInterval> | null = null;
 
   /**
    * Null when consensus is healthy (or not in BFT mode). Non-null means the
@@ -147,6 +153,11 @@ export class AENodeRunner {
 
     // 6. Start the BFT consensus loop
     this.startBftBlockProducer();
+
+    // 7. Re-check the account registration queue once a minute, so nothing
+    // waits in it forever (a node that never proposes never drains it).
+    this.registrationQueueTimer = setInterval(() => this.checkRegistrationQueue(), REGISTRATION_QUEUE_CHECK_MS);
+    this.registrationQueueTimer.unref?.();
 
     // The day cycle needs no timer: it runs when a committed block crosses
     // 08:59 UTC, identically on every node (applyChainDayCycle).
@@ -537,7 +548,8 @@ export class AENodeRunner {
       // New accounts waiting for a block (POST /accounts here, or gossiped
       // from a peer). An account exists only once a block carries it, so this
       // queue is the only way one is ever made on a running network.
-      pendingAccountRegistrations: () => drainAccountRegistrations(this.db),
+      // Checked at the block's own timestamp, as validators will check it.
+      pendingAccountRegistrations: (blockTs) => drainAccountRegistrations(this.db, undefined, blockTs),
       onAccountRegistrationsApplied: (regs) => {
         const removed = removeAppliedAccountRegistrations(this.db, regs);
         if (removed > 0) {
@@ -561,7 +573,7 @@ export class AENodeRunner {
           logger.info('miner', `${removed} miner operation(s) committed on-chain and drained`);
         }
       },
-      pendingPanelOperations: () => drainPanelOperations(this.db),
+      pendingPanelOperations: (blockTs) => drainPanelOperations(this.db, undefined, blockTs),
       onPanelOperationsApplied: (ops) => {
         const removed = removeAppliedPanelOperations(this.db, ops);
         if (removed > 0) {
@@ -690,6 +702,22 @@ export class AENodeRunner {
     this.p2pNode?.broadcastEvidence(ev);
   }
 
+  /**
+   * Drop registrations that waited past their hour or no longer meet the
+   * difficulty (GET /accounts/:id then tells the wallet to send a fresh one),
+   * and send the longest-quiet survivors to peers again, in case the
+   * validators missed them. This node's queue only; never chain state.
+   */
+  private checkRegistrationQueue(): void {
+    try {
+      const { dropped, resend } = maintainAccountRegistrationQueue(this.db);
+      for (const reg of resend) this.p2pNode?.broadcastAccount(reg);
+      if (dropped > 0) logger.info('accounts', `${dropped} waiting account registration(s) dropped from the queue`);
+    } catch (err) {
+      logger.warn('accounts', `Account registration queue check failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
   private registerSignalHandlers(): void {
     const shutdown = () => {
       logger.info('node', 'Shutting down...');
@@ -702,6 +730,10 @@ export class AENodeRunner {
   }
 
   stop(): void {
+    if (this.registrationQueueTimer) {
+      clearInterval(this.registrationQueueTimer);
+      this.registrationQueueTimer = null;
+    }
     if (this.bftBlockProducer) {
       this.bftBlockProducer.stop();
       this.bftBlockProducer = null;
