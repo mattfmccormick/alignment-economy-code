@@ -765,47 +765,47 @@ async function registerAccount(args: {
   }
 
   async function proveSendAndWait(): Promise<RegisterAccountResult> {
-  let networkId: string;
-  let genesisHash: string;
-  let powBits = DEFAULT_REGISTRATION_POW_BITS;
-  try {
-    const status = await request<
-      ApiResponse<{ networkId?: string; genesisHash?: string; accountRegistration?: { powBits?: number } }>
-    >('GET', '/status');
-    networkId = status.data?.networkId ?? '';
-    genesisHash = status.data?.genesisHash ?? '';
-    powBits = status.data?.accountRegistration?.powBits ?? DEFAULT_REGISTRATION_POW_BITS;
-  } catch (err) {
-    return fail('NODE_UNREACHABLE', err instanceof Error ? err.message : String(err));
-  }
-  if (!networkId) return fail('NO_NETWORK_ID', 'Could not read the network id from the node.');
-  if (!genesisHash) return fail('NO_GENESIS_HASH', 'Could not read which chain this node is on. Update the node, then try again.');
+    let networkId: string;
+    let genesisHash: string;
+    let powBits = DEFAULT_REGISTRATION_POW_BITS;
+    try {
+      const status = await request<
+        ApiResponse<{ networkId?: string; genesisHash?: string; accountRegistration?: { powBits?: number } }>
+      >('GET', '/status');
+      networkId = status.data?.networkId ?? '';
+      genesisHash = status.data?.genesisHash ?? '';
+      powBits = status.data?.accountRegistration?.powBits ?? DEFAULT_REGISTRATION_POW_BITS;
+    } catch (err) {
+      return fail('NODE_UNREACHABLE', err instanceof Error ? err.message : String(err));
+    }
+    if (!networkId) return fail('NO_NETWORK_ID', 'Could not read the network id from the node.');
+    if (!genesisHash) return fail('NO_GENESIS_HASH', 'Could not read which chain this node is on. Update the node, then try again.');
 
-  args.onStage?.({ stage: 'working', percent: 0 });
-  let reg: AccountRegistration;
-  try {
-    reg = await buildAccountRegistration({
-      networkId,
-      genesisHash,
-      publicKey,
-      privateKey: args.privateKey,
-      type: args.type,
-      powBits,
-      signal: args.signal,
-      onProgress: (p) => args.onStage?.({ stage: 'working', percent: p.percent }),
-    });
-  } catch (err) {
-    return fail('CANCELLED', err instanceof Error ? err.message : String(err));
-  }
+    args.onStage?.({ stage: 'working', percent: 0 });
+    let reg: AccountRegistration;
+    try {
+      reg = await buildAccountRegistration({
+        networkId,
+        genesisHash,
+        publicKey,
+        privateKey: args.privateKey,
+        type: args.type,
+        powBits,
+        signal: args.signal,
+        onProgress: (p) => args.onStage?.({ stage: 'working', percent: p.percent }),
+      });
+    } catch (err) {
+      return fail('CANCELLED', err instanceof Error ? err.message : String(err));
+    }
 
-  args.onStage?.({ stage: 'sending' });
-  try {
-    await api.createAccount(reg);
-  } catch (err) {
-    const nodeMessage = err instanceof ApiError && typeof err.error?.message === 'string' ? err.error.message : undefined;
-    return fail(err instanceof ApiError ? err.code ?? 'UNKNOWN' : 'NODE_UNREACHABLE', nodeMessage ?? (err instanceof Error ? err.message : String(err)));
-  }
-  args.onStage?.({ stage: 'waiting', secondsWaited: 0 });
-  return wait(true);
+    args.onStage?.({ stage: 'sending' });
+    try {
+      await api.createAccount(reg);
+    } catch (err) {
+      const nodeMessage = err instanceof ApiError && typeof err.error?.message === 'string' ? err.error.message : undefined;
+      return fail(err instanceof ApiError ? err.code ?? 'UNKNOWN' : 'NODE_UNREACHABLE', nodeMessage ?? (err instanceof Error ? err.message : String(err)));
+    }
+    args.onStage?.({ stage: 'waiting', secondsWaited: 0 });
+    return wait(true);
   }
 }

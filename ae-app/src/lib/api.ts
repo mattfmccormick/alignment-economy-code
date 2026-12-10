@@ -380,43 +380,43 @@ async function registerAccount(args: {
   }
 
   async function proveSendAndWait(): Promise<RegisterAccountResult> {
-  const status = await request<{
-    networkId?: string;
-    genesisHash?: string;
-    accountRegistration?: { powBits?: number };
-  }>('GET', '/status');
-  const networkId = status.data?.networkId;
-  const genesisHash = status.data?.genesisHash;
-  if (!status.success || typeof networkId !== 'string' || networkId.length === 0) {
-    return fail(status.error?.code ?? 'NO_NETWORK_ID', status.error?.message ?? 'Could not read the network id from the node.');
-  }
-  if (typeof genesisHash !== 'string' || genesisHash.length === 0) {
-    return fail('NO_GENESIS_HASH', 'Could not read which chain this node is on. Update the node, then try again.');
-  }
-  const powBits = status.data?.accountRegistration?.powBits ?? DEFAULT_REGISTRATION_POW_BITS;
+    const status = await request<{
+      networkId?: string;
+      genesisHash?: string;
+      accountRegistration?: { powBits?: number };
+    }>('GET', '/status');
+    const networkId = status.data?.networkId;
+    const genesisHash = status.data?.genesisHash;
+    if (!status.success || typeof networkId !== 'string' || networkId.length === 0) {
+      return fail(status.error?.code ?? 'NO_NETWORK_ID', status.error?.message ?? 'Could not read the network id from the node.');
+    }
+    if (typeof genesisHash !== 'string' || genesisHash.length === 0) {
+      return fail('NO_GENESIS_HASH', 'Could not read which chain this node is on. Update the node, then try again.');
+    }
+    const powBits = status.data?.accountRegistration?.powBits ?? DEFAULT_REGISTRATION_POW_BITS;
 
-  args.onStage?.({ stage: 'working', percent: 0 });
-  let reg: AccountRegistration;
-  try {
-    reg = await buildAccountRegistration({
-      networkId,
-      genesisHash,
-      publicKey,
-      privateKey: args.privateKey,
-      type: args.type,
-      powBits,
-      signal: args.signal,
-      onProgress: (p) => args.onStage?.({ stage: 'working', percent: p.percent }),
-    });
-  } catch (e) {
-    return fail('CANCELLED', e instanceof Error ? e.message : String(e));
-  }
+    args.onStage?.({ stage: 'working', percent: 0 });
+    let reg: AccountRegistration;
+    try {
+      reg = await buildAccountRegistration({
+        networkId,
+        genesisHash,
+        publicKey,
+        privateKey: args.privateKey,
+        type: args.type,
+        powBits,
+        signal: args.signal,
+        onProgress: (p) => args.onStage?.({ stage: 'working', percent: p.percent }),
+      });
+    } catch (e) {
+      return fail('CANCELLED', e instanceof Error ? e.message : String(e));
+    }
 
-  args.onStage?.({ stage: 'sending' });
-  const sent = await api.createAccount(reg);
-  if (!sent.success) return fail(sent.error?.code ?? 'UNKNOWN', sent.error?.message ?? 'The node did not accept the new account.');
-  args.onStage?.({ stage: 'waiting', secondsWaited: 0 });
-  return wait(true);
+    args.onStage?.({ stage: 'sending' });
+    const sent = await api.createAccount(reg);
+    if (!sent.success) return fail(sent.error?.code ?? 'UNKNOWN', sent.error?.message ?? 'The node did not accept the new account.');
+    args.onStage?.({ stage: 'waiting', secondsWaited: 0 });
+    return wait(true);
   }
 }
 
