@@ -1,4 +1,4 @@
-import { MAX_MESSAGE_BYTES } from '../core/block-size.js';
+import { MAX_MESSAGE_BYTES, MAX_NEW_BLOCK_MESSAGE_BYTES, withoutUnreadBlockFields } from '../core/block-size.js';
 import WebSocket from 'ws';
 import { EventEmitter } from 'events';
 import { randomBytes } from 'node:crypto';
@@ -60,6 +60,13 @@ export function blockDedupKey(data: unknown): string | undefined {
   const r = d.proposalRound;
   if (typeof r === 'number' && Number.isInteger(r) && r >= 0 && r <= 100_000) return `${d.hash}:${r}`;
   return d.hash;
+}
+
+/** The node key a proposal or vote says signed it (unchecked), or null when it names none. */
+function claimedConsensusSigner(type: 'proposal' | 'prevote' | 'precommit', data: unknown): string | null {
+  if (data === null || typeof data !== 'object') return null;
+  const k = (data as Record<string, unknown>)[type === 'proposal' ? 'proposerPublicKey' : 'validatorPublicKey'];
+  return typeof k === 'string' && k.length === 64 ? k : null;
 }
 
 
@@ -540,11 +547,13 @@ export class PeerManager extends EventEmitter {
       }
       b.tokens -= 1;
     }
-    const msg = parseMessage(data.toString());
-    if (msg) this.handleMessage(msg, ws, host, port);
+    const text = data.toString();
+    const msg = parseMessage(text);
+    if (msg) this.handleMessage(msg, ws, host, port, Buffer.isBuffer(data) ? data.length : Buffer.byteLength(text, 'utf8'));
   }
 
-  private handleMessage(msg: NetworkMessage, ws: WebSocket, host: string, port: number): void {
+  /** `rawBytes`: the message's size on the wire, when known (else measured where needed). */
+  private handleMessage(msg: NetworkMessage, ws: WebSocket, host: string, port: number, rawBytes?: number): void {
     // Never let a malformed message take down the process (audit #8). Handlers
     // cast msg.data and index into it; a crafted null/number/string data field
     // was a synchronous TypeError, and ws Receiver does not wrap the message
@@ -552,7 +561,7 @@ export class PeerManager extends EventEmitter {
     // node was a whole-network kill. Cases still shape-check below; this is the
     // backstop that turns any miss into a dropped message, not a dead node.
     try {
-      this.handleMessageInner(msg, ws, host, port);
+      this.handleMessageInner(msg, ws, host, port, rawBytes);
     } catch (err) {
       logger.warn(
         "p2p",
@@ -561,7 +570,7 @@ export class PeerManager extends EventEmitter {
     }
   }
 
-  private handleMessageInner(msg: NetworkMessage, ws: WebSocket, host: string, port: number): void {
+  private handleMessageInner(msg: NetworkMessage, ws: WebSocket, host: string, port: number, rawBytes?: number): void {
     // parseMessage already verified the embedded signature; reject banned senders here.
     if (this.isBanned(msg.publicKey)) {
       ws.close(4002, 'banned');
@@ -632,12 +641,28 @@ export class PeerManager extends EventEmitter {
       }
       case 'new_block': {
         if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
+        // No honest node sends a bigger candidate (core/block-size.ts), and an
+        // honest relay passes on only a copy that fit, with the unread fields
+        // stripped, so this counts against the sender.
+        const bytes = rawBytes ?? Buffer.byteLength(JSON.stringify(msg), 'utf8');
+        if (bytes > MAX_NEW_BLOCK_MESSAGE_BYTES) {
+          this.recordInvalid(
+            msg.publicKey,
+            ws,
+            'new_block',
+            `candidate block message is ${bytes} bytes, more than ${MAX_NEW_BLOCK_MESSAGE_BYTES}`,
+          );
+          return;
+        }
+        // Digested, handed on and relayed without the fields nobody reads,
+        // so they cannot make a padded copy of a real block.
+        const data = withoutUnreadBlockFields(msg.data);
         // New unless this (hash, round, content) was already accepted: a junk
         // copy under a real block's hash and round does not shadow the real
         // copy, and a copy refused here is considered again when it comes
         // back (no refused set: the block producer's checks are cached, and
         // every delivering peer is recorded on the copy it holds).
-        const variant = this.blockVariantOf(msg.data);
+        const variant = this.blockVariantOf(data);
         if (!variant || !this.blockVariantIsNew(variant)) return;
         // The third arg (publicKey) lets validators bind producer identity to
         // the cryptographic key, not just the spoofable senderId string. The
@@ -653,10 +678,10 @@ export class PeerManager extends EventEmitter {
           if (relayed) return;
           relayed = true;
           this.recordBlockVariant(variant);
-          this.relayGossip('new_block', msg.data, msg.senderId);
+          this.relayGossip('new_block', data, msg.senderId);
         };
         const reportInvalid = (reason: string) => this.recordInvalid(msg.publicKey, ws, 'new_block', reason);
-        this.emit('block:received', msg.data, msg.senderId, msg.publicKey, relay, reportInvalid);
+        this.emit('block:received', data, msg.senderId, msg.publicKey, relay, reportInvalid);
         break;
       }
       case 'new_transaction': {
@@ -1099,8 +1124,16 @@ export class PeerManager extends EventEmitter {
    *     invalid one counts toward disconnecting the peer (recordInvalid);
    *   - admitted: charged to the SIGNER's own budget instead (the token goes
    *     back to the relaying peer), marked seen, handed to listeners and
-   *     passed on. Over the signer's budget it is dropped and the relaying
-   *     peer keeps paying: an honest relay applies the same budget.
+   *     passed on;
+   *   - from a signer already over its budget here: dropped before any
+   *     signature work, and the token goes back to the relaying peer too.
+   *     Before, the relay kept paying, so a faulty validator signing many
+   *     valid messages spent honest relays' own budgets (budgets on two
+   *     nodes drift, so a relay passes on copies just past this node's), and
+   *     their honest votes and proposals were then dropped at the rate check.
+   *     Checked before the signature, so a refunded message costs this node
+   *     nothing but the look-up; a message only claiming an over-budget
+   *     signer's name is dropped the same way and costs that signer nothing.
    *
    * So an honest relay's budget is spent only on messages a node with
    * another view of the chain refused, never on junk (it does not pass junk
@@ -1120,6 +1153,11 @@ export class PeerManager extends EventEmitter {
       this.emit(event, msg.data, msg.senderId, msg.publicKey);
       return;
     }
+    const claimed = claimedConsensusSigner(type, msg.data);
+    if (claimed !== null && this.signerOverBudget(`${claimed}|${type}`, this.signerRates[type])) {
+      this.refundToken(msg.publicKey, type);
+      return;
+    }
     const verdict = gate.check(type, msg.data);
     if (!verdict.ok) {
       if (verdict.invalid) this.recordInvalid(msg.publicKey, ws, type, verdict.reason);
@@ -1130,7 +1168,10 @@ export class PeerManager extends EventEmitter {
       this.refundToken(msg.publicKey, type);
       return;
     }
-    if (!this.takeToken(this.signerBuckets, `${verdict.signer}|${type}`, this.signerRates[type])) return;
+    if (!this.takeToken(this.signerBuckets, `${verdict.signer}|${type}`, this.signerRates[type])) {
+      this.refundToken(msg.publicKey, type);
+      return;
+    }
     this.refundToken(msg.publicKey, type);
     if (key !== undefined) this.remember(seen, key, cap);
     this.emit(event, verdict.message, msg.senderId, msg.publicKey);
@@ -1244,6 +1285,14 @@ export class PeerManager extends EventEmitter {
     if (b.tokens < 1) return false;
     b.tokens -= 1;
     return true;
+  }
+
+  /** Is this signer's bucket (`signer|type`) empty right now? A look only: nothing is taken or created. */
+  private signerOverBudget(key: string, rate: GossipRate): boolean {
+    const b = this.signerBuckets.get(key);
+    if (!b) return false;
+    const tokens = Math.min(rate.burst, b.tokens + ((this.now() - b.at) / 1000) * rate.perSec);
+    return tokens < 1;
   }
 
   /** Give back the token withinRate took for this peer and type. */

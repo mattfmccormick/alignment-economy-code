@@ -15,6 +15,7 @@
 // spoofable senderId string).
 
 import { ed25519 } from '@noble/curves/ed25519.js';
+import { verifyEd25519 } from '../core/ed25519-strict.js';
 import type { NetworkMessage, MessageType, Handshake } from './types.js';
 import type { NodeIdentity } from './node-identity.js';
 import { canonicalHexToBytes } from '../core/hex.js';
@@ -118,7 +119,7 @@ export function verifyMessage(msg: NetworkMessage): boolean {
       msg.publicKey,
       msg.timestamp,
     );
-    return ed25519.verify(sig, new TextEncoder().encode(payload), pk);
+    return verifyEd25519(sig, new TextEncoder().encode(payload), pk);
   } catch {
     return false;
   }
@@ -182,7 +183,7 @@ export function verifyHandshake(
       timestamp: hs.timestamp,
       nonce: hs.nonce,
     };
-    return ed25519.verify(sig, new TextEncoder().encode(canonicalHandshakeBytes(unsigned)), pk);
+    return verifyEd25519(sig, new TextEncoder().encode(canonicalHandshakeBytes(unsigned)), pk);
   } catch {
     return false;
   }

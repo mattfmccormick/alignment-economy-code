@@ -206,7 +206,8 @@ export function applySoloNetworkDefaults(config: AENodeConfig): SoloNetwork | nu
   config.nodeKeyPath = solo.keystorePath;
   config.bftLocalAccountId = solo.accountId;
   config.nodeId = solo.accountId;
-  // A private chain has nobody to dial.
+  // A private chain has nobody to dial, and nobody else holds it.
   config.seedNodes = [];
+  config.soloNetwork = true;
   return solo;
 }

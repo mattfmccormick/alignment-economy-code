@@ -39,6 +39,7 @@ import { jailProblem } from './jail.js';
 import { frozenProblem } from '../../court/freeze.js';
 import { getNumberParam } from '../../config/params.js';
 import { startUnbonding, rebaseUnbonding } from './unbonding.js';
+import { canonicalHexToBytes } from '../hex.js';
 
 // Minimum stake to become a validator: 100 points.
 //
@@ -56,8 +57,14 @@ function nextBlockHeight(db: DatabaseSync): number {
   return (row?.n ?? 0) + 1;
 }
 
+// Lower-case only: the one spelling a key has (core/hex.ts). Votes and
+// proposals carry a validator's node key as lower-case hex and are matched to
+// its seat by string, so a seat registered under an upper-case spelling could
+// never vote (dead stake, and a halt once such seats hold a third), and the
+// same key in another case slipped past the node-key and VRF-key uniqueness
+// checks below.
 function isHex32(s: unknown): boolean {
-  return typeof s === 'string' && /^[0-9a-fA-F]{64}$/.test(s);
+  return canonicalHexToBytes(s, 32) !== null;
 }
 
 export interface RegisterValidatorInput {
@@ -92,8 +99,8 @@ export function checkValidatorRegistration(
   db: DatabaseSync,
   input: Omit<RegisterValidatorInput, 'now'>,
 ): string | null {
-  if (!isHex32(input.nodePublicKey)) return 'nodePublicKey must be 32 bytes (64 hex chars)';
-  if (!isHex32(input.vrfPublicKey)) return 'vrfPublicKey must be 32 bytes (64 hex chars)';
+  if (!isHex32(input.nodePublicKey)) return 'nodePublicKey must be 32 bytes as 64 lower-case hex characters';
+  if (!isHex32(input.vrfPublicKey)) return 'vrfPublicKey must be 32 bytes as 64 lower-case hex characters';
   if (typeof input.stake !== 'bigint' || input.stake < MIN_VALIDATOR_STAKE) {
     return `Validator stake ${input.stake} below minimum ${MIN_VALIDATOR_STAKE}`;
   }

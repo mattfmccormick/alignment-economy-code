@@ -36,6 +36,7 @@
 // regardless of timestamp.
 
 import { ed25519 } from '@noble/curves/ed25519.js';
+import { verifyEd25519 } from '../ed25519-strict.js';
 
 export type VoteKind = 'prevote' | 'precommit';
 
@@ -254,7 +255,7 @@ export function verifyVote(vote: Vote, opts: VerifyVoteOpts = {}): boolean {
     if (opts.expectedPublicKey && opts.expectedPublicKey !== vote.validatorPublicKey) return false;
 
     const payload = canonicalVoteBytes(vote, opts.chainDomain ?? DEFAULT_CHAIN_DOMAIN);
-    return ed25519.verify(hexToBytes(vote.signature), new TextEncoder().encode(payload), hexToBytes(vote.validatorPublicKey));
+    return verifyEd25519(hexToBytes(vote.signature), new TextEncoder().encode(payload), hexToBytes(vote.validatorPublicKey));
   } catch {
     return false;
   }

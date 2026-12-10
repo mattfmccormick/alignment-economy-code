@@ -21,7 +21,12 @@ import { runTransaction } from '../db/connection.js';
 import { SqliteValidatorSet } from '../core/consensus/SqliteValidatorSet.js';
 import { BftBlockProducer } from '../core/consensus/BftBlockProducer.js';
 import { chainDomainFor } from '../core/consensus/chain-domain.js';
-import { FileSignerStateStore, SignerGuard, signerRecordAheadOfChain } from '../core/consensus/signer-state.js';
+import {
+  FileSignerStateStore,
+  SignerGuard,
+  signerRecordAheadOfChain,
+  signingHoldAfterRecovery,
+} from '../core/consensus/signer-state.js';
 import {
   drainValidatorChanges,
   removeAppliedValidatorChanges,
@@ -56,6 +61,7 @@ import {
 } from '../mining/miner-operation.js';
 import {
   drainPanelOperations,
+  maintainPanelOperationQueue,
   removeAppliedPanelOperations,
 } from '../verification/panel-operation.js';
 import {
@@ -116,7 +122,7 @@ export class AENodeRunner {
    * never cleared at runtime: sync stops trying until the node is rebuilt.
    */
   private syncStoppedForStateRoot = false;
-  /** The once-a-minute re-check of the account registration queue (checkRegistrationQueue). */
+  /** The once-a-minute re-check of the registration and panel queues (checkLocalQueues). */
   private registrationQueueTimer: ReturnType<typeof setInterval> | null = null;
 
   /**
@@ -168,9 +174,10 @@ export class AENodeRunner {
     // 6. Start the BFT consensus loop
     this.startBftBlockProducer();
 
-    // 7. Re-check the account registration queue once a minute, so nothing
-    // waits in it forever (a node that never proposes never drains it).
-    this.registrationQueueTimer = setInterval(() => this.checkRegistrationQueue(), REGISTRATION_QUEUE_CHECK_MS);
+    // 7. Re-check the account registration and panel queues once a minute, so
+    // nothing waits in them forever (a node that never proposes never drains
+    // them) and what validators missed is offered again (checkLocalQueues).
+    this.registrationQueueTimer = setInterval(() => this.checkLocalQueues(), REGISTRATION_QUEUE_CHECK_MS);
     this.registrationQueueTimer.unref?.();
 
     // The day cycle needs no timer: it runs when a committed block crosses
@@ -202,7 +209,9 @@ export class AENodeRunner {
     this.evidenceStore =
       this.config.dbPath === ':memory:' && !this.config.evidenceDbPath
         ? EvidenceStore.inMemory(quotaBytes)
-        : EvidenceStore.openFile(this.config.evidenceDbPath ?? evidenceDbPathFor(this.config.dbPath), quotaBytes);
+        : // A blank path counts as unset (|| not ??): SQLite opens "" as a
+          // nameless temporary database, gone at every restart.
+          EvidenceStore.openFile(this.config.evidenceDbPath?.trim() || evidenceDbPathFor(this.config.dbPath), quotaBytes);
     useEvidenceStore(this.db, this.evidenceStore);
     // No param seeding here: a network's params come from its genesis file
     // (applyGenesisSpec, below) and change only through approved on-chain
@@ -360,7 +369,7 @@ export class AENodeRunner {
 
   private loadNodeIdentity(): void {
     const keyPath =
-      this.config.nodeKeyPath ?? join(dirname(this.config.dbPath), 'node-key.json');
+      this.config.nodeKeyPath?.trim() || join(dirname(this.config.dbPath), 'node-key.json');
     this.nodeIdentity = loadOrCreateNodeIdentity(keyPath);
     this.nodeKeyPath = keyPath;
     logger.info(
@@ -377,28 +386,49 @@ export class AENodeRunner {
    * must not end in .json: tools scan key folders for *.json key files.
    *
    * A record ahead of this database (it was deleted or replaced, the record
-   * kept) stops a one-validator chain for good, so that refuses to start; on a
-   * network the node syncs past it and signs again (signerRecordAheadOfChain).
+   * kept) stops a private one-validator chain for good, so that refuses to
+   * start; anywhere else the node syncs past it and signs again
+   * (signerRecordAheadOfChain). A record that fell back from a damaged copy
+   * holds signing back for a height or two (signingHoldAfterRecovery).
    */
   private openSignerGuard(): SignerGuard | undefined {
     const localAccountId = this.config.bftLocalAccountId;
     if (!localAccountId) return undefined;
     const recordPath = `${this.nodeKeyPath}.last-signed`;
-    const guard = new SignerGuard(
-      new FileSignerStateStore(recordPath, {
-        chainDomain: chainDomainFor(this.db),
-        publicKey: this.nodeIdentity.publicKey,
-      }),
-    );
+    const store = new FileSignerStateStore(recordPath, {
+      chainDomain: chainDomainFor(this.db),
+      publicKey: this.nodeIdentity.publicKey,
+    });
+    const guard = new SignerGuard(store);
+    const headHeight = getLatestBlock(this.db)?.number ?? 0;
+    // Private by the operator's word and with nobody to dial: only then may
+    // the node call deleting its record safe.
+    const soloNetwork = this.config.soloNetwork === true && (this.config.seedNodes?.length ?? 0) === 0;
     const active = new SqliteValidatorSet(this.db).listActive();
     const ahead = signerRecordAheadOfChain({
       lastHeight: guard.lastSignedHeight(),
-      headHeight: getLatestBlock(this.db)?.number ?? 0,
+      headHeight,
       onlyValidator: active.length === 1 && active[0].accountId === localAccountId,
+      soloNetwork,
       recordFiles: FileSignerStateStore.filesFor(recordPath),
     });
     if (ahead?.refuse) throw new Error(ahead.message);
     if (ahead) logger.warn('bft', ahead.message);
+    const hold = signingHoldAfterRecovery({
+      recovery: store.recovery(),
+      headHeight,
+      lastHeight: guard.lastSignedHeight(),
+      soloNetwork,
+    });
+    if (hold !== null) {
+      guard.holdThrough(hold);
+      logger.error(
+        'bft',
+        `This validator signs nothing through height ${hold}: a copy of its signing record was damaged and may ` +
+          'have held a newer vote than the copy it is using. The other validators carry the chain past that ' +
+          'height (a block or two), then it signs as usual. Nothing to do unless it happens again.',
+      );
+    }
     return guard;
   }
 
@@ -809,6 +839,28 @@ export class AENodeRunner {
       if (dropped > 0) logger.info('accounts', `${dropped} waiting account registration(s) dropped from the queue`);
     } catch (err) {
       logger.warn('accounts', `Account registration queue check failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  /** The once-a-minute timer's work: both queues this node re-offers to peers. */
+  private checkLocalQueues(): void {
+    this.checkRegistrationQueue();
+    this.checkPanelOperationQueue();
+  }
+
+  /**
+   * Drop review operations that can no longer apply, and send the
+   * longest-quiet survivors to peers again (a validator may have refused
+   * them while a relay's share was full; maintainPanelOperationQueue). This
+   * node's queue only; never chain state.
+   */
+  private checkPanelOperationQueue(): void {
+    try {
+      const { dropped, resend } = maintainPanelOperationQueue(this.db);
+      for (const op of resend) this.p2pNode?.broadcastPanelOp(op);
+      if (dropped > 0) logger.info('verification', `${dropped} waiting review operation(s) dropped from the queue`);
+    } catch (err) {
+      logger.warn('verification', `Review operation queue check failed: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 

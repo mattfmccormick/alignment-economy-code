@@ -3,14 +3,12 @@
 //
 //   npm run dev:solo
 //
-// Why this exists. Plain `npm run dev` starts the legacy single-authority
-// block producer. That producer only makes a block when a payment is waiting,
-// never applies the payment under the default commit-time execution, and never
-// looks at the chain-ordered operation queues. So on a plain dev node a payment
-// stays "pending" forever, and miner registration, vouching, verification
-// panels, products, spaces and tags are accepted and then sit in a queue that
-// nothing drains. Every one of those is consensus state now and only the BFT
-// block producer applies it.
+// Why this exists. The single-authority mode is gone (December 2026); every
+// node runs BFT consensus. Plain `npm run dev` with no config starts a private
+// one-validator chain in ./data/solo/, but it reads --config= or
+// AE_CONFIG_FILE when given, so on a machine that has a real network's config
+// it opens that network and its database. This script always uses its own
+// config, database and P2P port (below), so it never can.
 //
 // A one-validator BFT chain is the real thing at its smallest: same producer,
 // same apply path, same day cycle as a 50-validator network, a quorum of one.
@@ -95,6 +93,8 @@ if (!existsSync(configPath)) {
     p2pPort: 9100,
     dbPath: './data/solo-dev.db',
     seedNodes: [],
+    // No other computer runs this chain (config.ts soloNetwork).
+    soloNetwork: true,
     blockIntervalMs: 10000,
     bftStartupDelayMs: 2000,
     logLevel: 'info',
@@ -109,6 +109,12 @@ const args = process.argv.slice(2);
 const reset = args.includes('--reset');
 {
   const solo = JSON.parse(readFileSync(configPath, 'utf8'));
+  // A config written before soloNetwork existed: this chain is private, say so.
+  if (solo.soloNetwork === undefined) {
+    solo.soloNetwork = true;
+    writeFileSync(configPath, JSON.stringify(solo, null, 2) + '\n');
+    console.log(`[dev:solo] Marked ${configPath} as a private chain (soloNetwork: true)`);
+  }
   const dbFile = resolve(root, solo.dbPath ?? './data/solo-dev.db');
   const recordFiles = solo.nodeKeyPath
     ? [`${resolve(root, solo.nodeKeyPath)}.last-signed`, `${resolve(root, solo.nodeKeyPath)}.last-signed.b`]

@@ -19,7 +19,10 @@
 //      height is the database's newest block, the same block hash and state
 //      root, every carried row identical to the database's rows, and a
 //      validator list that only drops validators the database has. Then it
-//      removes the dropped validators (stake unlocked, no penalty).
+//      removes the dropped validators (stake unlocked, no penalty). A
+//      database that stopped one block short replays the file's copy of that
+//      block first (previousBlock: checked against its own validators, on a
+//      scratch copy), then runs the same checks against the result.
 //
 // Why the old database and not the file itself. The file carries the state
 // AND the root it claims, so a check of one against the other proves nothing:
@@ -60,11 +63,21 @@
 // tools as well, and is a second line against replaying an old payment.
 
 import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { validateIncomingBlock, type IncomingBlockPayload } from '../network/block-validator.js';
+import { syncBlockEntry } from '../network/sync.js';
+import { applySyncedBlock } from './sync-apply.js';
+import { verifyCommitCertificate } from '../core/consensus/commit-certificate.js';
+import { chainDomainFor } from '../core/consensus/chain-domain.js';
+import type { IConsensusEngine } from '../core/consensus/IConsensusEngine.js';
 import { deriveAccountId } from '../core/crypto.js';
 import { carryCourtIntoContinuation } from '../court/continuation.js';
 import { getLatestBlock } from '../core/block.js';
-import { readStoredNetworkId } from '../core/network-id.js';
+import { CHAIN_RULES_VERSION, readStoredNetworkId, setNetworkId } from '../core/network-id.js';
+import { canonicalHexToBytes } from '../core/hex.js';
 import { SqliteValidatorSet } from '../core/consensus/SqliteValidatorSet.js';
 import { getAccount, updateBalance } from '../core/account.js';
 import { recordLog } from '../core/transaction.js';
@@ -113,10 +126,24 @@ export interface ContinuationSpec {
   validators: ContinuationValidator[];
   /** Every registered table (core/state-root.ts STATE_TABLES), rows that count only. */
   state: Record<string, ContinuationTable>;
+  /**
+   * Block `previous.height` itself, as a catch-up sync reply carries it
+   * (network/sync.ts syncBlockEntry), with its commit certificate. It lets an
+   * operator whose database stopped ONE block short replay that block on a
+   * copy of their database, checked against their own validator set, and then
+   * check the file against the result (checkContinuationAgainstPreviousChain).
+   * Absent from files made before it existed, or when the exporter held no
+   * certificate for its newest block.
+   *
+   * Not in continuationDigest (so not in the genesis hash): it changes no
+   * state on the new chain, and it proves itself (certificate, hashes, state
+   * roots) to every node that uses it. A file with it and the same file
+   * without it start the same chain.
+   */
+  previousBlock?: Record<string, unknown>;
 }
 
 const HEX_64_LOWER = /^[0-9a-f]{64}$/;
-const HEX_64 = /^[0-9a-fA-F]{64}$/;
 const ACCOUNT_ID = /^[0-9a-f]{40}$/;
 const NETWORK_ID = /^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$/;
 
@@ -175,11 +202,20 @@ export function validateContinuation(raw: unknown, newNetworkId: string): Contin
     }
     if (seen.has(x.accountId)) throw new Error(`continuation.validators lists ${x.accountId} twice`);
     seen.add(x.accountId);
-    if (typeof x.nodePublicKey !== 'string' || !HEX_64.test(x.nodePublicKey)) {
-      throw new Error(`continuation.validators[${i}].nodePublicKey must be 64 hex characters`);
+    // Lower-case only (core/hex.ts), as at validator registration: votes are
+    // matched to a seat by its key text, so a seat spelled in upper case could
+    // never vote on the new chain. Such a seat can only be dropped from the list.
+    if (typeof x.nodePublicKey !== 'string' || canonicalHexToBytes(x.nodePublicKey, 32) === null) {
+      throw new Error(
+        `continuation.validators[${i}].nodePublicKey must be 64 lower-case hex characters ` +
+          '(a validator whose key is spelled otherwise could never vote; drop it from the list)',
+      );
     }
-    if (typeof x.vrfPublicKey !== 'string' || !HEX_64.test(x.vrfPublicKey)) {
-      throw new Error(`continuation.validators[${i}].vrfPublicKey must be 64 hex characters`);
+    if (typeof x.vrfPublicKey !== 'string' || canonicalHexToBytes(x.vrfPublicKey, 32) === null) {
+      throw new Error(
+        `continuation.validators[${i}].vrfPublicKey must be 64 lower-case hex characters ` +
+          '(a validator whose key is spelled otherwise could never vote; drop it from the list)',
+      );
     }
     if (typeof x.stake !== 'string' || !/^[0-9]+$/.test(x.stake)) {
       throw new Error(`continuation.validators[${i}].stake must be an integer string`);
@@ -218,6 +254,16 @@ export function validateContinuation(raw: unknown, newNetworkId: string): Contin
     state[spec.table] = { columns: columns as string[], rows: t.rows as ContinuationValue[][] };
   }
 
+  // Only its outline here; everything else is checked by the node that
+  // replays it, against its own database (replayPreviousBlock).
+  let previousBlock: Record<string, unknown> | undefined;
+  if (c.previousBlock !== undefined && c.previousBlock !== null) {
+    if (typeof c.previousBlock !== 'object' || Array.isArray(c.previousBlock)) {
+      throw new Error('continuation.previousBlock must be an object (the stopped chain\'s last block)');
+    }
+    previousBlock = c.previousBlock as Record<string, unknown>;
+  }
+
   return {
     format: CONTINUATION_FORMAT,
     previous: {
@@ -229,6 +275,7 @@ export function validateContinuation(raw: unknown, newNetworkId: string): Contin
     stateRootVersion: STATE_ROOT_VERSION,
     validators,
     state,
+    ...(previousBlock ? { previousBlock } : {}),
   };
 }
 
@@ -236,7 +283,7 @@ export function validateContinuation(raw: unknown, newNetworkId: string): Contin
  * Digest of a continuation section, folded into the genesis spec hash (and so
  * into the new chain's genesis block hash). Covers the anchor, the validator
  * list and every row value, so two operators whose files differ in anything at
- * all can never peer.
+ * all can never peer. (Not previousBlock: see ContinuationSpec.)
  */
 export function continuationDigest(c: ContinuationSpec): string {
   const h = createHash('sha256');
@@ -452,6 +499,14 @@ export function buildContinuationSpec(db: DatabaseSync, opts: BuildContinuationO
     if (registered.has(r.key)) protocolParams[r.key] = JSON.parse(r.value);
   }
 
+  // The newest block itself, with its certificate, for an operator whose
+  // database stopped one block short (ContinuationSpec.previousBlock). Plain
+  // JSON values only, so the file parses back to exactly this.
+  const entry = syncBlockEntry(db, head);
+  const previousBlock = entry.commitCertificate
+    ? (JSON.parse(JSON.stringify(entry)) as Record<string, unknown>)
+    : undefined;
+
   return {
     version: 2,
     networkId,
@@ -470,6 +525,7 @@ export function buildContinuationSpec(db: DatabaseSync, opts: BuildContinuationO
       stateRootVersion: STATE_ROOT_VERSION,
       validators,
       state,
+      ...(previousBlock ? { previousBlock } : {}),
     },
   };
 }
@@ -529,12 +585,147 @@ function activeValidatorRows(
  *   - the new genesis time is not before the old head's time.
  *
  * Read-only on `old`. Every value it trusts comes from `old`, never the file.
+ *
+ * One block short: when `old` stopped at block H-1 and the file carries block
+ * H (previousBlock), block H is first replayed on a scratch copy of `old`,
+ * exactly as catch-up sync would apply it: it must build on `old`'s block
+ * H-1, pass every block check, carry a commit certificate signed by more than
+ * two thirds of `old`'s own validator set, and start from `old`'s state. The
+ * checks above then run against the copy. The copy is deleted afterwards;
+ * `old` is never written. So the operator still vouches with their own
+ * database, now plus one block their own validators signed.
  */
 export function checkContinuationAgainstPreviousChain(
   old: DatabaseSync,
   spec: ContinuationGenesisHeader,
   oldLabel = 'your database of the stopped chain',
 ): void {
+  const c = spec.continuation;
+  const head = getLatestBlock(old);
+  if (c.previousBlock && head && head.number >= 1 && head.number === c.previous.height - 1) {
+    const replayed = replayPreviousBlock(old, c, oldLabel);
+    try {
+      checkAgainstStoppedChain(
+        replayed.db,
+        spec,
+        `${oldLabel} (with block ${c.previous.height} from the file replayed on a copy of it)`,
+      );
+    } finally {
+      replayed.discard();
+    }
+    return;
+  }
+  checkAgainstStoppedChain(old, spec, oldLabel);
+}
+
+/**
+ * Replay the file's block H on a scratch copy of `old` (at H-1) with the same
+ * checks and apply steps as catch-up sync (network/sync.ts, node/sync-apply.ts),
+ * and return the copy with a way to delete it. Throws with what went wrong,
+ * deleting the copy, when the block does not check out.
+ */
+function replayPreviousBlock(
+  old: DatabaseSync,
+  c: ContinuationSpec,
+  oldLabel: string,
+): { db: DatabaseSync; discard: () => void } {
+  const height = c.previous.height;
+  function fail(msg: string): never {
+    throw new Error(`This continuation file does not continue ${oldLabel}: ${msg}`);
+  }
+  const block = c.previousBlock as unknown as IncomingBlockPayload;
+  if (block.number !== height || block.hash !== c.previous.blockHash) {
+    fail(
+      `its previousBlock is not block ${height} with hash ${c.previous.blockHash.slice(0, 16)}... (the anchor the ` +
+        'file names). The file was edited.',
+    );
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'ae-continuation-replay-'));
+  const path = join(dir, 'replay.db');
+  let copy: DatabaseSync | null = null;
+  const discard = (): void => {
+    try {
+      copy?.close();
+    } catch {
+      /* already closed */
+    }
+    rmSync(dir, { recursive: true, force: true });
+  };
+  try {
+    // A consistent copy, read through the read-only handle; `old` is not written.
+    old.exec(`VACUUM INTO '${path.replace(/'/g, "''")}'`);
+    copy = new DatabaseSync(path);
+    // Block H is applied by this software's rules. Only a database those same
+    // rules built can be trusted to come out as the stopped chain did.
+    const rules = (
+      copy.prepare("SELECT value FROM chain_meta WHERE key = 'chain_rules'").get() as { value: string } | undefined
+    )?.value;
+    if (rules !== CHAIN_RULES_VERSION) {
+      fail(
+        `that database was built under chain rules ${rules ?? '(unrecorded)'}, and this software uses ` +
+          `${CHAIN_RULES_VERSION}, so it cannot replay block ${height} the way the stopped chain applied it. Check ` +
+          'the file with the software version the stopped chain ran, or sync your old node up to that block first.',
+      );
+    }
+    const networkId = readStoredNetworkId(copy);
+    if (!networkId) fail('that database does not record which network it belongs to (is it really a node database?).');
+    // Signatures name the network: verify for the one the database belongs to.
+    setNetworkId(copy, networkId);
+    const set = new SqliteValidatorSet(copy);
+    // A private deep copy: validation and apply may annotate the payload.
+    const payload = JSON.parse(JSON.stringify(block)) as IncomingBlockPayload;
+    const checked = validateIncomingBlock(copy, NO_PRODUCER_CHECK, payload, 'continuation-file', '', {
+      bftValidatorSet: set,
+      // As catch-up sync: who handed the block over says nothing; its
+      // certificates do. Historical votes and times are old by nature, and
+      // a final block is applied whatever its size.
+      skipProducerCheck: true,
+      skipCertTimestampWindow: true,
+      skipBlockTimestampWindow: true,
+      skipSizeLimit: true,
+    });
+    if (!checked.valid) {
+      fail(
+        `block ${height} in the file does not follow block ${height - 1} in that database (${checked.error}). ` +
+          'The file continues a different chain, or was edited.',
+      );
+    }
+    const cert = payload.commitCertificate;
+    const certOk =
+      cert !== undefined &&
+      cert !== null &&
+      typeof cert === 'object' &&
+      cert.height === height &&
+      cert.blockHash === payload.hash &&
+      verifyCommitCertificate(cert, set, { skipTimestampWindow: true, chainDomain: chainDomainFor(copy) }).valid;
+    if (!certOk) {
+      fail(
+        `block ${height} in the file has no commit certificate signed by more than two thirds of the validators ` +
+          `that database holds for that height, so nothing proves the chain committed it. Do not trust this file.`,
+      );
+    }
+    try {
+      applySyncedBlock(copy, payload, set);
+    } catch (err) {
+      fail(
+        `replaying block ${height} from the file on a copy of that database failed: ` +
+          `${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    return { db: copy, discard };
+  } catch (err) {
+    discard();
+    throw err;
+  }
+}
+
+/** validateIncomingBlock's producer check is skipped for a replayed block; this is never asked. */
+const NO_PRODUCER_CHECK = {
+  validateBlockProducer: () => false,
+} as unknown as IConsensusEngine;
+
+/** checkContinuationAgainstPreviousChain's checks, against `old` as it stands. */
+function checkAgainstStoppedChain(old: DatabaseSync, spec: ContinuationGenesisHeader, oldLabel: string): void {
   const c = spec.continuation;
   function fail(msg: string): never {
     throw new Error(`This continuation file does not continue ${oldLabel}: ${msg}`);
@@ -565,6 +756,16 @@ export function checkContinuationAgainstPreviousChain(
   const h = getLatestBlock(old);
   if (!h || h.number < 1) fail('that database has no blocks past genesis.');
   if (h.number !== c.previous.height) {
+    if (h.number === c.previous.height - 1 && !c.previousBlock) {
+      fail(
+        `that database's newest block is ${h.number}, one short of the file's block ${c.previous.height}, and the ` +
+          `file does not carry block ${c.previous.height} (it was made by an older export, or the exporter held no ` +
+          'certificate for it). Ask for the file to be exported again with the current software: it then carries ' +
+          'that block and its certificate, and your node checks them against your own validators before trusting ' +
+          'anything. Or start your old node once next to the exporter\'s old node so it syncs up to that block ' +
+          '(then stop it and check again).',
+      );
+    }
     if (h.number < c.previous.height) {
       fail(
         `that database's newest block is ${h.number}, and the file continues from block ${c.previous.height}. ` +
@@ -863,7 +1064,13 @@ export function formatContinuationSpec(spec: ContinuationGenesisSpec): string {
     }
     out.push(`      }${ti < STATE_TABLES.length - 1 ? ',' : ''}`);
   });
-  out.push('    }');
+  if (c.previousBlock) {
+    out.push('    },');
+    // One line: it is checked, never edited.
+    out.push(`    "previousBlock": ${j(c.previousBlock)}`);
+  } else {
+    out.push('    }');
+  }
   out.push('  }');
   out.push('}');
   return `${out.join('\n')}\n`;

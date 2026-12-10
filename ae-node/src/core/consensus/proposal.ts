@@ -26,6 +26,7 @@
 // came from the validator who was supposed to propose for this height.
 
 import { ed25519 } from '@noble/curves/ed25519.js';
+import { verifyEd25519 } from '../ed25519-strict.js';
 import { DEFAULT_CHAIN_DOMAIN } from './votes.js';
 
 /** A signed BFT block proposal. */
@@ -135,6 +136,80 @@ export interface VerifyProposalOpts {
   chainDomain?: string;
 }
 
+/** The fields a proposal has, and nothing else. */
+const PROPOSAL_FIELDS: readonly string[] = [
+  'height',
+  'round',
+  'blockHash',
+  'proposerAccountId',
+  'proposerPublicKey',
+  'timestamp',
+  'signature',
+];
+const HEX64 = /^[0-9a-f]{64}$/;
+const HEX128 = /^[0-9a-f]{128}$/;
+/** Same rule votes and the evidence lane apply to an account id. */
+const ACCOUNT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
+/**
+ * Why `p` is not a well-formed proposal, or null. Types and ranges only (no
+ * signature, no validator set): whole numbers for height (at least 1), round
+ * and timestamp; an account id; lower-case hex of the exact length for the
+ * block hash, the key and the signature. With `allowExtraFields` false (the
+ * default), any other property is refused too.
+ *
+ * Strict on purpose, and run before anything is built from the fields. The
+ * signed bytes join the fields with '|', and an array joins like its contents:
+ * blockHash ["abc"] (or [["abc"]]) gave the same bytes as "abc". The gossip
+ * gate keyed its signature cache on those bytes, so a copy with an array block
+ * hash (which fails verification) cached "invalid" under the real proposal's
+ * key, and every later real copy was refused as provably invalid.
+ */
+export function proposalShapeProblem(p: unknown, opts: { allowExtraFields?: boolean } = {}): string | null {
+  if (p === null || typeof p !== 'object' || Array.isArray(p)) return 'proposal is not an object';
+  const o = p as Record<string, unknown>;
+  if (!opts.allowExtraFields) {
+    for (const k of Object.keys(o)) {
+      if (!PROPOSAL_FIELDS.includes(k)) return `proposal has unexpected field ${JSON.stringify(k.slice(0, 40))}`;
+    }
+  }
+  if (typeof o.height !== 'number' || !Number.isSafeInteger(o.height) || o.height < 1) {
+    return 'proposal height must be a whole number of at least 1';
+  }
+  if (typeof o.round !== 'number' || !Number.isSafeInteger(o.round) || o.round < 0) {
+    return 'proposal round must be a whole number';
+  }
+  if (typeof o.blockHash !== 'string' || !HEX64.test(o.blockHash)) {
+    return 'proposal blockHash must be 64 lower-case hex characters';
+  }
+  if (typeof o.proposerAccountId !== 'string' || !ACCOUNT_ID_RE.test(o.proposerAccountId)) {
+    return 'proposal proposerAccountId is not an account id';
+  }
+  if (typeof o.proposerPublicKey !== 'string' || !HEX64.test(o.proposerPublicKey)) {
+    return 'proposal proposerPublicKey must be 64 lower-case hex characters';
+  }
+  if (typeof o.timestamp !== 'number' || !Number.isSafeInteger(o.timestamp) || o.timestamp < 0) {
+    return 'proposal timestamp must be a whole number of seconds';
+  }
+  if (typeof o.signature !== 'string' || !HEX128.test(o.signature)) {
+    return 'proposal signature must be 128 lower-case hex characters';
+  }
+  return null;
+}
+
+/** A copy of `p` holding only a proposal's own fields, in a fixed order. */
+export function normalizeProposal(p: Proposal): Proposal {
+  return {
+    height: p.height,
+    round: p.round,
+    blockHash: p.blockHash,
+    proposerAccountId: p.proposerAccountId,
+    proposerPublicKey: p.proposerPublicKey,
+    timestamp: p.timestamp,
+    signature: p.signature,
+  };
+}
+
 /**
  * Verify a proposal's signature, key shape, and timestamp window. Returns
  * `false` for any failure mode — never throws on malformed input.
@@ -143,15 +218,10 @@ export function verifyProposal(proposal: Proposal, opts: VerifyProposalOpts = {}
   try {
     // Whole numbers and exact lower-case hex, like votes (voteShapeProblem):
     // the signature covers a string built from these fields, so a looser check
-    // let differently-typed copies read the same to the signature.
-    if (!proposal || typeof proposal !== 'object') return false;
-    if (typeof proposal.height !== 'number' || !Number.isSafeInteger(proposal.height) || proposal.height < 1) return false;
-    if (typeof proposal.round !== 'number' || !Number.isSafeInteger(proposal.round) || proposal.round < 0) return false;
-    if (typeof proposal.blockHash !== 'string' || !/^[0-9a-f]{64}$/.test(proposal.blockHash)) return false;
-    if (typeof proposal.proposerAccountId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(proposal.proposerAccountId)) return false;
-    if (typeof proposal.proposerPublicKey !== 'string' || !/^[0-9a-f]{64}$/.test(proposal.proposerPublicKey)) return false;
-    if (typeof proposal.timestamp !== 'number' || !Number.isSafeInteger(proposal.timestamp)) return false;
-    if (typeof proposal.signature !== 'string' || !/^[0-9a-f]{128}$/.test(proposal.signature)) return false;
+    // let differently-typed copies read the same to the signature. Unknown
+    // extra properties are tolerated here (they are not signed); the gossip
+    // gate refuses them.
+    if (proposalShapeProblem(proposal, { allowExtraFields: true }) !== null) return false;
 
     const replayWindow = opts.replayWindowSec ?? 600;
     const now = opts.nowSec ?? Math.floor(Date.now() / 1000);
@@ -165,7 +235,7 @@ export function verifyProposal(proposal: Proposal, opts: VerifyProposalOpts = {}
     if (sig.length !== 64) return false;
 
     const payload = canonicalProposalBytes(proposal, opts.chainDomain ?? DEFAULT_CHAIN_DOMAIN);
-    return ed25519.verify(sig, new TextEncoder().encode(payload), pk);
+    return verifyEd25519(sig, new TextEncoder().encode(payload), pk);
   } catch {
     return false;
   }

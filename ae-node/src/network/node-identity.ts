@@ -12,6 +12,7 @@
 import { mkdirSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { ed25519 } from '@noble/curves/ed25519.js';
+import { verifyEd25519 } from '../core/ed25519-strict.js';
 import { canonicalHexToBytes } from '../core/hex.js';
 
 export interface NodeIdentity {
@@ -49,6 +50,19 @@ export function loadOrCreateNodeIdentity(path: string): NodeIdentity {
     if (!parsed.publicKey || !parsed.secretKey) {
       throw new Error(`Node identity at ${path} is malformed`);
     }
+    // One spelling per key (core/hex.ts). Peers and the validator set compare
+    // this key as lower-case text, so a hand-edited file with upper-case hex
+    // made a node whose every handshake and vote was refused. And the public
+    // key must be the one the secret key makes, or nothing it signs verifies.
+    const secret = canonicalHexToBytes(parsed.secretKey, 32);
+    if (canonicalHexToBytes(parsed.publicKey, 32) === null || secret === null) {
+      throw new Error(
+        `Node identity at ${path} is malformed: publicKey and secretKey must each be 64 lower-case hex characters`,
+      );
+    }
+    if (bytesToHex(ed25519.getPublicKey(secret)) !== parsed.publicKey) {
+      throw new Error(`Node identity at ${path} is malformed: its publicKey is not the key its secretKey makes`);
+    }
     return parsed;
   }
 
@@ -77,7 +91,7 @@ export function verifyNodeMessage(
     const sig = canonicalHexToBytes(signatureHex, 64);
     if (!pk || !sig) return false;
     const msg = new TextEncoder().encode(payload);
-    return ed25519.verify(sig, msg, pk);
+    return verifyEd25519(sig, msg, pk);
   } catch {
     return false;
   }
