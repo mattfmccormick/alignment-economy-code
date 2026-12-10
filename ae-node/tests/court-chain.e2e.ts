@@ -195,7 +195,7 @@ describe('the on-chain court on three validators', () => {
       const p = who(signer);
       const runner = runners[next++ % runners.length];
       resetRateLimits();
-      const res = await httpJson(runner.getApiPort(), 'POST', path, signedBody('POST', path, p.accountId, p.privateKey, payload, { networkId: NETWORK }));
+      const res = await httpJson(runner.getApiPort(), 'POST', path, signedBody('POST', path, p.accountId, p.privateKey, payload, binding));
       assert.equal(res.status, 200, `${signer} ${path}: ${JSON.stringify(res.data)}`);
       return res.data.data;
     };

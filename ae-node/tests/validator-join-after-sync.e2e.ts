@@ -38,6 +38,7 @@ import { PRECISION } from '../src/core/constants.js';
 import type { GenesisAccountSpec } from '../src/node/genesis-config.js';
 import type { AENodeConfig } from '../src/node/config.js';
 import { waitForCondition, wait } from './helpers/wait.js';
+import { chainDomain } from '../src/core/chain-domain.js';
 
 const pts = (n: number): bigint => BigInt(n) * PRECISION;
 const BLOCK_INTERVAL_MS = 2_000;
@@ -179,6 +180,7 @@ describe('A validator that joins after syncing votes once registered', () => {
       stake: pts(200).toString(),
       timestamp: Math.floor(Date.now() / 1000),
       accountPrivateKey: candidateKp.privateKey,
+      domain: chainDomain(v1.getDb()),
     });
     const resp = await postJson(v1.getApiPort(), '/api/v1/validators/propose-register', { change });
     assert.equal(resp.status, 200, JSON.stringify(resp.data));

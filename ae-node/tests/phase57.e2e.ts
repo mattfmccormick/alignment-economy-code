@@ -63,6 +63,7 @@ import {
 import { runTransaction } from '../src/db/connection.js';
 import type { Block } from '../src/core/types.js';
 import { PRECISION } from '../src/core/constants.js';
+import { chainDomain } from '../src/core/chain-domain.js';
 
 function freshDb(): DatabaseSync {
   const db = new DatabaseSync(':memory:');
@@ -269,6 +270,7 @@ describe('Phase 57: Sync-replay of validator changes', () => {
       stake: pts(200).toString(),
       timestamp: blockTs,
       accountPrivateKey: source.candidate.privateKey,
+      domain: chainDomain(source.db),
     });
 
     // Build block 1 on the source carrying the change

@@ -3,7 +3,7 @@
 //
 // The bytes stay on this node (verification/evidence-files.ts); only their
 // sha256 rides the chain, inside the applicant's signed panel_create. Every
-// route here is a signed request (ae-request-v2 with a single-use nonce,
+// route here is a signed request (ae-request-v3 with a single-use nonce,
 // middleware/auth.ts), so the node always knows which account is asking.
 //
 // Who can read a file:
