@@ -27,6 +27,7 @@ import {
   signerRecordAheadOfChain,
   damagedCopyFloor,
 } from '../core/consensus/signer-state.js';
+import { declaredSoloNetwork } from './solo-network.js';
 import {
   drainValidatorChanges,
   removeAppliedValidatorChanges,
@@ -416,9 +417,10 @@ export class AENodeRunner {
           '), and it was rewritten, so this happens once. Nothing to do unless it happens again; then check the disk.',
       );
     }
-    // Private by the operator's word and with nobody to dial: only then may
-    // the node call deleting its record safe.
-    const soloNetwork = this.config.soloNetwork === true && (this.config.seedNodes?.length ?? 0) === 0;
+    // Private by the operator's word, with nobody to dial, on a network id
+    // only a private chain gets: only then may the node call deleting its
+    // record safe.
+    const soloNetwork = declaredSoloNetwork(this.config, this.networkId, (m) => logger.warn('node', m));
     const active = new SqliteValidatorSet(this.db).listActive();
     const ahead = signerRecordAheadOfChain({
       lastHeight: guard.lastSignedHeight(),

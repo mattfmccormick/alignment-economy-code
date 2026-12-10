@@ -545,7 +545,9 @@ export class FileSignerStateStore implements ISignerStateStore {
  * record's height, so:
  *
  *   - on a private chain (`soloNetwork`: the operator's config says no other
- *     computer runs this chain, and no peers are configured) where this node
+ *     computer runs this chain, no peers are configured, and the network id
+ *     is one only a private chain gets; solo-network.ts declaredSoloNetwork)
+ *     where this node
  *     is the only validator, nobody else can make the blocks it is waiting
  *     for and it would never sign again: refuse to start, naming the files
  *     and saying deleting them is safe here;
@@ -563,7 +565,7 @@ export function signerRecordAheadOfChain(input: {
   lastHeight: number | null;
   headHeight: number;
   onlyValidator: boolean;
-  /** The operator declared a private chain (config soloNetwork) and configured no peers. */
+  /** The operator declared a private chain (solo-network.ts declaredSoloNetwork). */
   soloNetwork?: boolean;
   recordFiles: readonly string[];
 }): { refuse: boolean; message: string } | null {

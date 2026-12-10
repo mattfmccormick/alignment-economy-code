@@ -36,7 +36,13 @@ import {
   type SignedSlot,
 } from '../src/core/consensus/signer-state.js';
 import { loadConfig, type AENodeConfig } from '../src/node/config.js';
-import { applySoloNetworkDefaults } from '../src/node/solo-network.js';
+import {
+  applySoloNetworkDefaults,
+  declaredSoloNetwork,
+  isSoloNetworkId,
+  SMALL_NETWORK_PARAMS,
+} from '../src/node/solo-network.js';
+import { buildGenesisSet, writeGenesisSet } from '../src/node/genesis-init.js';
 import { AENodeRunner } from '../src/node/runner.js';
 import { getLatestBlock } from '../src/core/block.js';
 
@@ -80,6 +86,24 @@ describe('a signing record ahead of a reset database (item 2)', () => {
     config.dbPath = join(tempDir(), 'solo', 'ae-node.db');
     applySoloNetworkDefaults(config);
     assert.equal(config.soloNetwork, true);
+    assert.equal(isSoloNetworkId((JSON.parse(readFileSync(config.genesisConfigPath!, 'utf8')) as { networkId: string }).networkId), true);
+  });
+
+  it('soloNetwork counts only on a network id only a private chain gets, with no peers (wave 5 leftovers 2, item C)', () => {
+    const warnings: string[] = [];
+    const warn = (m: string) => warnings.push(m);
+    const declared = { soloNetwork: true, seedNodes: [] };
+    assert.equal(declaredSoloNetwork(declared, 'ae-solo-1a2b3c4d', warn), true, "the node's own chain");
+    assert.equal(declaredSoloNetwork(declared, 'ae-devnet-solo', warn), true, 'dev:solo');
+    assert.deepEqual(warnings, []);
+    assert.equal(declaredSoloNetwork({ soloNetwork: true, seedNodes: [{ host: 'h', port: 1 }] }, 'ae-solo-1a2b3c4d', warn), false, 'peers');
+    assert.equal(declaredSoloNetwork({ seedNodes: [] }, 'ae-solo-1a2b3c4d', warn), false, 'not set');
+    assert.deepEqual(warnings, []);
+    // A real network's first node (others dial it, so no seed nodes) with a config copied from dev:solo.
+    assert.equal(declaredSoloNetwork(declared, 'ae-mainnet', warn), false);
+    assert.equal(declaredSoloNetwork(declared, 'ae-solo-but-not-really', warn), false);
+    assert.equal(warnings.length, 2);
+    assert.match(warnings[0], /IGNORING "soloNetwork": true.*ae-mainnet/s);
   });
 });
 
@@ -260,6 +284,31 @@ describe('end to end on a one-validator chain', () => {
     });
     return c;
   }
+
+  it("a real network's first node with soloNetwork copied into its config: ignored, so no refusal and no 'safe to delete' (item C)", async () => {
+    const dir = tempDir();
+    const set = buildGenesisSet({
+      networkId: 'ae-test-founder',
+      validatorCount: 1,
+      names: ['validator-1'],
+      initialEarnedDisplay: 5000,
+      stakeDisplay: 1000,
+      protocolParams: { ...SMALL_NETWORK_PARAMS },
+    });
+    const { specPath, keystorePaths } = writeGenesisSet(join(dir, 'network'), set);
+    const founder = { genesisPath: specPath, keystorePath: keystorePaths[0], accountId: set.keystores[0].accountId };
+    const dbPath = join(dir, 'node', 'ae-node.db');
+    assert.ok((await runFor(byHand(dbPath, founder, {}), { untilHeight: 3 })) >= 3);
+    for (const f of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) rmSync(f, { force: true });
+
+    // Its only validator, no seed nodes (the others dial it), and "soloNetwork": true from a dev config.
+    const head = await runFor(byHand(dbPath, founder, { soloNetwork: true }), { ms: 1500 });
+    assert.equal(head, 0, 'started, and signed nothing below the record');
+    assert.ok(
+      FileSignerStateStore.filesFor(`${founder.keystorePath}.last-signed`).some((f) => existsSync(f)),
+      'the record is still there',
+    );
+  });
 
   it('a reset database on a chain not declared private: the node starts, warns, and does not sign', async () => {
     const dir = tempDir();
