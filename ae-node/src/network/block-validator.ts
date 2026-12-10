@@ -591,7 +591,7 @@ function checkBlockOperationSignaturesInner(
           error: `validatorChanges[${i}].accountId ${change.accountId} is not a known account (not registered on this chain or in this block)`,
         };
       }
-      if (!verifyValidatorChange(change, account)) {
+      if (!verifyValidatorChange(change, account, domain)) {
         return {
           valid: false,
           error: `validatorChanges[${i}] signature does not verify against ${change.accountId}`,

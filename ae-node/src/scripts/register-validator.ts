@@ -49,6 +49,7 @@ import {
   signValidatorChangeDeregister,
 } from '../core/consensus/validator-change.js';
 import { MIN_VALIDATOR_STAKE } from '../core/consensus/registration.js';
+import type { ChainDomain } from '../core/chain-domain.js';
 import { PRECISION } from '../core/constants.js';
 
 interface Keystore {
@@ -195,6 +196,8 @@ interface PreflightResult {
   problems: string[];
   targetAccountId: string | null;
   height: number;
+  /** The chain the target node is on (network id + genesis hash), from /status. */
+  domain: ChainDomain | null;
 }
 
 /**
@@ -207,6 +210,7 @@ async function preflight(node: string, accountId: string, deregister: boolean, s
   const problems: string[] = [];
   let targetAccountId: string | null = null;
   let height = 0;
+  let domain: ChainDomain | null = null;
 
   // 1. Is the node up, and can it propose?
   try {
@@ -216,6 +220,11 @@ async function preflight(node: string, accountId: string, deregister: boolean, s
     const chain = (status.body as { chain?: { blockHeight?: number } })?.chain;
     height = chain?.blockHeight ?? 0;
     targetAccountId = (n?.accountId as string | null) ?? null;
+    // The intent is signed for this chain only (network id + genesis hash).
+    const top = status.body as { networkId?: unknown; genesisHash?: unknown } | null;
+    if (typeof top?.networkId === 'string' && typeof top?.genesisHash === 'string') {
+      domain = { networkId: top.networkId, genesisHash: top.genesisHash };
+    }
 
     if (n?.consensusMode !== 'bft') {
       problems.push(
@@ -237,7 +246,7 @@ async function preflight(node: string, accountId: string, deregister: boolean, s
         'Check the node is running and the port is open.',
     );
     // Nothing else can be checked without it.
-    return { problems, targetAccountId, height };
+    return { problems, targetAccountId, height, domain };
   }
 
   // 2. Does the candidate's account exist on this chain, with enough stake?
@@ -274,7 +283,7 @@ async function preflight(node: string, accountId: string, deregister: boolean, s
     }
   }
 
-  return { problems, targetAccountId, height };
+  return { problems, targetAccountId, height, domain };
 }
 
 async function main(): Promise<void> {
@@ -344,12 +353,23 @@ async function main(): Promise<void> {
   // Signed with the protocol's own signValidatorChange* helper rather than a
   // hand-built payload, so the canonical bytes match what verifyValidatorChange
   // recomputes on the far side.
+  //
+  // The signature names the chain (network id + genesis hash from the target's
+  // /status), so it cannot be replayed on another chain. Without them there is
+  // nothing to sign for, even with --force.
+  if (!pre.domain) {
+    console.error(`  Could not read the network id and genesis hash from ${args.node}/api/v1/status.`);
+    console.error('  The request is signed for one chain, so nothing was signed or submitted.\n');
+    process.exit(1);
+  }
+  const domain = pre.domain;
   const timestamp = Math.floor(Date.now() / 1000);
   const change = args.deregister
     ? signValidatorChangeDeregister({
         accountId,
         timestamp,
         accountPrivateKey: ks.account.privateKey,
+        domain,
       })
     : signValidatorChangeRegister({
         accountId,
@@ -361,6 +381,7 @@ async function main(): Promise<void> {
         stake: stakeFixed(args.stake).toString(),
         timestamp,
         accountPrivateKey: ks.account.privateKey,
+        domain,
       });
 
   const url = `${args.node}/api/v1/validators/propose-${action}`;

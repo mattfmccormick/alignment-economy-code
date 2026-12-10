@@ -4,6 +4,7 @@ import { EventEmitter } from 'events';
 import type { DatabaseSync } from 'node:sqlite';
 import { getAccount } from '../core/account.js';
 import { getNetworkId } from '../core/network-id.js';
+import { getGenesisHash } from '../core/chain-domain.js';
 import {
   SIGNATURE_WINDOW_SECONDS,
   isWellFormedNonce,
@@ -26,12 +27,12 @@ const clients: ClientInfo[] = [];
 const SUBSCRIBE_ROLES = new Set(['participant', 'miner']);
 
 // Authenticate a subscribe handshake. The client signs
-//   ae-ws-subscribe-v2\n<networkId>\n<accountId>\n<role>\n<timestamp>\n<nonce>
+//   ae-ws-subscribe-v3\n<networkId>\n<genesisHash>\n<accountId>\n<role>\n<timestamp>\n<nonce>
 // (subscribeSigningString in core/request-signing.ts) with their account key.
 // The tag differs from HTTP requests, so a subscribe signature can never
 // authorize an API call and an API signature can never open a subscription.
-// The network id stops a handshake captured on one network from working on
-// another, and the nonce makes each handshake single-use. Without this, anyone
+// The network id and genesis hash stop a handshake captured on one chain from
+// working on another, and the nonce makes each handshake single-use. Without this, anyone
 // who guesses an account ID could read someone else's live balances and case
 // notifications.
 function verifySubscribe(
@@ -41,7 +42,7 @@ function verifySubscribe(
   const { accountId, timestamp, nonce, signature } = msg;
   const role = msg.role ?? 'participant';
   if (!accountId || !timestamp || !signature || !nonce) {
-    return { ok: false, reason: 'missing accountId, timestamp, nonce, or signature (ae-ws-subscribe-v2)' };
+    return { ok: false, reason: 'missing accountId, timestamp, nonce, or signature (ae-ws-subscribe-v3)' };
   }
   if (
     typeof accountId !== 'string' ||
@@ -66,7 +67,7 @@ function verifySubscribe(
     return { ok: false, reason: 'account not found' };
   }
   const valid = verifySubscribeSignature(
-    { networkId: getNetworkId(db), accountId, role, timestamp, nonce },
+    { networkId: getNetworkId(db), genesisHash: getGenesisHash(db), accountId, role, timestamp, nonce },
     signature,
     account.publicKey,
   );

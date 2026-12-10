@@ -124,7 +124,7 @@ describe('FileSignerStateStore', () => {
     const path = tempFile();
     const g1 = new SignerGuard(new FileSignerStateStore(path, binding));
     g1.approve({ height: 3, round: 2, step: 'precommit', blockHash: X });
-    assert.equal(existsSync(`${path}.tmp`), false, 'written by rename, no temp file left');
+    assert.equal(existsSync(`${path}.tmp`), false, 'no temp file: each copy is overwritten in place');
     const g2 = new SignerGuard(new FileSignerStateStore(path, binding));
     assert.equal(g2.startRoundFor(3), 3);
     assert.deepEqual(g2.lockFor(3), { blockHash: X, round: 2 });

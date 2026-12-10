@@ -137,9 +137,10 @@ async function request<T>(
   return { success: res.ok, data: json as T };
 }
 
-// ─── Signed requests (ae-request-v2) ─────────────────────────────────────
+// ─── Signed requests (ae-request-v3) ─────────────────────────────────────
 //
-// Every auth-gated route needs a signature over the network id, the method,
+// Every auth-gated route needs a signature over the network id, the genesis
+// hash, the method,
 // the path, the account, the time, a single-use nonce and the payload (see
 // request-signing.ts). Pages no longer build envelopes by hand: they hand the
 // wallet and the payload to an api.* method, and signedRequest does the rest.
@@ -215,12 +216,12 @@ async function sendSigned<T>(
   path: string,
   signer: Signer,
   payload: object,
-  networkId: string,
+  domain: ChainDomain,
 ): Promise<ApiResponse<T>> {
   const timestamp = Math.floor(Date.now() / 1000);
   const nonce = randomNonce();
   const signature = signRequest(
-    { networkId, method, path: signedPathFor(path), accountId: signer.accountId, timestamp, nonce, payload },
+    { ...domain, method, path: signedPathFor(path), accountId: signer.accountId, timestamp, nonce, payload },
     signer.privateKey,
   );
   if (method === 'GET') {
@@ -237,8 +238,8 @@ async function sendSigned<T>(
 
 /**
  * Sign and send one request. If the node says the signature is invalid, check
- * whether its network id changed under us (the desktop app can switch from a
- * solo network to a real one) and, if so, sign again once with the new id.
+ * whether its chain changed under us (the desktop app can switch from a solo
+ * network to a real one) and, if so, sign again once for the new chain.
  */
 export async function signedRequest<T>(
   method: string,
@@ -246,9 +247,9 @@ export async function signedRequest<T>(
   signer: Signer,
   payload: object = {},
 ): Promise<ApiResponse<T>> {
-  let networkId: string;
+  let domain: ChainDomain;
   try {
-    networkId = await getNetworkId();
+    domain = await getChainDomain();
   } catch (err) {
     return {
       success: false,
@@ -256,16 +257,16 @@ export async function signedRequest<T>(
       error: { code: 'NETWORK_ID_UNAVAILABLE', message: err instanceof Error ? err.message : 'Could not reach the node' },
     };
   }
-  const res = await sendSigned<T>(method, path, signer, payload, networkId);
+  const res = await sendSigned<T>(method, path, signer, payload, domain);
   if (res.success || res.error?.code !== 'AUTH_INVALID') return res;
   resetNetworkId();
-  let fresh: string;
+  let fresh: ChainDomain;
   try {
-    fresh = await getNetworkId();
+    fresh = await getChainDomain();
   } catch {
     return res;
   }
-  if (fresh === networkId) return res;
+  if (fresh.networkId === domain.networkId && fresh.genesisHash === domain.genesisHash) return res;
   return sendSigned<T>(method, path, signer, payload, fresh);
 }
 
@@ -444,11 +445,11 @@ export async function sendCourtOp(signer: Signer, path: string, fields: CourtOpF
 
 export async function signedBlob(path: string, signer: Signer): Promise<Blob | null> {
   try {
-    const networkId = await getNetworkId();
+    const domain = await getChainDomain();
     const timestamp = Math.floor(Date.now() / 1000);
     const nonce = randomNonce();
     const signature = signRequest(
-      { networkId, method: 'GET', path: signedPathFor(path), accountId: signer.accountId, timestamp, nonce, payload: {} },
+      { ...domain, method: 'GET', path: signedPathFor(path), accountId: signer.accountId, timestamp, nonce, payload: {} },
       signer.privateKey,
     );
     const res = await fetch(`${API_URL}${path}`, {

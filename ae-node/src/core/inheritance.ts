@@ -37,7 +37,7 @@
 //   <timestamp>        unix seconds, base-10 integer, the same for every signer
 //
 // The first line is a fixed tag, so a claim signature can never verify as a
-// payment (ae-tx-v2), a signed request (ae-request-v2), a chain operation or
+// payment (ae-tx-v3), a signed request (ae-request-v3), a chain operation or
 // the WebSocket handshake, and none of those can verify as a claim. The
 // network id stops a claim signed on a test network from working on the real
 // one. The old format (JSON of {action, deceasedId} plus the timestamp, no

@@ -30,7 +30,8 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { sha256, deriveAccountId } from '../core/crypto.js';
+import { sha256, deriveAccountId, ML_DSA65_PUBLIC_KEY_BYTES } from '../core/crypto.js';
+import { canonicalHexToBytes } from '../core/hex.js';
 import { computeBlockHash } from '../core/block.js';
 import { blockStore, getLatestBlock } from '../core/block.js';
 import { accountStore } from '../core/account.js';
@@ -41,11 +42,13 @@ import { DEFAULT_PARAMS } from '../config/defaults.js';
 import { canonicalParamJson, genesisParamProblem, registeredParamKeys } from '../config/governance.js';
 import { runTransaction } from '../db/connection.js';
 import {
+  checkContinuationAgainstPreviousChain,
   continuationDigest,
   continuationParamsMismatch,
   importContinuationState,
   validateContinuation,
   type ContinuationSpec,
+  type ContinuationTrust,
 } from './continuation.js';
 
 export interface GenesisAccountSpec {
@@ -253,7 +256,8 @@ function validateProtocolParams(raw: unknown): Record<string, unknown> {
 
 // â”€â”€â”€ Loading â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-const HEX_64 = /^[0-9a-fA-F]{64}$/;
+// Ed25519 node and VRF keys: lower-case only, the spelling votes and proposals carry.
+const HEX_64 = /^[0-9a-f]{64}$/;
 const VALID_TYPES: ReadonlySet<AccountType> = new Set([
   'individual',
   'company',
@@ -331,8 +335,13 @@ export function validateGenesisSpec(parsed: unknown): GenesisSpec {
 
   for (let i = 0; i < s.accounts.length; i++) {
     const a = s.accounts[i] as Record<string, unknown>;
-    if (typeof a.publicKey !== 'string' || a.publicKey.length === 0) {
-      throw new Error(`accounts[${i}].publicKey must be a non-empty string`);
+    // Lower-case hex of exactly an ML-DSA-65 key: the one spelling signatures
+    // verify against (core/hex.ts). Any other spelling would give the account
+    // a key nothing it signs could ever match.
+    if (typeof a.publicKey !== 'string' || !canonicalHexToBytes(a.publicKey, ML_DSA65_PUBLIC_KEY_BYTES)) {
+      throw new Error(
+        `accounts[${i}].publicKey must be an ML-DSA-65 public key as lower-case hex (${ML_DSA65_PUBLIC_KEY_BYTES * 2} characters)`,
+      );
     }
     if (seenPublicKeys.has(a.publicKey)) {
       throw new Error(`duplicate publicKey in accounts: ${a.publicKey.slice(0, 16)}â€¦`);
@@ -361,14 +370,14 @@ export function validateGenesisSpec(parsed: unknown): GenesisSpec {
     if (a.validator !== undefined && a.validator !== null) {
       const v = a.validator as Record<string, unknown>;
       if (typeof v.nodePublicKey !== 'string' || !HEX_64.test(v.nodePublicKey)) {
-        throw new Error(`accounts[${i}].validator.nodePublicKey must be 64 hex chars`);
+        throw new Error(`accounts[${i}].validator.nodePublicKey must be 64 lower-case hex characters`);
       }
       if (seenNodeKeys.has(v.nodePublicKey)) {
         throw new Error(`duplicate nodePublicKey in validators: ${v.nodePublicKey.slice(0, 16)}â€¦`);
       }
       seenNodeKeys.add(v.nodePublicKey);
       if (typeof v.vrfPublicKey !== 'string' || !HEX_64.test(v.vrfPublicKey)) {
-        throw new Error(`accounts[${i}].validator.vrfPublicKey must be 64 hex chars`);
+        throw new Error(`accounts[${i}].validator.vrfPublicKey must be 64 lower-case hex characters`);
       }
       if (seenVrfKeys.has(v.vrfPublicKey)) {
         throw new Error(`duplicate vrfPublicKey in validators: ${v.vrfPublicKey.slice(0, 16)}â€¦`);
@@ -453,8 +462,21 @@ export function validateGenesisSpec(parsed: unknown): GenesisSpec {
  * genesis timestamp so it is identical on every node. Operators
  * who want a different starting day should call `setNextCycleAt` after
  * apply, which is a separate concern from genesis.
+ *
+ * All or nothing: every write happens in one database transaction, so a crash
+ * part way through leaves an empty database (the next start applies the spec
+ * again), never a genesis block with half its accounts that the next start
+ * would take as done.
+ *
+ * A continuation genesis needs `opts.continuation`: the operator's database of
+ * the stopped chain to check the file against, or an explicit choice to trust
+ * the file (node/continuation.ts ContinuationTrust). Without one it refuses.
  */
-export function applyGenesisSpec(db: DatabaseSync, spec: GenesisSpec): Block {
+export function applyGenesisSpec(
+  db: DatabaseSync,
+  spec: GenesisSpec,
+  opts: { continuation?: ContinuationTrust } = {},
+): Block {
   const existing = getLatestBlock(db);
   if (existing) {
     // Already applied. Return the existing block; do NOT reapply (would
@@ -496,11 +518,29 @@ export function applyGenesisSpec(db: DatabaseSync, spec: GenesisSpec): Block {
   );
 
   // A continuation genesis starts from a stopped chain's state instead of an
-  // account list: write the carried rows, verify they hash to the state root
-  // the old chain recorded (refusing to start otherwise), and drop the
-  // validators the operators removed. All or nothing (node/continuation.ts).
+  // account list. First the file is checked against the operator's own
+  // database of the stopped chain (unless this node explicitly trusts the
+  // file); then the carried rows are written, checked against the root the
+  // file claims, and the validators the operators removed are dropped. All or
+  // nothing (node/continuation.ts).
   if (spec.continuation) {
     const continuation = spec.continuation;
+    const trust = opts.continuation;
+    if (!trust) {
+      throw new Error(
+        'This genesis file continues a stopped chain. Before starting from it, the node checks it against your own ' +
+          'database of that chain: set previousChainDbPath (AE_PREVIOUS_CHAIN_DB_PATH) to the old database file. ' +
+          'Only a node that never ran the old chain sets trustContinuationFile (AE_TRUST_CONTINUATION_FILE=1) ' +
+          'instead, after comparing the spec hash with the other operators. See docs/recover-a-stopped-chain.md.',
+      );
+    }
+    if ('previousChainDb' in trust) {
+      checkContinuationAgainstPreviousChain(
+        trust.previousChainDb,
+        { networkId: spec.networkId, genesisTimestamp: spec.genesisTimestamp, continuation },
+        trust.previousChainDbPath ? `your database of the stopped chain (${trust.previousChainDbPath})` : undefined,
+      );
+    }
     runTransaction(db, () => {
       blockStore(db).insert(genesis, /* isGenesis */ true);
       importContinuationState(db, continuation, spec.genesisTimestamp);
@@ -508,6 +548,12 @@ export function applyGenesisSpec(db: DatabaseSync, spec: GenesisSpec): Block {
     return genesis;
   }
 
+  runTransaction(db, () => applyAccountGenesis(db, spec, genesis));
+  return genesis;
+}
+
+/** Every write of an ordinary (account-list) genesis. Runs inside one transaction (applyGenesisSpec). */
+function applyAccountGenesis(db: DatabaseSync, spec: GenesisSpec, genesis: Block): void {
   blockStore(db).insert(genesis, /* isGenesis */ true);
 
   // 1a. The cycle phase stamp is consensus state (it is in the state root).
@@ -524,8 +570,8 @@ export function applyGenesisSpec(db: DatabaseSync, spec: GenesisSpec): Block {
   for (const a of spec.accounts) {
     const id = deriveAccountId(a.publicKey);
     if (aStore.findById(id)) {
-      // Defensive: if a partial prior apply somehow left accounts in
-      // place but no genesis block, skip the duplicate insert.
+      // Defensive: a spec built in memory (validateGenesisSpec refuses this in
+      // a file) may list the same key twice; insert it once.
       continue;
     }
     aStore.insert({
@@ -552,6 +598,4 @@ export function applyGenesisSpec(db: DatabaseSync, spec: GenesisSpec): Block {
       now: spec.genesisTimestamp,
     });
   }
-
-  return genesis;
 }

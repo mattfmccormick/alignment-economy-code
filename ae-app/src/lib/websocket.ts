@@ -1,5 +1,5 @@
 import { randomNonce, signSubscribe } from './request-signing';
-import { getNetworkId } from './api';
+import { getChainDomain } from './api';
 import { loadWallet } from './keys';
 
 // WS payloads vary per event type; handlers narrow the fields they read.
@@ -36,8 +36,8 @@ class WSClient {
         // Sign the subscribe so the server knows the connecting client really
         // holds this account's key. Without this, anyone who guesses an ID
         // could read someone else's live balance and case events. The signed
-        // bytes carry their own tag (ae-ws-subscribe-v2), the network id and a
-        // single-use nonce, so a captured handshake cannot be replayed and
+        // bytes carry their own tag (ae-ws-subscribe-v3), the network id, the
+        // genesis hash and a single-use nonce, so a captured handshake cannot be replayed and
         // cannot double as an API request signature.
         const socket = this.ws;
         const wallet = loadWallet();
@@ -45,9 +45,9 @@ class WSClient {
           socket?.close();
           return;
         }
-        let networkId: string;
+        let domain: { networkId: string; genesisHash: string };
         try {
-          networkId = await getNetworkId();
+          domain = await getChainDomain();
         } catch {
           // Node not answering yet: close, and onclose schedules a retry.
           socket?.close();
@@ -56,7 +56,7 @@ class WSClient {
         const role = 'participant';
         const timestamp = Math.floor(Date.now() / 1000);
         const nonce = randomNonce();
-        const signature = signSubscribe({ networkId, accountId, role, timestamp, nonce }, wallet.privateKey);
+        const signature = signSubscribe({ ...domain, accountId, role, timestamp, nonce }, wallet.privateKey);
         if (socket && socket === this.ws && socket.readyState === WebSocket.OPEN) {
           socket.send(JSON.stringify({ type: 'subscribe', accountId, role, timestamp, nonce, signature }));
         }

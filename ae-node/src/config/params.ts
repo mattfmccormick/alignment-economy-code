@@ -1,12 +1,20 @@
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import { DEFAULT_PARAMS } from './defaults.js';
-import { PARAM_GOVERNANCE, paramHardRange, validateParamChange, type ParamClass } from './governance.js';
+import { PARAM_GOVERNANCE, canonicalParamJson, paramHardRange, validateParamChange, type ParamClass } from './governance.js';
 import { runTransaction } from '../db/connection.js';
 
 // Protocol params are chain state. A network's starting values come from its
 // genesis file (applyGenesisParams) and every later change rides a block
 // (core/consensus/param-change.ts). A key missing from the table falls back to
 // DEFAULT_PARAMS, which is the same on every node running the same code.
+//
+// Every value is stored as canonicalParamJson (object keys sorted at every
+// level), never plain JSON.stringify. The stored text is hashed into the state
+// root, while the block hash, the genesis hash and the param-change checks all
+// read values canonically. With insertion-order text, two copies of one block
+// (or two copies of one genesis file) whose object-valued setting listed its
+// keys in a different order had the same hash, yet nodes stored different
+// text and their state roots split at the next block.
 //
 // There is deliberately no value cache. The old one was a single map for the
 // whole process, so two databases open in one process (tests, a node plus a
@@ -35,7 +43,7 @@ export function seedParams(db: DatabaseSync, now: number = Math.floor(Date.now()
   );
   runTransaction(db, () => {
     for (const [key, value] of Object.entries(DEFAULT_PARAMS)) {
-      insert.run(key, JSON.stringify(value), now);
+      insert.run(key, canonicalParamJson(value), now);
     }
   });
 }
@@ -61,7 +69,7 @@ export function applyGenesisParams(
   const values: Record<string, unknown> = { ...DEFAULT_PARAMS, ...(overrides ?? {}) };
   runTransaction(db, () => {
     for (const key of Object.keys(values).sort()) {
-      upsert.run(key, JSON.stringify(values[key]), genesisTimestamp);
+      upsert.run(key, canonicalParamJson(values[key]), genesisTimestamp);
     }
   });
 }
@@ -122,7 +130,7 @@ export function setParam(
   if (!skipGovernance) validateParamChange(key, value);
 
   const now = Math.floor(Date.now() / 1000);
-  const jsonValue = JSON.stringify(value);
+  const jsonValue = canonicalParamJson(value);
 
   const existing = selectValue(db, key);
 
@@ -150,7 +158,7 @@ export function writeParamFromChain(
   db: DatabaseSync,
   change: { key: string; value: unknown; proposalId: string; blockNumber: number; blockTimestamp: number },
 ): void {
-  const jsonValue = JSON.stringify(change.value);
+  const jsonValue = canonicalParamJson(change.value);
   const existing = selectValue(db, change.key);
   const updatedBy = `proposal:${change.proposalId}`;
   db.prepare(

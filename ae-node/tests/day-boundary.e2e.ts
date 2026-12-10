@@ -23,6 +23,7 @@ import { getLatestBlock } from '../src/core/block.js';
 import { getCycleState, nextCycleAtUtc } from '../src/core/day-cycle.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
 import { signTransactionPayload } from '../src/core/crypto.js';
+import { chainDomain, type ChainDomain } from '../src/core/chain-domain.js';
 import { PRECISION } from '../src/core/constants.js';
 import type { AENodeConfig } from '../src/node/config.js';
 
@@ -94,6 +95,7 @@ function postJson(port: number, path: string, body: unknown): Promise<{ status: 
 /** A signed earned-points payment, the way the wallet sends one. */
 async function pay(
   apiPort: number,
+  domain: ChainDomain,
   from: { accountId: string; privateKey: string },
   to: string,
   amountDisplay: number,
@@ -102,7 +104,7 @@ async function pay(
   const amount = (BigInt(amountDisplay) * PRECISION).toString();
   const timestamp = Math.floor(Date.now() / 1000);
   const payload = { to, amount, pointType: 'earned' as const, isInPerson: false, recipientIsHuman: false, memo };
-  const signature = signTransactionPayload({ from: from.accountId, ...payload }, timestamp, from.privateKey, 'ae-test');
+  const signature = signTransactionPayload({ from: from.accountId, ...payload }, timestamp, from.privateKey, domain);
   const resp = await postJson(apiPort, '/api/v1/transactions', { accountId: from.accountId, timestamp, signature, payload });
   assert.equal(resp.status, 200, `payment refused: ${JSON.stringify(resp.data)}`);
   return resp.data.data.transaction.id as string;
@@ -183,9 +185,9 @@ describe('Day boundary on a running multi-node chain', () => {
     // points still move.
     const payer = { accountId: ksA.accountId, privateKey: ksA.account.privateKey };
     while (Date.now() < boundarySec * 1000 - 3000) await wait(100);
-    const txAtBoundary = await pay(runnerA.getApiPort(), payer, ksB.accountId, 100, 'at the boundary');
+    const txAtBoundary = await pay(runnerA.getApiPort(), chainDomain(a), payer, ksB.accountId, 100, 'at the boundary');
     await waitFor(() => getCycleState(a).cyclePhase === 'between_cycles', 60_000, 'the blackout minute');
-    const txInBlackout = await pay(runnerA.getApiPort(), payer, ksB.accountId, 50, 'in the blackout minute');
+    const txInBlackout = await pay(runnerA.getApiPort(), chainDomain(a), payer, ksB.accountId, 50, 'in the blackout minute');
 
     // Both validators pass the boundary and the mint a minute later.
     await waitFor(

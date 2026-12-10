@@ -21,13 +21,25 @@
 // round past the last one signed there, carrying the lock, so it does not even
 // try to sign into a round it already spoke in (BftDriver).
 //
-// Node-local, never part of consensus state. The file lives next to the node
+// Node-local, never part of consensus state. The record lives next to the node
 // key (it belongs to the key, not the chain database: wiping the database to
 // resync must not forget what the key signed) and is bound to the chain
 // (network id and genesis hash) and the key. A record for another chain or
 // another key is ignored, so reusing a key on a fresh genesis starts clean.
+//
+// Durability. The record is two files, written in turn, each overwritten in
+// place and flushed to disk (fsync) before the vote is released, each carrying
+// a sequence number and a checksum. A power cut can tear only the copy being
+// written; the other copy still holds the record before it, and that write was
+// never acknowledged, so the vote it was for was never sent. On start the
+// newest copy that checks out wins. (The old single file was replaced by a
+// rename, and a rename is not durable until its folder is flushed, which
+// Windows offers no way to do: a power cut could bring back an older record
+// and let the node sign a second, different vote, slashed at 100%.)
 
-import { closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, openSync, readFileSync, writeSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { dirname } from 'node:path';
 import { logger } from '../../node/logger.js';
 import type { LockState } from './round-controller.js';
 
@@ -98,77 +110,251 @@ function isLock(v: unknown): v is SignerState['lock'] {
   return Number.isSafeInteger(o.height) && Number.isSafeInteger(o.round) && typeof o.blockHash === 'string';
 }
 
-/** Block the thread briefly (retrying a rename Windows refused because something held the file). */
+/** Block the thread briefly (retrying a write Windows refused because something held the file). */
 function pause(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
+/** One copy of the record, as stored. Version 1 is the old single file (no sequence, no checksum). */
+interface StoredRecord {
+  version: number;
+  seq: number;
+  chainDomain: unknown;
+  publicKey: unknown;
+  last: unknown;
+  lock: unknown;
+}
+
+/** The text a copy's checksum covers: every field but the checksum, in a fixed order. */
+function recordBody(r: StoredRecord): string {
+  return JSON.stringify({
+    version: r.version,
+    seq: r.seq,
+    chainDomain: r.chainDomain,
+    publicKey: r.publicKey,
+    last: r.last,
+    lock: r.lock,
+  });
+}
+
+const checksumOf = (r: StoredRecord): string => createHash('sha256').update(recordBody(r)).digest('hex');
+
+/** A copy read from disk, or why it does not count (cut off by a crash, damaged). */
+function parseRecord(text: string, legacyAllowed: boolean): StoredRecord | { broken: string } {
+  let o: Record<string, unknown>;
+  try {
+    const v = JSON.parse(text) as unknown;
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return { broken: 'it is not a JSON object' };
+    o = v as Record<string, unknown>;
+  } catch (err) {
+    return { broken: `it is not valid JSON (${err instanceof Error ? err.message : String(err)})` };
+  }
+  if (o.version === 1 && legacyAllowed) {
+    return { version: 1, seq: 0, chainDomain: o.chainDomain, publicKey: o.publicKey, last: o.last, lock: o.lock };
+  }
+  if (o.version !== 2) {
+    throw new Error(
+      `it is format ${JSON.stringify(o.version)}, which this version of the node does not know (it was most ` +
+        'likely written by a newer version of the node; run that version)',
+    );
+  }
+  const r: StoredRecord = {
+    version: 2,
+    seq: o.seq as number,
+    chainDomain: o.chainDomain,
+    publicKey: o.publicKey,
+    last: o.last,
+    lock: o.lock,
+  };
+  if (!Number.isSafeInteger(r.seq) || r.seq < 1) return { broken: 'its sequence number is missing or not a whole number' };
+  if (o.checksum !== checksumOf(r)) return { broken: 'its checksum does not match its contents' };
+  return r;
+}
+
+/** Flush a folder's entries to disk (a newly created file). POSIX only: Windows has no way to, and NTFS journals them. */
+function fsyncDirectory(dir: string): void {
+  if (process.platform === 'win32') return;
+  let fd: number | null = null;
+  try {
+    fd = openSync(dir, 'r');
+    fsyncSync(fd);
+  } catch (err) {
+    // Some filesystems refuse fsync on a folder; the file itself is flushed.
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code !== 'EINVAL' && code !== 'EISDIR' && code !== 'EPERM' && code !== 'EBADF') throw err;
+  } finally {
+    if (fd !== null) closeSync(fd);
+  }
+}
+
 /**
- * A JSON file next to the node key, written atomically (temp file, fsync,
- * rename). Bound to the chain and the key: a record for anything else reads as
- * empty. A file that exists but cannot be read stops the node at boot rather
- * than letting it sign blind.
+ * The record next to the node key: two copies, `<path>` and `<path>.b`,
+ * written in turn (see the durability note at the top of this file). Bound to
+ * the chain and the key: a record for anything else reads as empty. A record
+ * that cannot be read, or whose newest copy does not have the expected shape,
+ * stops the node at boot rather than letting it sign blind.
  */
 export class FileSignerStateStore implements ISignerStateStore {
+  /** Sequence number of the newest copy on disk (0: none yet). */
+  private seq = 0;
+  /** Which copy (index into files) holds that newest record, if any. */
+  private newest: number | null = null;
+  private readonly files: [string, string];
+
   constructor(
     private readonly path: string,
     private readonly binding: { chainDomain: string; publicKey: string },
-  ) {}
+  ) {
+    this.files = FileSignerStateStore.filesFor(path);
+  }
+
+  /** Every file the record for `path` may occupy. Delete all of them to forget it. */
+  static filesFor(path: string): [string, string] {
+    return [path, `${path}.b`];
+  }
+
+  private unreadable(detail: string): Error {
+    return new Error(
+      `The validator's signing record (${this.files.join(', ')}) cannot be read: ${detail}. It stops this ` +
+        'validator from signing two different votes for the same round, which costs its whole stake. Starting ' +
+        'without it is only safe if this node has not voted in the last few minutes of the chain: stop it, wait ' +
+        'until the chain has moved on by a block, delete those files, and start again.',
+    );
+  }
 
   load(): SignerState {
-    if (!existsSync(this.path)) return emptyState();
-    let parsed: Record<string, unknown>;
-    try {
-      parsed = JSON.parse(readFileSync(this.path, 'utf8')) as Record<string, unknown>;
-    } catch (err) {
-      throw new Error(
-        `The validator's signing record ${this.path} cannot be read ` +
-          `(${err instanceof Error ? err.message : String(err)}). It stops this validator from signing ` +
-          'two different votes for the same round, which costs its whole stake. Starting without it is ' +
-          'only safe if this node has not voted in the last few minutes of the chain: stop it, wait until ' +
-          'the chain has moved on by a block, delete the file, and start again.',
+    const good: Array<{ index: number; record: StoredRecord }> = [];
+    const broken: string[] = [];
+    this.files.forEach((file, index) => {
+      if (!existsSync(file)) return;
+      let parsed: StoredRecord | { broken: string };
+      try {
+        // Only the first file can be an old single-file record.
+        parsed = parseRecord(readFileSync(file, 'utf8'), index === 0);
+      } catch (err) {
+        throw this.unreadable(`${file}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      if ('broken' in parsed) broken.push(`${file}: ${parsed.broken}`);
+      else good.push({ index, record: parsed });
+    });
+    if (good.length === 0) {
+      if (broken.length === 0) return emptyState();
+      throw this.unreadable(broken.join('; '));
+    }
+    good.sort((a, b) => b.record.seq - a.record.seq);
+    const { index, record } = good[0];
+    this.seq = record.seq;
+    this.newest = index;
+    if (broken.length > 0) {
+      logger.warn(
+        'bft',
+        `Signing record copy ${broken.join('; ')}. That is the copy being written when the node stopped ` +
+          `(a crash or power cut); using the other copy, ${this.files[index]}, which holds the last vote this key ` +
+          'actually sent.',
       );
     }
-    if (parsed.chainDomain !== this.binding.chainDomain || parsed.publicKey !== this.binding.publicKey) {
-      logger.info('bft', `Signing record ${this.path} is for another chain or key; starting a fresh one`);
+    if (record.chainDomain !== this.binding.chainDomain || record.publicKey !== this.binding.publicKey) {
+      logger.info('bft', `Signing record ${this.files[index]} is for another chain or key; starting a fresh one`);
       return emptyState();
     }
-    return {
-      last: isSlot(parsed.last) ? parsed.last : null,
-      lock: isLock(parsed.lock) ? parsed.lock : null,
-    };
+    // A record for this chain and key whose fields are not what this code
+    // writes was edited or damaged in a way the checksum could not catch (an
+    // old single-file record has none). Reading it as "nothing signed" would
+    // let the node sign anything, so refuse.
+    if (record.last !== null && !isSlot(record.last)) {
+      throw this.unreadable(`${this.files[index]}: its "last" entry is not a signed vote (height, round, step, block hash)`);
+    }
+    if (!isLock(record.lock)) {
+      throw this.unreadable(`${this.files[index]}: its "lock" entry is not a lock (height, round, block hash)`);
+    }
+    return { last: record.last as SignedSlot | null, lock: record.lock };
   }
 
   save(state: SignerState): void {
-    const json = JSON.stringify({
-      version: 1,
+    // Never overwrite the newest copy: write the other one.
+    const index = this.newest === 0 ? 1 : 0;
+    const file = this.files[index];
+    const record: StoredRecord = {
+      version: 2,
+      seq: this.seq + 1,
       chainDomain: this.binding.chainDomain,
       publicKey: this.binding.publicKey,
       last: state.last,
       lock: state.lock,
-    });
-    const tmp = `${this.path}.tmp`;
-    const fd = openSync(tmp, 'w', 0o600);
-    try {
-      writeSync(fd, json);
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    // Windows refuses a rename onto a file something else (an antivirus or
-    // sync tool) briefly holds open. Retry a few times before giving up; the
-    // caller then refuses to sign, which is the safe failure.
+    };
+    const text = JSON.stringify({ ...JSON.parse(recordBody(record)), checksum: checksumOf(record) });
+    const created = !existsSync(file);
+    // Windows refuses to open a file something else (an antivirus or sync
+    // tool) briefly holds. Retry a few times before giving up; the caller then
+    // refuses to sign, which is the safe failure.
     for (let attempt = 0; ; attempt++) {
       try {
-        renameSync(tmp, this.path);
-        return;
+        const fd = openSync(file, 'w', 0o600);
+        try {
+          writeSync(fd, text);
+          fsyncSync(fd);
+        } finally {
+          closeSync(fd);
+        }
+        break;
       } catch (err) {
         const code = (err as NodeJS.ErrnoException).code;
         if (attempt >= 5 || (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES')) throw err;
         pause(20 * (attempt + 1));
       }
     }
+    if (created) fsyncDirectory(dirname(file));
+    this.seq = record.seq;
+    this.newest = index;
   }
+}
+
+/**
+ * What to do when this validator's signing record is AHEAD of its chain: the
+ * record says the key signed at `lastHeight`, but the database only reaches
+ * `headHeight`. A validator signs at height h only after committing h - 1, so
+ * an intact database is never more than one height behind the record; this
+ * means the database was deleted or restored from an older copy while the
+ * record (next to the key) survived. The guard will not sign below the
+ * record's height, so:
+ *
+ *   - on a chain where this node is the only validator, nobody else can make
+ *     the blocks it is waiting for and it would never sign again: refuse to
+ *     start, naming the files and what to do;
+ *   - on a network with other validators, it syncs up from peers and signs
+ *     again once past that height: warn.
+ *
+ * Returns null when the record is not ahead.
+ */
+export function signerRecordAheadOfChain(input: {
+  lastHeight: number | null;
+  headHeight: number;
+  onlyValidator: boolean;
+  recordFiles: readonly string[];
+}): { refuse: boolean; message: string } | null {
+  const { lastHeight, headHeight } = input;
+  if (lastHeight === null || lastHeight <= headHeight + 1) return null;
+  const files = input.recordFiles.join(' and ');
+  if (input.onlyValidator) {
+    return {
+      refuse: true,
+      message:
+        `This validator's signing record says it already signed at height ${lastHeight}, but its database only ` +
+        `reaches block ${headHeight}. The database was most likely deleted or replaced while the record next to ` +
+        'the key was kept. This node is the only validator, so no one else can make those blocks, and it will ' +
+        `never sign below height ${lastHeight + 1}: the chain would stand still. If you reset this chain on ` +
+        `purpose, stop the node, delete ${files}, and start again. (On a chain with other validators, never ` +
+        'delete it: it is what stops this key signing two different votes.)',
+    };
+  }
+  return {
+    refuse: false,
+    message:
+      `This validator's signing record says it already signed at height ${lastHeight}, but its database only ` +
+      `reaches block ${headHeight}. Signing is paused until this node has synced up to height ${lastHeight} ` +
+      'from its peers; it follows the chain meanwhile. If this validator really is starting a new chain with the ' +
+      `same genesis file, delete ${files} first.`,
+  };
 }
 
 function compareSlots(a: SignedSlot, b: SignedSlot): number {
@@ -183,6 +369,11 @@ export class SignerGuard implements ISignerGuard {
 
   constructor(private readonly store: ISignerStateStore) {
     this.state = store.load();
+  }
+
+  /** Height of the last message this key signed on this chain, or null. */
+  lastSignedHeight(): number | null {
+    return this.state.last?.height ?? null;
   }
 
   approve(msg: SignedSlot): boolean {

@@ -35,6 +35,7 @@ import {
   type ValidatorChangeDeregister,
 } from '../../core/consensus/validator-change.js';
 import { getAccount } from '../../core/account.js';
+import { chainDomain } from '../../core/chain-domain.js';
 import { isFrozen } from '../../court/freeze.js';
 import { listUnbonding, unbondingReleaseHeight } from '../../core/consensus/unbonding.js';
 import { PRECISION } from '../../core/constants.js';
@@ -246,7 +247,7 @@ export function validatorRoutes(db: DatabaseSync, opts: ValidatorRouteOptions = 
         });
         return;
       }
-      if (!verifyValidatorChange(change as ValidatorChange, account.publicKey)) {
+      if (!verifyValidatorChange(change as ValidatorChange, account.publicKey, chainDomain(db))) {
         res.status(401).json({
           success: false,
           error: { code: 'INVALID_SIGNATURE', message: 'change.signature does not verify against account.publicKey' },
@@ -333,7 +334,7 @@ export function validatorRoutes(db: DatabaseSync, opts: ValidatorRouteOptions = 
         });
         return;
       }
-      if (!verifyValidatorChange(change as ValidatorChange, account.publicKey)) {
+      if (!verifyValidatorChange(change as ValidatorChange, account.publicKey, chainDomain(db))) {
         res.status(401).json({
           success: false,
           error: { code: 'INVALID_SIGNATURE', message: 'change.signature does not verify against account.publicKey' },

@@ -34,10 +34,17 @@ chain starts exactly where the old one stopped: the same balances, verification
 scores, vouches, miners, settings and validators, minus the validators that
 left. It gets a new network id.
 
-Every node checks the file when it starts: it recomputes the state fingerprint
-(the state root) of everything in the file and refuses to start unless it is
-exactly the fingerprint the old chain recorded at that block. A file that was
-changed by accident or on purpose does not start.
+Every node checks the file when it starts, against its own database of the
+old chain: the old chain's last block, its recorded state fingerprint (the
+state root), and every row the file carries must be exactly what that database
+holds. The file cannot vouch for itself: anyone can edit it and recompute its
+fingerprints, so a file that was changed by accident or on purpose does not
+start on a node that still has its old database.
+
+A brand-new operator who never ran the old chain has no old database. Their
+node can only check that the file is consistent with itself, so they start it
+by saying so on purpose (`trustContinuationFile`), after comparing the spec
+hash with the operators who do have one.
 
 ## Before you start
 
@@ -98,14 +105,30 @@ validators that will run the new chain, and a **spec hash**.
 Send `genesis.json` to every staying operator. It holds no private keys (only
 public keys and balances), so a group chat is fine.
 
-Each operator checks it:
+Each operator who ran the old chain checks it against their own old database:
 
 ```
-npm run chain:export -- --check ./recovery/genesis.json
+npm run chain:export -- --check ./recovery/genesis.json --db ./data/ae-node.db
 ```
 
-and reads out the spec hash. Every hash must match the one the exporter saw.
-If one differs, that person has the wrong file.
+(`--db` is your database of the old chain. Leave it out and the tool reads
+`previousChainDbPath`, or else `dbPath`, from `./node-config.json`.) It prints
+`verified against <your database>` and the spec hash. If it refuses, read the
+message: a database a block or two behind the exporter's cannot vouch for the
+last block (start that old node once next to the exporter's so it catches up,
+then stop it and check again), and anything else means the file was edited or
+made from another chain.
+
+An operator with no old database (a new validator) runs
+
+```
+npm run chain:export -- --check ./recovery/genesis.json --trust-file
+```
+
+which checks the file only against itself.
+
+Everyone reads out the spec hash. Every hash must match the one the exporter
+saw. If one differs, that person has the wrong file.
 
 You may delete a validator from the file's `continuation.validators` list by
 hand instead of re-exporting with `--drop`. You cannot add one or change one;
@@ -118,14 +141,24 @@ On each staying machine:
 
 1. Keep the old database. Rename it rather than deleting it: it holds the old
    chain's full history, which the new chain does not carry.
-2. In `node-config.json`, set `genesisConfigPath` to the new `genesis.json` and
-   `dbPath` to a new file (for example `./data/ae-node-r2.db`). Keep the same
-   `nodeKeyPath`, `bftLocalAccountId` and `nodeId`.
+2. In `node-config.json`, set `genesisConfigPath` to the new `genesis.json`,
+   `dbPath` to a new file (for example `./data/ae-node-r2.db`), and
+   `previousChainDbPath` to the old database (for example
+   `./data/ae-node.db`). Keep the same `nodeKeyPath`, `bftLocalAccountId` and
+   `nodeId`. (Environment variables work too: `AE_PREVIOUS_CHAIN_DB_PATH`.)
+   The node only reads the old database, never changes it.
 3. Start the node as usual.
 
+A new validator with no old database sets `"trustContinuationFile": true`
+(or `AE_TRUST_CONTINUATION_FILE=1`) instead of `previousChainDbPath`. A node
+that sets neither refuses to start from a continuation file and says which to
+set.
+
 The log shows `Applied genesis spec` with `continuing <old network> from block H
-(state verified)`. A node that says the file "does not hold the state it claims"
-has a damaged or edited file; get a fresh copy and check the hash again.
+(state verified against <old database>)`, or `(file trusted, ...)` on a new
+validator. A node that says the file "does not continue your database of the
+stopped chain" was given an edited file, a file from another chain, or the
+wrong old database; get a fresh copy and check the hash again.
 
 ## Step 6: check
 
@@ -157,20 +190,24 @@ does when it comes back after being offline.
 - Block and transaction history. The old database keeps it; keep a copy.
 - Payments that were waiting and never made it into a block. Send them again.
 - Things each node keeps for itself: contacts, recurring transfers, vouch
-  requests, uploaded evidence files (a separate file next to the database), and court cases (the court runs on each
-  node for now, not on the chain).
-- Double-sign cases about the old chain. The new chain only judges votes signed
-  after its own genesis, so nobody can use a validator's old votes against it.
+  requests, and uploaded evidence files (a separate file next to the database).
+- Double-sign cases about the old chain, and the old chain's list of
+  double-signs already punished. The new chain only judges votes signed after
+  its own genesis, so nobody can use a validator's old votes against it, and a
+  real double-sign on the new chain is never mistaken for an old one that was
+  already punished.
 
 ## Why the network id has to change
 
-Payments are signed for one network id. The old chain's history does not come
-along, so on the same id an old signed payment could be played again. The tool
-refuses to reuse the old id, and nodes refuse a file that tries.
+Everything a person signs (payments, signed requests from the wallet and the
+miner app, vouches, miner sign-ups, panel scores, tags, account sign-ups and
+validator sign-ups) names one chain: its network id and its genesis block. The
+new chain has a new genesis, so nothing signed for the old chain is accepted on
+the new one, and anything still waiting on the old chain has to be signed
+again. A new network id on top of that keeps the two chains apart for people
+and tools that only show the id; the tool refuses to reuse the old id, and
+nodes refuse a file that tries.
 
-Vouches, miner sign-ups, panel scores, tags and account sign-ups are signed for
-the network id and the genesis block too. The new chain has a new genesis, so
-anything of that kind still waiting on the old chain has to be signed again.
 The wallet and the miner app read both values from the node, so reopen them
 after the switch.
 

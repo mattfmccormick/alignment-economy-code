@@ -17,6 +17,7 @@
 import { ed25519 } from '@noble/curves/ed25519.js';
 import type { NetworkMessage, MessageType, Handshake } from './types.js';
 import type { NodeIdentity } from './node-identity.js';
+import { canonicalHexToBytes } from '../core/hex.js';
 
 function hexToBytes(hex: string): Uint8Array {
   const out = new Uint8Array(hex.length / 2);
@@ -105,10 +106,11 @@ export function parseMessage(raw: string): NetworkMessage | null {
 /** Verify the embedded signature on a parsed NetworkMessage. */
 export function verifyMessage(msg: NetworkMessage): boolean {
   try {
-    const pk = hexToBytes(msg.publicKey);
-    if (pk.length !== 32) return false;
-    const sig = hexToBytes(msg.signature);
-    if (sig.length !== 64) return false;
+    // One accepted spelling per key and signature (core/hex.ts): a copy with
+    // an extra character or another case would otherwise verify too.
+    const pk = canonicalHexToBytes(msg.publicKey, 32);
+    const sig = canonicalHexToBytes(msg.signature, 64);
+    if (!pk || !sig) return false;
     const payload = canonicalMessageBytes(
       msg.type,
       msg.data,
@@ -166,10 +168,9 @@ export function verifyHandshake(
     const now = opts.nowSec ?? Math.floor(Date.now() / 1000);
     if (Math.abs(now - hs.timestamp) > replayWindow) return false;
 
-    const pk = hexToBytes(hs.publicKey);
-    if (pk.length !== 32) return false;
-    const sig = hexToBytes(hs.signature);
-    if (sig.length !== 64) return false;
+    const pk = canonicalHexToBytes(hs.publicKey, 32);
+    const sig = canonicalHexToBytes(hs.signature, 64);
+    if (!pk || !sig) return false;
 
     const unsigned: Omit<Handshake, 'signature'> = {
       nodeId: hs.nodeId,

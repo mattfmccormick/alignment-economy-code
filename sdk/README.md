@@ -37,15 +37,15 @@ const { publicKey, privateKey } = mnemonicToKeypair(phrase);
 const { accountId } = await client.createAccount('individual', publicKey, privateKey);
 const me = await client.waitForAccount(accountId);
 
-// Send a transaction. The signature names the node's network (ae-tx-v2), so
-// read the network id first; the client caches it.
+// Send a transaction. The signature names the node's chain (ae-tx-v3: network
+// id and genesis hash), so read them first; the client caches them.
 const { timestamp, signature } = signTransaction({
   from: me.id,
   to: '<recipient-account-id>',
   amountBaseUnits: 100_00000000n, // 100.00 points; PRECISION = 10^8
   pointType: 'earned',
   privateKey,
-  networkId: await client.getNetworkId(),
+  domain: await client.getChainDomain(),
 });
 const submitted = await client.submitTransaction({
   accountId: me.id,
@@ -72,9 +72,9 @@ console.log('committed', submitted.transaction.id);
   - `createValidatorKeys`, `generateGenesis` (founder ceremony, public keys only)
 - Crypto primitives (re-exported from `@noble/post-quantum` + `@scure/bip39`):
   - `generateKeyPair`, `deriveAccountId`
-  - `signRequest` / `requestSigningString` (ae-request-v2, for authenticated API calls; `client.signedRequest` does this for you)
-  - `signSubscribe` (ae-ws-subscribe-v2, for the WebSocket subscribe handshake)
-  - `signTransactionPayload` / `verifyTransactionPayload` (ae-tx-v2 payments)
+  - `signRequest` / `requestSigningString` (ae-request-v3, for authenticated API calls; `client.signedRequest` does this for you)
+  - `signSubscribe` (ae-ws-subscribe-v3, for the WebSocket subscribe handshake)
+  - `signTransactionPayload` / `verifyTransactionPayload` (ae-tx-v3 payments)
   - `signAccountRegistration` / `findRegistrationNonce` (new-account signature and proof of work)
   - `signPayload`, `verifyPayload` (old untagged format; not accepted for payments or API requests)
   - `newMnemonic`, `isValidMnemonic`, `mnemonicToKeypair`
@@ -92,15 +92,16 @@ console.log('committed', submitted.transaction.id);
 ## Signatures
 
 Every signature the node checks starts with a tag naming what it is for and
-includes the node's network id (`client.getNetworkId()`, read from
-`GET /api/v1/status`). A signature made for one purpose or one network is
-rejected everywhere else.
+includes the node's network id and genesis block hash (`client.getChainDomain()`,
+read from `GET /api/v1/status`). A signature made for one purpose or one chain
+is rejected everywhere else, including a chain that reuses the network id.
 
-Authenticated API calls (ae-request-v2) sign these lines, joined with `\n`:
+Authenticated API calls (ae-request-v3) sign these lines, joined with `\n`:
 
 ```
-ae-request-v2
+ae-request-v3
 <networkId>
+<genesisHash>
 <METHOD>
 <path as the node sees it, e.g. /api/v1/miners/vouches>
 <accountId>
@@ -122,6 +123,20 @@ builds either one.
 - Timestamps are unix seconds, integer.
 
 ## Changes
+
+### 0.6.0
+
+Breaking for anything that signs by hand.
+
+- Requests, WebSocket subscribes and payments now name the chain, not just the
+  network: ae-request-v3, ae-ws-subscribe-v3 and ae-tx-v3 add the genesis hash
+  (`GET /status` genesisHash) on the line after the network id. A node refuses
+  the v2 formats.
+- `signTransaction` takes `domain` (`await client.getChainDomain()`) in place of
+  `networkId`; `signTransactionPayload`, `verifyTransactionPayload` and
+  `transactionSigningString` take a `ChainDomain` in place of the network id.
+  `RequestSigningInput` and `SubscribeSigningInput` gain `genesisHash`.
+  `client.signedRequest` does all of this for you.
 
 ### 0.5.0
 

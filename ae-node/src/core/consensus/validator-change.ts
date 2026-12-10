@@ -31,6 +31,7 @@
 
 import { DatabaseSync } from 'node:sqlite';
 import { sign, verify, sha256 } from '../crypto.js';
+import { UNSET_CHAIN_DOMAIN, chainOpSigningBytes, type ChainDomain } from '../chain-domain.js';
 import { signedOpSequenceProblem, recordSignedOp } from './signed-op-sequence.js';
 import {
   registerValidator,
@@ -76,11 +77,19 @@ export interface ValidatorChangeDeregister {
 }
 
 /**
- * Canonical bytes that get signed. Stable across implementations: the
+ * The change's own canonical text. Stable across implementations: the
  * exact same string for the same logical change, regardless of how
  * fields were ordered when constructing the JSON. This matters because
  * a signed change might travel through several JSON encode/decode
  * cycles before verification.
+ *
+ * The signature covers this text behind the chain prefix
+ * (chainOpSigningBytes: "ae-chain-op-v1", the network id and the genesis
+ * hash), so an intent signed for one chain is worthless on any other: a
+ * test network, or a chain restarted from a stopped one, where the same
+ * accounts and stakes exist. Before December 2026 the signature covered
+ * this text alone. The block hash (computeValidatorChangesHash) still
+ * hashes this text plus the signature, unchanged.
  */
 function canonicalBytesFor(change: ValidatorChange): string {
   if (change.type === 'register') {
@@ -105,13 +114,16 @@ function canonicalBytesFor(change: ValidatorChange): string {
 export type SignValidatorChangeRegisterInput = Omit<
   ValidatorChangeRegister,
   'type' | 'signature'
-> & { accountPrivateKey: string };
+> & { accountPrivateKey: string; domain?: ChainDomain };
 
 export type SignValidatorChangeDeregisterInput = Omit<
   ValidatorChangeDeregister,
   'type' | 'signature'
-> & { accountPrivateKey: string };
+> & { accountPrivateKey: string; domain?: ChainDomain };
 
+// `domain` is the chain the intent is for (chainDomain(db), or networkId and
+// genesisHash from GET /status). Left out, it is UNSET_CHAIN_DOMAIN, which only
+// a database with no network id and no block 0 accepts.
 export function signValidatorChangeRegister(
   input: SignValidatorChangeRegisterInput,
 ): ValidatorChangeRegister {
@@ -123,7 +135,7 @@ export function signValidatorChangeRegister(
     stake: input.stake,
     timestamp: input.timestamp,
   };
-  const bytes = new TextEncoder().encode(canonicalBytesFor(unsigned as ValidatorChange));
+  const bytes = chainOpSigningBytes(input.domain ?? UNSET_CHAIN_DOMAIN, canonicalBytesFor(unsigned as ValidatorChange));
   const signature = sign(bytes, input.accountPrivateKey);
   return { ...unsigned, signature };
 }
@@ -136,20 +148,22 @@ export function signValidatorChangeDeregister(
     accountId: input.accountId,
     timestamp: input.timestamp,
   };
-  const bytes = new TextEncoder().encode(canonicalBytesFor(unsigned as ValidatorChange));
+  const bytes = chainOpSigningBytes(input.domain ?? UNSET_CHAIN_DOMAIN, canonicalBytesFor(unsigned as ValidatorChange));
   const signature = sign(bytes, input.accountPrivateKey);
   return { ...unsigned, signature };
 }
 
 /**
- * Verify a change's signature against the account's publicKey. Pure —
- * does NOT consult the DB. Returns false on any structural problem
- * (bad hex, wrong shape) instead of throwing, so callers can use this
- * in a "skip the bad ones, accept the good ones" loop.
+ * Verify a change's signature against the account's publicKey, on the chain
+ * named by `domain` (chainDomain(db)). Pure: does NOT consult the DB.
+ * Returns false on any structural problem (bad hex, wrong shape) instead of
+ * throwing, so callers can use this in a "skip the bad ones, accept the good
+ * ones" loop.
  */
 export function verifyValidatorChange(
   change: ValidatorChange,
   accountPublicKey: string,
+  domain: ChainDomain,
 ): boolean {
   try {
     if (typeof change?.type !== 'string') return false;
@@ -162,7 +176,7 @@ export function verifyValidatorChange(
       if (typeof change.vrfPublicKey !== 'string') return false;
       if (typeof change.stake !== 'string') return false;
     }
-    const bytes = new TextEncoder().encode(canonicalBytesFor(change));
+    const bytes = chainOpSigningBytes(domain, canonicalBytesFor(change));
     return verify(bytes, change.signature, accountPublicKey);
   } catch {
     return false;

@@ -221,3 +221,85 @@ describe('legacy settings are refused, not ignored', () => {
     assert.equal((config as unknown as Record<string, unknown>).consensusMode, undefined);
   });
 });
+
+describe('a solo chain started over from block 0', () => {
+  // The validator's signing record lives next to its key, not in the
+  // database, so deleting the database to start over leaves a record that says
+  // the key already signed up to the old height. On a one-validator chain
+  // nobody else can make those blocks, and the guard will not sign below
+  // them: the chain stood still with no message. Now a solo chain whose
+  // database is gone forgets the record with it, and a node pointed at the
+  // same key and genesis by hand refuses to start with what to do.
+  async function soloRunToHeight(config: AENodeConfig, height: number): Promise<void> {
+    const runner = new AENodeRunner(config);
+    try {
+      runner.start();
+      const db = runner.getDb();
+      const deadline = Date.now() + 20_000;
+      while ((getLatestBlock(db)?.number ?? 0) < height && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      assert.ok((getLatestBlock(db)?.number ?? 0) >= height, `the solo chain reached block ${height}`);
+    } finally {
+      runner.stop();
+    }
+  }
+  function soloConfig(dbPath: string): AENodeConfig {
+    const config = withEnv(CLEAN_ENV, () => loadConfig('/nonexistent.json'));
+    Object.assign(config, { dbPath, apiPort: 0, p2pPort: 0, logLevel: 'error', blockIntervalMs: 50, bftStartupDelayMs: 0 });
+    return config;
+  }
+  function deleteDatabase(dbPath: string): void {
+    for (const f of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) rmSync(f, { force: true });
+  }
+
+  it('the same key and genesis on an empty database: refused with what to do, not a silent stall', async () => {
+    const dir = tempDir();
+    const dbPath = join(dir, 'solo', 'ae-node.db');
+    const first = soloConfig(dbPath);
+    const solo = applySoloNetworkDefaults(first)!;
+    await soloRunToHeight(first, 3);
+    deleteDatabase(dbPath);
+
+    // Pointed at the network by hand (as an operator's config file would),
+    // so nothing cleans the record up.
+    const byHand = soloConfig(dbPath);
+    Object.assign(byHand, {
+      genesisConfigPath: solo.genesisPath,
+      nodeKeyPath: solo.keystorePath,
+      bftLocalAccountId: solo.accountId,
+      nodeId: solo.accountId,
+      seedNodes: [],
+    });
+    const runner = new AENodeRunner(byHand);
+    try {
+      assert.throws(() => runner.start(), /only validator.*delete .*last-signed/s);
+    } finally {
+      try {
+        runner.stop();
+      } catch {
+        /* never fully started */
+      }
+    }
+  });
+
+  it('a solo chain whose database was deleted forgets the old signing record and makes blocks again', async () => {
+    const dir = tempDir();
+    const dbPath = join(dir, 'solo', 'ae-node.db');
+    const first = soloConfig(dbPath);
+    const solo = applySoloNetworkDefaults(first)!;
+    await soloRunToHeight(first, 3);
+    const recordFiles = [`${solo.keystorePath}.last-signed`, `${solo.keystorePath}.last-signed.b`];
+    assert.ok(recordFiles.some((f) => existsSync(f)), 'the validator kept a signing record');
+    deleteDatabase(dbPath);
+
+    const again = soloConfig(dbPath);
+    applySoloNetworkDefaults(again);
+    for (const f of recordFiles) assert.equal(existsSync(f), false, `${f} was forgotten with the database`);
+    await soloRunToHeight(again, 2);
+
+    // With the database still there, the record is kept.
+    applySoloNetworkDefaults(soloConfig(dbPath));
+    assert.ok(recordFiles.some((f) => existsSync(f)), 'a record for a database that still exists is kept');
+  });
+});

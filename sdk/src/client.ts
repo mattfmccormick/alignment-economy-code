@@ -12,10 +12,10 @@
 //     {success, data, error} envelope. On failure we throw so callers
 //     get exception-style flow instead of having to check success on
 //     every call.
-//   - Auth-gated calls are signed with ae-request-v2 (see signing.ts): the
-//     signature covers the node's network id, the method, the path, the
-//     account, the time, a single-use nonce and the payload. The client
-//     reads the network id from GET /status once and caches it.
+//   - Auth-gated calls are signed with ae-request-v3 (see signing.ts): the
+//     signature covers the node's network id and genesis hash, the method,
+//     the path, the account, the time, a single-use nonce and the payload.
+//     The client reads both from GET /status once and caches them.
 
 import {
   randomNonce,
@@ -163,7 +163,7 @@ export class AlignmentEconomyClient {
   }
 
   /**
-   * Send an ae-request-v2 signed call. GETs carry the signature in X-AE-*
+   * Send an ae-request-v3 signed call. GETs carry the signature in X-AE-*
    * headers over an empty payload; other methods carry
    * { accountId, timestamp, nonce, signature, payload } in the body.
    */
@@ -173,13 +173,13 @@ export class AlignmentEconomyClient {
     signer: { accountId: string; privateKey: string },
     payload: object = {},
   ): Promise<T> {
-    const networkId = await this.getNetworkId();
+    const { networkId, genesisHash } = await this.getChainDomain();
     const upper = method.toUpperCase();
     const timestamp = Math.floor(Date.now() / 1000);
     const nonce = randomNonce();
     const signedPayload = upper === 'GET' ? {} : payload;
     const signature = signRequest(
-      { networkId, method: upper, path: this.signedPath(path), accountId: signer.accountId, timestamp, nonce, payload: signedPayload },
+      { networkId, genesisHash, method: upper, path: this.signedPath(path), accountId: signer.accountId, timestamp, nonce, payload: signedPayload },
       signer.privateKey,
     );
     if (upper === 'GET') {
@@ -305,7 +305,7 @@ export class AlignmentEconomyClient {
    * Submit a signed transaction. Caller is responsible for building +
    * signing the payload with their account's private key. See
    * `signTransaction` below for the canonical helper (it needs the
-   * network id from `getNetworkId()`).
+   * chain from `getChainDomain()`).
    */
   async submitTransaction(opts: {
     accountId: string;
@@ -448,7 +448,7 @@ export class AlignmentEconomyClient {
    * Locks `stakePercent`% of the voucher's total holdings.
    *
    * Two signatures: the vouch_create operation itself (it rides the chain and
-   * every node re-checks it), and the ae-request-v2 signature on the HTTP
+   * every node re-checks it), and the ae-request-v3 signature on the HTTP
    * call. The node accepts the op and applies it when the next block commits,
    * so the answer means "queued", not "done".
    */
@@ -513,10 +513,10 @@ export class SDKError extends Error {
 
 /**
  * Helper: build the canonical signing payload + sign it with the user's
- * private key (ae-tx-v2). Returns `{ timestamp, signature }` ready to be
- * passed to `submitTransaction`. `networkId` is the node's id from
- * `client.getNetworkId()`: the signature names it so a payment cannot be
- * replayed on another network. The receiver-side countersignature for
+ * private key (ae-tx-v3). Returns `{ timestamp, signature }` ready to be
+ * passed to `submitTransaction`. `domain` is the node's network id and
+ * genesis hash from `client.getChainDomain()`: the signature names both so a
+ * payment cannot be replayed on another chain. The receiver-side countersignature for
  * in-person transactions is the same signature made with the receiver's key
  * (pass `timestamp` so both parties sign the same moment); it has to be
  * obtained out-of-band (see whitepaper §6.3).
@@ -530,7 +530,7 @@ export function signTransaction(opts: {
   recipientIsHuman?: boolean;
   memo?: string;
   privateKey: string;
-  networkId: string;
+  domain: ChainDomain;
   timestamp?: number;
 }): { timestamp: number; signature: string } {
   const timestamp = opts.timestamp ?? Math.floor(Date.now() / 1000);
@@ -547,6 +547,6 @@ export function signTransaction(opts: {
     recipientIsHuman: opts.recipientIsHuman ?? false,
     memo: opts.memo ?? '',
   };
-  const signature = signTransactionPayload(payload, timestamp, opts.privateKey, opts.networkId);
+  const signature = signTransactionPayload(payload, timestamp, opts.privateKey, opts.domain);
   return { timestamp, signature };
 }

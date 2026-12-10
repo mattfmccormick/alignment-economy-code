@@ -6,6 +6,7 @@ import { seedParams } from '../src/config/params.js';
 import { createAccount, getAccount, updateBalance, countActiveParticipants } from '../src/core/account.js';
 import { processTransaction } from '../src/core/transaction.js';
 import { signTransactionPayload } from '../src/core/crypto.js';
+import { chainDomain } from '../src/core/chain-domain.js';
 import { createGenesisBlock, createBlock, getLatestBlock } from '../src/core/block.js';
 import { assertChainLinked } from './helpers/chain.js';
 import { runDayCycle, getCycleState } from '../src/core/day-cycle.js';
@@ -64,7 +65,7 @@ describe('Phase 12: Integration Tests', () => {
           recipientIsHuman: false,
           memo: `day ${day}`,
         };
-        const signature = signTransactionPayload(payload, timestamp, sender.privateKey);
+        const signature = signTransactionPayload(payload, timestamp, sender.privateKey, chainDomain(db));
 
         processTransaction(db, {
           from: sender.account.id,

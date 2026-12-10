@@ -53,8 +53,8 @@ export function deriveAccountId(publicKeyHex: string): string {
  *
  * Not for payments or API requests. The node no longer accepts this
  * untagged format for either: payments use signTransaction /
- * signTransactionPayload (ae-tx-v2) and authenticated API calls use
- * signRequest (ae-request-v2), both in signing.ts.
+ * signTransactionPayload (ae-tx-v3) and authenticated API calls use
+ * signRequest (ae-request-v3), both in signing.ts.
  */
 export function signPayload(payload: object, timestamp: number, privateKeyHex: string): string {
   const message = JSON.stringify(payload) + timestamp.toString();

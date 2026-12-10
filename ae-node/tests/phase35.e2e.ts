@@ -37,6 +37,7 @@ import { generateNodeIdentity, type NodeIdentity } from '../src/network/node-ide
 import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js';
 import { registerValidator } from '../src/core/consensus/registration.js';
 import { generateKeyPair, deriveAccountId, signTransactionPayload } from '../src/core/crypto.js';
+import { chainDomain } from '../src/core/chain-domain.js';
 import { transactionStore } from '../src/core/transaction.js';
 import { getBlock, getLatestBlock, createGenesisBlock, blockStore } from '../src/core/block.js';
 import type { Block } from '../src/core/types.js';
@@ -282,8 +283,8 @@ describe('Phase 35: Multi-runner end-to-end BFT', () => {
       memo: '',
     };
     // Runners without a genesis spec run on the 'ae-legacy-dev' network, and a
-    // payment signature has to name the network it is for.
-    const signature = signTransactionPayload(internalPayload, txTimestamp, senderKeys.privateKey, 'ae-legacy-dev');
+    // payment signature has to name the chain it is for (network id and genesis hash).
+    const signature = signTransactionPayload(internalPayload, txTimestamp, senderKeys.privateKey, chainDomain(runnerA.getDb()));
     const apiBody = {
       accountId: senderId,
       timestamp: txTimestamp,

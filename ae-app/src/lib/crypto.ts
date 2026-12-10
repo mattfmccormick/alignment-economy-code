@@ -237,15 +237,16 @@ export function signTagAmbientSubmit(
   return { type: 'ambient_tag_submit', accountId, day, tags: entries, timestamp, signature };
 }
 
-// ─── Payment signatures (ae-tx-v2) ──────────────────────────────────────
+// ─── Payment signatures (ae-tx-v3) ──────────────────────────────────────
 //
 // A payment is signed over:
 //
-//   "ae-tx-v2" \n networkId \n JSON payload \n timestamp
+//   "ae-tx-v3" \n networkId \n genesisHash \n JSON payload \n timestamp
 //
 // The tag keeps a payment signature from ever being accepted as some other
-// kind of signature, and the network id keeps a payment signed for a test
-// network from being replayed on the real one. The JSON is a plain
+// kind of signature, and the network id and genesis hash (GET /status, see
+// ChainDomain above) keep a payment signed for one chain from being replayed
+// on another: a test network, or a chain restarted under the same name. The JSON is a plain
 // JSON.stringify with no sorting, so the key order below is part of the
 // format: it must match what the node rebuilds in core/transaction.ts.
 
@@ -261,7 +262,7 @@ export interface TransactionSigningPayload {
 }
 
 /** The exact text a payment signature covers. Exported for tests. */
-export function transactionSigningString(payload: TransactionSigningPayload, timestamp: number, networkId: string): string {
+export function transactionSigningString(payload: TransactionSigningPayload, timestamp: number, domain: ChainDomain): string {
   // Rebuilt field by field so a caller's object with extra keys, or keys in a
   // different order, still signs the bytes the node expects.
   const ordered = {
@@ -273,7 +274,7 @@ export function transactionSigningString(payload: TransactionSigningPayload, tim
     recipientIsHuman: payload.recipientIsHuman,
     memo: payload.memo,
   };
-  return `ae-tx-v2\n${networkId}\n${JSON.stringify(ordered)}\n${timestamp}`;
+  return `ae-tx-v3\n${domain.networkId}\n${domain.genesisHash}\n${JSON.stringify(ordered)}\n${timestamp}`;
 }
 
 /** Sign a payment (the sender's signature, or the receiver's countersignature). */
@@ -281,15 +282,15 @@ export function signTransaction(
   payload: TransactionSigningPayload,
   timestamp: number,
   privateKeyHex: string,
-  networkId: string,
+  domain: ChainDomain,
 ): string {
-  const data = new TextEncoder().encode(transactionSigningString(payload, timestamp, networkId));
+  const data = new TextEncoder().encode(transactionSigningString(payload, timestamp, domain));
   return bytesToHex(ml_dsa65.sign(data, hexToBytes(privateKeyHex)));
 }
 
 // The old untagged "JSON + timestamp" signer (signPayload) is gone from the
 // wallet: payments use signTransaction above and API requests use
-// request-signing.ts, each with its own tag and the network id.
+// request-signing.ts, each with its own tag, the network id and the genesis hash.
 
 // ─── BIP39 mnemonic-derived keys ─────────────────────────────────────────
 //

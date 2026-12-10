@@ -15,6 +15,7 @@ import http from 'node:http';
 import type { DatabaseSync } from 'node:sqlite';
 
 import { generateKeyPair, deriveAccountId } from '../src/core/crypto.js';
+import { chainDomain } from '../src/core/chain-domain.js';
 import { PRECISION } from '../src/core/constants.js';
 import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
 import {
@@ -44,6 +45,7 @@ function candidate(dbs: DatabaseSync[], percentHuman: number) {
       stake: (200n * PRECISION).toString(),
       timestamp,
       accountPrivateKey: kp.privateKey,
+      domain: chainDomain(dbs[0]),
     });
   return { id, register };
 }

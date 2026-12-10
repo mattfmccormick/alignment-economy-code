@@ -96,11 +96,26 @@ async function startApp(db: DatabaseSync, opts: Parameters<typeof createApp>[1] 
   return `http://127.0.0.1:${port}`;
 }
 
+/**
+ * The chain the node at `base` is on, read from /status the way the apps do
+ * (and, like them, read once: /status counts against the request limit too).
+ * Requests are signed for it.
+ */
+const chains = new Map<string, { networkId: string; genesisHash: string }>();
+async function chainAt(base: string): Promise<{ networkId: string; genesisHash: string }> {
+  const known = chains.get(base);
+  if (known) return known;
+  const status = (await (await fetch(base + '/api/v1/status')).json()) as { networkId: string; genesisHash: string };
+  const chain = { networkId: status.networkId, genesisHash: status.genesisHash };
+  if (chain.genesisHash !== 'no-genesis') chains.set(base, chain);
+  return chain;
+}
+
 async function post(base: string, path: string, who: Person, payload: object) {
   const res = await fetch(base + path, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(signedBody('POST', path, who.id, who.privateKey, payload)),
+    body: JSON.stringify(signedBody('POST', path, who.id, who.privateKey, payload, await chainAt(base))),
   });
   return { status: res.status, body: (await res.json()) as any };
 }
@@ -110,7 +125,7 @@ async function upload(base: string, who: Person, mimeType: string, bytes: Uint8A
 }
 
 async function signedGet(base: string, path: string, who: Person) {
-  return fetch(base + path, { headers: signedHeaders(path, who.id, who.privateKey) });
+  return fetch(base + path, { headers: signedHeaders(path, who.id, who.privateKey, await chainAt(base)) });
 }
 
 /** The chain the node at `base` signs under, read from /status the way the wallet does. */
@@ -376,7 +391,7 @@ describe('panel evidence: commitment and review access', () => {
     const { hash, panelId } = await openPanelWithEvidence(db, base, alice);
     const path = `/api/v1/evidence/panels/${panelId}/files/${hash}`;
     const res = await fetch(base + path, {
-      headers: { ...signedHeaders(path, reviewer.id, reviewer.privateKey), Origin: 'https://miner.other-node.example' },
+      headers: { ...signedHeaders(path, reviewer.id, reviewer.privateKey, await chainAt(base)), Origin: 'https://miner.other-node.example' },
     });
     assert.equal(res.status, 200);
     assert.equal(res.headers.get('access-control-allow-origin'), 'https://miner.other-node.example');
@@ -553,7 +568,7 @@ describe('panel evidence: retention', () => {
     const del = await fetch(`${base}/api/v1/evidence/uploads/${draftHash}`, {
       method: 'DELETE',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(signedBody('DELETE', `/api/v1/evidence/uploads/${draftHash}`, alice.id, alice.privateKey, {})),
+      body: JSON.stringify(signedBody('DELETE', `/api/v1/evidence/uploads/${draftHash}`, alice.id, alice.privateKey, {}, await chainAt(base))),
     });
     assert.equal(del.status, 200);
     assert.equal(evidenceRowCount(db), 0);
@@ -562,7 +577,7 @@ describe('panel evidence: retention', () => {
     const del2 = await fetch(`${base}/api/v1/evidence/uploads/${hash}`, {
       method: 'DELETE',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(signedBody('DELETE', `/api/v1/evidence/uploads/${hash}`, alice.id, alice.privateKey, {})),
+      body: JSON.stringify(signedBody('DELETE', `/api/v1/evidence/uploads/${hash}`, alice.id, alice.privateKey, {}, await chainAt(base))),
     });
     assert.equal(del2.status, 409);
     assert.equal(evidenceRowCount(db), 1);

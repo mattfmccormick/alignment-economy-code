@@ -317,11 +317,12 @@ describe('SDK v0.1 smoke', () => {
     assert.equal(status.networkId, id);
   });
 
-  it('ae-request-v2 signing string matches the pinned vector shared with ae-node and the apps', () => {
+  it('ae-request-v3 signing string matches the pinned vector shared with ae-node and the apps', () => {
     // Same vector as ae-app/src/lib/request-signing.test.ts and
     // ae-node/tests/request-auth-v2.test.ts. If one side changes, all must.
     const input = {
       networkId: 'ae-local',
+      genesisHash: 'f'.repeat(64),
       method: 'post',
       path: '/api/v1/contacts?x=1',
       accountId: 'a'.repeat(40),
@@ -331,7 +332,7 @@ describe('SDK v0.1 smoke', () => {
     };
     assert.equal(
       requestSigningString(input),
-      'ae-request-v2\nae-local\nPOST\n/api/v1/contacts?x=1\n' + 'a'.repeat(40) +
+      'ae-request-v3\nae-local\n' + 'f'.repeat(64) + '\nPOST\n/api/v1/contacts?x=1\n' + 'a'.repeat(40) +
         '\n1700000000\n' + '0'.repeat(32) +
         '\nd3617964674fe7c3c47bdb6e8f5d840201a5a2e0876b052752afd064d5f533ae',
     );
@@ -343,7 +344,7 @@ describe('SDK v0.1 smoke', () => {
     );
   });
 
-  it('signTransaction signs the ae-tx-v2 bytes the node verifies', () => {
+  it('signTransaction signs the ae-tx-v3 bytes the node verifies', () => {
     const sender = generateKeyPair();
     const recipient = generateKeyPair();
     const senderId = deriveAccountId(sender.publicKey);
@@ -356,7 +357,7 @@ describe('SDK v0.1 smoke', () => {
       amountBaseUnits,
       pointType: 'earned',
       privateKey: sender.privateKey,
-      networkId: 'ae-local',
+      domain: { networkId: 'ae-local', genesisHash: 'f'.repeat(64) },
     });
 
     // Re-derive what the server actually verifies against and confirm the sig
@@ -371,7 +372,7 @@ describe('SDK v0.1 smoke', () => {
     // signTransaction — asserting the SDK against itself proves nothing.
     //
     // The bytes are written out by hand from the protocol format
-    // (ae-tx-v2 \n networkId \n JSON payload \n timestamp) rather than
+    // (ae-tx-v3 \n networkId \n genesisHash \n JSON payload \n timestamp) rather than
     // through the SDK's own transactionSigningString, for the same reason.
     const payload = {
       from: senderId,
@@ -382,12 +383,15 @@ describe('SDK v0.1 smoke', () => {
       recipientIsHuman: false,
       memo: '',
     };
-    const message = `ae-tx-v2\nae-local\n${JSON.stringify(payload)}\n${timestamp}`;
+    const message = `ae-tx-v3\nae-local\n${'f'.repeat(64)}\n${JSON.stringify(payload)}\n${timestamp}`;
     const enc = (m: string) => new TextEncoder().encode(m);
     assert.equal(ml_dsa65.verify(hexToBytes(signature), enc(message), hexToBytes(sender.publicKey)), true);
     // Bound to the network: the same payment for another network fails.
-    const otherNet = `ae-tx-v2\nae-mainnet\n${JSON.stringify(payload)}\n${timestamp}`;
+    const otherNet = `ae-tx-v3\nae-mainnet\n${'f'.repeat(64)}\n${JSON.stringify(payload)}\n${timestamp}`;
     assert.equal(ml_dsa65.verify(hexToBytes(signature), enc(otherNet), hexToBytes(sender.publicKey)), false);
+    // And to the chain: same network id, another genesis (a restarted chain) fails.
+    const otherChain = `ae-tx-v3\nae-local\n${'e'.repeat(64)}\n${JSON.stringify(payload)}\n${timestamp}`;
+    assert.equal(ml_dsa65.verify(hexToBytes(signature), enc(otherChain), hexToBytes(sender.publicKey)), false);
     // And no longer the old untagged format.
     assert.equal(verifyPayload(payload, timestamp, signature, sender.publicKey), false);
   });
