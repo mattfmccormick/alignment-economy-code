@@ -183,6 +183,20 @@ function proveImports(spec: GenesisSpec, trust: ContinuationTrust): void {
   }
 }
 
+/**
+ * A raw SQLite error (a file that is not a node database, a damaged or
+ * unreadable one) said in the operator's terms. Anything else, including the
+ * continuation checks' own messages, passes through unchanged.
+ */
+function plainSqlError(err: unknown, dbPath: string): unknown {
+  const code = (err as { code?: unknown } | null)?.code;
+  if (typeof code !== 'string' || !code.startsWith('ERR_SQLITE')) return err;
+  return new Error(
+    `Could not read ${dbPath} (SQLite said: ${(err as Error).message}). Pass --db the database file of the ` +
+      'stopped chain (dbPath in the node config, or previousChainDbPath once it runs the new chain), and check it is readable.',
+  );
+}
+
 function printValidators(spec: GenesisSpec): void {
   for (const v of spec.continuation?.validators ?? []) {
     console.log(`  ${v.accountId}  (stake ${v.stake})`);
@@ -208,13 +222,17 @@ function check(file: string, args: Args): void {
     const old = openOldDb(dbPath);
     try {
       // One read transaction: a node still running cannot move the state
-      // between the rows compared and the root they are checked against.
+      // between the rows compared and the root they are checked against. (A
+      // database one block short is copied to replay that block; the copy is
+      // made outside this transaction, see continuation.ts copyDatabase.)
       old.exec('BEGIN');
       try {
         proveImports(spec, { previousChainDb: old, previousChainDbPath: dbPath });
       } finally {
         old.exec('ROLLBACK');
       }
+    } catch (err) {
+      throw plainSqlError(err, dbPath);
     } finally {
       old.close();
     }
@@ -282,6 +300,8 @@ function main(): void {
     } finally {
       db.exec('ROLLBACK');
     }
+  } catch (err) {
+    throw plainSqlError(err, dbPath);
   } finally {
     db.close();
   }
