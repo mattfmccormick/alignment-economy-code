@@ -369,9 +369,10 @@ describe('item 5: copies replaced, removed or cut short', () => {
   it('5a: the newest copy replaced by an older backup (sequence numbers not one apart)', () => {
     const path = recordPath();
     const [first] = FileSignerStateStore.filesFor(path);
-    sign(path, [slot(5, 0, 'prevote', X)]);
+    const g0 = new SignerGuard(new FileSignerStateStore(path, binding));
+    assert.equal(g0.approve(UP_TO_6_0[0]), true);
     const backup = readFileSync(first, 'utf8'); // sequence 1
-    sign(path, UP_TO_6_0.slice(1)); // sequences 3 to 5; 5 is the first copy again
+    for (const m of UP_TO_6_0.slice(1)) assert.equal(g0.approve(m), true); // sequences 3 to 5; 5 is the first copy again
     writeFileSync(first, backup);
     const store = new FileSignerStateStore(path, binding);
     const g = new SignerGuard(store);
@@ -383,14 +384,16 @@ describe('item 5: copies replaced, removed or cut short', () => {
   it('5a, the limit: both copies restored together from one backup read as an ordinary record (never restore it)', () => {
     const path = recordPath();
     const files = FileSignerStateStore.filesFor(path);
-    sign(path, [slot(5, 0, 'prevote', X), slot(5, 0, 'precommit', X)]);
+    const g0 = new SignerGuard(new FileSignerStateStore(path, binding));
+    for (const m of UP_TO_6_0.slice(0, 2)) assert.equal(g0.approve(m), true);
     const backup = files.map((f) => readFileSync(f, 'utf8'));
-    sign(path, [slot(6, 0, 'prevote', Y)]);
+    assert.equal(g0.approve(UP_TO_6_0[2]), true); // the prevote for Y at (6, 0)
     files.forEach((f, i) => writeFileSync(f, backup[i]));
     const store = new FileSignerStateStore(path, binding);
     const g = new SignerGuard(store);
     assert.equal(store.recovery(), null, 'not detectable');
-    assert.equal(g.recoveredFloor(), null);
+    assert.deepEqual(g.recoveredFloor(), floorAt(5, 1), 'only the usual one round past the last save it can see');
+    assert.equal(g.approve(slot(6, 0, 'prevote', null)), true, 'so a second prevote at (6, 0) goes out');
   });
 
   it('5b: a whole copy cut short before its checksum is recovered like any other', () => {
@@ -408,15 +411,17 @@ describe('item 5: copies replaced, removed or cut short', () => {
 });
 
 describe('records the recovery cannot bound refuse to start, with what to do', () => {
-  it('a failed copy next to a copy written by an older version (format 2)', () => {
+  it('a copy an older version wrote for this chain (format 2), whatever is next to it', () => {
     const path = recordPath();
     const [first, second] = FileSignerStateStore.filesFor(path);
     writeFileSync(first, storedCopy(4, slot(6, 0, 'prevote', X), { version: 2 }));
-    writeFileSync(second, storedCopy(5, slot(6, 0, 'precommit', X), { checksum: '00'.repeat(32) }));
-    assert.throws(
-      () => new SignerGuard(new FileSignerStateStore(path, binding)),
-      /cannot be read.*written by an older version.*wait until the chain has moved on by a block, delete those files/s,
-    );
+    for (const other of [storedCopy(5, slot(6, 0, 'precommit', X), { checksum: '00'.repeat(32) }), storedCopy(5, slot(6, 0, 'precommit', X), { version: 2 })]) {
+      writeFileSync(second, other);
+      assert.throws(
+        () => new SignerGuard(new FileSignerStateStore(path, binding)),
+        /older version of the node for this same chain.*start the network from a new genesis.*past height 7/s,
+      );
+    }
   });
 
   it('a failed copy next to a copy for this chain with nothing signed in it', () => {
@@ -453,6 +458,184 @@ describe('records the recovery cannot bound refuse to start, with what to do', (
         (e: unknown) => safe.test((e as Error).message) === isSafe && /signing record/.test((e as Error).message),
         JSON.stringify(text),
       );
+    }
+  });
+});
+
+// Review round 4 (R1 to R5): faults a single copy can have that the record
+// could not see, or that stopped a node a small network needs.
+
+describe('R1: every start moves one round past the last save', () => {
+  it('a copy that silently went back to its previous contents (the pair looks ordinary, one save behind) is covered', () => {
+    const path = recordPath();
+    const [first] = FileSignerStateStore.filesFor(path);
+    const g = new SignerGuard(new FileSignerStateStore(path, binding));
+    for (const m of UP_TO_6_0.slice(0, 2)) assert.equal(g.approve(m), true);
+    const before = readFileSync(first, 'utf8'); // sequence 3
+    assert.equal(g.approve(UP_TO_6_0[2]), true); // placeholder (6, -1) as 4, the prevote for Y at (6, 0) as 5, in the first copy
+    writeFileSync(first, before); // a write the drive acknowledged and lost, or a sync tool putting the old file back
+    const store = new FileSignerStateStore(path, binding);
+    const after = new SignerGuard(store);
+    assert.equal(store.recovery(), null, 'sequence numbers 3 and 4: nothing looks wrong');
+    assert.deepEqual(after.recoveredFloor(), floorAt(6, 0));
+    assert.equal(after.approve(slot(6, 0, 'prevote', null)), false, 'no second prevote at (6, 0)');
+    assert.equal(after.startRoundFor(6), 1);
+  });
+
+  it('a plain restart costs one round in the middle of a height and nothing between heights; each start moves one more', () => {
+    const path = recordPath();
+    const open = () => new SignerGuard(new FileSignerStateStore(path, binding));
+    assert.equal(open().approve(slot(6, 0, 'prevote', X)), true);
+    const first = open();
+    assert.deepEqual(first.recoveredFloor(), floorAt(6, 1));
+    assert.equal(first.startRoundFor(6), 2);
+    const second = open(); // the save after the first start's floor could have been in round 2
+    assert.equal(second.startRoundFor(6), 3);
+    assert.equal(second.approve(slot(6, 3, 'prevote', X)), true);
+    assert.equal(second.approve(slot(6, 3, 'precommit', X)), true);
+    const third = open(); // height 6 is committed: height 7 starts at round 0, still locked on X at 6
+    assert.equal(third.startRoundFor(7), 0);
+    assert.deepEqual(third.lockFor(6), { blockHash: X, round: 3 });
+  });
+});
+
+/** Run `fn` with fs.readFileSync failing (EIO) for the files `fails` says. */
+function withReadFailures<T>(fails: (file: string) => boolean, fn: () => T): T {
+  const real = fs.readFileSync;
+  (fs as { readFileSync: unknown }).readFileSync = (p: unknown, ...rest: unknown[]) => {
+    if (typeof p === 'string' && fails(p)) throw Object.assign(new Error('i/o error'), { code: 'EIO' });
+    return (real as (...a: unknown[]) => unknown)(p, ...rest);
+  };
+  syncBuiltinESMExports();
+  try {
+    return fn();
+  } finally {
+    (fs as { readFileSync: unknown }).readFileSync = real;
+    syncBuiltinESMExports();
+  }
+}
+
+describe('R2: one bad copy never stops the node when the other is good', () => {
+  function twoSaves(): { path: string; files: [string, string] } {
+    const path = recordPath();
+    const g = new SignerGuard(new FileSignerStateStore(path, binding));
+    assert.equal(g.approve(slot(5, 0, 'prevote', X)), true); // placeholder (5, -1) in the first copy, the prevote in the second
+    assert.equal(g.approve(slot(5, 0, 'precommit', X)), true); // the first copy again
+    return { path, files: FileSignerStateStore.filesFor(path) };
+  }
+
+  it('a format digit flipped in either copy (3 to 7, or 3 to 1), or a copy replaced by other JSON, counts as damaged', () => {
+    const edits: Array<[number, (t: string) => string, string]> = [
+      [0, (t) => t.replace('"version":3', '"version":7'), '3 to 7 in the first copy'],
+      [1, (t) => t.replace('"version":3', '"version":7'), '3 to 7 in the second copy'],
+      [1, (t) => t.replace('"version":3', '"version":1'), '3 to 1 in the second copy'],
+      [0, () => '{"hello":1}', 'the first copy replaced by JSON without a version'],
+      [1, (t) => JSON.stringify({ ...(JSON.parse(t) as object), version: undefined }), 'the version removed from the second copy'],
+    ];
+    for (const [which, edit, what] of edits) {
+      const { path, files } = twoSaves();
+      writeFileSync(files[which], edit(readFileSync(files[which], 'utf8')));
+      const store = new FileSignerStateStore(path, binding);
+      const g = new SignerGuard(store);
+      assert.equal(store.recovery()?.kind, 'damaged', what);
+      assert.deepEqual(g.recoveredFloor(), floorAt(5, 1), what);
+      assert.equal(g.approve(slot(5, 0, 'precommit', Y)), false, what);
+    }
+  });
+
+  it('a copy that checks out in a format this version does not know was written by a newer version: refuse', () => {
+    const path = recordPath();
+    const [first, second] = FileSignerStateStore.filesFor(path);
+    writeFileSync(first, storedCopy(6, slot(5, 1, 'prevote', X), { version: 4 }));
+    writeFileSync(second, storedCopy(5, slot(5, 0, 'precommit', X)));
+    assert.throws(() => new SignerGuard(new FileSignerStateStore(path, binding)), /format 4.*written by a newer version of the node; run that version/s);
+  });
+
+  it('a copy that cannot be read is retried, and counts as damaged while it stays unreadable', () => {
+    const { path, files } = twoSaves();
+    let failures = 2;
+    const transient = withReadFailures(
+      (f) => f === files[0] && failures-- > 0,
+      () => {
+        const store = new FileSignerStateStore(path, binding);
+        return { g: new SignerGuard(store), recovery: store.recovery() };
+      },
+    );
+    assert.equal(transient.recovery, null, 'read on the third try');
+    assert.deepEqual(transient.g.recoveredFloor(), floorAt(5, 1));
+
+    const { path: path2, files: files2 } = twoSaves();
+    const persistent = withReadFailures(
+      (f) => f === files2[0],
+      () => {
+        const store = new FileSignerStateStore(path2, binding);
+        return { g: new SignerGuard(store), recovery: store.recovery() };
+      },
+    );
+    assert.equal(persistent.recovery?.kind, 'damaged');
+    assert.match(persistent.recovery!.detail, /could not be read.*i\/o error/);
+    assert.deepEqual(persistent.g.recoveredFloor(), floorAt(5, 1), 'one round past the prevote in the copy that reads');
+
+    const { path: path3 } = twoSaves();
+    assert.throws(
+      () => withReadFailures((f) => f.includes('last-signed'), () => new SignerGuard(new FileSignerStateStore(path3, binding))),
+      /cannot be read.*could not be read/s,
+    );
+  });
+
+  it('R3: after an old chain\'s single-file record, a format-3 copy whose digit flipped to 1 is damaged, not an old record', () => {
+    const path = recordPath();
+    const [first] = FileSignerStateStore.filesFor(path);
+    writeFileSync(
+      first,
+      JSON.stringify({ version: 1, chainDomain: oldChain.chainDomain, publicKey: binding.publicKey, last: slot(5, 0, 'precommit', X), lock: null }),
+    );
+    const g = new SignerGuard(new FileSignerStateStore(path, binding));
+    assert.equal(g.lastSigned(), null, 'the old chain\'s record is set aside');
+    // A placeholder (sequence 1) goes to the second copy, the prevote (sequence 2) over the old record.
+    assert.equal(g.approve(slot(5, 1, 'prevote', Y)), true);
+    writeFileSync(first, readFileSync(first, 'utf8').replace('"version":3', '"version":1'));
+    const after = new SignerGuard(new FileSignerStateStore(path, binding));
+    assert.deepEqual(after.recoveredFloor(), floorAt(5, 1), 'one round past the placeholder, not read as an old record at sequence 0');
+    assert.equal(after.approve(slot(5, 1, 'prevote', null)), false);
+  });
+});
+
+describe('records older versions wrote (R4, R5): this release starts from a new genesis', () => {
+  it('R4: a lone format-2 copy is refused for this chain, and set aside for another', () => {
+    const path = recordPath();
+    writeFileSync(path, storedCopy(1, slot(5, 0, 'prevote', X), { version: 2 }));
+    assert.throws(() => new SignerGuard(new FileSignerStateStore(path, binding)), /older version of the node for this same chain.*past height 6/s);
+    writeFileSync(path, storedCopy(1, slot(5, 0, 'prevote', X), { version: 2, chainDomain: oldChain.chainDomain }));
+    const g = new SignerGuard(new FileSignerStateStore(path, binding));
+    assert.equal(g.lastSigned(), null);
+    assert.equal(g.approve(slot(1, 0, 'prevote', X)), true);
+  });
+
+  it("R5: upgrading over an old chain's format-2 pair, a first save cut short still starts fresh (nothing was signed here)", () => {
+    for (const cut of ['torn', 'empty'] as const) {
+      const path = recordPath();
+      const [first, second] = FileSignerStateStore.filesFor(path);
+      writeFileSync(first, storedCopy(9, slot(800, 0, 'precommit', X), { version: 2, chainDomain: oldChain.chainDomain }));
+      writeFileSync(second, storedCopy(10, slot(801, 0, 'prevote', X), { version: 2, chainDomain: oldChain.chainDomain }));
+      const g = new SignerGuard(new FileSignerStateStore(path, binding));
+      // The first save for this chain (a placeholder, over the older copy) is cut short by a crash.
+      const signed = withWriteSync(
+        (real, fd, data, offset) => {
+          const bytes = bytesOf(data, offset);
+          real(fd, bytes.subarray(0, cut === 'torn' ? 30 : 0));
+          throw new Error('power cut');
+        },
+        () => g.approve(slot(1, 0, 'prevote', X)),
+      );
+      assert.equal(signed, false);
+      if (cut === 'empty') writeFileSync(first, '');
+      const store = new FileSignerStateStore(path, binding);
+      const after = new SignerGuard(store);
+      assert.ok(store.recovery() === null, 'nothing to recover for this chain');
+      assert.equal(after.lastSigned(), null, `${cut}: a fresh record`);
+      assert.equal(after.approve(slot(1, 0, 'prevote', X)), true);
+      assert.ok(readFileSync(second, 'utf8').includes('"version":3'), 'the message went over the other old copy');
     }
   });
 });

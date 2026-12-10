@@ -388,10 +388,11 @@ export class AENodeRunner {
    * A record ahead of this database (it was deleted or replaced, the record
    * kept) stops a private one-validator chain for good, so that refuses to
    * start; anywhere else the node syncs past it and signs again
-   * (signerRecordAheadOfChain). A record whose newest copy cannot be trusted
-   * (damaged, cut off, missing, out of sequence) is moved one round past the
-   * other copy and rewritten before anything is signed (SignerGuard): exact,
-   * whatever this database holds, and the node never waits on the others.
+   * (signerRecordAheadOfChain). On every start the record is moved one round
+   * past its newest good copy and rewritten before anything is signed
+   * (SignerGuard), which also covers a copy that is damaged, cut off,
+   * missing, out of sequence, or silently rolled back: exact, whatever this
+   * database holds, and the node never waits on the others.
    */
   private openSignerGuard(): SignerGuard | undefined {
     const localAccountId = this.config.bftLocalAccountId;
@@ -401,8 +402,8 @@ export class AENodeRunner {
       chainDomain: chainDomainFor(this.db),
       publicKey: this.nodeIdentity.publicKey,
     });
-    // A copy of the record that cannot be trusted is recovered from here, or
-    // the node does not start (SignerGuard's constructor).
+    // Moves the record past the last save and rewrites it, or the node does
+    // not start (SignerGuard's constructor).
     const guard = new SignerGuard(store);
     const headHeight = getLatestBlock(this.db)?.number ?? 0;
     // Private by the operator's word, with nobody to dial, on a network id

@@ -129,12 +129,12 @@ describe('a damaged copy of the signing record (item 3)', () => {
     assert.equal(guard.approve({ height: 6, round: 1, step: 'precommit', blockHash: null }), false, 'the floor itself');
     assert.equal(guard.approve({ height: 6, round: 2, step: 'prevote', blockHash: Y }), true, 'one round later it signs');
 
-    // The damaged copy was written over: the next start is clean.
+    // The damaged copy was written over: the next start finds nothing wrong
+    // (and, like every start, moves one round past the last save).
     const again = new FileSignerStateStore(path, binding);
     const reloaded = new SignerGuard(again);
     assert.equal(again.recovery(), null);
-    assert.equal(reloaded.recoveredFloor(), null);
-    assert.deepEqual(reloaded.lastSigned(), { height: 6, round: 2, step: 'prevote', blockHash: Y });
+    assert.deepEqual(reloaded.lastSigned(), { height: 6, round: 3, step: 'precommit', blockHash: RESUME_MARKER });
   });
 
   it('the floor is written to the record at once, and holds across a restart before anything is signed', () => {
@@ -148,8 +148,8 @@ describe('a damaged copy of the signing record (item 3)', () => {
     const after = new FileSignerStateStore(path, binding);
     const restarted = new SignerGuard(after);
     assert.equal(after.recovery(), null, 'nothing left to recover from');
-    assert.deepEqual(restarted.lastSigned(), floor);
-    assert.equal(restarted.startRoundFor(6), 2);
+    assert.deepEqual(restarted.lastSigned(), { ...floor, round: floor.round + 1 }, 'every start moves one more round');
+    assert.equal(restarted.startRoundFor(6), 3);
   });
 
   it('what the damaged copy itself says, later or earlier, is not used', () => {

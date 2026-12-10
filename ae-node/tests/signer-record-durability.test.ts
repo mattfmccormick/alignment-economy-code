@@ -65,9 +65,9 @@ function withTornWrites<T>(fn: () => T): T {
   }
 }
 
-/** A version-2 copy as the store writes it, with a correct checksum over whatever fields it is given. */
+/** A copy as the store writes it (format 3), with a correct checksum over whatever fields it is given. */
 function storedCopy(seq: number, last: unknown, lock: unknown): string {
-  const body = { version: 2, seq, chainDomain: binding.chainDomain, publicKey: binding.publicKey, last, lock };
+  const body = { version: 3, seq, chainDomain: binding.chainDomain, publicKey: binding.publicKey, last, lock };
   const checksum = createHash('sha256').update(JSON.stringify(body)).digest('hex');
   return JSON.stringify({ ...body, checksum });
 }
@@ -116,14 +116,24 @@ describe('the signing record survives a power cut mid-write', () => {
     assert.throws(() => new FileSignerStateStore(path, binding).load(), /signing record .* cannot be read/);
   });
 
-  it('an old single-file record (format 1) still loads, and the next write moves it to the new format', () => {
+  it('an old single-file record (format 1): set aside when it is for another chain, refused when it is for this one', () => {
+    // This release needs a new genesis, so a format-1 record belongs to an
+    // older chain. One for this chain means the genesis was reused, and the
+    // old format cannot bound a lost save: refuse, with what to do.
     const path = recordPath();
     const last: SignedSlot = { height: 9, round: 1, step: 'precommit', blockHash: X };
-    writeFileSync(path, JSON.stringify({ version: 1, ...binding, last, lock: { height: 9, round: 1, blockHash: X } }));
+    const legacy = (chainDomain: string) =>
+      JSON.stringify({ version: 1, chainDomain, publicKey: binding.publicKey, last, lock: { height: 9, round: 1, blockHash: X } });
+    writeFileSync(path, legacy(binding.chainDomain));
+    assert.throws(
+      () => new SignerGuard(new FileSignerStateStore(path, binding)),
+      /older version of the node for this same chain.*new genesis.*past height 10/s,
+    );
+    writeFileSync(path, legacy(`ae-test/${'22'.repeat(32)}`));
     const g = new SignerGuard(new FileSignerStateStore(path, binding));
-    assert.equal(g.approve({ ...last, blockHash: Y }), false);
-    assert.equal(g.approve({ height: 10, round: 0, step: 'prevote', blockHash: Y }), true);
-    assert.deepEqual(new FileSignerStateStore(path, binding).load().last, { height: 10, round: 0, step: 'prevote', blockHash: Y });
+    assert.equal(g.lastSigned(), null, 'a fresh record for this chain');
+    assert.equal(g.approve({ height: 1, round: 0, step: 'prevote', blockHash: Y }), true);
+    assert.deepEqual(new FileSignerStateStore(path, binding).load().last, { height: 1, round: 0, step: 'prevote', blockHash: Y });
   });
 });
 
@@ -131,10 +141,10 @@ describe('a record whose entries are not what the node writes stops it (it does 
   const badLast = { height: '12', round: 0, step: 'precommit', blockHash: X };
   const badLock = { height: 12, round: 'zero', blockHash: X };
 
-  it('an old single-file record with a malformed last vote', () => {
+  it('an old single-file record for this chain, malformed or not, is refused (see above)', () => {
     const path = recordPath();
     writeFileSync(path, JSON.stringify({ version: 1, ...binding, last: badLast, lock: null }));
-    assert.throws(() => new FileSignerStateStore(path, binding).load(), /"last" entry is not a signed vote/);
+    assert.throws(() => new FileSignerStateStore(path, binding).load(), /older version of the node for this same chain/);
   });
 
   it('a new-format record with a correct checksum but a malformed last vote', () => {
