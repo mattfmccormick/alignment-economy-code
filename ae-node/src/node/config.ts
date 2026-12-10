@@ -214,6 +214,19 @@ function positiveNumber(v: unknown): number | undefined {
   return typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : undefined;
 }
 
+/**
+ * A text setting from the environment or the config file, or undefined when
+ * it is missing or blank. A blank value used to count as set (`??` only skips
+ * a missing one): AE_EVIDENCE_DB_PATH="" opened SQLite's nameless temporary
+ * database, so evidence files vanished at every restart; AE_DB_PATH="" did
+ * the same to the chain; AE_API_HOST="" made the API listen on every network
+ * interface instead of 127.0.0.1. Now a blank path, id, host or log level
+ * reads as not set, and the default applies.
+ */
+function textSetting(v: unknown): string | undefined {
+  return typeof v === 'string' && v.trim() !== '' ? v : undefined;
+}
+
 /** Parse seed nodes from comma-separated string: "host1:port1,host2:port2" */
 function parseSeedNodes(str: string): Array<{ host: string; port: number }> {
   if (!str.trim()) return [];
@@ -228,7 +241,7 @@ export function loadConfig(configPath?: string): AENodeConfig {
   let fileConfig: Partial<AENodeConfig> = {};
 
   // Try loading config file
-  const path = configPath ?? process.env.AE_CONFIG_FILE;
+  const path = textSetting(configPath) ?? textSetting(process.env.AE_CONFIG_FILE);
   if (path && existsSync(path)) {
     const raw = readFileSync(resolve(path), 'utf-8');
     fileConfig = JSON.parse(raw);
@@ -262,17 +275,19 @@ export function loadConfig(configPath?: string): AENodeConfig {
   delete legacy.consensusMode;
   delete legacy.executionMode;
 
-  const genesisConfigPath = process.env.AE_GENESIS_CONFIG_PATH ?? fileConfig.genesisConfigPath;
+  const env = (name: string): string | undefined => textSetting(process.env[name]);
+  const file = (key: keyof AENodeConfig): string | undefined => textSetting(fileConfig[key]);
+  const genesisConfigPath = env('AE_GENESIS_CONFIG_PATH') ?? file('genesisConfigPath');
 
   // Environment variables override file config
   const config: AENodeConfig = {
     ...DEFAULT_CONFIG,
     ...fileConfig,
-    nodeId: process.env.AE_NODE_ID ?? fileConfig.nodeId ?? DEFAULT_CONFIG.nodeId,
+    nodeId: env('AE_NODE_ID') ?? file('nodeId') ?? DEFAULT_CONFIG.nodeId,
     apiPort: (parseInt(process.env.AE_API_PORT ?? '', 10) || 0) || (fileConfig.apiPort ?? DEFAULT_CONFIG.apiPort),
     p2pPort: (parseInt(process.env.AE_P2P_PORT ?? '', 10) || 0) || (fileConfig.p2pPort ?? DEFAULT_CONFIG.p2pPort),
-    apiHost: process.env.AE_API_HOST ?? fileConfig.apiHost ?? DEFAULT_CONFIG.apiHost,
-    p2pHost: process.env.AE_P2P_HOST ?? fileConfig.p2pHost ?? DEFAULT_CONFIG.p2pHost,
+    apiHost: env('AE_API_HOST') ?? file('apiHost') ?? DEFAULT_CONFIG.apiHost,
+    p2pHost: env('AE_P2P_HOST') ?? file('p2pHost') ?? DEFAULT_CONFIG.p2pHost,
     corsOrigins: process.env.AE_CORS_ORIGINS !== undefined
       ? parseCorsOrigins(process.env.AE_CORS_ORIGINS)
       : (Array.isArray(fileConfig.corsOrigins) ? fileConfig.corsOrigins : DEFAULT_CONFIG.corsOrigins),
@@ -280,19 +295,19 @@ export function loadConfig(configPath?: string): AENodeConfig {
     trustProxy: process.env.AE_TRUST_PROXY ?? fileConfig.trustProxy,
     apiPublicUrl: normalizeApiPublicUrl(process.env.AE_API_PUBLIC_URL ?? fileConfig.apiPublicUrl),
     dbPath:
-      process.env.AE_DB_PATH ??
-      fileConfig.dbPath ??
+      env('AE_DB_PATH') ??
+      file('dbPath') ??
       (genesisConfigPath ? DEFAULT_CONFIG.dbPath : DEFAULT_SOLO_DB_PATH),
-    nodeKeyPath: process.env.AE_NODE_KEY_PATH ?? fileConfig.nodeKeyPath,
-    evidenceDbPath: process.env.AE_EVIDENCE_DB_PATH ?? fileConfig.evidenceDbPath,
+    nodeKeyPath: env('AE_NODE_KEY_PATH') ?? file('nodeKeyPath'),
+    evidenceDbPath: env('AE_EVIDENCE_DB_PATH') ?? file('evidenceDbPath'),
     evidenceQuotaMb: positiveNumber(process.env.AE_EVIDENCE_QUOTA_MB) ?? positiveNumber(fileConfig.evidenceQuotaMb),
     genesisConfigPath,
-    previousChainDbPath: process.env.AE_PREVIOUS_CHAIN_DB_PATH ?? fileConfig.previousChainDbPath,
+    previousChainDbPath: env('AE_PREVIOUS_CHAIN_DB_PATH') ?? file('previousChainDbPath'),
     trustContinuationFile:
       process.env.AE_TRUST_CONTINUATION_FILE !== undefined
         ? ['1', 'true', 'yes'].includes(process.env.AE_TRUST_CONTINUATION_FILE.trim().toLowerCase())
         : fileConfig.trustContinuationFile === true,
-    bftLocalAccountId: process.env.AE_BFT_LOCAL_ACCOUNT_ID ?? fileConfig.bftLocalAccountId,
+    bftLocalAccountId: env('AE_BFT_LOCAL_ACCOUNT_ID') ?? file('bftLocalAccountId'),
     bftStartupDelayMs: process.env.AE_BFT_STARTUP_DELAY_MS
       ? parseInt(process.env.AE_BFT_STARTUP_DELAY_MS, 10)
       : fileConfig.bftStartupDelayMs,
@@ -301,7 +316,7 @@ export function loadConfig(configPath?: string): AENodeConfig {
       : (fileConfig.seedNodes ?? DEFAULT_CONFIG.seedNodes),
     maxPeers: (parseInt(process.env.AE_MAX_PEERS ?? '', 10) || 0) || (fileConfig.maxPeers ?? DEFAULT_CONFIG.maxPeers),
     blockIntervalMs: (parseInt(process.env.AE_BLOCK_INTERVAL_MS ?? '', 10) || 0) || (fileConfig.blockIntervalMs ?? DEFAULT_CONFIG.blockIntervalMs),
-    logLevel: (process.env.AE_LOG_LEVEL as AENodeConfig['logLevel']) ?? fileConfig.logLevel ?? DEFAULT_CONFIG.logLevel,
+    logLevel: ((env('AE_LOG_LEVEL') ?? file('logLevel')) as AENodeConfig['logLevel'] | undefined) ?? DEFAULT_CONFIG.logLevel,
   };
 
   return config;

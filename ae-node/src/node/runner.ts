@@ -202,7 +202,9 @@ export class AENodeRunner {
     this.evidenceStore =
       this.config.dbPath === ':memory:' && !this.config.evidenceDbPath
         ? EvidenceStore.inMemory(quotaBytes)
-        : EvidenceStore.openFile(this.config.evidenceDbPath ?? evidenceDbPathFor(this.config.dbPath), quotaBytes);
+        : // A blank path counts as unset (|| not ??): SQLite opens "" as a
+          // nameless temporary database, gone at every restart.
+          EvidenceStore.openFile(this.config.evidenceDbPath?.trim() || evidenceDbPathFor(this.config.dbPath), quotaBytes);
     useEvidenceStore(this.db, this.evidenceStore);
     // No param seeding here: a network's params come from its genesis file
     // (applyGenesisSpec, below) and change only through approved on-chain
@@ -360,7 +362,7 @@ export class AENodeRunner {
 
   private loadNodeIdentity(): void {
     const keyPath =
-      this.config.nodeKeyPath ?? join(dirname(this.config.dbPath), 'node-key.json');
+      this.config.nodeKeyPath?.trim() || join(dirname(this.config.dbPath), 'node-key.json');
     this.nodeIdentity = loadOrCreateNodeIdentity(keyPath);
     this.nodeKeyPath = keyPath;
     logger.info(
