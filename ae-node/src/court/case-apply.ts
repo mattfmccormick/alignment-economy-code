@@ -18,6 +18,7 @@
 
 import type { DatabaseSync } from 'node:sqlite';
 import { getAccount } from '../core/account.js';
+import { isFrozen } from './freeze.js';
 import { getMinerByAccount } from '../mining/registration.js';
 import { getNumberParam } from '../config/params.js';
 import {
@@ -279,6 +280,77 @@ export function releaseHeldStakes(db: DatabaseSync, caseId: string, now: number)
   db.prepare('DELETE FROM court_held_stakes WHERE case_id = ?').run(caseId);
 }
 
+// ─── Payouts from a frozen challenger ──────────────────────────────────────
+//
+// A challenger who is a defendant elsewhere is frozen: their points cannot
+// leave. Without this, ending their own earlier case would still pay the other
+// side out of their stakes (a withdrawal fee, a dismissal fee, the share of a
+// lost case), and an accomplice could collect points the freeze should hold.
+// So while the payer is frozen the payout stays in the payer's locked balance,
+// recorded in court_deferred_payouts, until the payer's own case ends.
+
+/**
+ * Pay `amount` of `payerId`'s locked stake to `recipientId`, or, while the
+ * payer is frozen, hold it. Returns the amount accounted for (paid or held),
+ * at most what is locked.
+ */
+export function payFromStake(
+  db: DatabaseSync,
+  caseId: string,
+  kind: string,
+  payerId: string,
+  recipientId: string,
+  amount: bigint,
+  now: number,
+): bigint {
+  if (amount <= 0n) return 0n;
+  const locked = getAccount(db, payerId)?.lockedBalance ?? 0n;
+  const due = amount < locked ? amount : locked;
+  if (due <= 0n) return 0n;
+  if (isFrozen(db, payerId)) {
+    db.prepare(
+      'INSERT INTO court_deferred_payouts (id, case_id, holder_id, recipient_id, amount, kind, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    ).run(`${caseId}:${kind}`, caseId, payerId, recipientId, due.toString(), kind, now);
+    return due;
+  }
+  creditEarned(db, recipientId, takeLocked(db, payerId, due), 'court_compensation', `court:${caseId}:${kind}`, now);
+  return due;
+}
+
+export interface DeferredPayout {
+  id: string;
+  caseId: string;
+  recipientId: string;
+  amount: bigint;
+  kind: string;
+}
+
+export function deferredPayoutsHeldBy(db: DatabaseSync, holderId: string): DeferredPayout[] {
+  return (
+    db.prepare('SELECT id, case_id, recipient_id, amount, kind FROM court_deferred_payouts WHERE holder_id = ? ORDER BY id').all(holderId) as Array<{
+      id: string;
+      case_id: string;
+      recipient_id: string;
+      amount: string;
+      kind: string;
+    }>
+  ).map((r) => ({ id: r.id, caseId: r.case_id, recipientId: r.recipient_id, amount: BigInt(r.amount), kind: r.kind }));
+}
+
+/**
+ * The holder's own case has ended. `release`: pay every held payout to its
+ * recipient. Otherwise (found not human) the rows go and the amounts are taken
+ * with the rest of the holder's locked balance by the caller.
+ */
+export function endDeferredPayouts(db: DatabaseSync, holderId: string, release: boolean, now: number): void {
+  if (release) {
+    for (const p of deferredPayoutsHeldBy(db, holderId)) {
+      creditEarned(db, p.recipientId, takeLocked(db, holderId, p.amount), 'court_compensation', `court:${p.caseId}:${p.kind}:released`, now);
+    }
+  }
+  db.prepare('DELETE FROM court_deferred_payouts WHERE holder_id = ?').run(holderId);
+}
+
 /** Close a case for good. Its working rows (filing-time conflicts, any pool snapshot) go with it. */
 export function closeCase(
   db: DatabaseSync,
@@ -450,6 +522,9 @@ function withdrawProblem(db: DatabaseSync, op: CourtOpWithdraw): string | null {
   if (!c) return 'case not found';
   if (c.challengerId !== op.accountId) return 'only the challenger can withdraw a case';
   if (c.status !== 'arbitration') return 'a case can only be withdrawn before it goes to a jury';
+  // Frozen (a defendant elsewhere): the withdrawal fee would move points the
+  // freeze holds. The case waits for the challenger's own case to end.
+  if (isFrozen(db, op.accountId)) return 'you cannot withdraw while a case against your own account is open';
   return null;
 }
 
@@ -465,6 +540,8 @@ function applyWithdraw(db: DatabaseSync, op: CourtOpWithdraw, now: number, heigh
   creditEarned(db, c.defendantId, toDefendant, 'court_compensation', `court:${c.id}:withdrawal-fee`, now);
   unlockStake(db, c.challengerId, c.challengerStake - toDefendant, `court:${c.id}:withdrawn`, now);
   releaseHeldStakes(db, c.id, now);
+  // The defendant's freeze ends: payouts held from their own stakes go out.
+  endDeferredPayouts(db, c.defendantId, true, now);
   closeCase(db, c.id, 'withdrawn', 'withdrawn', 'the challenger withdrew the case', now, height);
 }
 

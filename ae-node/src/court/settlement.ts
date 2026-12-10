@@ -24,9 +24,12 @@ import {
   type CourtCaseRow,
   closeCase,
   daysToSec,
+  deferredPayoutsHeldBy,
+  endDeferredPayouts,
   getCourtCase,
   heldStakes,
   moveToJury,
+  payFromStake,
   releaseHeldStakes,
 } from './case-apply.js';
 import { frozenProblem } from './freeze.js';
@@ -197,8 +200,9 @@ function settleJurors(db: DatabaseSync, c: CourtCaseRow, final: 'guilty' | 'inno
 // ─── Settlement ────────────────────────────────────────────────────────────
 
 /**
- * Guilty: the defendant's account closes; its miner and validator roles end;
- * every point it holds (earned and locked, stakes included) is taken: the
+ * Guilty: the defendant's account closes; its miner and validator roles end
+ * (the last active validator excepted: it stays, its bonded stake locked);
+ * every other point it holds (earned and locked, stakes included) is taken: the
  * challenger gets court.bounty_percent of it plus its own stakes back, the rest
  * is burned, and so are the stakes of everyone who vouched for it (held ones
  * included). Innocent: the freeze lifts, the defendant is protected from new
@@ -216,13 +220,27 @@ export function settleCase(db: DatabaseSync, c: CourtCaseRow, final: 'guilty' | 
     .prepare('SELECT id, voucher_id, stake_amount FROM vouches WHERE vouched_id = ? AND is_active = 1 ORDER BY id')
     .all(c.defendantId) as Array<{ id: string; voucher_id: string; stake_amount: string }>;
   for (const v of vouchesOn) ledger.touch(v.voucher_id);
+  const deferred = deferredPayoutsHeldBy(db, c.defendantId);
+  for (const p of deferred) ledger.touch(p.recipientId);
   const challengerStakes = c.challengerStake + c.appealStake;
 
   if (final === 'guilty') {
+    // Payouts held from the defendant's own stakes are in its locked balance,
+    // taken below with everything else.
+    endDeferredPayouts(db, c.defendantId, false, now);
     const d = getAccount(db, c.defendantId)!;
-    const total = d.earnedBalance + d.lockedBalance;
+    // The last active validator cannot be removed (nobody would be left to
+    // sign blocks), so it stays in the set, and its bonded stake stays locked
+    // with it: the validator row and the balance keep agreeing, and once
+    // another validator joins it can leave through the normal deregistration
+    // and unbonding. Everything else it holds is taken.
+    const vs = new SqliteValidatorSet(db);
+    const validator = vs.findByAccountId(c.defendantId);
+    const removable = Boolean(validator?.isActive) && vs.activeCount() > 1;
+    const bonded = validator?.isActive && !removable ? (validator.stake < d.lockedBalance ? validator.stake : d.lockedBalance) : 0n;
+    const total = d.earnedBalance + d.lockedBalance - bonded;
     updateBalance(db, c.defendantId, 'earned_balance', 0n);
-    updateBalance(db, c.defendantId, 'locked_balance', 0n);
+    updateBalance(db, c.defendantId, 'locked_balance', bonded);
     const bounty = percentOf(total, getNumberParam(db, 'court.bounty_percent'));
     creditEarned(db, c.challengerId, bounty, 'bounty', `court:${c.id}:bounty`, now);
     ledger.burn(c.defendantId, total - bounty, `court:${c.id}:defendant-burn`, now);
@@ -238,19 +256,20 @@ export function settleCase(db: DatabaseSync, c: CourtCaseRow, final: 'guilty' | 
     deactivateAccount(db, c.defendantId);
     const miner = getMinerByAccount(db, c.defendantId);
     if (miner?.isActive) deactivateMiner(db, miner.id, 'court: found not human', now);
-    const vs = new SqliteValidatorSet(db);
-    const validator = vs.findByAccountId(c.defendantId);
-    if (validator?.isActive && vs.activeCount() > 1) {
+    if (removable) {
       vs.markInactive(c.defendantId, now);
       db.prepare('DELETE FROM validator_liveness WHERE account_id = ?').run(c.defendantId);
     }
   } else {
-    const forfeited = takeLocked(db, c.challengerId, challengerStakes);
+    const locked = getAccount(db, c.challengerId)?.lockedBalance ?? 0n;
+    const forfeited = challengerStakes < locked ? challengerStakes : locked;
     const share = getNumberParam(db, 'court.forfeited_challenger_def_share');
-    const toDefendant = percentOf(forfeited, share * 100);
-    creditEarned(db, c.defendantId, toDefendant, 'court_compensation', `court:${c.id}:compensation`, now);
-    ledger.burn(c.challengerId, forfeited - toDefendant, `court:${c.id}:challenger-burn`, now);
+    // Paid now, or held while the challenger is frozen (case-apply.ts payFromStake).
+    const toDefendant = payFromStake(db, c.id, 'compensation', c.challengerId, c.defendantId, percentOf(forfeited, share * 100), now);
+    ledger.burn(c.challengerId, takeLocked(db, c.challengerId, forfeited - toDefendant), `court:${c.id}:challenger-burn`, now);
     releaseHeldStakes(db, c.id, now);
+    // The defendant's freeze ends: payouts held from its own stakes go out.
+    endDeferredPayouts(db, c.defendantId, true, now);
   }
 
   settleJurors(db, c, final, ledger, now);
@@ -273,8 +292,7 @@ export function dismissCase(db: DatabaseSync, c: CourtCaseRow, reason: string, n
   ledger.touch(c.defendantId);
   const stakes = c.challengerStake + c.appealStake;
   const floor = challengeFloor(db);
-  const fee = takeLocked(db, c.challengerId, floor < stakes ? floor : stakes);
-  creditEarned(db, c.defendantId, fee, 'court_compensation', `court:${c.id}:dismissal-fee`, now);
+  const fee = payFromStake(db, c.id, 'dismissal-fee', c.challengerId, c.defendantId, floor < stakes ? floor : stakes, now);
   unlockStake(db, c.challengerId, stakes - fee, `court:${c.id}:dismissed`, now);
   for (const round of [1, 2]) {
     for (const j of seatedJurors(db, c.id, round)) {
@@ -284,6 +302,8 @@ export function dismissCase(db: DatabaseSync, c: CourtCaseRow, reason: string, n
   }
   for (const h of heldStakes(db, c.id)) ledger.touch(h.accountId);
   releaseHeldStakes(db, c.id, now);
+  for (const p of deferredPayoutsHeldBy(db, c.defendantId)) ledger.touch(p.recipientId);
+  endDeferredPayouts(db, c.defendantId, true, now);
   closeCase(db, c.id, 'dismissed', 'dismissed', reason, now, height);
   ledger.check(c.id);
 }

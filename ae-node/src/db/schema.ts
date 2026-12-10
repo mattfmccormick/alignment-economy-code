@@ -186,6 +186,20 @@ export const COURT_TABLES = `
     miner_id TEXT NOT NULL,
     PRIMARY KEY (case_id, round, juror_account_id)
   );
+  -- Payouts held back from the stakes of a challenger who is frozen (a
+  -- defendant in another case) when their own case ends (schema v31). The
+  -- amount stays in the holder's locked balance until the holder's case ends:
+  -- found human (or dismissed, or withdrawn) pays the recipient; found not
+  -- human takes it with the rest of the holder's points.
+  CREATE TABLE IF NOT EXISTS court_deferred_payouts (
+    id TEXT PRIMARY KEY,
+    case_id TEXT NOT NULL,
+    holder_id TEXT NOT NULL,
+    recipient_id TEXT NOT NULL,
+    amount TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
   -- This node's queue (schema v31 shape). source: 'local' (this node's API) or
   -- 'peer:<key>' (gossip, by the sender's authenticated key), for per-source
   -- shares. op_key: hash of the operation's canonical fields, one row per
@@ -209,6 +223,7 @@ export const COURT_TABLES = `
   CREATE INDEX IF NOT EXISTS idx_court_jurors_account ON court_jurors(juror_account_id);
   CREATE INDEX IF NOT EXISTS idx_court_arguments_case ON court_arguments(case_id, seq);
   CREATE INDEX IF NOT EXISTS idx_court_cases_closed ON court_cases(closed_at);
+  CREATE INDEX IF NOT EXISTS idx_court_deferred_holder ON court_deferred_payouts(holder_id);
   CREATE INDEX IF NOT EXISTS idx_court_held_account ON court_held_stakes(account_id);
   CREATE INDEX IF NOT EXISTS idx_court_duty_account ON court_juror_duty(juror_account_id, recorded_at);
   CREATE INDEX IF NOT EXISTS idx_pending_court_ops_created ON pending_court_operations(created_at);

@@ -128,5 +128,11 @@ export const COURT_CONSENSUS_TABLES: readonly StateTableSpec[] = [
     orderBy: ['case_id', 'round', 'juror_account_id'],
     why: 'The pool a jury round is drawn from, fixed before the seed is known (schema v31).',
   },
+  {
+    table: 'court_deferred_payouts',
+    columns: ['id', 'case_id', 'holder_id', 'recipient_id', 'amount', 'kind', 'created_at'],
+    orderBy: ['id'],
+    why: "Payouts from a frozen challenger's stakes, held until the challenger's own case ends (schema v31).",
+  },
 ];
 

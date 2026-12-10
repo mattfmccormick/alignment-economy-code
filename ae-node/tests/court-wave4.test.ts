@@ -30,6 +30,8 @@ import { PRECISION } from '../src/core/constants.js';
 import { fileCase, seatJury, vote } from './helpers/court-case.js';
 import { registerMiner } from '../src/mining/registration.js';
 import { checkBlockContentIntegrity } from '../src/network/block-validator.js';
+import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
+import { checkValidatorDeregistration } from '../src/core/consensus/registration.js';
 import { getLatestBlock } from '../src/core/block.js';
 import { computeStateRoot, computeStateTableDigests } from '../src/core/state-root.js';
 import {
@@ -451,5 +453,82 @@ describe('schema v31 migration', () => {
     for (const c of ['source', 'op_key', 'op_timestamp', 'op_bytes']) assert.ok(cols('pending_court_operations').includes(c), c);
     assert.ok(cols('court_case_conflicts').length > 0 && cols('court_jury_pool').length > 0);
     assert.equal((db.prepare('SELECT version FROM schema_version').get() as { version: number }).version, SCHEMA_VERSION);
+  });
+});
+
+describe('10. a guilty last validator', () => {
+  it('stays in the set with its stake still bonded, so its records agree and it can leave later', () => {
+    const net = makeCourtNetwork({ validators: 1 });
+    const nodes = [openCourtNode(net)];
+    const v = nodes[0].prepare('SELECT account_id, stake FROM validators WHERE is_active = 1').get() as { account_id: string; stake: string };
+    const op = net.sign(nodes[0], 'alice', {
+      type: 'court_file', defendantId: v.account_id, caseType: 'not_human', counterpartId: '', stakePercent: 1, text: '', attachments: [],
+    });
+    commitCourt(nodes, { court: [op] });
+    const caseId = deriveCaseId(op, chainBinding(nodes[0]));
+    commitCourt(nodes, { advance: 120 }); // the response window closes
+    for (let i = 0; i < 5 && caseRow(nodes[0], caseId).status === 'jury_pending'; i++) commitCourt(nodes);
+    const jury = (nodes[0].prepare('SELECT juror_account_id FROM court_jurors WHERE case_id = ?').all(caseId) as Array<{ juror_account_id: string }>).map(
+      (r) => [...net.actors.values()].find((a) => a.accountId === r.juror_account_id)!.name,
+    );
+    vote(net, nodes, caseId, Object.fromEntries(jury.map((n) => [n, 'not_human' as const])));
+    commitCourt(nodes, { advance: 120 });
+    assert.equal(caseRow(nodes[0], caseId).final_verdict, 'guilty');
+    const after = balances(nodes[0], v.account_id);
+    assert.equal(after.earned, 0n);
+    assert.equal(after.locked, BigInt(v.stake), 'the bonded stake is still there');
+    assert.equal(new SqliteValidatorSet(nodes[0]).findByAccountId(v.account_id)!.isActive, true);
+    // The only reason it cannot leave yet is that it is the last validator.
+    assert.match(String(checkValidatorDeregistration(nodes[0], v.account_id)), /last active validator/);
+  });
+});
+
+describe('11. a frozen challenger cannot pay anyone out of their stakes', () => {
+  /** alice challenges bob (case A); juror-6 then challenges alice (case B), freezing her; case A ends with bob found human. */
+  function setup() {
+    const net = makeCourtNetwork({ jurors: 9 });
+    const nodes = [openCourtNode(net), openCourtNode(net)];
+    const caseA = openOn(net, nodes, 'alice', 'bob');
+    const caseB = openOn(net, nodes, 'juror-6', 'alice');
+    const withdraw = net.sign(nodes[0], 'alice', { type: 'court_withdraw', caseId: caseA });
+    assert.match(String(validateCourtOperationApplicable(nodes[0], withdraw, withdraw.timestamp)), /cannot withdraw while a case against your own account/);
+    const jury = seatJury(net, nodes, caseA);
+    vote(net, nodes, caseA, Object.fromEntries(jury.map((n) => [n, 'human' as const])));
+    const bob = net.actor('bob').accountId;
+    const bobBefore = balances(nodes[0], bob).earned;
+    commitCourt(nodes, { advance: 120 });
+    assert.equal(caseRow(nodes[0], caseA).final_verdict, 'innocent');
+    return { net, nodes, caseA, caseB, bob, bobBefore };
+  }
+
+  it('the share owed to the defendant is held while the challenger is frozen, and taken if the challenger is found not human', () => {
+    const { net, nodes, caseB, bob, bobBefore } = setup();
+    assert.equal(balances(nodes[0], bob).earned, bobBefore, 'nothing paid yet');
+    const held = nodes[0].prepare('SELECT holder_id, recipient_id, amount FROM court_deferred_payouts').all() as Array<{ holder_id: string; recipient_id: string; amount: string }>;
+    assert.equal(held.length, 1);
+    assert.equal(held[0].holder_id, net.actor('alice').accountId);
+    assert.equal(held[0].recipient_id, bob);
+    // Case B: alice is found not human.
+    const jury = seatJury(net, nodes, caseB);
+    vote(net, nodes, caseB, Object.fromEntries(jury.map((n) => [n, 'not_human' as const])));
+    commitCourt(nodes, { advance: 120 });
+    assert.equal(caseRow(nodes[0], caseB).final_verdict, 'guilty');
+    assert.equal(balances(nodes[0], bob).earned, bobBefore, 'the accomplice never collects');
+    assert.equal(nodes[0].prepare('SELECT COUNT(*) AS n FROM court_deferred_payouts').get()!.n, 0);
+    assert.deepEqual(balances(nodes[0], net.actor('alice').accountId), { earned: 0n, locked: 0n });
+    assert.deepEqual(courtState(nodes[1]), courtState(nodes[0]));
+  });
+
+  it('and paid once the challenger\'s own case ends without a guilty verdict', () => {
+    const { net, nodes, caseB, bob, bobBefore } = setup();
+    const amount = BigInt((nodes[0].prepare('SELECT amount FROM court_deferred_payouts').get() as { amount: string }).amount);
+    // Case B: alice is found human.
+    const jury = seatJury(net, nodes, caseB);
+    vote(net, nodes, caseB, Object.fromEntries(jury.map((n) => [n, 'human' as const])));
+    commitCourt(nodes, { advance: 120 });
+    assert.equal(caseRow(nodes[0], caseB).final_verdict, 'innocent');
+    assert.equal(balances(nodes[0], bob).earned, bobBefore + amount);
+    assert.equal(nodes[0].prepare('SELECT COUNT(*) AS n FROM court_deferred_payouts').get()!.n, 0);
+    assert.deepEqual(courtState(nodes[1]), courtState(nodes[0]));
   });
 });

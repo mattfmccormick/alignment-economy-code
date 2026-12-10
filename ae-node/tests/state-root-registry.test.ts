@@ -125,6 +125,7 @@ describe('state root registry', () => {
       'miner_jury_service',
       'court_case_conflicts',
       'court_jury_pool',
+      'court_deferred_payouts',
     ]) {
       const spec = STATE_TABLES.find((s) => s.table === t);
       assert.ok(spec, `${t} is consensus state`);
