@@ -244,7 +244,7 @@ describe('the on-chain court on three validators', () => {
     // Every miner registers through the API (the miner lane), bob excepted.
     const miners = ['validator-1', 'validator-2', 'validator-3', 'alice', 'juror-1', 'juror-2', 'juror-3', 'juror-4'];
     for (const m of miners) {
-      const op = signMinerRegister({ accountId: who(m).accountId, timestamp: Math.floor(Date.now() / 1000), accountPrivateKey: who(m).privateKey });
+      const op = signMinerRegister({ accountId: who(m).accountId, timestamp: Math.floor(Date.now() / 1000), accountPrivateKey: who(m).privateKey, domain: binding });
       await post(m, '/api/v1/miners/register', { op });
     }
     const minerCount = (db: DatabaseSync) => (db.prepare('SELECT COUNT(*) AS n FROM miners WHERE is_active = 1').get() as { n: number }).n;
