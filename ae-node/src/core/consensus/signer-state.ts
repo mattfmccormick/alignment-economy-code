@@ -334,8 +334,8 @@ export interface SignerRecordRecovery {
   /**
    * What the damaged copy still seems to say (its last vote and lock), when
    * it parses and those entries have the right shape; null otherwise. Damaged
-   * data: damagedCopyFloor uses it only to move the resume point later, and
-   * only when it is consistent with how the node signs.
+   * data: damagedCopyFloor uses its last vote (in place of a safety margin)
+   * only when it comes after the older copy's, as the next save's would.
    */
   claimed: SignerState | null;
 }
