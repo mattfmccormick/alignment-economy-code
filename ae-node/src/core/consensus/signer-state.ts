@@ -28,19 +28,31 @@
 // another key is ignored, so reusing a key on a fresh genesis starts clean.
 //
 // Durability. The record is two files, written in turn, each overwritten in
-// place and flushed to disk (fsync) before the vote is released, each carrying
-// a sequence number and a checksum. A power cut can tear only the copy being
-// written; the other copy still holds the record before it, and that write was
-// never acknowledged, so the vote it was for was never sent. On start the
-// newest copy that checks out wins. A copy that is damaged as a whole (not cut
-// off mid-write) may have held the newest vote, so after falling back from one
-// the node moves its record past every (height, round) that vote could have
-// been for and resumes one round later (damagedCopyFloor,
-// SignerGuard.resumeAbove), rewriting the record so the next start is clean.
-// (The old single file was replaced by a
+// place and flushed to disk (fsync) before the message is released, each
+// carrying a sequence number and a checksum. A crash can tear only the copy
+// being written; the other copy still holds the record before it.
+//
+// Every message is saved exactly one step past the save before it: the same
+// round at a later step, or the next round at the same height (isNextStep). A
+// message that is not (the first one at a new height, or one that skips
+// rounds) gets a placeholder saved first, the slot just before it, which
+// marks the slots in between as never to be signed; nothing is signed at a
+// placeholder, and a failed placeholder save means the message is not signed
+// either (SignerGuard.approve). So whatever the save after a copy held, if it
+// was a message, it was one step past that copy's last slot. When the newest
+// copy cannot be trusted to be the last save (the other copy is damaged, cut
+// off, missing, or out of sequence with it, as a copy restored from a backup
+// is), the node treats every slot that lost save could have been as signed:
+// it resumes one round past the good copy's last slot (resumeFloorAfter) and
+// rewrites the record before it signs anything. That bound is exact whatever
+// the database holds, and takes nothing from the copy that failed.
+//
+// Not detectable: both copies restored together from one backup, or the
+// newest copy restored from a backup exactly two saves old (either looks like
+// an ordinary record). Never restore the record from a backup. (The old single file was replaced by a
 // rename, and a rename is not durable until its folder is flushed, which
-// Windows offers no way to do: a power cut could bring back an older record
-// and let the node sign a second, different vote, slashed at 100%.)
+// Windows offers no way to do: a crash could bring back an older record and
+// let the node sign a second, different vote, slashed at 100%.)
 
 import { closeSync, existsSync, fsyncSync, openSync, readFileSync, writeSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -72,6 +84,11 @@ export interface SignerState {
 export interface ISignerStateStore {
   load(): SignerState;
   save(state: SignerState): void;
+  /**
+   * After load(): set when the newest copy cannot be trusted to be the last
+   * save, so the save after it may have been lost (FileSignerStateStore).
+   */
+  recovery?(): SignerRecordRecovery | null;
 }
 
 /** What the consensus loop asks before signing, and when entering a height. */
@@ -103,6 +120,7 @@ function isSlot(v: unknown): v is SignedSlot {
   return (
     Number.isSafeInteger(o.height) &&
     Number.isSafeInteger(o.round) &&
+    (o.round as number) >= -1 && // -1: a placeholder at a new height (placeholderBefore)
     (o.step === 'proposal' || o.step === 'prevote' || o.step === 'precommit') &&
     (o.blockHash === null || typeof o.blockHash === 'string')
   );
@@ -119,6 +137,15 @@ function isLock(v: unknown): v is SignerState['lock'] {
 function pause(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
+
+/**
+ * The record format this code writes. Version 3 keeps each save exactly one
+ * step past the save before it (placeholders, see SignerGuard.approve);
+ * version 2, written by older nodes, did not, so the save after a version-2
+ * copy cannot be bounded. Older nodes refuse to read version 3, so they
+ * cannot write a save that breaks that rule after it.
+ */
+const RECORD_VERSION = 3;
 
 /** One copy of the record, as stored. Version 1 is the old single file (no sequence, no checksum). */
 interface StoredRecord {
@@ -157,14 +184,14 @@ function parseRecord(text: string, legacyAllowed: boolean): StoredRecord | { bro
   if (o.version === 1 && legacyAllowed) {
     return { version: 1, seq: 0, chainDomain: o.chainDomain, publicKey: o.publicKey, last: o.last, lock: o.lock };
   }
-  if (o.version !== 2) {
+  if (o.version !== 2 && o.version !== RECORD_VERSION) {
     throw new Error(
       `it is format ${JSON.stringify(o.version)}, which this version of the node does not know (it was most ` +
         'likely written by a newer version of the node; run that version)',
     );
   }
   const r: StoredRecord = {
-    version: 2,
+    version: o.version,
     seq: o.seq as number,
     chainDomain: o.chainDomain,
     publicKey: o.publicKey,
@@ -179,9 +206,10 @@ function parseRecord(text: string, legacyAllowed: boolean): StoredRecord | { bro
 /**
  * Does this broken copy look like a write cut off by a crash (nothing, zero
  * bytes, or the start of what save() writes), rather than a whole copy
- * damaged afterwards? Only a cut-off write is known to be the copy whose vote
- * was never sent. Anything unclear counts as damaged (which costs only a
- * resume a few rounds later, see damagedCopyFloor).
+ * damaged afterwards? Both are recovered the same way (a whole copy cut short
+ * looks exactly like a crash mid-write, so a cut-off copy is not trusted to
+ * have been for a vote never sent); this only picks the words of the log
+ * message, and whether a lone cut-off first save may be called safe to delete.
  *
  * save() writes one JSON.stringify'd object ending in its 64-hex checksum, so
  * a cut-off write is the start of such a text: it does not parse, has nothing
@@ -197,8 +225,8 @@ function looksCutOff(text: string): boolean {
   const t = text.slice(0, end);
   if (t.trim() === '') return true; // empty, or only zero bytes
   if (t.includes('\u0000')) return false;
-  const opening = '{"version":2,';
-  if (!t.startsWith(opening) && !opening.startsWith(t)) return false;
+  const openings = ['{"version":2,', `{"version":${RECORD_VERSION},`];
+  if (!openings.some((o) => t.startsWith(o) || o.startsWith(t))) return false;
   if (/"checksum":"[0-9a-f]{64}/.test(t)) return false; // written to its end: a whole copy
   try {
     JSON.parse(t);
@@ -319,39 +347,22 @@ function stringEnd(t: string, i: number): number {
   return t.length + 1;
 }
 
-/** Why load() used an older copy, when it had to. */
+/** Why load() could not trust its newest copy to be the last save. */
 export interface SignerRecordRecovery {
+  /**
+   * cut-off: the other copy was cut off mid-write (a crash);
+   * damaged: the other copy does not check out as a whole;
+   * missing: there is no other copy;
+   * out-of-sequence: the two copies are not consecutive saves (one of them
+   * was replaced, from a backup or by hand).
+   */
+  kind: 'cut-off' | 'damaged' | 'missing' | 'out-of-sequence';
   /** The copy that did not count. */
   file: string;
   /** What was wrong with it. */
   detail: string;
-  /**
-   * True when it looked like a write cut off by a crash: the vote it was for
-   * was never sent, so the older copy is complete. False when a whole copy
-   * was damaged: it may have held this key's newest vote.
-   */
+  /** kind === 'cut-off'. */
   cutOff: boolean;
-  /**
-   * What the damaged copy still seems to say (its last vote and lock), when
-   * it parses and those entries have the right shape; null otherwise. Damaged
-   * data: damagedCopyFloor uses its last vote (in place of a safety margin)
-   * only when it comes after the older copy's, as the next save's would.
-   */
-  claimed: SignerState | null;
-}
-
-/** The last vote and lock a broken copy still seems to name, or null when they do not read. */
-function claimedStateOf(text: string): SignerState | null {
-  try {
-    const raw = JSON.parse(text) as { last?: unknown; lock?: unknown };
-    if (!raw || typeof raw !== 'object' || !('last' in raw) || !('lock' in raw)) return null;
-    const { last, lock } = raw;
-    if (last !== null && !isSlot(last)) return null;
-    if (!isLock(lock)) return null;
-    return { last: last as SignedSlot | null, lock };
-  } catch {
-    return null;
-  }
 }
 
 /** Flush a folder's entries to disk (a newly created file). POSIX only: Windows has no way to, and NTFS journals them. */
@@ -382,7 +393,7 @@ export class FileSignerStateStore implements ISignerStateStore {
   private seq = 0;
   /** Which copy (index into files) holds that newest record, if any. */
   private newest: number | null = null;
-  /** Set by load() when it had to use an older copy. */
+  /** Set by load() when its newest copy cannot be trusted to be the last save (see recovery()). */
   private recovered: SignerRecordRecovery | null = null;
   private readonly files: [string, string];
 
@@ -408,11 +419,10 @@ export class FileSignerStateStore implements ISignerStateStore {
   }
 
   /**
-   * Set when load() had to use an older copy because the other one did not
-   * count: which file, why, and whether it looked like a cut-off write (safe)
-   * or a damaged whole copy (it may have held the newest vote). The runner
-   * then moves the record past that vote (damagedCopyFloor,
-   * SignerGuard.resumeAbove).
+   * Set by load() when its newest copy cannot be trusted to be the last save:
+   * the other copy is cut off, damaged, missing, or out of sequence. The save
+   * after the newest copy may then have been lost, so SignerGuard moves the
+   * record past every slot it could have been (resumeFloorAfter).
    */
   recovery(): SignerRecordRecovery | null {
     return this.recovered;
@@ -420,7 +430,7 @@ export class FileSignerStateStore implements ISignerStateStore {
 
   load(): SignerState {
     const good: Array<{ index: number; record: StoredRecord }> = [];
-    const broken: Array<{ index: number; detail: string; cutOff: boolean; claimed: SignerState | null }> = [];
+    const broken: Array<{ index: number; detail: string; cutOff: boolean; text: string }> = [];
     this.recovered = null;
     this.files.forEach((file, index) => {
       if (!existsSync(file)) return;
@@ -434,18 +444,21 @@ export class FileSignerStateStore implements ISignerStateStore {
         throw this.unreadable(`${file}: ${err instanceof Error ? err.message : String(err)}`);
       }
       if ('broken' in parsed) {
-        broken.push({ index, detail: parsed.broken, cutOff: looksCutOff(text), claimed: claimedStateOf(text) });
+        broken.push({ index, detail: parsed.broken, cutOff: looksCutOff(text), text });
       } else {
         good.push({ index, record: parsed });
       }
     });
     if (good.length === 0) {
       if (broken.length === 0) return emptyState();
-      // Only the first copy, cut off: the very first save was interrupted, so
-      // the vote it was for never left this node. Say so plainly; deleting
-      // it is safe. (Anything else unreadable gets the careful message.)
+      // Only the first copy, cut off, and what is left of it shows it was the
+      // first save: that save was interrupted, so nothing it was for left this
+      // node. Say so plainly; deleting it is safe. (Anything else unreadable,
+      // an empty file included, gets the careful message: it could be a later
+      // copy cut short, with the other one gone.)
       const only = broken[0];
-      if (broken.length === 1 && only.index === 0 && only.cutOff && !existsSync(this.files[1])) {
+      const firstSave = /^\{"version":[23],"seq":1,/.test(only.text.trim());
+      if (broken.length === 1 && only.index === 0 && only.cutOff && firstSave && !existsSync(this.files[1])) {
         throw new Error(
           `The validator's signing record (${this.files[0]}) was cut off the first time it was being written ` +
             '(the node stopped in the middle of saving it). The vote it was being saved for was never sent, ' +
@@ -459,27 +472,31 @@ export class FileSignerStateStore implements ISignerStateStore {
     const { index, record } = good[0];
     this.seq = record.seq;
     this.newest = index;
-    if (broken.length > 0) {
-      const b = broken[0];
-      this.recovered = { file: this.files[b.index], detail: b.detail, cutOff: b.cutOff, claimed: b.claimed };
-      if (b.cutOff) {
-        logger.warn(
-          'bft',
-          `Signing record copy ${this.files[b.index]}: ${b.detail}. It was cut off while being written when the ` +
-            `node stopped (a crash or power cut); using the other copy, ${this.files[index]}, which holds the last ` +
-            'vote this key actually sent.',
-        );
-      } else {
-        logger.error(
-          'bft',
-          `Signing record copy ${this.files[b.index]} is damaged: ${b.detail}. It is a whole copy, not one cut off ` +
-            `by a crash, so it may have held this key's newest vote. Using the older copy, ${this.files[index]}; ` +
-            'the node moves its record past every round that vote could have been for before it signs again. ' +
-            'If this happens again, check the disk.',
+    const thisChain = record.chainDomain === this.binding.chainDomain && record.publicKey === this.binding.publicKey;
+    const recovery = this.recoveryFor(good, broken);
+    if (recovery) {
+      if (record.version < RECORD_VERSION) {
+        throw this.unreadable(
+          `${recovery.file}: ${recovery.detail}. The other copy, ${this.files[index]}, was written by an older ` +
+            'version of the node, which did not keep each save one step past the last, so there is no telling ' +
+            'what the lost save held',
         );
       }
+      if (!thisChain) {
+        // The first save for this chain and key is always a placeholder
+        // (SignerGuard.approve), and the second overwrites this copy. With
+        // this copy still the newest, the lost save was at most that
+        // placeholder: nothing was signed on this chain.
+        logger.info(
+          'bft',
+          `Signing record copy ${recovery.file}: ${recovery.detail}. The other copy is for another chain or key, ` +
+            'so nothing was signed on this one yet; starting a fresh record.',
+        );
+        return emptyState();
+      }
+      this.recovered = recovery;
     }
-    if (record.chainDomain !== this.binding.chainDomain || record.publicKey !== this.binding.publicKey) {
+    if (!thisChain) {
       logger.info('bft', `Signing record ${this.files[index]} is for another chain or key; starting a fresh one`);
       return emptyState();
     }
@@ -496,12 +513,56 @@ export class FileSignerStateStore implements ISignerStateStore {
     return { last: record.last as SignedSlot | null, lock: record.lock };
   }
 
+  /**
+   * Why the newest good copy may not be the last save, or null when it is.
+   * Copies are written in turn, so two good copies are always consecutive
+   * saves (sequence numbers one apart); anything else means a save may be
+   * missing, with the exceptions noted below.
+   */
+  private recoveryFor(
+    good: Array<{ index: number; record: StoredRecord }>,
+    broken: Array<{ index: number; detail: string; cutOff: boolean; text: string }>,
+  ): SignerRecordRecovery | null {
+    const [newest, other] = good;
+    if (broken.length > 0) {
+      const b = broken[0];
+      return { kind: b.cutOff ? 'cut-off' : 'damaged', file: this.files[b.index], detail: b.detail, cutOff: b.cutOff };
+    }
+    if (other) {
+      if (newest.record.seq - other.record.seq === 1) return null;
+      return {
+        kind: 'out-of-sequence',
+        file: this.files[other.index],
+        detail:
+          `its sequence number is ${other.record.seq} and the other copy's is ${newest.record.seq}, but copies ` +
+          'written in turn are always one apart, so one of them was replaced (restored from a backup, or by hand)',
+        cutOff: false,
+      };
+    }
+    // What older versions legitimately left alone: the old single-file record
+    // (format 1), and a format-2 record after its first save (its second copy
+    // is written by the second save). A lone format-3 copy is never trusted:
+    // its first save is a placeholder, and the message after it went to the
+    // other copy.
+    if (newest.record.version === 1) return null;
+    if (newest.record.version === 2 && newest.record.seq === 1 && newest.index === 0) return null;
+    return {
+      kind: 'missing',
+      file: this.files[newest.index === 0 ? 1 : 0],
+      detail:
+        newest.record.seq === 1
+          ? 'it does not exist (only one save so far, or it was deleted)'
+          : 'it is missing (deleted, moved, or quarantined by another program)',
+      cutOff: false,
+    };
+  }
+
   save(state: SignerState): void {
     // Never overwrite the newest copy: write the other one.
     const index = this.newest === 0 ? 1 : 0;
     const file = this.files[index];
     const record: StoredRecord = {
-      version: 2,
+      version: RECORD_VERSION,
       seq: this.seq + 1,
       chainDomain: this.binding.chainDomain,
       publicKey: this.binding.publicKey,
@@ -517,7 +578,8 @@ export class FileSignerStateStore implements ISignerStateStore {
       try {
         const fd = openSync(file, 'w', 0o600);
         try {
-          writeSync(fd, text);
+          const bytes = Buffer.from(text, 'utf8');
+          for (let off = 0; off < bytes.length; ) off += writeSync(fd, bytes, off);
           fsyncSync(fd);
         } finally {
           closeSync(fd);
@@ -600,84 +662,48 @@ export function signerRecordAheadOfChain(input: {
 }
 
 /**
- * The block hash written into the placeholder slot SignerGuard.resumeAbove
- * records. Never a real block hash (those are hex), so no message can match
- * it as "the same vote again", and someone reading the file sees what it is.
+ * The block hash of a placeholder slot SignerGuard.approve saves before a
+ * message that is not one step past the last save. Never a real block hash
+ * (those are hex), so no message matches it as "the same vote again".
  */
-export const RESUME_MARKER = 'none: resumed past a damaged copy of this record';
+export const PLACEHOLDER_MARKER = 'none: placeholder, nothing was signed here';
 
-/**
- * Rounds added, when the damaged copy does not read, on top of the highest
- * round its vote could normally have been in. A validator signs a prevote and
- * a precommit in every round it passes through, so its next vote is at most
- * one round past the last one it recorded (or round 0 of a later height);
- * the margin covers rounds that passed while saves failed (each failure is
- * logged, and the node signs nothing in such a round). Larger only costs a
- * few rounds' timeouts once, on a network that cannot commit without this
- * node; elsewhere the others commit the height and this node joins the next.
- */
-export const DAMAGED_COPY_ROUND_MARGIN = 10;
+/** The block hash of the slot recorded after a start-up recovery (resumeFloorAfter). */
+export const RESUME_MARKER = 'none: resumed past a save that may have been lost';
 
-/** A (height, round) position: every message at or below it is refused. */
-export interface ResumeFloor {
-  height: number;
-  round: number;
-  /** True when the damaged copy's own last vote still read and was taken into account. */
-  fromClaim: boolean;
+/** Is this slot a placeholder (nothing was signed there), not a message this key signed? */
+export function isPlaceholder(slot: SignedSlot): boolean {
+  return typeof slot.blockHash === 'string' && slot.blockHash.startsWith('none:');
 }
 
-function laterPosition(a: { height: number; round: number }, b: { height: number; round: number }): boolean {
-  return a.height !== b.height ? a.height > b.height : a.round > b.round;
+/** Is `next` exactly one step past `last`: the same round at a later step, or the next round at the same height? */
+export function isNextStep(last: SignedSlot, next: { height: number; round: number; step: SignStep }): boolean {
+  if (next.height !== last.height) return false;
+  if (next.round === last.round) return STEP_ORDER[next.step] > STEP_ORDER[last.step];
+  return next.round === last.round + 1;
 }
 
 /**
- * Where a validator may resume after its signing record fell back to an older
- * copy, or null when it need not move at all.
- *
- * A copy cut off by a crash was for a vote that was never sent, so the older
- * copy is complete: null. A damaged whole copy may have held the newest vote,
- * the one save after the older copy's last vote (`last`): a later slot than
- * `last`, at most one height past this database's head (a validator votes at
- * height h only after committing h - 1). The returned floor is the highest
- * (height, round) that vote could have been for; the caller records it
- * (SignerGuard.resumeAbove) so the node refuses everything at or below it and
- * starts that height one round later. The chain never has to move without
- * this node, so a network that needs every validator (one to three of them)
- * keeps going.
- *
- *   - When the damaged copy still reads and its last vote comes after `last`
- *     (as the next save's does), that vote's height and round are used. A
- *     damaged lock is not taken over: a wrong lock could stall a height,
- *     and a lost lock is not a double sign.
- *   - Otherwise: head + 1 (or `last`'s height, if later), at the highest
- *     round the vote could normally have been in plus
- *     DAMAGED_COPY_ROUND_MARGIN.
- *
- * One gap remains: the database runs WAL with synchronous=NORMAL, so a power
- * cut can also roll back its newest blocks, and then "head" is lower than
- * when that vote was made. The damaged copy's own height covers that when it
- * still reads (the node then follows the chain up to it before signing).
+ * The placeholder saved before `msg` when it is not one step past the last
+ * save: the last slot of the round before it (round -1 for round 0: "this
+ * height entered, nothing signed in it"). `msg` is then one step past it.
  */
-export function damagedCopyFloor(input: {
-  recovery: SignerRecordRecovery | null;
-  headHeight: number;
-  last: SignedSlot | null;
-}): ResumeFloor | null {
-  const { recovery, headHeight, last } = input;
-  if (!recovery || recovery.cutOff) return null;
-  const height = Math.max(headHeight + 1, last?.height ?? 0);
-  // The highest round the lost vote could normally hold at `height`: the
-  // next round after `last` there, else round 0 (its first vote at a new height).
-  const normal = last && last.height === height ? last.round + 1 : 0;
-  const claimed = recovery.claimed?.last ?? null;
-  if (claimed && (last === null || compareSlots(claimed, last) > 0)) {
-    let floor: ResumeFloor = { height, round: normal, fromClaim: true };
-    for (const pos of [claimed, recovery.claimed?.lock ?? null]) {
-      if (pos && laterPosition(pos, floor)) floor = { height: pos.height, round: pos.round, fromClaim: true };
-    }
-    return floor;
-  }
-  return { height, round: normal + DAMAGED_COPY_ROUND_MARGIN, fromClaim: false };
+export function placeholderBefore(msg: { height: number; round: number }): SignedSlot {
+  return { height: msg.height, round: msg.round - 1, step: 'precommit', blockHash: PLACEHOLDER_MARKER };
+}
+
+/**
+ * Where to resume when the save after `last` may have been lost. If that
+ * save was a message, it was one step past `last` (see the durability note
+ * at the top): the rest of `last`'s round, or any step of the next round,
+ * always at `last`'s height. (If it was a placeholder, nothing was signed.)
+ * Every slot up to the end of the next round is treated as signed,
+ * so the height starts at last.round + 2. Exact: no margin, nothing taken
+ * from the copy that could not be trusted, and the same whatever the
+ * database holds.
+ */
+export function resumeFloorAfter(last: SignedSlot): SignedSlot {
+  return { height: last.height, round: last.round + 1, step: 'precommit', blockHash: RESUME_MARKER };
 }
 
 function compareSlots(a: SignedSlot, b: SignedSlot): number {
@@ -689,56 +715,108 @@ function compareSlots(a: SignedSlot, b: SignedSlot): number {
 /** The double-sign guard over a store. One per local validator. */
 export class SignerGuard implements ISignerGuard {
   private state: SignerState;
+  private recovered: SignedSlot | null = null;
 
+  /**
+   * Loads the record. When the store cannot trust its newest copy to be the
+   * last save (ISignerStateStore.recovery), the record is moved past every
+   * slot that save could have been (resumeFloorAfter) and rewritten before
+   * anything is signed. The rewrite goes over the copy that could not be
+   * trusted; if it is cut off or fails, the good copy is still there and the
+   * next start computes the same floor. If it fails, this throws: the node
+   * does not start until the record can be written.
+   */
   constructor(private readonly store: ISignerStateStore) {
     this.state = store.load();
+    const recovery = store.recovery?.() ?? null;
+    if (recovery) this.resumeAfter(recovery);
   }
 
-  /** Height of the last message this key signed on this chain (or of a resume floor), or null. */
+  private resumeAfter(recovery: SignerRecordRecovery): void {
+    const last = this.state.last;
+    const safely =
+      'It stops this validator from signing two different votes for the same round, which costs its whole ' +
+      'stake. Starting without it is only safe if this node has not voted in the last few minutes of the chain: ' +
+      'stop it, wait until the chain has moved on by a block, delete both copies, and start again.';
+    if (!last) {
+      throw new Error(
+        `The validator's signing record cannot be trusted: ${recovery.file}: ${recovery.detail}, and the other ` +
+          `copy holds nothing signed on this chain, so there is no telling what the lost save held. ${safely}`,
+      );
+    }
+    const floor = resumeFloorAfter(last);
+    const next: SignerState = { last: floor, lock: this.state.lock };
+    try {
+      this.store.save(next);
+    } catch (err) {
+      throw new Error(
+        `The validator's signing record could not be rewritten after ${recovery.file} could not be trusted ` +
+          `(${recovery.detail}): ${err instanceof Error ? err.message : String(err)}. The node does not start ` +
+          'until it can write its signing record: check the disk (free space, permissions, a program holding the ' +
+          'file) and start again. Do not delete the record: the copy still good is what keeps the next start safe.',
+      );
+    }
+    this.state = next;
+    this.recovered = floor;
+    const resume = `it resumes at height ${floor.height}, round ${floor.round + 1}, and the record was rewritten`;
+    const what = `Signing record copy ${recovery.file}: ${recovery.detail}.`;
+    switch (recovery.kind) {
+      case 'cut-off':
+        logger.warn(
+          'bft',
+          `${what} It was cut off mid-write, most likely by a crash. To be safe this validator treats the save it ` +
+            `was making as sent: ${resume}.`,
+        );
+        break;
+      case 'missing':
+        logger.warn(
+          'bft',
+          `${what} This validator treats the save that copy may have held as sent: ${resume}. Never delete, move ` +
+            'or restore copies of the signing record.',
+        );
+        break;
+      case 'out-of-sequence':
+        logger.error(
+          'bft',
+          `${what} This validator treats the save that copy should have held as sent: ${resume}. Never restore ` +
+            'the signing record from a backup: an old copy lets the key sign again where it already signed, which ' +
+            'costs its whole stake (and two copies restored together cannot be detected at all).',
+        );
+        break;
+      default:
+        logger.error(
+          'bft',
+          `${what} It is damaged and may have held this key's newest vote, so this validator treats that vote as ` +
+            `sent: ${resume}. Nothing to do unless it happens again; then check the disk.`,
+        );
+    }
+  }
+
+  /** The slot the record was moved to at start-up because its newest copy could not be trusted, or null. */
+  recoveredFloor(): SignedSlot | null {
+    return this.recovered ? { ...this.recovered } : null;
+  }
+
+  /** Height of the last slot recorded on this chain (a message signed, or a placeholder), or null. */
   lastSignedHeight(): number | null {
     return this.state.last?.height ?? null;
   }
 
-  /** The last message this key signed on this chain (or a resume floor's placeholder), or null. */
+  /** The last slot recorded on this chain (a message signed, or a placeholder), or null. */
   lastSigned(): SignedSlot | null {
     return this.state.last ? { ...this.state.last } : null;
-  }
-
-  /**
-   * Move the record past `floor` (damagedCopyFloor): from now on everything at
-   * or below (floor.height, floor.round) is refused, and that height starts at
-   * floor.round + 1. Recorded as a placeholder last slot (blockHash
-   * RESUME_MARKER, matching no real vote), and saved at once: the save
-   * overwrites the damaged copy, so the next start finds a clean record and
-   * does not move again. If the save fails the floor still holds in memory,
-   * and the first vote's save writes over the damaged copy instead. No-op when
-   * the record is already past the floor.
-   */
-  resumeAbove(floor: { height: number; round: number }): void {
-    const placeholder: SignedSlot = { height: floor.height, round: floor.round, step: 'precommit', blockHash: RESUME_MARKER };
-    if (this.state.last && compareSlots(this.state.last, placeholder) >= 0) return;
-    this.state = { last: placeholder, lock: this.state.lock };
-    try {
-      this.store.save(this.state);
-    } catch (err) {
-      logger.error(
-        'bft',
-        `Could not rewrite the signing record after a damaged copy (${err instanceof Error ? err.message : String(err)}). ` +
-          'The node still refuses every round that copy could have held; check the disk.',
-      );
-    }
   }
 
   approve(msg: SignedSlot): boolean {
     const last = this.state.last;
     if (last) {
       const order = compareSlots(msg, last);
-      if (order < 0 || (order === 0 && last.blockHash === RESUME_MARKER)) {
+      if (order < 0 || (order === 0 && isPlaceholder(last))) {
         logger.warn(
           'bft',
-          last.blockHash === RESUME_MARKER
-            ? `Not signing a ${msg.step} for h=${msg.height} r=${msg.round}: after a damaged copy of the signing ` +
-                `record, this key resumes past h=${last.height} r=${last.round}`
+          isPlaceholder(last)
+            ? `Not signing a ${msg.step} for h=${msg.height} r=${msg.round}: this key's record is past ` +
+                `h=${last.height} r=${last.round}`
             : `Not signing a ${msg.step} for h=${msg.height} r=${msg.round}: this key already signed a ` +
                 `${last.step} for h=${last.height} r=${last.round}, which comes later`,
         );
@@ -754,11 +832,21 @@ export class SignerGuard implements ISignerGuard {
         return false;
       }
     }
+    // Keep every save one step past the one before it (see the durability
+    // note at the top): a message that is not gets a placeholder first, and
+    // is not signed if that cannot be saved.
+    if (!last || !isNextStep(last, msg)) {
+      if (!this.persist({ last: placeholderBefore(msg), lock: this.state.lock }, msg)) return false;
+    }
     const lock =
       msg.step === 'precommit' && msg.blockHash !== null
         ? { height: msg.height, round: msg.round, blockHash: msg.blockHash }
         : this.state.lock;
-    const next: SignerState = { last: { ...msg }, lock };
+    return this.persist({ last: { ...msg }, lock }, msg);
+  }
+
+  /** Save `next` durably and make it the state; false (and nothing signed) if it cannot be saved. */
+  private persist(next: SignerState, msg: SignedSlot): boolean {
     try {
       this.store.save(next);
     } catch (err) {

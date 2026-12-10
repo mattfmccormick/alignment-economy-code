@@ -1,37 +1,34 @@
-// A damaged newest copy of a validator's signing record must not stop the
-// chain, and must not let the validator sign a second, different vote for the
-// slot that copy held (wave 5 leftovers 2, item A).
+// A newest copy of a validator's signing record that cannot be trusted must
+// not stop the chain, and must not let the validator sign a second, different
+// vote for the slot that copy held (wave 5 leftovers 2, item A; wave 5 signer
+// review, items 1 to 5).
 //
-// The node used to sign nothing through max(head + 1, last + 1) after falling
-// back to the older copy, "while the other validators carry the chain". With
-// one, two or three validators quorum includes every one of them, so nobody
-// carried it: the chain stood still, and every restart brought the same hold
-// back (the damaged copy was never rewritten). Now the node moves its record
-// past every (height, round) the lost vote could have been for and resumes
-// one round later at the next height, rewriting the record so this happens
-// once (damagedCopyFloor, SignerGuard.resumeAbove).
+// With one, two or three validators quorum includes every one of them, so a
+// node that holds back whole heights stops the chain. So the node moves its
+// record exactly one round past the good copy's last slot and resumes there:
+// every message is saved one step past the save before it (a placeholder is
+// saved first when it would not be), so the lost save, if it was a message,
+// was in that round or the one before. Nothing is read from the copy that
+// failed, and the database is not consulted. The record is rewritten before
+// anything is signed.
 //
 // These tests run three (and one) real BftDrivers over a simulated network
 // with a manual clock. The validator that crashes signs its prevote for the
-// round-0 proposal, then stops before anything else, and the copy holding
-// that prevote is damaged. Resuming from the older copy alone would start
-// that height at round 0 again, where the proposal is gone, and prevote NIL:
-// a second prevote for the same slot.
+// round-0 proposal (one validator: its proposal), then stops before anything
+// else, and the copy holding that message is damaged, cut short, or deleted.
+// Resuming from the older copy alone would start that height at round 0
+// again, where the proposal is gone, and sign something else: a second
+// message for the same slot.
 
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 
 import { BftDriver, type IBftTransport } from '../src/core/consensus/bft-driver.js';
-import {
-  DAMAGED_COPY_ROUND_MARGIN,
-  FileSignerStateStore,
-  SignerGuard,
-  damagedCopyFloor,
-} from '../src/core/consensus/signer-state.js';
+import { FileSignerStateStore, SignerGuard, isPlaceholder, type SignedSlot } from '../src/core/consensus/signer-state.js';
 import { selectProposer } from '../src/core/consensus/proposer-selection.js';
 import type { IValidatorSet } from '../src/core/consensus/IValidatorSet.js';
 import type { Proposal } from '../src/core/consensus/proposal.js';
@@ -71,7 +68,7 @@ class Node {
   /** Called after each message this node signs; may crash it. */
   afterSign: ((s: Signed) => void) | null = null;
   /** Called after each save of its signing record; may crash it. */
-  afterSave: ((last: { height: number; round: number; step: string } | null) => void) | null = null;
+  afterSave: ((last: SignedSlot | null) => void) | null = null;
 
   constructor(
     readonly v: TestValidator,
@@ -109,7 +106,7 @@ class Node {
   }
 
   /** Start (or restart) from the record on disk, the way runner.ts openSignerGuard does. */
-  boot(): { round: number; floor: ReturnType<typeof damagedCopyFloor> } {
+  boot(): { round: number; floor: SignedSlot | null } {
     const boot = ++this.boots;
     this.dead = false;
     const store = new FileSignerStateStore(this.recordPath, { chainDomain: 'ae-test-damaged', publicKey: this.v.identity.publicKey });
@@ -121,9 +118,9 @@ class Node {
         store.save(s);
         this.afterSave?.(s.last);
       },
+      recovery: () => store.recovery(),
     });
-    const floor = damagedCopyFloor({ recovery: store.recovery(), headHeight: this.head, last: guard.lastSigned() });
-    if (floor) guard.resumeAbove(floor);
+    const floor = guard.recoveredFloor();
     this.driver = new BftDriver({
       transport: this.transport(),
       clock: this.net.clock,
@@ -186,8 +183,16 @@ function network(count: number): Net {
   return net;
 }
 
-/** Damage the newest copy of a record as a whole: its checksum no longer matches (it still reads), or its middle is garbage. */
-function damageNewest(recordPath: string, how: 'checksum' | 'garbage'): void {
+type Damage = 'checksum' | 'garbage' | 'cut-off' | 'deleted';
+const DAMAGE: Record<Damage, string> = {
+  checksum: 'its checksum no longer matches, the rest still reads',
+  garbage: 'garbage in the middle of its last vote',
+  'cut-off': 'cut short before its checksum, like a crash mid-write',
+  deleted: 'deleted',
+};
+
+/** Damage the newest copy of a record (see DAMAGE). */
+function damageNewest(recordPath: string, how: Damage): void {
   const copies = FileSignerStateStore.filesFor(recordPath);
   const seq = (f: string) => {
     try {
@@ -200,10 +205,15 @@ function damageNewest(recordPath: string, how: 'checksum' | 'garbage'): void {
   const text = readFileSync(newest, 'utf8');
   if (how === 'checksum') {
     writeFileSync(newest, JSON.stringify({ ...(JSON.parse(text) as object), checksum: '00'.repeat(32) }));
-  } else {
+  } else if (how === 'garbage') {
     const at = text.indexOf('"last":') + '"last":{'.length; // inside the last vote: nothing of it reads
     writeFileSync(newest, text.slice(0, at) + '#'.repeat(20) + text.slice(at + 20));
+  } else if (how === 'cut-off') {
+    writeFileSync(newest, text.slice(0, text.indexOf(',"checksum"')));
+  } else {
+    rmSync(newest);
   }
+  assert.ok(how === 'deleted' ? !existsSync(newest) : readFileSync(newest, 'utf8') !== text);
 }
 
 /** Two different messages this key signed for one (height, round, step): a double sign. */
@@ -218,8 +228,8 @@ function doubleSigns(signed: Signed[]): string[] {
   return out;
 }
 
-for (const how of ['checksum', 'garbage'] as const) {
-  describe(`a damaged newest signing-record copy (${how === 'checksum' ? 'it still reads' : 'it does not read'})`, () => {
+for (const how of Object.keys(DAMAGE) as Damage[]) {
+  describe(`the newest signing-record copy ${DAMAGE[how]}`, () => {
     it('three validators (quorum needs all three): the chain keeps committing, no second vote for the lost slot', () => {
       const net = network(3);
       net.nodes.forEach((n) => n.boot());
@@ -258,13 +268,10 @@ for (const how of ['checksum', 'garbage'] as const) {
       );
       assert.equal(again.length, 1, 'nothing more signed for the slot the damaged copy held');
 
-      assert.equal(floor?.height, H);
-      if (how === 'checksum') {
-        assert.equal(floor?.fromClaim, true, "the damaged copy's own last vote was read");
-        assert.equal(round, lostVote.round + 1, 'one round past the vote the damaged copy held');
-      } else {
-        assert.equal(round, DAMAGED_COPY_ROUND_MARGIN + 1, 'round 0 was the latest it could normally be in, plus the margin');
-      }
+      // The good copy held the placeholder saved on entering height H (round
+      // -1), so the lost save was at most in round 0: it resumes at round 1.
+      assert.deepEqual([floor?.height, floor?.round], [H, lostVote.round]);
+      assert.equal(round, lostVote.round + 1, 'one round past the vote the lost copy held, whatever it was damaged by');
 
       // The record was rewritten: the next start finds nothing to recover from.
       const store = new FileSignerStateStore(victim.recordPath, { chainDomain: 'ae-test-damaged', publicKey: victim.v.identity.publicKey });
@@ -278,12 +285,13 @@ for (const how of ['checksum', 'garbage'] as const) {
       solo.boot();
       net.runUntil(3, 60_000);
       // Crash right after proposing the next block: the proposal went out,
-      // nothing more was saved. Started again from the older copy alone, it
-      // would propose a different block for the same height and round.
+      // nothing more was saved. Started again from the older copy alone (the
+      // placeholder saved on entering the height), it would propose a
+      // different block for the same height and round.
       let crashed = false;
       const H = solo.head + 1;
       solo.afterSave = (last) => {
-        if (last?.height === H && !crashed) {
+        if (last?.height === H && !isPlaceholder(last) && !crashed) {
           crashed = true;
           solo.crash();
         }
@@ -297,14 +305,14 @@ for (const how of ['checksum', 'garbage'] as const) {
       assert.equal(solo.head, H - 1);
 
       damageNewest(solo.recordPath, how);
-      const { floor } = solo.boot();
+      const { floor, round } = solo.boot();
+      assert.deepEqual([floor?.height, floor?.round, round], [H, 0, 1]);
       net.runUntil(H + 3, 600_000);
       assert.deepEqual(doubleSigns(solo.signed), []);
       assert.equal(
         solo.signed.filter((s) => s.kind === lostVote.kind && s.height === lostVote.height && s.round === lostVote.round).length,
         1,
       );
-      assert.equal(floor?.height, H);
     });
   });
 }

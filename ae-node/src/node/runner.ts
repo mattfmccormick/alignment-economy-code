@@ -25,7 +25,6 @@ import {
   FileSignerStateStore,
   SignerGuard,
   signerRecordAheadOfChain,
-  damagedCopyFloor,
 } from '../core/consensus/signer-state.js';
 import { declaredSoloNetwork } from './solo-network.js';
 import {
@@ -389,11 +388,10 @@ export class AENodeRunner {
    * A record ahead of this database (it was deleted or replaced, the record
    * kept) stops a private one-validator chain for good, so that refuses to
    * start; anywhere else the node syncs past it and signs again
-   * (signerRecordAheadOfChain). A record that fell back from a damaged copy
-   * is moved past every round that copy's vote could have been in, and
-   * rewritten (damagedCopyFloor, SignerGuard.resumeAbove): the node resumes a
-   * round or so later and never waits on the others, so a network that needs
-   * every validator keeps going.
+   * (signerRecordAheadOfChain). A record whose newest copy cannot be trusted
+   * (damaged, cut off, missing, out of sequence) is moved one round past the
+   * other copy and rewritten before anything is signed (SignerGuard): exact,
+   * whatever this database holds, and the node never waits on the others.
    */
   private openSignerGuard(): SignerGuard | undefined {
     const localAccountId = this.config.bftLocalAccountId;
@@ -403,20 +401,10 @@ export class AENodeRunner {
       chainDomain: chainDomainFor(this.db),
       publicKey: this.nodeIdentity.publicKey,
     });
+    // A copy of the record that cannot be trusted is recovered from here, or
+    // the node does not start (SignerGuard's constructor).
     const guard = new SignerGuard(store);
     const headHeight = getLatestBlock(this.db)?.number ?? 0;
-    const floor = damagedCopyFloor({ recovery: store.recovery(), headHeight, last: guard.lastSigned() });
-    if (floor) {
-      guard.resumeAbove(floor);
-      logger.error(
-        'bft',
-        `A copy of this validator's signing record was damaged, so it may have held one vote newer than the copy ` +
-          `in use. So that vote can never be contradicted, the record now resumes at height ${floor.height}, ` +
-          `round ${floor.round + 1} (past every round that vote could have been in` +
-          (floor.fromClaim ? ', as the damaged copy itself still reads' : '') +
-          '), and it was rewritten, so this happens once. Nothing to do unless it happens again; then check the disk.',
-      );
-    }
     // Private by the operator's word, with nobody to dial, on a network id
     // only a private chain gets: only then may the node call deleting its
     // record safe.
