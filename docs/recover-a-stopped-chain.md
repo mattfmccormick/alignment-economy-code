@@ -115,10 +115,23 @@ npm run chain:export -- --check ./recovery/genesis.json --db ./data/ae-node.db
 (`--db` is your database of the old chain. Leave it out and the tool reads
 `previousChainDbPath`, or else `dbPath`, from `./node-config.json`.) It prints
 `verified against <your database>` and the spec hash. If it refuses, read the
-message: a database a block or two behind the exporter's cannot vouch for the
-last block (start that old node once next to the exporter's so it catches up,
-then stop it and check again), and anything else means the file was edited or
+message: anything other than a height problem means the file was edited or
 made from another chain.
+
+**If your old database is one block behind the exporter's.** That is normal:
+the chain stopped while that last block was still reaching everyone. The file
+carries that block and its commit certificate, so your node replays it on a
+throwaway copy of your old database (your database itself is never changed)
+and checks the file against the result. The block must build on your own
+newest block, pass every check catch-up sync makes, and be signed by more than
+two thirds of the validators your own database holds, so you still vouch with
+your own records, not the exporter's word. This needs the same software
+version the old chain ran. A file made by an older `chain:export` does not
+carry the block; ask for it to be exported again.
+
+**If it is two or more blocks behind**, it cannot vouch for the last block.
+Start that old node once next to the exporter's old node so it catches up,
+stop it, and check again.
 
 An operator with no old database (a new validator) runs
 
