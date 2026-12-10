@@ -123,5 +123,51 @@ describe('fetchEvidenceFile', () => {
     const res = await fetchEvidenceFile('javascript:alert(1)', 'panel-1', HASH, signer);
     expect(res.ok).toBe(false);
     expect(f).not.toHaveBeenCalled();
+    for (const bad of ['file:///etc/passwd', 'https://user:pw@node.example.org', 'https://node.example.org/?x=1', 'ftp://node.example.org']) {
+      expect((await fetchEvidenceFile(bad, 'panel-1', HASH, signer)).ok).toBe(false);
+    }
+    expect(f).not.toHaveBeenCalled();
+  });
+
+  it('stops reading a file that says it is bigger than any real evidence file', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.endsWith('/status')) return jsonResponse({ status: 'ok', networkId: 'ae-local' });
+      return new Response(new Uint8Array(16), {
+        status: 200,
+        headers: { 'Content-Type': 'image/png', 'Content-Length': String(6 * 1024 * 1024) },
+      });
+    }));
+    const res = await fetchEvidenceFile('https://node.example.org', 'panel-1', HASH, signer);
+    expect(res).toMatchObject({ ok: false, reason: 'too_large' });
+  });
+
+  it('stops reading a file that keeps coming past the limit, with no length given', async () => {
+    let sentChunks = 0;
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.endsWith('/status')) return jsonResponse({ status: 'ok', networkId: 'ae-local' });
+      // An endless body: the reader must give up, not buffer it all.
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          sentChunks++;
+          controller.enqueue(new Uint8Array(1024));
+        },
+      });
+      return new Response(body, { status: 200, headers: { 'Content-Type': 'image/png' } });
+    }));
+    const res = await fetchEvidenceFile('https://node.example.org', 'panel-1', HASH, signer, { maxBytes: 10 * 1024 });
+    expect(res).toMatchObject({ ok: false, reason: 'too_large' });
+    expect(sentChunks).toBeLessThan(20);
+  });
+
+  it('gives up on a host that never answers', async () => {
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      if (url.endsWith('/status')) return Promise.resolve(jsonResponse({ status: 'ok', networkId: 'ae-local' }));
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+      });
+    }));
+    const res = await fetchEvidenceFile('https://node.example.org', 'panel-1', HASH, signer, { timeoutMs: 20 });
+    expect(res).toMatchObject({ ok: false, reason: 'unreachable' });
+    if (!res.ok) expect(res.message).toMatch(/too long/);
   });
 });

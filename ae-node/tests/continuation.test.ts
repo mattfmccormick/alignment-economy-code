@@ -17,6 +17,7 @@ import { readStoredNetworkId } from '../src/core/network-id.js';
 import { generateKeyPair } from '../src/core/crypto.js';
 import { computeStateRoot, computeStateTableDigests } from '../src/core/state-root.js';
 import { applySyncedBlock } from '../src/node/sync-apply.js';
+import { chainDomain } from '../src/core/chain-domain.js';
 import { genesisBlockHash, genesisSpecHash, validateGenesisSpec, type GenesisSpec } from '../src/node/genesis-config.js';
 import {
   buildContinuationSpec,
@@ -73,9 +74,9 @@ before(() => {
   });
   step(t0 + 5, {
     vouchOperations: [
-      signVouchCreate({ voucherId: v1.accountId, vouchedId: alice.id, stakePercent: 5, timestamp: t0 + 1, voucherPrivateKey: v1.account.privateKey }),
+      signVouchCreate({ voucherId: v1.accountId, vouchedId: alice.id, stakePercent: 5, timestamp: t0 + 1, voucherPrivateKey: v1.account.privateKey, domain: chainDomain(source) }),
     ],
-    minerOperations: [signMinerRegister({ accountId: v2.accountId, timestamp: t0 + 2, accountPrivateKey: v2.account.privateKey })],
+    minerOperations: [signMinerRegister({ accountId: v2.accountId, timestamp: t0 + 2, accountPrivateKey: v2.account.privateKey, domain: chainDomain(source) })],
   });
   const change = paramChangeFromAll(source, OLD, keystores, 'mining.panel_size', 5);
   step(t0 + 10, { paramChanges: [change] });

@@ -19,6 +19,13 @@
 // and if this node is offline no miner can review the panel, which then closes
 // at its deadline. Encrypting each file to the panel's miners is the follow-up.
 //
+// Who can upload (December 2026): an individual account below 100 percent
+// human with no review open, at most 10 drafts and 20 MB at a time, and only
+// while the node's evidence database is under its quota (evidenceQuotaMb,
+// default 2 GB). The files live in their own database next to the node
+// database, never in the consensus database, so a full evidence disk refuses
+// uploads with a plain message and never stops this node applying blocks.
+//
 // The two panel read routes are called from miner apps on OTHER nodes, so the
 // CORS layer lets any origin call them (server.ts corsMiddleware, open paths).
 // That is safe because nothing is returned without a valid signature from an
@@ -38,6 +45,7 @@ import {
   EVIDENCE_MEDIA_TYPES,
   EvidenceRejected,
   deleteEvidenceDraft,
+  evidenceStoreFor,
   listEvidenceForAccount,
   listEvidenceForPanel,
   readEvidenceFile,
@@ -94,6 +102,9 @@ export function evidenceRoutes(db: DatabaseSync, hostCfg: EvidenceHostConfig = {
   const router = Router();
   const uploadLimit = accountRateLimit('evidence-upload', UPLOADS_PER_WINDOW, WINDOW_MS);
   const readLimit = accountRateLimit('evidence-read', READS_PER_WINDOW, WINDOW_MS);
+  // Looked up per request: the runner hands the node its evidence database
+  // file after the routes are built in some setups.
+  const store = () => evidenceStoreFor(db);
 
   function hostFor(req: Request) {
     return resolveEvidenceHost(db, hostCfg, requestOrigin(req));
@@ -119,6 +130,9 @@ export function evidenceRoutes(db: DatabaseSync, hostCfg: EvidenceHostConfig = {
       if (acct.type !== 'individual') {
         return fail(res, 400, 'NOT_AN_INDIVIDUAL', 'Only personal accounts can be verified as human.');
       }
+      if (acct.percentHuman >= 100) {
+        return fail(res, 409, 'ALREADY_VERIFIED', 'Your account is already fully verified, so there is nothing to share.');
+      }
       if (openPanelOf(accountId)) {
         return fail(
           res,
@@ -140,15 +154,15 @@ export function evidenceRoutes(db: DatabaseSync, hostCfg: EvidenceHostConfig = {
       }
       const bytes = new Uint8Array(Buffer.from(data, 'base64'));
 
-      // One file proves one person: refuse bytes another account's review
-      // already committed to on chain (exact copies only; a forged document
-      // hashes differently, which is what the miners are for).
+      // One file proves one person: refuse bytes another account's COMPLETED
+      // review already used (exact copies only; a forged document hashes
+      // differently, which is what the miners are for).
       const hash = sha256Hex(bytes);
       if (verificationStore(db).findPanelAccountsByEvidenceHash(hash, accountId).length > 0) {
         return fail(res, 409, 'DUPLICATE_CREDENTIAL', 'This exact file was already used to verify another account.');
       }
 
-      const file = storeEvidenceDraft(db, { accountId, declaredType: mimeType, bytes, nowSec: nowSec() });
+      const file = storeEvidenceDraft(store(), { accountId, declaredType: mimeType, bytes, nowSec: nowSec() });
       res.json({
         success: true,
         data: { file, host: host.url, limits: LIMITS },
@@ -169,7 +183,7 @@ export function evidenceRoutes(db: DatabaseSync, hostCfg: EvidenceHostConfig = {
       res.json({
         success: true,
         data: {
-          files: listEvidenceForAccount(db, req.accountId!),
+          files: listEvidenceForAccount(store(), req.accountId!),
           host: host.ok
             ? { ready: true, url: host.url, localOnly: host.localOnly }
             : { ready: false, url: null, code: host.code, message: host.message },
@@ -185,25 +199,25 @@ export function evidenceRoutes(db: DatabaseSync, hostCfg: EvidenceHostConfig = {
     try {
       const hash = String(req.params.hash);
       if (!HASH_RE.test(hash)) return fail(res, 400, 'BAD_HASH', 'Not a file fingerprint.');
-      const found = readEvidenceFile(db, { accountId: req.accountId!, hash });
+      const found = readEvidenceFile(store(), { accountId: req.accountId!, hash });
       if (!found) return fail(res, 404, 'NOT_FOUND', 'No such file on this node.');
       sendFile(res, found.meta.mimeType, found.data);
     } catch (e) { next(e); }
   });
 
   // DELETE /evidence/uploads/:hash — remove a file that is not yet part of a
-  // review. Files in an open review go when it is withdrawn
-  // (POST /verification/panels/:id/withdraw) or closes.
+  // review. Files in a review go when the block that closes it (withdrawn,
+  // complete or expired) applies on this node.
   router.delete('/uploads/:hash', authMiddleware(db), (req, res, next) => {
     try {
       const hash = String(req.params.hash);
       if (!HASH_RE.test(hash)) return fail(res, 400, 'BAD_HASH', 'Not a file fingerprint.');
-      if (!deleteEvidenceDraft(db, req.accountId!, hash)) {
+      if (!deleteEvidenceDraft(store(), req.accountId!, hash)) {
         return fail(
           res,
           409,
           'NOT_A_DRAFT',
-          'That file is not waiting to be shared. Files in an open review are deleted when you withdraw it.',
+          'That file is not waiting to be shared. Files in a review are deleted once the review closes or your withdrawal is recorded.',
         );
       }
       res.json({ success: true, data: { deleted: hash }, meta: { timestamp: nowSec() } });
@@ -219,7 +233,7 @@ export function evidenceRoutes(db: DatabaseSync, hostCfg: EvidenceHostConfig = {
       if (!access.ok) return fail(res, access.status, access.code, access.message);
       const panel = verificationStore(db).findPanelById(panelId)!;
       const committed = new Set(panel.evidenceHashes);
-      const files = listEvidenceForPanel(db, panelId)
+      const files = listEvidenceForPanel(store(), panelId)
         .filter((f) => committed.has(f.hash))
         .map((f) => ({ hash: f.hash, mimeType: f.mimeType, sizeBytes: f.sizeBytes }));
       res.json({
@@ -243,7 +257,7 @@ export function evidenceRoutes(db: DatabaseSync, hostCfg: EvidenceHostConfig = {
       if (!panel.evidenceHashes.includes(hash)) {
         return fail(res, 404, 'NOT_COMMITTED', 'The applicant did not commit to that file in this review.');
       }
-      const found = readEvidenceFile(db, { panelId, hash });
+      const found = readEvidenceFile(store(), { panelId, hash });
       if (!found) {
         return fail(
           res,

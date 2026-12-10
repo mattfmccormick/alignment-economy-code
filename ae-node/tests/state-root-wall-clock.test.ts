@@ -20,6 +20,7 @@ import assert from 'node:assert/strict';
 import { blockStore } from '../src/core/block.js';
 import { computeStateRoot, computeStateTableDigests, firstDifferingTable } from '../src/core/state-root.js';
 import { applySyncedBlock } from '../src/node/sync-apply.js';
+import { chainDomain } from '../src/core/chain-domain.js';
 import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
 import type { CommitCertificate } from '../src/core/consensus/commit-certificate.js';
 import { signVouchCreate } from '../src/verification/vouch-operation.js';
@@ -68,6 +69,8 @@ describe('state root and the wall clock', () => {
     const b = atClock(clockB, () => openStateChainNode(spec));
     assert.equal(computeStateRoot(a), computeStateRoot(b), 'genesis state is identical');
 
+    // The chain every op is signed for (network id + genesis hash, the same on both nodes).
+    const domain = chainDomain(a);
     const blocks: IncomingBlockPayload[] = [];
     let prevCert: CommitCertificate | null = null;
     /** Build the next block on A (with A's root) and apply it on both nodes. */
@@ -98,18 +101,20 @@ describe('state root and the wall clock', () => {
       stakePercent: 5,
       timestamp: t1 + 1,
       voucherPrivateKey: v1.account.privateKey,
+      domain,
     });
-    const miner = signMinerRegister({ accountId: v2.accountId, timestamp: t1 + 2, accountPrivateKey: v2.account.privateKey });
+    const miner = signMinerRegister({ accountId: v2.accountId, timestamp: t1 + 2, accountPrivateKey: v2.account.privateKey, domain });
     step(t1 + 10, { vouchOperations: [vouch], minerOperations: [miner] });
 
     // 3. A verification panel, a product and a parameter change.
-    const panel = signPanelCreate({ accountId: alice.id, timestamp: t1 + 11, accountPrivateKey: alice.priv });
+    const panel = signPanelCreate({ accountId: alice.id, timestamp: t1 + 11, accountPrivateKey: alice.priv, domain });
     const product = signProductRegister({
       accountId: alice.id,
       name: 'chair',
       category: 'furniture',
       timestamp: t1 + 12,
       accountPrivateKey: alice.priv,
+      domain,
     });
     const change = paramChangeFromAll(a, NETWORK, keystores, 'mining.panel_size', 5);
     step(t1 + 20, { panelOperations: [panel], taggingOperations: [product], paramChanges: [change] });
@@ -117,18 +122,20 @@ describe('state root and the wall clock', () => {
     // 4. A panel score from the new miner, and a supportive tag for today.
     const score = signPanelScore({
       accountId: v2.accountId,
-      panelId: derivePanelId(panel),
+      panelId: derivePanelId(panel, domain),
       score: 80,
       timestamp: t1 + 21,
       accountPrivateKey: v2.account.privateKey,
+      domain,
     });
     const day = (a.prepare('SELECT current_day FROM day_cycle_state WHERE id = 1').get() as { current_day: number }).current_day;
     const tag = signSupportiveSubmit({
       accountId: alice.id,
       day,
-      tags: [{ productId: deriveProductId(product), minutesUsed: 90 }],
+      tags: [{ productId: deriveProductId(product, domain), minutesUsed: 90 }],
       timestamp: t1 + 22,
       accountPrivateKey: alice.priv,
+      domain,
     });
     step(t1 + 30, { panelOperations: [score], taggingOperations: [tag] });
 

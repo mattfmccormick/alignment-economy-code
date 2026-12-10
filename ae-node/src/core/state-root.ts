@@ -9,7 +9,7 @@
 // balance, a verification score, a vouch, a miner, a param or a validator
 // shows up as a different root.
 //
-// How it is enforced (since CHAIN_RULES_VERSION 2026-12-09.5)
+// How it is enforced (since CHAIN_RULES_VERSION 2026-12-09.6)
 // ------------------------------------------------------------
 // Block N carries `parentStateRoot`, the root of the state after block N-1
 // applied (its day cycle included), and the root is folded into block N's
@@ -246,6 +246,15 @@ export const STATE_TABLES: readonly StateTableSpec[] = [
       'Stake of validators that left the set, still locked and slashable for the evidence window. Written and ' +
       'released only by block apply.',
   },
+  {
+    table: 'used_evidence_hashes',
+    columns: ['hash', 'panel_id', 'account_id'],
+    orderBy: ['hash', 'panel_id'],
+    why:
+      'Evidence files that already verified someone, read by the rule that one file cannot verify two people. ' +
+      'Written when a panel completes in block apply; derived from verification_panels, but a divergence here ' +
+      'would change which panel operations apply, so it is hashed too.',
+  },
 ];
 
 /** Every other table in the schema, with the reason it is not consensus state. */
@@ -275,7 +284,6 @@ export const EXCLUDED_TABLES: Readonly<Record<string, string>> = {
   pending_validator_changes: 'This node\'s queue of operations waiting for a block.',
   pending_vouch_operations: 'This node\'s queue of operations waiting for a block.',
   request_nonces: 'API replay protection for requests made to this node.',
-  evidence_files: 'Files uploaded to this node. Panels commit to their hashes, which are in verification_panels.',
   verification_evidence: 'Written by the API of the node that received it, stamped with its clock.',
   panel_call_messages: 'Chat messages kept by the node that relayed them.',
   contacts: 'A wallet user\'s address book on this node.',

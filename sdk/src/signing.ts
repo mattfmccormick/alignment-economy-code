@@ -20,9 +20,15 @@
 //     where payload is { from, to, amount, pointType, isInPerson,
 //     recipientIsHuman, memo } in exactly that key order.
 //
-// Mirrors ae-node/src/core/request-signing.ts (requests and subscribe) and
-// ae-node/src/core/crypto.ts (payments). Change them together or every
-// signature stops verifying.
+//   Chain operation (ae-chain-op-v1): vouches, miner sign-ups, verification
+//   panels and tags, everything that rides a block:
+//     ae-chain-op-v1 \n networkId \n genesisHash \n <the op's canonical bytes>
+//   genesisHash (GET /status) is the chain's block 0 hash, so an op signed for
+//   one chain is worthless on another that shares its network id.
+//
+// Mirrors ae-node/src/core/request-signing.ts (requests and subscribe),
+// ae-node/src/core/crypto.ts (payments) and ae-node/src/core/chain-domain.ts
+// (chain operations). Change them together or every signature stops verifying.
 
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -31,6 +37,18 @@ import { hexToBytes, bytesToHex } from './crypto.js';
 export const REQUEST_SIGNATURE_PREFIX = 'ae-request-v2';
 export const SUBSCRIBE_SIGNATURE_PREFIX = 'ae-ws-subscribe-v2';
 export const TRANSACTION_SIGNATURE_PREFIX = 'ae-tx-v2';
+export const CHAIN_OP_SIGNING_PREFIX = 'ae-chain-op-v1';
+
+/** Which chain an operation is signed for: networkId and genesisHash from GET /status. */
+export interface ChainDomain {
+  networkId: string;
+  genesisHash: string;
+}
+
+/** The exact text a chain operation's signature covers. */
+export function chainOpSigningString(domain: ChainDomain, canonical: string): string {
+  return `${CHAIN_OP_SIGNING_PREFIX}\n${domain.networkId}\n${domain.genesisHash}\n${canonical}`;
+}
 
 const encoder = new TextEncoder();
 
@@ -190,8 +208,8 @@ export interface VouchCreateOperation {
 }
 
 /**
- * Sign a vouch_create operation over its canonical pipe-joined bytes
- * (ae-node/src/verification/vouch-operation.ts).
+ * Sign a vouch_create operation over its canonical pipe-joined bytes behind
+ * the chain prefix (ae-node/src/verification/vouch-operation.ts).
  */
 export function signVouchCreate(
   voucherId: string,
@@ -199,8 +217,11 @@ export function signVouchCreate(
   stakePercent: number,
   timestamp: number,
   privateKeyHex: string,
+  domain: ChainDomain,
 ): VouchCreateOperation {
   const canonical = `vouch_create|${voucherId}|${vouchedId}|${stakePercent}|${timestamp}`;
-  const signature = bytesToHex(ml_dsa65.sign(encoder.encode(canonical), hexToBytes(privateKeyHex)));
+  const signature = bytesToHex(
+    ml_dsa65.sign(encoder.encode(chainOpSigningString(domain, canonical)), hexToBytes(privateKeyHex)),
+  );
   return { type: 'vouch_create', voucherId, vouchedId, stakePercent, timestamp, signature };
 }

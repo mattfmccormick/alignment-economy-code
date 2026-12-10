@@ -42,6 +42,7 @@ export {
   findRegistrationNonce,
   leadingZeroBits,
   registrationPowZeroBits,
+  registrationSignatureHash,
   signAccountRegistration,
 } from './registration.js';
 export type { AccountRegistration, RegistrationProgress } from './registration.js';
@@ -66,6 +67,8 @@ export {
   REQUEST_SIGNATURE_PREFIX,
   SUBSCRIBE_SIGNATURE_PREFIX,
   TRANSACTION_SIGNATURE_PREFIX,
+  CHAIN_OP_SIGNING_PREFIX,
+  chainOpSigningString,
   canonicalJson,
   randomNonce,
   requestSigningString,
@@ -82,6 +85,7 @@ export type {
   SubscribeSigningInput,
   TransactionSigningPayload,
   VouchCreateOperation,
+  ChainDomain,
 } from './signing.js';
 
 export type {

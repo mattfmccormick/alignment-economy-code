@@ -157,7 +157,7 @@ does when it comes back after being offline.
 - Block and transaction history. The old database keeps it; keep a copy.
 - Payments that were waiting and never made it into a block. Send them again.
 - Things each node keeps for itself: contacts, recurring transfers, vouch
-  requests, uploaded evidence files, and court cases (the court runs on each
+  requests, uploaded evidence files (a separate file next to the database), and court cases (the court runs on each
   node for now, not on the chain).
 - Double-sign cases about the old chain. The new chain only judges votes signed
   after its own genesis, so nobody can use a validator's old votes against it.
@@ -167,6 +167,12 @@ does when it comes back after being offline.
 Payments are signed for one network id. The old chain's history does not come
 along, so on the same id an old signed payment could be played again. The tool
 refuses to reuse the old id, and nodes refuse a file that tries.
+
+Vouches, miner sign-ups, panel scores, tags and account sign-ups are signed for
+the network id and the genesis block too. The new chain has a new genesis, so
+anything of that kind still waiting on the old chain has to be signed again.
+The wallet and the miner app read both values from the node, so reopen them
+after the switch.
 
 ## Not needing this again
 

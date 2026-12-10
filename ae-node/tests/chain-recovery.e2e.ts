@@ -135,6 +135,7 @@ describe('recovering a stopped chain from a continuation genesis', () => {
       maxPeers: 5,
       blockIntervalMs: 1_000,
       logLevel: 'warn',
+      corsOrigins: [],
     };
     const r = new AENodeRunner(config);
     runners.push(r);
@@ -187,7 +188,9 @@ describe('recovering a stopped chain from a continuation genesis', () => {
     const tx = await postJson(r1.getApiPort(), '/api/v1/transactions', { accountId: v1.accountId, timestamp: ts, signature: txSig, payload });
     assert.equal(tx.status, 200, JSON.stringify(tx.data));
 
-    const vouch = signVouchCreate({ voucherId: v1.accountId, vouchedId: alice.id, stakePercent: 5, timestamp: now(), voucherPrivateKey: v1.account.privateKey });
+    // Ops are signed for one chain: its network id and genesis hash.
+    const domain = { networkId: NETWORK, genesisHash: genesisBlockHash(spec) };
+    const vouch = signVouchCreate({ voucherId: v1.accountId, vouchedId: alice.id, stakePercent: 5, timestamp: now(), voucherPrivateKey: v1.account.privateKey, domain });
     const vouchRes = await postJson(
       r1.getApiPort(),
       '/api/v1/miners/vouches',
@@ -195,7 +198,7 @@ describe('recovering a stopped chain from a continuation genesis', () => {
     );
     assert.equal(vouchRes.status, 200, JSON.stringify(vouchRes.data));
 
-    const minerOp = signMinerRegister({ accountId: v2.accountId, timestamp: now(), accountPrivateKey: v2.account.privateKey });
+    const minerOp = signMinerRegister({ accountId: v2.accountId, timestamp: now(), accountPrivateKey: v2.account.privateKey, domain });
     const minerRes = await postJson(
       r2.getApiPort(),
       '/api/v1/miners/register',

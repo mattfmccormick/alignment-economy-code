@@ -318,7 +318,7 @@ so the machine keeps its own identity.
 
 This is operator-assisted, the same model as Bitcoin's `assumeutxo` and
 Solana's snapshot download, not trustless peer-to-peer state sync. Since chain
-rules 2026-12-09.5 every block carries the state root of the state it builds
+rules 2026-12-09.6 every block carries the state root of the state it builds
 on, so a node started from a snapshot that differs from the network stops at
 the first block it tries to sync, naming the table. Cross-checking peers is
 still worth doing: it catches a bad file before you start instead of after.

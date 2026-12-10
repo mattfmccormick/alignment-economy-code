@@ -39,6 +39,7 @@
 import { Router } from 'express';
 import { DatabaseSync } from 'node:sqlite';
 import { getAccount } from '../../core/account.js';
+import { chainDomain } from '../../core/chain-domain.js';
 import { getCycleState } from '../../core/day-cycle.js';
 import { getSupportiveTags } from '../../tagging/supportive.js';
 import { getAmbientTags } from '../../tagging/ambient.js';
@@ -107,7 +108,7 @@ export function tagRoutes(
     if (shape) {
       return res.status(400).json({ success: false, error: { code: 'INVALID_OP', message: shape } });
     }
-    if (!verifyTaggingOperation(op, account.publicKey)) {
+    if (!verifyTaggingOperation(op, account.publicKey, chainDomain(db))) {
       return res.status(401).json({
         success: false,
         error: { code: 'INVALID_OP_SIGNATURE', message: 'tagging operation signature does not verify' },
@@ -138,7 +139,7 @@ export function tagRoutes(
   // product row appears via GET only once the carrying block commits.
   router.post('/products', authMiddleware(db), (req, res) =>
     submitOp(req, res, 'product_register', (op) => ({
-      productId: deriveProductId(op as Extract<TaggingOperation, { type: 'product_register' }>),
+      productId: deriveProductId(op as Extract<TaggingOperation, { type: 'product_register' }>, chainDomain(db)),
     })),
   );
 
@@ -186,7 +187,7 @@ export function tagRoutes(
   // by validateTaggingOperationApplicable against committed chain state.
   router.post('/spaces', authMiddleware(db), (req, res) =>
     submitOp(req, res, 'space_register', (op) => ({
-      spaceId: deriveSpaceId(op as Extract<TaggingOperation, { type: 'space_register' }>),
+      spaceId: deriveSpaceId(op as Extract<TaggingOperation, { type: 'space_register' }>, chainDomain(db)),
     })),
   );
 

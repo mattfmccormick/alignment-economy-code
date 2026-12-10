@@ -28,6 +28,9 @@
 // The new network id is required, not optional: payments and requests are
 // signed for one network id, and the old chain's transaction history is not
 // carried, so reusing the id would let an old signed payment be replayed.
+// (Vouch, miner, panel and tagging ops and account registrations are also
+// bound to the genesis hash, core/chain-domain.ts, which a continuation always
+// changes; payments are bound only to the network id.)
 
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';

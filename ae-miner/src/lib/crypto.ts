@@ -14,6 +14,28 @@ function bytesToHex(bytes: Uint8Array): string {
   return Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+// ─── Which chain an operation is for ────────────────────────────────────
+//
+// Every operation that rides a block (vouches, miner sign-ups, verification
+// requests and scores, tags) is signed over the chain's network id AND its
+// genesis block hash, then the op's own canonical bytes:
+//   ae-chain-op-v1 \n networkId \n genesisHash \n canonical
+// Both come from GET /status (api.getChainDomain). Without them an op signed
+// for a test chain worked, letter for letter, on the real one. Must match
+// ae-node core/chain-domain.ts exactly.
+export interface ChainDomain {
+  networkId: string;
+  genesisHash: string;
+}
+
+export function chainOpSigningString(domain: ChainDomain, canonical: string): string {
+  return `ae-chain-op-v1\n${domain.networkId}\n${domain.genesisHash}\n${canonical}`;
+}
+
+function signOp(domain: ChainDomain, canonical: string, privateKeyHex: string): string {
+  return bytesToHex(ml_dsa65.sign(new TextEncoder().encode(chainOpSigningString(domain, canonical)), hexToBytes(privateKeyHex)));
+}
+
 // API requests are signed in request-signing.ts (ae-request-v2, with the
 // network id and a nonce). The old untagged "JSON + timestamp" signer is gone:
 // a signature in that shape could be lifted from one route and replayed on
@@ -23,10 +45,11 @@ export function signMinerRegister(
   accountId: string,
   timestamp: number,
   privateKeyHex: string,
+  domain: ChainDomain,
 ): { type: 'miner_register'; accountId: string; timestamp: number; signature: string } {
   const canonical = `miner_register|${accountId}|${timestamp}`;
-  const sig = ml_dsa65.sign(new TextEncoder().encode(canonical), hexToBytes(privateKeyHex));
-  return { type: 'miner_register', accountId, timestamp, signature: bytesToHex(sig) };
+  const signature = signOp(domain, canonical, privateKeyHex);
+  return { type: 'miner_register', accountId, timestamp, signature };
 }
 
 // A signed panel_score operation (a miner scores an open verification panel).
@@ -37,10 +60,11 @@ export function signPanelScore(
   score: number,
   timestamp: number,
   privateKeyHex: string,
+  domain: ChainDomain,
 ): { type: 'panel_score'; accountId: string; panelId: string; score: number; timestamp: number; signature: string } {
   const canonical = `panel_score|${accountId}|${panelId}|${score}|${timestamp}`;
-  const sig = ml_dsa65.sign(new TextEncoder().encode(canonical), hexToBytes(privateKeyHex));
-  return { type: 'panel_score', accountId, panelId, score, timestamp, signature: bytesToHex(sig) };
+  const signature = signOp(domain, canonical, privateKeyHex);
+  return { type: 'panel_score', accountId, panelId, score, timestamp, signature };
 }
 
 // Vouch signing lives in the wallet (ae-app). People vouch; miners verify.

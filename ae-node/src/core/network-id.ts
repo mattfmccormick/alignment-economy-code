@@ -119,9 +119,17 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
 // AND by stake of the parent block's validator set; every governable param has
 // bounds or a shape check; validators need consensus.validator_min_percent_human;
 // a genesis file carries and hashes the full param map.
-// 2026-12-09.5: the state root is enforced. Each block carries the root of the
+// 2026-12-09.5: every vouch, miner, panel and tagging op, and every account
+// registration, is signed over the network id AND the genesis hash
+// (core/chain-domain.ts), and the ids derived from them fold in both. The
+// registration proof of work covers the signature and rises in a busy hour.
+// Panel ops meet the full lane rules at apply (individuals only, one open
+// review, a day's validity, no file from another account's completed review,
+// at most 10 new requests a block), so an older node would apply blocks
+// differently.
+// 2026-12-09.6: the state root is enforced. Each block carries the root of the
 // state after its parent (new block-hash bytes), covering every consensus table
 // (core/state-root.ts v3); validators vote NIL and syncing nodes refuse a block
 // whose root differs from their own. Genesis stamps the cycle phase with the
 // genesis timestamp instead of the local clock.
-export const CHAIN_RULES_VERSION = '2026-12-09.5';
+export const CHAIN_RULES_VERSION = '2026-12-09.6';

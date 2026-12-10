@@ -41,6 +41,7 @@ import { applyBlockAccountRegistrations } from '../src/core/consensus/apply-oper
 import { checkBlockOperationSignatures, type IncomingBlockPayload } from '../src/network/block-validator.js';
 import { generateKeyPair, sign } from '../src/core/crypto.js';
 import { DEFAULT_NETWORK_ID } from '../src/core/network-id.js';
+import { chainDomain, getGenesisHash } from '../src/core/chain-domain.js';
 import { runTransaction } from '../src/db/connection.js';
 import { UnavailableError, ValidationError } from '../src/core/errors.js';
 import type { Block } from '../src/core/types.js';
@@ -71,10 +72,19 @@ function tamper(sig: string): string {
 }
 
 /** A nonce whose proof-of-work hash has fewer than 4 leading zero bits. */
-function weakNonce(publicKey: string): number {
+function weakNonce(reg: { publicKey: string; signature: string }): number {
   let n = 0;
-  while (registrationPowZeroBits(DEFAULT_NETWORK_ID, publicKey, n) >= 4) n++;
+  while (registrationPowZeroBits(DEFAULT_NETWORK_ID, reg.publicKey, reg.signature, n) >= 4) n++;
   return n;
+}
+
+/**
+ * The registration with another signature and a fresh proof of work over it.
+ * The proof covers the signature, so swapping one alone fails the cheap
+ * proof-of-work check before the signature is ever looked at.
+ */
+function withSignature<T extends { publicKey: string }>(reg: T, signature: string): T {
+  return { ...reg, signature, nonce: findRegistrationNonce(DEFAULT_NETWORK_ID, reg.publicKey, signature, TEST_POW_BITS) };
 }
 
 describe('on-chain account registrations', () => {
@@ -111,8 +121,8 @@ describe('on-chain account registrations', () => {
 
   it('a well-formed registration passes every check', () => {
     const reg = testRegistration(db);
-    assert.equal(accountRegistrationProblem(reg, DEFAULT_NETWORK_ID, TEST_POW_BITS), null);
-    assert.ok(registrationPowZeroBits(DEFAULT_NETWORK_ID, reg.publicKey, reg.nonce) >= TEST_POW_BITS);
+    assert.equal(accountRegistrationProblem(reg, chainDomain(db), TEST_POW_BITS), null);
+    assert.ok(registrationPowZeroBits(DEFAULT_NETWORK_ID, reg.publicKey, reg.signature, reg.nonce) >= TEST_POW_BITS);
   });
 
   it('counts leading zero bits from the most significant bit of the first byte', () => {
@@ -125,20 +135,20 @@ describe('on-chain account registrations', () => {
   it('refuses missing or too little proof of work', () => {
     const reg = testRegistration(db);
     // A nonce that clears 8 bits almost never clears 24 as well.
-    assert.equal(accountRegistrationProblem(reg, DEFAULT_NETWORK_ID, 24)?.code, 'INVALID_POW');
+    assert.equal(accountRegistrationProblem(reg, chainDomain(db), 24)?.code, 'INVALID_POW');
     assert.equal(
-      accountRegistrationProblem({ ...reg, nonce: weakNonce(reg.publicKey) }, DEFAULT_NETWORK_ID, TEST_POW_BITS)?.code,
+      accountRegistrationProblem({ ...reg, nonce: weakNonce(reg) }, chainDomain(db), TEST_POW_BITS)?.code,
       'INVALID_POW',
     );
     const noNonce: Record<string, unknown> = { ...reg };
     delete noNonce.nonce;
-    assert.equal(accountRegistrationProblem(noNonce, DEFAULT_NETWORK_ID, TEST_POW_BITS)?.code, 'INVALID_REGISTRATION');
+    assert.equal(accountRegistrationProblem(noNonce, chainDomain(db), TEST_POW_BITS)?.code, 'INVALID_REGISTRATION');
   });
 
   it('proof of work made for another network does not count here', () => {
     const reg = testRegistration(db, generateKeyPair(), { networkId: 'ae-testnet', powBits: 16 });
     // 16 bits on ae-testnet says nothing about the same nonce on ae-local.
-    assert.ok(registrationPowZeroBits(DEFAULT_NETWORK_ID, reg.publicKey, reg.nonce) < 16);
+    assert.ok(registrationPowZeroBits(DEFAULT_NETWORK_ID, reg.publicKey, reg.signature, reg.nonce) < 16);
   });
 
   it('refuses a signature by another key, over another type, or for another network', () => {
@@ -146,21 +156,34 @@ describe('on-chain account registrations', () => {
     const reg = testRegistration(db, kp);
     const stranger = generateKeyPair();
     const signedBy = (privateKey: string, text: string) => sign(new TextEncoder().encode(text), privateKey);
-    const line = (net: string, type: string) => `ae-account-register-v1\n${net}\n${reg.accountId}\n${type}`;
-    const problem = (r: unknown) => accountRegistrationProblem(r, DEFAULT_NETWORK_ID, TEST_POW_BITS)?.code;
+    const genesis = getGenesisHash(db);
+    const line = (net: string, type: string, gen = genesis) =>
+      `ae-account-register-v2\n${net}\n${gen}\n${reg.accountId}\n${type}`;
+    const problem = (r: unknown) => accountRegistrationProblem(r, chainDomain(db), TEST_POW_BITS)?.code;
 
+    assert.equal(problem(reg), undefined, 'the real one passes');
     assert.equal(
-      problem({ ...reg, signature: signedBy(stranger.privateKey, line(DEFAULT_NETWORK_ID, 'individual')) }),
+      problem(withSignature(reg, signedBy(stranger.privateKey, line(DEFAULT_NETWORK_ID, 'individual')))),
       'INVALID_SIGNATURE',
       'someone registering a key they do not hold',
     );
     assert.equal(problem({ ...reg, type: 'company' }), 'INVALID_SIGNATURE', 'a relay switching the account type');
     assert.equal(
-      problem({ ...reg, signature: signedBy(kp.privateKey, line('ae-testnet', 'individual')) }),
+      problem(withSignature(reg, signedBy(kp.privateKey, line('ae-testnet', 'individual')))),
       'INVALID_SIGNATURE',
       'a registration replayed from a test network',
     );
-    assert.equal(problem({ ...reg, signature: tamper(reg.signature) }), 'INVALID_SIGNATURE');
+    assert.equal(
+      problem(withSignature(reg, signedBy(kp.privateKey, line(DEFAULT_NETWORK_ID, 'individual', 'f'.repeat(64))))),
+      'INVALID_SIGNATURE',
+      'a registration replayed from another chain with the same network name',
+    );
+    assert.equal(problem(withSignature(reg, tamper(reg.signature))), 'INVALID_SIGNATURE');
+    assert.equal(
+      problem({ ...reg, signature: tamper(reg.signature) }),
+      'INVALID_POW',
+      'a swapped signature without fresh work is refused before any signature check',
+    );
   });
 
   it('refuses malformed shapes, including a submitter-chosen joinedDay', () => {
@@ -173,7 +196,7 @@ describe('on-chain account registrations', () => {
     assert.match(accountRegistrationShapeProblem({ ...reg, type: 'robot' }) ?? '', /type/);
     assert.equal(accountRegistrationShapeProblem([reg]), 'registration is not an object');
     assert.equal(
-      accountRegistrationProblem({ ...reg, accountId: 'ab'.repeat(20) }, DEFAULT_NETWORK_ID, TEST_POW_BITS)?.code,
+      accountRegistrationProblem({ ...reg, accountId: 'ab'.repeat(20) }, chainDomain(db), TEST_POW_BITS)?.code,
       'ACCOUNT_ID_MISMATCH',
     );
   });
@@ -201,7 +224,7 @@ describe('on-chain account registrations', () => {
   it('the apply lane skips a bad signature or weak work instead of halting', () => {
     const good = testRegistration(db);
     const f = testRegistration(db);
-    const forged = { ...f, signature: tamper(f.signature) };
+    const forged = withSignature(f, tamper(f.signature));
     const weak = testRegistration(db);
     setParam(db, 'accounts.registration_pow_bits', 28);
     assert.throws(() => applyAccountRegistration(db, weak, T0), ValidationError);
@@ -230,8 +253,9 @@ describe('on-chain account registrations', () => {
   it('a block carrying a bad signature, weak work, a bad shape or a duplicate is invalid', () => {
     const reg = testRegistration(db);
     const cases: Array<[unknown, RegExp]> = [
-      [[{ ...reg, signature: tamper(reg.signature) }], /signature does not verify/],
-      [[{ ...reg, nonce: weakNonce(reg.publicKey) }], /proof of work too weak/],
+      [[withSignature(reg, tamper(reg.signature))], /signature does not verify/],
+      [[{ ...reg, signature: tamper(reg.signature) }], /proof of work too weak/],
+      [[{ ...reg, nonce: weakNonce(reg) }], /proof of work too weak/],
       [[{ ...reg, joinedDay: 1 }], /unexpected field/],
       [[reg, reg], /registered twice/],
       [{}, /must be an array/],
@@ -292,7 +316,7 @@ describe('on-chain account registrations', () => {
     const broken = testRegistration(db);
     const good = testRegistration(db);
     queueAccountRegistration(db, landed);
-    queueAccountRegistration(db, { ...broken, signature: tamper(broken.signature) });
+    queueAccountRegistration(db, withSignature(broken, tamper(broken.signature)));
     db.prepare(
       `INSERT INTO pending_account_registrations (account_id, registration_json, created_at)
        VALUES ('old', '{"accountId":"old","joinedDay":1}', 1)`,
@@ -339,7 +363,8 @@ describe('on-chain account registrations', () => {
     seedParams(plain);
     assert.equal(registrationPowBits(plain), 20);
     const kp = generateKeyPair();
-    const nonce = findRegistrationNonce(DEFAULT_NETWORK_ID, kp.publicKey, 12);
-    assert.ok(registrationPowZeroBits(DEFAULT_NETWORK_ID, kp.publicKey, nonce) >= 12);
+    const sig = 'ab'.repeat(3309);
+    const nonce = findRegistrationNonce(DEFAULT_NETWORK_ID, kp.publicKey, sig, 12);
+    assert.ok(registrationPowZeroBits(DEFAULT_NETWORK_ID, kp.publicKey, sig, nonce) >= 12);
   });
 });

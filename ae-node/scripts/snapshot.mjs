@@ -25,7 +25,7 @@
 //
 //   - The snapshot carries its own state root, so `verify` catches truncation,
 //     corruption, a bad copy, a mid-write export. Since chain rules
-//     2026-12-09.5 the NEXT block's hash commits to the root (its
+//     2026-12-09.6 the NEXT block's hash commits to the root (its
 //     parent_state_root, see core/state-root.ts), so the root of any height
 //     below the chain head is fixed by a certified block. The head's own root
 //     is not yet, so a donor could still fabricate state and root together
@@ -198,8 +198,10 @@ async function doExport() {
 
   // Verification evidence (photos, ID scans, video) is node-local and private:
   // it is never chain state and must not travel in a file meant to bootstrap
-  // other nodes. Strip it from the copy, then compact so the deleted pages are
-  // really gone from the file.
+  // other nodes. Since schema v28 it lives in its own file
+  // ("<name>-evidence.db", never copied here); a database from before that
+  // still has the table, so strip it from the copy, then compact so the
+  // deleted pages are really gone from the file.
   {
     const copy = new DatabaseSync(outPath);
     const hasTable = copy
