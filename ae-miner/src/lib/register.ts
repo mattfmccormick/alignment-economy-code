@@ -1,4 +1,4 @@
-import { api } from './api';
+import { api, getChainDomain } from './api';
 import { signMinerRegister } from './crypto';
 
 // Miner registration rides the chain: the node accepts the signed operation,
@@ -70,7 +70,7 @@ export type RegisterResult = { ok: true } | { ok: false; message: string };
 export async function submitMinerRegistration(accountId: string, privateKey: string): Promise<RegisterResult> {
   try {
     const ts = Math.floor(Date.now() / 1000);
-    const op = signMinerRegister(accountId, ts, privateKey);
+    const op = signMinerRegister(accountId, ts, privateKey, await getChainDomain());
     // api.registerMiner wraps the op in a signed request (ae-request-v2).
     const res = await api.registerMiner({ accountId, privateKey }, { op });
     if (!res.success) {

@@ -4,18 +4,22 @@
 // rides a block, and to get there it needs two proofs, both checked by every
 // node (see ae-node src/core/account-registration.ts for the source of truth):
 //
-//   1. A signature by the account's own key over four lines joined with "\n":
-//        ae-account-register-v1
-//        <networkId>
+//   1. A signature by the account's own key over five lines joined with "\n":
+//        ae-account-register-v2
+//        <networkId>       GET /status networkId
+//        <genesisHash>     GET /status genesisHash (this chain's first block)
 //        <accountId>
 //        <type>
-//      So nobody can register someone else's key first.
+//      So nobody can register someone else's key first, and a registration
+//      made for one chain does not work on another.
 //
-//   2. Proof of work: sha256 over
-//        "ae-account-pow-v1\n<networkId>\n<publicKey>\n<nonce>"
-//      must start with `powBits` zero bits (GET /status says how many,
-//      20 by default, about a million tries). Cheap for one person, costly for
-//      someone making thousands of fake accounts.
+//   2. Proof of work over that signature: sha256 over
+//        "ae-account-pow-v2\n<networkId>\n<publicKey>\n<sigHash>\n<nonce>"
+//      (sigHash = sha256 of the signature's bytes, as hex) must start with
+//      `powBits` zero bits. GET /status says how many: 20 by default, about a
+//      million tries, a little more in an hour when many people are joining.
+//      Cheap for one person, costly for someone making thousands of fake
+//      accounts. Sign first, then search.
 //
 // The search runs in short slices and gives the page back between them, so the
 // screen keeps responding and can show progress while it works.
@@ -24,8 +28,8 @@ import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, deriveAccountId, hexToBytes } from './crypto';
 
-export const REGISTRATION_SIGNATURE_PREFIX = 'ae-account-register-v1';
-export const REGISTRATION_POW_PREFIX = 'ae-account-pow-v1';
+export const REGISTRATION_SIGNATURE_PREFIX = 'ae-account-register-v2';
+export const REGISTRATION_POW_PREFIX = 'ae-account-pow-v2';
 /** The protocol default, used if the node does not say. */
 export const DEFAULT_REGISTRATION_POW_BITS = 20;
 
@@ -46,8 +50,22 @@ export interface PowProgress {
   percent: number;
 }
 
-export function registrationSigningString(networkId: string, accountId: string, type: AccountType): string {
-  return [REGISTRATION_SIGNATURE_PREFIX, networkId, accountId, type].join('\n');
+export function registrationSigningString(
+  networkId: string,
+  genesisHash: string,
+  accountId: string,
+  type: AccountType,
+): string {
+  return [REGISTRATION_SIGNATURE_PREFIX, networkId, genesisHash, accountId, type].join('\n');
+}
+
+/** sha256 (lowercase hex) of a hex signature's bytes: how the proof of work names the signature. */
+export function registrationSignatureHash(signatureHex: string): string {
+  return bytesToHex(sha256(hexToBytes(signatureHex)));
+}
+
+function powPrefix(networkId: string, publicKey: string, signatureHex: string): string {
+  return `${REGISTRATION_POW_PREFIX}\n${networkId}\n${publicKey.toLowerCase()}\n${registrationSignatureHash(signatureHex)}\n`;
 }
 
 /** Leading zero bits of a digest, most significant bit of the first byte first. */
@@ -63,10 +81,9 @@ export function leadingZeroBits(digest: Uint8Array): number {
   return bits;
 }
 
-/** The zero bits `nonce` earns for this key on this network. */
-export function registrationPowZeroBits(networkId: string, publicKey: string, nonce: number): number {
-  const text = `${REGISTRATION_POW_PREFIX}\n${networkId}\n${publicKey.toLowerCase()}\n${nonce}`;
-  return leadingZeroBits(sha256(new TextEncoder().encode(text)));
+/** The zero bits `nonce` earns for this key and signature on this network. */
+export function registrationPowZeroBits(networkId: string, publicKey: string, signatureHex: string, nonce: number): number {
+  return leadingZeroBits(sha256(new TextEncoder().encode(powPrefix(networkId, publicKey, signatureHex) + String(nonce))));
 }
 
 function yieldToPage(): Promise<void> {
@@ -80,12 +97,13 @@ function yieldToPage(): Promise<void> {
 export async function findRegistrationNonce(
   networkId: string,
   publicKey: string,
+  signatureHex: string,
   bits: number,
   opts: { onProgress?: (p: PowProgress) => void; signal?: AbortSignal; sliceMs?: number } = {},
 ): Promise<number> {
   const encoder = new TextEncoder();
   // Hash the fixed prefix once; each try only adds the nonce digits.
-  const base = sha256.create().update(encoder.encode(`${REGISTRATION_POW_PREFIX}\n${networkId}\n${publicKey.toLowerCase()}\n`));
+  const base = sha256.create().update(encoder.encode(powPrefix(networkId, publicKey, signatureHex)));
   const work = sha256.create();
   const digest = new Uint8Array(32);
   const expected = 2 ** bits;
@@ -111,9 +129,11 @@ export async function findRegistrationNonce(
   }
 }
 
-/** Build a complete registration: signature plus proof of work. */
+/** Build a complete registration: the signature, then the proof of work over it. */
 export async function buildAccountRegistration(args: {
   networkId: string;
+  /** GET /status genesisHash: which chain this account joins. */
+  genesisHash: string;
   publicKey: string;
   privateKey: string;
   type?: AccountType;
@@ -124,9 +144,9 @@ export async function buildAccountRegistration(args: {
   const publicKey = args.publicKey.toLowerCase();
   const type = args.type ?? 'individual';
   const accountId = deriveAccountId(publicKey);
-  const message = new TextEncoder().encode(registrationSigningString(args.networkId, accountId, type));
+  const message = new TextEncoder().encode(registrationSigningString(args.networkId, args.genesisHash, accountId, type));
   const signature = bytesToHex(ml_dsa65.sign(message, hexToBytes(args.privateKey)));
-  const nonce = await findRegistrationNonce(args.networkId, publicKey, args.powBits, {
+  const nonce = await findRegistrationNonce(args.networkId, publicKey, signature, args.powBits, {
     onProgress: args.onProgress,
     signal: args.signal,
   });

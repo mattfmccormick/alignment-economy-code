@@ -43,6 +43,7 @@ import {
 import { getMinerByAccount, registerMiner } from '../src/mining/registration.js';
 import { createApp } from '../src/api/server.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
+import { chainDomain } from '../src/core/chain-domain.js';
 
 function freshDb(): DatabaseSync {
   const db = new DatabaseSync(':memory:');
@@ -203,7 +204,7 @@ describe('miner operations that cannot apply are skipped, not fatal', () => {
     // Fill the bootstrap window (3 by default) with verified miners.
     for (let i = 0; i < 3; i++) registerMiner(db, account(db, 0, 100).accountId);
     const newbie = account(db, 0, 10);
-    const op = signMinerRegister({ accountId: newbie.accountId, timestamp: 1_700_000_000, accountPrivateKey: newbie.privateKey });
+    const op = signMinerRegister({ domain: chainDomain(db), accountId: newbie.accountId, timestamp: 1_700_000_000, accountPrivateKey: newbie.privateKey });
 
     // The API now refuses it up front with the real reason...
     assert.match(validateMinerOperationApplicable(db, op, 1_700_000_100) ?? '', /percentHuman 10 is below/);
@@ -215,16 +216,16 @@ describe('miner operations that cannot apply are skipped, not fatal', () => {
   it('a former miner can sign up again and keeps its original miner id', () => {
     const db = freshDb();
     const m = account(db, 0, 100);
-    const reg1 = signMinerRegister({ accountId: m.accountId, timestamp: 1_700_000_000, accountPrivateKey: m.privateKey });
+    const reg1 = signMinerRegister({ domain: chainDomain(db), accountId: m.accountId, timestamp: 1_700_000_000, accountPrivateKey: m.privateKey });
     commitOps(db, { minerOperations: [reg1] });
     const firstId = getMinerByAccount(db, m.accountId)!.id;
 
-    const leave = signMinerDeregister({ accountId: m.accountId, timestamp: 1_700_000_100, accountPrivateKey: m.privateKey });
+    const leave = signMinerDeregister({ domain: chainDomain(db), accountId: m.accountId, timestamp: 1_700_000_100, accountPrivateKey: m.privateKey });
     commitOps(db, { minerOperations: [leave] });
     assert.equal(getMinerByAccount(db, m.accountId), null);
 
     // This used to hit the UNIQUE account_id constraint at commit and halt.
-    const reg2 = signMinerRegister({ accountId: m.accountId, timestamp: 1_700_000_200, accountPrivateKey: m.privateKey });
+    const reg2 = signMinerRegister({ domain: chainDomain(db), accountId: m.accountId, timestamp: 1_700_000_200, accountPrivateKey: m.privateKey });
     assert.equal(validateMinerOperationApplicable(db, reg2, 1_700_000_200), null);
     assert.doesNotThrow(() => commitOps(db, { minerOperations: [reg2] }, 1_700_000_200));
     const back = getMinerByAccount(db, m.accountId)!;
@@ -238,7 +239,7 @@ describe('miner operations that cannot apply are skipped, not fatal', () => {
     const broke = account(db, 0);
     const m = account(db, 0, 100);
     const badValidator = registerChange(broke, MIN_VALIDATOR_STAKE);
-    const goodMiner = signMinerRegister({ accountId: m.accountId, timestamp: 1_700_000_000, accountPrivateKey: m.privateKey });
+    const goodMiner = signMinerRegister({ domain: chainDomain(db), accountId: m.accountId, timestamp: 1_700_000_000, accountPrivateKey: m.privateKey });
     commitOps(db, { validatorChanges: [badValidator], minerOperations: [goodMiner] });
     assert.equal(getMinerByAccount(db, m.accountId)?.isActive, true);
   });

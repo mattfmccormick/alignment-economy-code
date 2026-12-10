@@ -46,6 +46,22 @@ export function isValidEvidenceHostUrl(value: unknown): value is string {
 }
 
 /**
+ * Does this (already valid) host URL name the computer it is opened on:
+ * localhost, 127.x.x.x, [::1] or 0.0.0.0? A miner on another computer would be
+ * sent to their own machine. Plain string checks on the host part, so every
+ * node gives the same answer (block apply uses it).
+ */
+export function isLoopbackEvidenceHost(value: string): boolean {
+  const m = /^https?:\/\/(\[[^\]]*\]|[^/:]+)/.exec(value);
+  if (!m) return false;
+  const host = m[1].toLowerCase();
+  if (host === 'localhost' || host.endsWith('.localhost')) return true;
+  if (/^127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$/.test(host)) return true;
+  if (host === '0.0.0.0') return true;
+  return host === '[::1]' || host === '[0:0:0:0:0:0:0:1]';
+}
+
+/**
  * Check and tidy the operator's apiPublicUrl (env AE_API_PUBLIC_URL). Returns
  * undefined for "not set", otherwise the URL without a trailing slash. Throws
  * on anything else, so a typo stops the node at startup instead of surfacing

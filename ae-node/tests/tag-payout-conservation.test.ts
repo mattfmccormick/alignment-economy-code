@@ -62,6 +62,11 @@ import {
   deriveSpaceId,
   deriveProductId,
 } from '../src/tagging/tagging-operation.js';
+import { chainDomain } from '../src/core/chain-domain.js';
+
+// What chainDomain() reads on a fresh test database (no genesis block), for
+// signing and hashing that never touches one.
+const PURE_DOMAIN = { networkId: 'ae-local', genesisHash: 'no-genesis' };
 
 function freshDb(): DatabaseSync {
   const db = new DatabaseSync(':memory:');
@@ -399,40 +404,40 @@ describe('tag payouts conserve supply (no point creation)', () => {
 
     // Build a three-level hierarchy and a product with signed ops, the way a
     // block would carry them.
-    const top = signSpaceRegister({
+    const top = signSpaceRegister({ domain: PURE_DOMAIN,
       accountId: owners[0].id, name: 'City', spaceType: 'city', entityId: owners[0].id,
       collectionRate: 12.5, timestamp: TS, accountPrivateKey: owners[0].priv,
     });
-    const mid = signSpaceRegister({
-      accountId: owners[1].id, name: 'Building', spaceType: 'building', parentId: deriveSpaceId(top),
+    const mid = signSpaceRegister({ domain: PURE_DOMAIN,
+      accountId: owners[1].id, name: 'Building', spaceType: 'building', parentId: deriveSpaceId(top, PURE_DOMAIN),
       entityId: owners[1].id, collectionRate: 33, timestamp: TS + 1, accountPrivateKey: owners[1].priv,
     });
-    const leaf = signSpaceRegister({
-      accountId: owners[2].id, name: 'Room', spaceType: 'room', parentId: deriveSpaceId(mid),
+    const leaf = signSpaceRegister({ domain: PURE_DOMAIN,
+      accountId: owners[2].id, name: 'Room', spaceType: 'room', parentId: deriveSpaceId(mid, PURE_DOMAIN),
       entityId: owners[2].id, collectionRate: 0, timestamp: TS + 2, accountPrivateKey: owners[2].priv,
     });
-    const product = signProductRegister({
+    const product = signProductRegister({ domain: PURE_DOMAIN,
       accountId: owners[2].id, name: 'Bench', category: 'furniture', manufacturerId: owners[2].id,
       timestamp: TS + 3, accountPrivateKey: owners[2].priv,
     });
     const ops = [
       top, mid, leaf, product,
-      signAmbientSubmit({
+      signAmbientSubmit({ domain: PURE_DOMAIN,
         accountId: tagger.id, day,
         tags: [
-          { spaceId: deriveSpaceId(leaf), minutesOccupied: 701 },
-          { spaceId: deriveSpaceId(mid), minutesOccupied: 333 },
+          { spaceId: deriveSpaceId(leaf, PURE_DOMAIN), minutesOccupied: 701 },
+          { spaceId: deriveSpaceId(mid, PURE_DOMAIN), minutesOccupied: 333 },
         ],
         timestamp: TS + 4, accountPrivateKey: tagger.priv,
       }),
-      signSupportiveSubmit({
+      signSupportiveSubmit({ domain: PURE_DOMAIN,
         accountId: tagger.id, day,
-        tags: [{ productId: deriveProductId(product), minutesUsed: 977 }],
+        tags: [{ productId: deriveProductId(product, PURE_DOMAIN), minutesUsed: 977 }],
         timestamp: TS + 5, accountPrivateKey: tagger.priv,
       }),
-      signAmbientSubmit({
+      signAmbientSubmit({ domain: PURE_DOMAIN,
         accountId: partial.id, day,
-        tags: [{ spaceId: deriveSpaceId(leaf), minutesOccupied: 1440 }],
+        tags: [{ spaceId: deriveSpaceId(leaf, PURE_DOMAIN), minutesOccupied: 1440 }],
         timestamp: TS + 6, accountPrivateKey: partial.priv,
       }),
     ];

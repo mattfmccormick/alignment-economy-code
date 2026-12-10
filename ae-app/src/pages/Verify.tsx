@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef, type ChangeEvent } from 'react';
 import { loadWallet } from '../lib/keys';
 import { useAccount } from '../hooks/useAccount';
-import { api } from '../lib/api';
+import { api, getChainDomain } from '../lib/api';
 import type { CallMessage, EvidenceFile, MyEvidence, PanelSummary, VouchData } from '../lib/types';
 import { signVouchCreate, signVouchWithdraw, signPanelCreate, signPanelWithdraw } from '../lib/crypto';
 import { wsClient } from '../lib/websocket';
@@ -187,7 +187,7 @@ export function Verify() {
       // The withdrawal rides the chain like the vouch did: sign a
       // vouch_withdraw operation and send it inside the signed request. The
       // route answers 400 INVALID_OP to a request without one.
-      const op = signVouchWithdraw(wallet.accountId, v.id, Math.floor(Date.now() / 1000), wallet.privateKey);
+      const op = signVouchWithdraw(wallet.accountId, v.id, Math.floor(Date.now() / 1000), wallet.privateKey, await getChainDomain());
       const res = await api.withdrawVouch(v.id, wallet, { op });
       if (!res.success) {
         setWithdrawError(res.error?.message ?? 'Could not take that stake back.');
@@ -319,15 +319,16 @@ export function Verify() {
   }
 
   /**
-   * Take back the open review. The node deletes its photos and video at once;
-   * the withdrawal rides the chain so no miner's score counts after it.
+   * Take back the open review. The withdrawal rides the chain so no miner's
+   * score counts after it, and the node deletes the photos and video when that
+   * block lands (until then the review is still open to miners).
    */
   async function handleWithdrawPanel(panelId: string) {
     if (!wallet?.accountId || !wallet.privateKey) return;
     setPanelWithdrawBusy(true);
     setPanelError(null);
     try {
-      const op = signPanelWithdraw(wallet.accountId, panelId, Math.floor(Date.now() / 1000), wallet.privateKey);
+      const op = signPanelWithdraw(wallet.accountId, panelId, Math.floor(Date.now() / 1000), wallet.privateKey, await getChainDomain());
       const res = await api.withdrawPanel(panelId, wallet, { op });
       if (!res.success) {
         setPanelError(res.error?.message ?? 'Could not withdraw the review.');
@@ -335,7 +336,7 @@ export function Verify() {
       }
       setPanelWithdrawConfirming(false);
       setPanelRequested(false);
-      setEvidenceNotice('Review withdrawn. Its photos and video were deleted.');
+      setEvidenceNotice('Review withdrawn. Its photos and video are deleted as soon as the network records it, usually within a minute.');
       setTimeout(() => { void loadPanels(); }, 1500);
       await Promise.all([loadPanels(), loadMyEvidence()]);
     } catch (e) {
@@ -366,7 +367,7 @@ export function Verify() {
       const ts = Math.floor(Date.now() / 1000);
       // The vouch rides the chain now: sign a VouchOperation and send it inside
       // a signed request.
-      const op = signVouchCreate(wallet.accountId, req.fromId, stakePercent, ts, wallet.privateKey);
+      const op = signVouchCreate(wallet.accountId, req.fromId, stakePercent, ts, wallet.privateKey, await getChainDomain());
       const vouchRes = await api.createVouch(wallet, { op });
       if (!vouchRes.success) {
         // Server rejects a stake below the minimum, above the balance, or one
@@ -440,6 +441,7 @@ export function Verify() {
         wallet.accountId,
         timestamp,
         wallet.privateKey,
+        await getChainDomain(),
         drafts.length > 0 ? { hashes: drafts.map((f) => f.hash), host: myEvidence!.host.url ?? '' } : undefined,
       );
       const res = await api.requestPanel(wallet, { op });
@@ -1058,7 +1060,7 @@ function OpenReviewNotice({
       {confirming ? (
         <div className="bg-navy-dark rounded-lg p-3 space-y-2">
           <p className="text-xs text-gold">
-            Withdraw this review? Your photos and video are deleted, and no miner's score counts after this.
+            Withdraw this review? Your photos and video are deleted once the network records it, and no miner's score counts after that.
           </p>
           <div className="flex gap-2">
             <button

@@ -29,6 +29,7 @@ import {
   type TaggingOperation,
 } from '../src/tagging/tagging-operation.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
+import { chainDomain } from '../src/core/chain-domain.js';
 
 function freshDb(): DatabaseSync {
   const db = new DatabaseSync(':memory:');
@@ -79,7 +80,7 @@ describe('Tagging needs a recipient account', () => {
     const db = freshDb();
     const owner = makeAccount(db);
     const maker = makeAccount(db);
-    const op = signProductRegister({
+    const op = signProductRegister({ domain: chainDomain(db),
       accountId: owner.accountId, name: 'Oak chair', category: 'furniture',
       manufacturerId: maker.accountId, timestamp: now(), accountPrivateKey: owner.privateKey,
     });
@@ -92,7 +93,7 @@ describe('Tagging needs a recipient account', () => {
   it('refuses a product with no manufacturer', async () => {
     const db = freshDb();
     const owner = makeAccount(db);
-    const op = signProductRegister({
+    const op = signProductRegister({ domain: chainDomain(db),
       accountId: owner.accountId, name: 'Oak chair', category: 'furniture',
       timestamp: now(), accountPrivateKey: owner.privateKey,
     });
@@ -106,11 +107,11 @@ describe('Tagging needs a recipient account', () => {
     const db = freshDb();
     const owner = makeAccount(db);
     const runner = makeAccount(db);
-    const bare = signSpaceRegister({
+    const bare = signSpaceRegister({ domain: chainDomain(db),
       accountId: owner.accountId, name: 'Park', spaceType: 'park', collectionRate: 0,
       timestamp: now(), accountPrivateKey: owner.privateKey,
     });
-    const linked = signSpaceRegister({
+    const linked = signSpaceRegister({ domain: chainDomain(db),
       accountId: owner.accountId, name: 'Library', spaceType: 'building', collectionRate: 0,
       entityId: runner.accountId, timestamp: now() + 1, accountPrivateKey: owner.privateKey,
     });
@@ -130,11 +131,11 @@ describe('Tagging needs a recipient account', () => {
     const maker = makeAccount(db);
     const orphan = registerProduct(db, 'Old desk', 'furniture', tagger.accountId);
     const made = registerProduct(db, 'New desk', 'furniture', tagger.accountId, maker.accountId);
-    const tagOrphan = signSupportiveSubmit({
+    const tagOrphan = signSupportiveSubmit({ domain: chainDomain(db),
       accountId: tagger.accountId, day: 1, tags: [{ productId: orphan.id, minutesUsed: 60 }],
       timestamp: now(), accountPrivateKey: tagger.privateKey,
     });
-    const tagMade = signSupportiveSubmit({
+    const tagMade = signSupportiveSubmit({ domain: chainDomain(db),
       accountId: tagger.accountId, day: 1, tags: [{ productId: made.id, minutesUsed: 60 }],
       timestamp: now() + 1, accountPrivateKey: tagger.privateKey,
     });
@@ -152,7 +153,7 @@ describe('Tagging needs a recipient account', () => {
     const db = freshDb();
     const tagger = makeAccount(db);
     const orphan = registerSpace(db, 'Old plaza', 'park');
-    const op = signAmbientSubmit({
+    const op = signAmbientSubmit({ domain: chainDomain(db),
       accountId: tagger.accountId, day: 1, tags: [{ spaceId: orphan.id, minutesOccupied: 30 }],
       timestamp: now(), accountPrivateKey: tagger.privateKey,
     });
@@ -167,7 +168,7 @@ describe('Tagging needs a recipient account', () => {
     // reject historical blocks that carry these.
     const db = freshDb();
     const owner = makeAccount(db);
-    const op = signProductRegister({
+    const op = signProductRegister({ domain: chainDomain(db),
       accountId: owner.accountId, name: 'Oak chair', category: 'furniture',
       timestamp: now(), accountPrivateKey: owner.privateKey,
     });

@@ -13,6 +13,7 @@ import { signPanelCreate, signPanelScore, applyPanelOperation, derivePanelId } f
 import { registerMiner } from '../src/mining/registration.js';
 import { applyDecay } from '../src/verification/decay.js';
 import { getPolicy, setPolicy } from '../src/verification/policy.js';
+import { chainDomain } from '../src/core/chain-domain.js';
 
 function freshDb(): DatabaseSync {
   const db = new DatabaseSync(':memory:');
@@ -40,13 +41,13 @@ function chainMiner(db: DatabaseSync): Created {
 
 /** Apply a signed panel_create the way a committed block does; returns the panel id. */
 function openPanel(db: DatabaseSync, applicant: Created): string {
-  const op = signPanelCreate({ accountId: applicant.account.id, timestamp: BLOCK_TS, accountPrivateKey: applicant.privateKey });
+  const op = signPanelCreate({ domain: chainDomain(db), accountId: applicant.account.id, timestamp: BLOCK_TS, accountPrivateKey: applicant.privateKey });
   applyPanelOperation(db, op, BLOCK_TS);
-  return derivePanelId(op);
+  return derivePanelId(op, chainDomain(db));
 }
 
 function scorePanel(db: DatabaseSync, miner: Created, panelId: string, score: number): void {
-  const op = signPanelScore({
+  const op = signPanelScore({ domain: chainDomain(db),
     accountId: miner.account.id, panelId, score, timestamp: BLOCK_TS + 1, accountPrivateKey: miner.privateKey,
   });
   applyPanelOperation(db, op, BLOCK_TS + 1);

@@ -196,8 +196,10 @@ async function doExport() {
 
   // Verification evidence (photos, ID scans, video) is node-local and private:
   // it is never chain state and must not travel in a file meant to bootstrap
-  // other nodes. Strip it from the copy, then compact so the deleted pages are
-  // really gone from the file.
+  // other nodes. Since schema v27 it lives in its own file
+  // ("<name>-evidence.db", never copied here); a database from before that
+  // still has the table, so strip it from the copy, then compact so the
+  // deleted pages are really gone from the file.
   {
     const copy = new DatabaseSync(outPath);
     const hasTable = copy

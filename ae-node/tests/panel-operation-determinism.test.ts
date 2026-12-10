@@ -27,6 +27,11 @@ import {
   validatePanelOperationApplicable,
 } from '../src/verification/panel-operation.js';
 import { verificationStore } from '../src/verification/panel.js';
+import { chainDomain } from '../src/core/chain-domain.js';
+
+// What chainDomain() reads on a fresh test database (no genesis block), for
+// signing and hashing that never touches one.
+const PURE_DOMAIN = { networkId: 'ae-local', genesisHash: 'no-genesis' };
 
 interface Party {
   id: string;
@@ -53,7 +58,7 @@ function node(...accts: Party[]): DatabaseSync {
 function registerMiners(db: DatabaseSync, ts: number, ...miners: Party[]): void {
   let t = ts;
   for (const m of miners) {
-    const op = signMinerRegister({ accountId: m.id, timestamp: t++, accountPrivateKey: m.priv });
+    const op = signMinerRegister({ domain: chainDomain(db), accountId: m.id, timestamp: t++, accountPrivateKey: m.priv });
     applyMinerOperation(db, op, t);
   }
 }
@@ -71,12 +76,12 @@ describe('panel operation determinism across nodes', () => {
     registerMiners(b, 1_700_000_000, m1, m2, m3);
 
     // Applicant requests a panel.
-    const create = signPanelCreate({
+    const create = signPanelCreate({ domain: PURE_DOMAIN,
       accountId: applicant.id,
       timestamp: 1_700_000_100,
       accountPrivateKey: applicant.priv,
     });
-    const panelId = derivePanelId(create);
+    const panelId = derivePanelId(create, PURE_DOMAIN);
     applyPanelOperation(a, create, 1_700_000_100);
     applyPanelOperation(b, create, 1_700_000_100);
 
@@ -87,7 +92,7 @@ describe('panel operation determinism across nodes', () => {
       [m3, 70],
     ];
     for (const [m, s] of scores) {
-      const op = signPanelScore({
+      const op = signPanelScore({ domain: PURE_DOMAIN,
         accountId: m.id,
         panelId,
         score: s,
@@ -121,17 +126,17 @@ describe('panel operation determinism across nodes', () => {
     const db = node(applicant, m1, m2, m3);
     registerMiners(db, 1_700_000_000, m1, m2, m3);
 
-    const create = signPanelCreate({
+    const create = signPanelCreate({ domain: chainDomain(db),
       accountId: applicant.id,
       timestamp: 1_700_000_100,
       accountPrivateKey: applicant.priv,
     });
-    const panelId = derivePanelId(create);
+    const panelId = derivePanelId(create, chainDomain(db));
     applyPanelOperation(db, create, 1_700_000_100);
 
     // Two of three scores in: still open, percentHuman untouched (started at 0).
     for (const [i, m] of [m1, m2].entries()) {
-      const op = signPanelScore({
+      const op = signPanelScore({ domain: chainDomain(db),
         accountId: m.id,
         panelId,
         score: 50,
@@ -144,7 +149,7 @@ describe('panel operation determinism across nodes', () => {
     assert.equal(getAccount(db, applicant.id)!.percentHuman, 0);
 
     // Third score crosses the target: complete, median 50 → percentHuman 50.
-    const last = signPanelScore({
+    const last = signPanelScore({ domain: chainDomain(db),
       accountId: m3.id,
       panelId,
       score: 50,
@@ -164,15 +169,15 @@ describe('panel operation determinism across nodes', () => {
     const db = node(applicant, m1);
     registerMiners(db, 1_700_000_000, m1); // one miner → target = min(3,1) = 1
 
-    const create = signPanelCreate({
+    const create = signPanelCreate({ domain: chainDomain(db),
       accountId: applicant.id,
       timestamp: 1_700_000_100,
       accountPrivateKey: applicant.priv,
     });
-    const panelId = derivePanelId(create);
+    const panelId = derivePanelId(create, chainDomain(db));
     applyPanelOperation(db, create, 1_700_000_100);
 
-    const op = signPanelScore({
+    const op = signPanelScore({ domain: chainDomain(db),
       accountId: m1.id,
       panelId,
       score: 42,
@@ -190,7 +195,7 @@ describe('panel operation determinism across nodes', () => {
 
     // A DIFFERENT score op from the same miner (new signature) must not add a
     // second review — one score per miner per panel, and the panel is complete.
-    const op2 = signPanelScore({
+    const op2 = signPanelScore({ domain: chainDomain(db),
       accountId: m1.id,
       panelId,
       score: 99,
@@ -211,26 +216,26 @@ describe('panel operation determinism across nodes', () => {
     const db = node(applicant, m1, outsider);
     registerMiners(db, 1_700_000_000, m1);
 
-    const create = signPanelCreate({
+    const create = signPanelCreate({ domain: chainDomain(db),
       accountId: applicant.id,
       timestamp: 1_700_000_100,
       accountPrivateKey: applicant.priv,
     });
-    const panelId = derivePanelId(create);
+    const panelId = derivePanelId(create, chainDomain(db));
     applyPanelOperation(db, create, 1_700_000_100);
 
     // A non-miner cannot score.
-    const bySomeoneElse = signPanelScore({
+    const bySomeoneElse = signPanelScore({ domain: chainDomain(db),
       accountId: outsider.id,
       panelId,
       score: 50,
       timestamp: 1_700_000_200,
       accountPrivateKey: outsider.priv,
     });
-    assert.equal(validatePanelOperationApplicable(db, bySomeoneElse), 'signer is not an active miner');
+    assert.equal(validatePanelOperationApplicable(db, bySomeoneElse, 1_700_000_200), 'signer is not an active miner');
 
     // Out-of-range score is rejected by validation (and by verify).
-    const bad = signPanelScore({
+    const bad = signPanelScore({ domain: chainDomain(db),
       accountId: m1.id,
       panelId,
       score: 150,
@@ -245,13 +250,13 @@ describe('panel operation determinism across nodes', () => {
   it('the operations hash is order-independent and the signature verifies', () => {
     const applicant = party();
     const m1 = party();
-    const create = signPanelCreate({
+    const create = signPanelCreate({ domain: PURE_DOMAIN,
       accountId: applicant.id,
       timestamp: 1_700_000_100,
       accountPrivateKey: applicant.priv,
     });
-    const panelId = derivePanelId(create);
-    const score = signPanelScore({
+    const panelId = derivePanelId(create, PURE_DOMAIN);
+    const score = signPanelScore({ domain: PURE_DOMAIN,
       accountId: m1.id,
       panelId,
       score: 55,
@@ -264,8 +269,8 @@ describe('panel operation determinism across nodes', () => {
       computePanelOperationsHash([create, score]),
       computePanelOperationsHash([score, create]),
     );
-    assert.equal(verifyPanelOperation(create, applicant.pub), true);
-    assert.equal(verifyPanelOperation(create, m1.pub), false);
-    assert.equal(verifyPanelOperation(score, m1.pub), true);
+    assert.equal(verifyPanelOperation(create, applicant.pub, PURE_DOMAIN), true);
+    assert.equal(verifyPanelOperation(create, m1.pub, PURE_DOMAIN), false);
+    assert.equal(verifyPanelOperation(score, m1.pub, PURE_DOMAIN), true);
   });
 });

@@ -112,4 +112,12 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
 // approved block lane; double-sign evidence rides blocks and slashes, removes
 // and jails the signer; offline removal jails too. Both new lanes are folded
 // into the block hash, and the genesis block now commits to the genesis file.
-export const CHAIN_RULES_VERSION = '2026-12-09.3';
+// 2026-12-09.4: every vouch, miner, panel and tagging op, and every account
+// registration, is signed over the network id AND the genesis hash
+// (core/chain-domain.ts), and the ids derived from them fold in both. The
+// registration proof of work covers the signature and rises in a busy hour.
+// Panel ops meet the full lane rules at apply (individuals only, one open
+// review, a day's validity, no file from another account's completed review,
+// at most 10 new requests a block), so an older node would apply blocks
+// differently.
+export const CHAIN_RULES_VERSION = '2026-12-09.4';

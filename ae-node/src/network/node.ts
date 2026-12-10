@@ -15,6 +15,8 @@ import {
 import {
   verifyPanelOperation,
   enqueuePanelOperation,
+  panelAdmissionProblem,
+  panelOperationShapeProblem,
   type PanelOperation,
 } from '../verification/panel-operation.js';
 import {
@@ -24,6 +26,7 @@ import {
   type TaggingOperation,
 } from '../tagging/tagging-operation.js';
 import { getAccount } from '../core/account.js';
+import { chainDomain } from '../core/chain-domain.js';
 import { paramChangeProblem, enqueueParamChange, type ParamChange } from '../core/consensus/param-change.js';
 import {
   evidenceAdmissionProblem,
@@ -165,9 +168,16 @@ export class AENode {
     // Wired here (constructor, not start()) for the same reason tx gossip is:
     // tests that supply their own WebSocket server need the listener live
     // without calling start().
-    this.peerManager.on('account:received', (data: unknown) => {
+    this.peerManager.on('account:received', (data: unknown, senderId?: unknown) => {
       try {
-        if (submitAccountRegistration(this.db, data) === 'queued') {
+        // Remember which peer sent it: one peer gets a bounded share of the
+        // queue, and this node's blocks take its own users first. The sender
+        // id in a message is the sender's own claim, so only the id of a peer
+        // this node is connected to counts; anything else shares one bucket.
+        const known =
+          typeof senderId === 'string' && this.peerManager.getConnectedPeers().some((p) => p.id === senderId);
+        const source = known ? (`peer:${senderId as string}` as const) : 'peer:unknown';
+        if (submitAccountRegistration(this.db, data, source) === 'queued') {
           const id = String((data as { accountId?: unknown })?.accountId ?? '?');
           logger.info('p2p', `Queued gossiped account registration ${id.slice(0, 12)}…`);
         }
@@ -190,7 +200,7 @@ export class AENode {
         const op = data as MinerOperation;
         const acct = op?.accountId ? getAccount(this.db, op.accountId) : null;
         if (!acct) return;
-        if (!verifyMinerOperation(op, acct.publicKey)) {
+        if (!verifyMinerOperation(op, acct.publicKey, chainDomain(this.db))) {
           logger.warn('p2p', 'Rejected gossiped miner op: signature does not verify');
           return;
         }
@@ -206,7 +216,7 @@ export class AENode {
         const op = data as VouchOperation;
         const voucher = op?.voucherId ? getAccount(this.db, op.voucherId) : null;
         if (!voucher) return;
-        if (!verifyVouchOperation(op, voucher.publicKey)) {
+        if (!verifyVouchOperation(op, voucher.publicKey, chainDomain(this.db))) {
           logger.warn('p2p', 'Rejected gossiped vouch op: signature does not verify');
           return;
         }
@@ -217,16 +227,28 @@ export class AENode {
       }
     });
 
+    // Gossiped panel ops meet the same rules as ones sent to this node's API
+    // (panel-operation.ts panelOperationProblem: an individual, one open
+    // review, an open panel to score, a day's validity) plus this node's queue
+    // bounds, all checked before the signature, the one expensive step. Before
+    // this only the signature was checked, so a peer could queue requests the
+    // API would refuse and fill the queue with them.
     this.peerManager.on('panel_op:received', (data: unknown) => {
       try {
         const op = data as PanelOperation;
-        const acct = op?.accountId ? getAccount(this.db, op.accountId) : null;
+        if (panelOperationShapeProblem(op) !== null) return;
+        const acct = getAccount(this.db, op.accountId);
         if (!acct) return;
-        if (!verifyPanelOperation(op, acct.publicKey)) {
+        const problem = panelAdmissionProblem(this.db, op);
+        if (problem) {
+          logger.warn('p2p', `Rejected gossiped panel op (${op.type}): ${problem}`);
+          return;
+        }
+        if (!verifyPanelOperation(op, acct.publicKey, chainDomain(this.db))) {
           logger.warn('p2p', 'Rejected gossiped panel op: signature does not verify');
           return;
         }
-        enqueuePanelOperation(this.db, op);
+        if (enqueuePanelOperation(this.db, op) === 0) return; // already queued
         logger.info('p2p', `Queued gossiped panel op (${op.type}) from ${op.accountId.slice(0, 12)}…`);
       } catch (err) {
         logger.warn('p2p', `Rejected gossiped panel op: ${err instanceof Error ? err.message : String(err)}`);
@@ -238,7 +260,7 @@ export class AENode {
         const op = data as TaggingOperation;
         const acct = op?.accountId ? getAccount(this.db, op.accountId) : null;
         if (!acct) return;
-        if (!verifyTaggingOperation(op, acct.publicKey)) {
+        if (!verifyTaggingOperation(op, acct.publicKey, chainDomain(this.db))) {
           logger.warn('p2p', 'Rejected gossiped tagging op: signature does not verify');
           return;
         }

@@ -25,6 +25,11 @@ import {
   computeVouchOperationsHash,
   deriveVouchId,
 } from '../src/verification/vouch-operation.js';
+import { chainDomain } from '../src/core/chain-domain.js';
+
+// What chainDomain() reads on a fresh test database (no genesis block), for
+// signing and hashing that never touches one.
+const PURE_DOMAIN = { networkId: 'ae-local', genesisHash: 'no-genesis' };
 
 interface Party {
   id: string;
@@ -60,7 +65,7 @@ describe('vouch operation determinism across nodes', () => {
     const b = node(voucher, vouched, earned);
     assert.equal(computeStateRoot(a), computeStateRoot(b), 'precondition: identical start');
 
-    const op = signVouchCreate({
+    const op = signVouchCreate({ domain: PURE_DOMAIN,
       voucherId: voucher.id,
       vouchedId: vouched.id,
       stakePercent: 10,
@@ -93,7 +98,7 @@ describe('vouch operation determinism across nodes', () => {
     const a = node(voucher, vouched, earned);
     const b = node(voucher, vouched, earned);
 
-    const createOp = signVouchCreate({
+    const createOp = signVouchCreate({ domain: PURE_DOMAIN,
       voucherId: voucher.id,
       vouchedId: vouched.id,
       stakePercent: 10,
@@ -104,9 +109,9 @@ describe('vouch operation determinism across nodes', () => {
     applyVouchOperation(b, createOp, 1_700_000_200);
     assert.equal(computeStateRoot(a), computeStateRoot(b));
 
-    const withdrawOp = signVouchWithdraw({
+    const withdrawOp = signVouchWithdraw({ domain: PURE_DOMAIN,
       voucherId: voucher.id,
-      vouchId: deriveVouchId(createOp),
+      vouchId: deriveVouchId(createOp, PURE_DOMAIN),
       timestamp: 1_700_000_300,
       voucherPrivateKey: voucher.priv,
     });
@@ -123,7 +128,7 @@ describe('vouch operation determinism across nodes', () => {
     const voucher = party('voucher3');
     const vouched = party('vouched3');
     const db = node(voucher, vouched, 1000n * PRECISION);
-    const op = signVouchCreate({
+    const op = signVouchCreate({ domain: chainDomain(db),
       voucherId: voucher.id,
       vouchedId: vouched.id,
       stakePercent: 10,
@@ -140,14 +145,14 @@ describe('vouch operation determinism across nodes', () => {
   it('the operations hash is order-independent and signature verifies', () => {
     const voucher = party('voucher4');
     const vouched = party('vouched4');
-    const op1 = signVouchCreate({
+    const op1 = signVouchCreate({ domain: PURE_DOMAIN,
       voucherId: voucher.id,
       vouchedId: vouched.id,
       stakePercent: 5,
       timestamp: 1_700_000_500,
       voucherPrivateKey: voucher.priv,
     });
-    const op2 = signVouchCreate({
+    const op2 = signVouchCreate({ domain: PURE_DOMAIN,
       voucherId: voucher.id,
       vouchedId: vouched.id,
       stakePercent: 7,
@@ -157,7 +162,7 @@ describe('vouch operation determinism across nodes', () => {
     // The hash commits to the order the block applies them in.
     assert.notEqual(computeVouchOperationsHash([op1, op2]), computeVouchOperationsHash([op2, op1]));
     // Signature verifies against the voucher, and fails against a stranger.
-    assert.equal(verifyVouchOperation(op1, voucher.pub), true);
-    assert.equal(verifyVouchOperation(op1, vouched.pub), false);
+    assert.equal(verifyVouchOperation(op1, voucher.pub, PURE_DOMAIN), true);
+    assert.equal(verifyVouchOperation(op1, vouched.pub, PURE_DOMAIN), false);
   });
 });

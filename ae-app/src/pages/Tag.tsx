@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { loadWallet } from '../lib/keys';
-import { api } from '../lib/api';
+import { api, getChainDomain } from '../lib/api';
 import {
   signTagProductRegister,
   signTagSpaceRegister,
@@ -186,6 +186,7 @@ function ProductsTab({ accountId, day }: { accountId: string; day: number | null
         submit.map((t) => ({ productId: t.productId, minutesUsed: t.minutesUsed })),
         ts,
         w.privateKey,
+        await getChainDomain(),
       );
       const r = await api.submitSupportiveTags({ accountId, privateKey: w.privateKey }, { op });
       if (r.success) {
@@ -356,6 +357,7 @@ function AddProductForm({ accountId, onCreated }: { accountId: string; onCreated
       manufacturerId.trim().toLowerCase(),
       ts,
       w.privateKey,
+      await getChainDomain(),
     );
     const r = await api.registerProduct({ accountId, privateKey: w.privateKey }, { op });
     setSubmitting(false);
@@ -481,6 +483,7 @@ function SpacesTab({ accountId, day }: { accountId: string; day: number | null }
         submit.map((t) => ({ spaceId: t.spaceId, minutesOccupied: t.minutesOccupied })),
         ts,
         w.privateKey,
+        await getChainDomain(),
       );
       const r = await api.submitAmbientTags({ accountId, privateKey: w.privateKey }, { op });
       if (r.success) {
@@ -642,6 +645,7 @@ function AddSpaceForm({ onCreated }: { onCreated: () => void }) {
       0,
       ts,
       w.privateKey,
+      await getChainDomain(),
     );
     const r = await api.registerSpace(w, { op });
     setSubmitting(false);
