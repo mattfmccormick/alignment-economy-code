@@ -164,7 +164,7 @@ describe('Phase 74: Parameter governance (WP v2 Appendix A)', () => {
   it('new WP v2 params are seeded with correct defaults', () => {
     const db = freshDb();
     assert.equal(getParam(db, 'court.forfeited_challenger_def_share'), 0.50);
-    assert.equal(getParam(db, 'court.duplicate_penalty_multiplier'), 2);
+    assert.equal(getParam(db, 'court.protection_window_others_days'), 30);
     assert.equal(getParam(db, 'governance.referendum_quorum'), 0.10);
     assert.equal(getParam(db, 'blockchain.history_window_years'), 7);
     db.close();
@@ -176,7 +176,7 @@ describe('Phase 74: Parameter governance (WP v2 Appendix A)', () => {
       /above the maximum/,
     );
     assert.throws(
-      () => validateParamChange('court.duplicate_penalty_multiplier', 5),
+      () => validateParamChange('court.protection_window_others_days', 400),
       /above the maximum/,
     );
     assert.throws(

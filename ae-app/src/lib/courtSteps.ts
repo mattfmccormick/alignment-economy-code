@@ -1,12 +1,12 @@
 // The court process as six steps, in two phases, so a person pulled into court
 // can see where they are and what comes next (a delivery tracker for a case).
 //
-// The numbers here mirror ae-node's court defaults (src/config/defaults.ts):
-// 7-day response window, 7-day sealed voting, 2 days to reveal, 7-day appeal
-// window, 1,440-point withdrawal floor, 5% juror stake (at least 1,440), 90%
-// human to sit on a jury, 20% bounty, 50% of a forfeited challenger stake to
-// the defendant, 180-day protection window. The court runs on chain: every
-// step happens in a block, on every node at once.
+// Every number (windows, stakes, shares, protection) comes from the node's
+// settings (lib/courtParams.ts, loaded by lib/useCourtParams.ts), so the copy
+// matches what the chain enforces; COURT_STEPS holds the network defaults. The
+// court runs on chain: every step happens in a block, on every node at once.
+
+import { DEFAULT_COURT_PARAMS, daysText, percentText, pointsText, shareText, type CourtParams } from './courtParams';
 
 export type CourtStepId = 'filed' | 'respond' | 'jury' | 'vote' | 'verdict' | 'final';
 
@@ -22,80 +22,87 @@ export interface CourtStep {
   points: string[];
 }
 
-export const COURT_STEPS: CourtStep[] = [
-  {
-    id: 'filed',
-    label: 'Filed',
-    phase: 'Arbitration',
-    title: 'Challenge filed',
-    time: 'Day 0',
-    points: [
-      "A miner says this account isn't a real, unique person, and stakes their own points on it.",
-      'Your earned points freeze right away. Daily points still work.',
-    ],
-  },
-  {
-    id: 'respond',
-    label: 'Respond',
-    phase: 'Arbitration',
-    title: 'Tell your side',
-    time: 'Up to 7 days',
-    points: [
-      'Read what they say, then answer. Add photos, documents or a voice clip, and offer a live call or to meet in person.',
-      'If you convince the challenger, they can drop the case. You get 1,440 of their points for the trouble.',
-      'On day 7 it goes to a jury. You can ask for one sooner.',
-      'Everything either side posts is kept on the public chain, up to 5,000 characters a post.',
-    ],
-  },
-  {
-    id: 'jury',
-    label: 'Jury',
-    phase: 'Court',
-    title: 'A jury is picked',
-    time: 'A few seconds',
-    points: [
-      '3 to 11 verified people are drawn at random from a block that did not exist yet when the jury was called, more as the network grows. Each is at least 90% human and gets one seat.',
-      "Nobody who vouched for you, or for the challenger, can sit. Everyone can see who the jurors are.",
-      'Each juror stakes 5% of their own savings (at least 1,440 points) to sit.',
-      'Fewer than 3 people eligible? The case is dismissed and everyone gets their stake back.',
-    ],
-  },
-  {
-    id: 'vote',
-    label: 'Vote',
-    phase: 'Court',
-    title: 'The jury votes',
-    time: 'Up to 7 days, then 2 to reveal',
-    points: [
-      'Jurors read both sides, then lock in a sealed vote: human or not human. Nobody can see a sealed vote.',
-      'Then each juror reveals their vote. A juror who never votes or never reveals loses their stake.',
-      'You can keep adding to your side until the verdict.',
-    ],
-  },
-  {
-    id: 'verdict',
-    label: 'Verdict',
-    phase: 'Court',
-    title: 'Verdict and appeal',
-    time: '7 days to appeal',
-    points: [
-      'It takes a majority of the whole jury to find you not human. A tie, or jurors who never voted, count for you.',
-      'Nothing moves yet. The losing side has 7 days to appeal to a fresh jury of the same size, with nobody from the first. You appeal for free. One appeal per case.',
-    ],
-  },
-  {
-    id: 'final',
-    label: 'Final',
-    phase: 'Court',
-    title: 'Case settled',
-    time: 'After the appeal window',
-    points: [
-      "Found human: your freeze lifts, you get half the challenger's stake, and nobody can challenge you for 180 days.",
-      'Found not human: the account closes. 20% of its savings go to the challenger and the rest is burned.',
-      "Jurors who voted with the final verdict get their stake back plus a share of the others'.",
-    ],
-  },
-];
+/** The six steps, with this network's numbers. */
+export function courtSteps(p: CourtParams = DEFAULT_COURT_PARAMS): CourtStep[] {
+  const others = p.protectionOthersDays > 0 ? ` (anyone else for ${daysText(p.protectionOthersDays)})` : '';
+  return [
+    {
+      id: 'filed',
+      label: 'Filed',
+      phase: 'Arbitration',
+      title: 'Challenge filed',
+      time: 'Day 0',
+      points: [
+        "A miner says this account isn't a real, unique person, and stakes their own points on it.",
+        'Your earned points freeze right away. Daily points still work.',
+      ],
+    },
+    {
+      id: 'respond',
+      label: 'Respond',
+      phase: 'Arbitration',
+      title: 'Tell your side',
+      time: `Up to ${daysText(p.responseDays)}`,
+      points: [
+        'Read what they say, then answer. Add photos, documents or a voice clip, and offer a live call or to meet in person.',
+        `If you convince the challenger, they can drop the case. You get ${pointsText(p.minChallengeStake)} of their points for the trouble.`,
+        `After ${daysText(p.responseDays)} it goes to a jury. You can ask for one sooner.`,
+        'Everything either side posts is kept on the public chain, up to 5,000 characters a post.',
+      ],
+    },
+    {
+      id: 'jury',
+      label: 'Jury',
+      phase: 'Court',
+      title: 'A jury is picked',
+      time: 'A few seconds',
+      points: [
+        `3 to 11 verified people are drawn at random from a block that did not exist yet when the jury was called, more as the network grows. Each is at least ${percentText(p.jurorMinPercentHuman)} human and gets one seat.`,
+        'Nobody who had a vouch with you, or with the challenger, when the case was filed can sit. Everyone can see who the jurors are.',
+        `Each juror stakes ${percentText(p.jurorStakePercent)} of their own savings (at least ${pointsText(p.minJurorStake)} points) to sit.`,
+        `If a jury still can't be seated, the case is dismissed: the challenger pays you ${pointsText(p.minChallengeStake)} points, every other stake goes back, and they can file against you again after ${daysText(p.refileCooldownDays)}.`,
+      ],
+    },
+    {
+      id: 'vote',
+      label: 'Vote',
+      phase: 'Court',
+      title: 'The jury votes',
+      time: `Up to ${daysText(p.votingDays)}, then ${daysText(p.revealDays)} to reveal`,
+      points: [
+        'Jurors read both sides, then lock in a sealed vote: human or not human. Nobody can see a sealed vote.',
+        'Then each juror reveals their vote. A juror who never votes or never reveals loses their stake.',
+        'You can keep adding to your side until the verdict.',
+      ],
+    },
+    {
+      id: 'verdict',
+      label: 'Verdict',
+      phase: 'Court',
+      title: 'Verdict and appeal',
+      time: `${daysText(p.appealDays)} to appeal`,
+      points: [
+        'It takes a majority of the whole jury to find you not human. A tie, or jurors who never voted, count for you.',
+        `Nothing moves yet. The losing side has ${daysText(p.appealDays)} to appeal to a fresh jury of the same size, with nobody from the first. You appeal for free. One appeal per case.`,
+      ],
+    },
+    {
+      id: 'final',
+      label: 'Final',
+      phase: 'Court',
+      title: 'Case settled',
+      time: 'After the appeal window',
+      points: [
+        `Found human: your freeze lifts, you get ${shareText(p.defendantSharePercent)} of the challenger's stake, and that challenger can't challenge you again for ${daysText(p.protectionDays)}${others}.`,
+        `Found not human: the account closes. ${percentText(p.bountyPercent)} of its savings go to the challenger and the rest is burned.`,
+        "Jurors who voted with the final verdict get their stake back plus a share of the others'.",
+      ],
+    },
+  ];
+}
+
+/** The steps with the network's default numbers (labels and order never change). */
+export const COURT_STEPS: CourtStep[] = courtSteps();
 
 export function stepIndex(id: CourtStepId): number {
   return COURT_STEPS.findIndex((s) => s.id === id);
@@ -145,13 +152,11 @@ export function claimText(caseType: string): string {
     : "says no real, unique person is behind this account.";
 }
 
-// The filing floor, 1,440 points, in base units (8 decimals).
-const STAKE_FLOOR_BASE_UNITS = 144_000_000_000n;
-
-/** "(5%)", or "(the 1,440 minimum)" when the chosen percentage came in under the floor. */
-export function stakeNote(stake: string, percent: number | null | undefined): string {
+/** "(5%)", or "(the 1,440 minimum)" when the chosen percentage came in under the filing floor. */
+export function stakeNote(stake: string, percent: number | null | undefined, minStakePoints: number = DEFAULT_COURT_PARAMS.minChallengeStake): string {
   try {
-    if (BigInt(stake) === STAKE_FLOOR_BASE_UNITS) return '(the 1,440 minimum)';
+    // Points to base units (8 decimals).
+    if (BigInt(stake) === BigInt(Math.round(minStakePoints * 100)) * 1_000_000n) return `(the ${pointsText(minStakePoints)} minimum)`;
   } catch {
     // not an integer string; fall through to the percentage
   }

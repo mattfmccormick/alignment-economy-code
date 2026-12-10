@@ -658,6 +658,10 @@ export const api = {
   getCase: (caseId: string) =>
     request<CaseDetailData>('GET', `/court/cases/${caseId}`),
 
+  // The network's settings (court windows, stakes and shares among them).
+  getParams: () =>
+    request<{ params: Array<{ key: string; value: unknown }> }>('GET', '/governance/params'),
+
   getMyCases: (accountId: string) =>
     request<MyCaseData[]>('GET', `/court/my-cases/${accountId}`),
 

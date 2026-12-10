@@ -96,6 +96,8 @@ export interface CourtCaseData {
   counterpartId: string | null;
   challengerStake: string;
   challengerStakePercent: number;
+  /** Case detail only: what the challenger would stake to appeal now (base units), or null. */
+  challengerAppealStake?: string | null;
   status: CourtCaseStatus;
   /** 1, or 2 after an appeal. */
   round: number;

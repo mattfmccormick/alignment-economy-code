@@ -13,6 +13,8 @@ import { displayPoints } from '../lib/formatting';
 import { hashFileSHA256 } from '../lib/hash';
 import { wsClient } from '../lib/websocket';
 import { caseProgress, caseVerdict, claimText, stakeNote, whereLabel } from '../lib/courtSteps';
+import { percentText, pointsText, shareText } from '../lib/courtParams';
+import { useCourtParams } from '../lib/useCourtParams';
 import { CaseTracker } from '../components/court/CaseTracker';
 
 type Tab = 'jury' | 'cases' | 'file';
@@ -23,6 +25,7 @@ function shortDate(ts: number): string {
 }
 
 export default function Court() {
+  const p = useCourtParams();
   const [tab, setTab] = useState<Tab>('jury');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -161,7 +164,7 @@ export default function Court() {
           <div className="bg-panel border border-border rounded-lg p-8 text-center space-y-1">
             <p className="text-sm text-white">No jury duty right now.</p>
             <p className="text-xs text-muted">
-              Jurors are drawn at random from people who are at least 90% human. When you&apos;re drawn, the case shows up here.
+              Jurors are drawn at random from people who are at least {percentText(p.jurorMinPercentHuman)} human. When you&apos;re drawn, the case shows up here.
             </p>
           </div>
         ) : (
@@ -231,7 +234,7 @@ export default function Court() {
                 </div>
                 <CaseTracker progress={caseProgress(c.status)} compact />
                 <p className="text-xs text-muted">
-                  You staked {displayPoints(c.challengerStake)} pts {stakeNote(c.challengerStake, c.challengerStakePercent)}
+                  You staked {displayPoints(c.challengerStake)} pts {stakeNote(c.challengerStake, c.challengerStakePercent, p.minChallengeStake)}
                 </p>
                 {caseVerdict(c) && (
                   <p className={`text-sm font-medium ${caseVerdict(c) === 'guilty' ? 'text-red' : 'text-teal'}`}>
@@ -249,9 +252,10 @@ export default function Court() {
           <div>
             <h3 className="text-sm font-semibold text-white">File a challenge</h3>
             <p className="text-xs text-muted mt-1 leading-relaxed">
-              You stake your own earned points that this account isn&apos;t a real, unique person. Win and you get your stake back plus
-              20% of their savings. Lose and you lose your stake: half goes to them, the rest is burned. Their earned points freeze
-              the moment the case is filed. Everything you write here goes on the public chain.
+              You stake your own earned points that this account isn&apos;t a real, unique person. Win and you get your stake back plus{' '}
+              {percentText(p.bountyPercent)} of their savings. Lose and you lose your stake: {shareText(p.defendantSharePercent)} goes to them, the
+              rest is burned. Their earned points freeze the moment the case is filed. A case can only be filed when at least 3 miners
+              could sit on its jury. Everything you write here goes on the public chain.
             </p>
           </div>
           <div>
@@ -290,7 +294,7 @@ export default function Court() {
           <div>
             <label className="block text-xs text-muted mb-1.5">Stake: {stakePercent}% of your earned points</label>
             <input type="range" min={1} max={50} value={stakePercent} onChange={(e) => setStakePercent(parseInt(e.target.value))} className="w-full" />
-            <p className="text-[11px] text-muted mt-1">Never less than 1,440 points. A higher stake tells the jury you&apos;re more confident.</p>
+            <p className="text-[11px] text-muted mt-1">Never less than {pointsText(p.minChallengeStake)} points. A higher stake tells the jury you&apos;re more confident.</p>
           </div>
           <div>
             <label className="block text-xs text-muted mb-1.5">

@@ -4,6 +4,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
+import { readFileSync } from 'node:fs';
+import { DEFAULT_PARAMS } from '../src/config/defaults.js';
+import { registeredParamKeys } from '../src/config/governance.js';
+import { courtRoutes } from '../src/api/routes/court.js';
 import { initializeSchema, SCHEMA_VERSION } from '../src/db/schema.js';
 
 import {
@@ -576,5 +580,40 @@ describe('6. open cases carry across a continuation genesis', () => {
     assert.equal(caseRow(nodes[0], caseA).status, 'verdict_pending');
     assert.equal(caseRow(nodes[0], caseA).first_verdict, 'innocent');
     assert.deepEqual(courtState(nodes[1]), courtState(nodes[0]));
+  });
+});
+
+describe('12. court settings', () => {
+  it('has no settings that nothing reads', () => {
+    for (const key of ['court.jury_wait_days', 'court.burn_percent', 'court.evidence_deadline_days', 'court.duplicate_penalty_multiplier']) {
+      assert.ok(!(key in DEFAULT_PARAMS), `${key} has no default`);
+      assert.ok(!registeredParamKeys().includes(key), `${key} cannot be changed by governance`);
+    }
+    // Every court setting that remains is read by the court.
+    const courtSrc = ['case-apply.ts', 'jury.ts', 'settlement.ts', 'stakes.ts', 'votes.ts', 'sweep.ts']
+      .map((f) => readFileSync(new URL(`../src/court/${f}`, import.meta.url), 'utf8'))
+      .join('\n');
+    for (const key of Object.keys(DEFAULT_PARAMS).filter((k) => k.startsWith('court.'))) {
+      assert.ok(courtSrc.includes(`'${key}'`), `${key} is read by the court`);
+    }
+  });
+
+  it('tells the apps what an appeal would cost the challenger', () => {
+    const net = makeCourtNetwork();
+    const nodes = [openCourtNode(net)];
+    const caseId = fileCase(net, nodes);
+    const jury = seatJury(net, nodes, caseId);
+    vote(net, nodes, caseId, Object.fromEntries(jury.map((n) => [n, 'human' as const])));
+    assert.equal(caseRow(nodes[0], caseId).status, 'verdict_pending');
+    const res = { json: (b: unknown) => (body = b) } as never;
+    let body: unknown;
+    const route = (courtRoutes(nodes[0]) as unknown as { stack: Array<{ route?: { path: string; methods: Record<string, boolean>; stack: Array<{ handle: (...a: unknown[]) => void }> } }> }).stack.find(
+      (l) => l.route?.path === '/cases/:id' && l.route.methods.get,
+    )!.route!;
+    route.stack[0].handle({ params: { id: caseId } }, res, (e: unknown) => { throw e; });
+    const c = (body as { data: { case: { challengerAppealStake: string | null } } }).data.case;
+    // 10% of alice's savings now (her stake is locked, so 10% of what is left), never below the minimum.
+    const earned = balances(nodes[0], net.actor('alice').accountId).earned;
+    assert.equal(c.challengerAppealStake, ((earned * 1000n) / 10_000n).toString());
   });
 });

@@ -110,23 +110,19 @@ export const DEFAULT_PARAMS: Record<string, unknown> = {
   'court.min_challenge_stake_points': 1440,
   // A juror stakes at least this many points, whatever percentage applies.
   'court.min_juror_stake_points': 1440,
-  // After a withdrawal, the same challenger cannot refile against the same
-  // defendant for this many days.
+  // After a withdrawal or a dismissal, the same challenger cannot refile
+  // against the same defendant for this many days.
   'court.refile_cooldown_days': 30,
-  // How long a case that has moved to court waits for a jury before it is
-  // dismissed with every stake returned.
-  'court.jury_wait_days': 7,
+  // A guilty defendant's savings: this share to the challenger, the rest
+  // burned (no separate burn setting, so the two can never disagree).
   'court.bounty_percent': 20,
-  'court.burn_percent': 80,
   'court.protection_window_days': 180,
   // Found human: protected for protection_window_days from the challenger who
   // lost, and for this many days from everyone else.
   'court.protection_window_others_days': 30,
   'court.max_appeals': 1,
   'court.appeal_window_days': 7,
-  'court.evidence_deadline_days': 7,
   'court.forfeited_challenger_def_share': 0.50,
-  'court.duplicate_penalty_multiplier': 2,
 
   // Governance
   'governance.referendum_quorum': 0.10,

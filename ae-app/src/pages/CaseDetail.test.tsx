@@ -21,6 +21,7 @@ vi.mock('../lib/api', () => ({
     submitCaseArgument: vi.fn(),
     demandTrial: vi.fn(),
     appealCase: vi.fn(),
+    getParams: vi.fn(async () => ({ success: false, data: {} as never })),
   },
 }));
 
@@ -181,7 +182,7 @@ describe('CaseDetail (defendant)', () => {
     renderCase();
     expect(await screen.findByText('Not human')).toBeTruthy();
     expect(screen.getByText(/Free for you/)).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Appeal to a new jury' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Appeal to a new jury (free)' }));
     await waitFor(() => expect(mockApi.appealCase).toHaveBeenCalledTimes(1));
     const [caseId, , stakePercent] = mockApi.appealCase.mock.calls[0];
     expect(caseId).toBe('case-1');
@@ -189,6 +190,17 @@ describe('CaseDetail (defendant)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Step 4: The jury votes' }));
     expect(screen.getByText(/3 of 3 jurors have voted. Every vote is revealed./)).toBeTruthy();
     expect(screen.getAllByText('Voted not human')).toHaveLength(3);
+  });
+
+  it('says a dismissal is not a verdict, and that a new filing can follow', async () => {
+    mockApi.getCase.mockResolvedValue({
+      success: true,
+      data: { case: { ...baseCase, status: 'dismissed', outcome: 'dismissed', closedAt: now }, jury: [], arguments: [] },
+    });
+    renderCase();
+    expect(await screen.findByText(/This was not a verdict/)).toBeTruthy();
+    expect(screen.getByText(/file again after 30 days/)).toBeTruthy();
+    expect(screen.queryByText(/Nobody was at fault/)).toBeNull();
   });
 
   it('shows the error and keeps the draft when the post is rejected', async () => {
