@@ -54,6 +54,25 @@ payments and never settles them, and never applies miner registration, vouches,
 panels or tags. Retiring it in favour of single-validator BFT is the first item
 on the cleanup list.
 
+**The court runs on chain (December 2026, CHAIN_RULES 2026-12-09.5, schema 28).**
+The node-local court (`src/court/court.ts`, `courtRunsOnThisNetwork`,
+`COURT_NOT_ON_CHAIN`) is gone. Court actions are signed court operations
+(`src/court/court-operation.ts`: file, argue, withdraw, demand_trial,
+vote_commit, vote_reveal, appeal), signed over the network id and the genesis
+hash, riding their own block lane and applied at commit on every node; deadlines
+step every block from the block timestamp (`src/court/sweep.ts`). One freeze
+rule: from the filing block a defendant's savings cannot leave by any lane
+(`src/court/freeze.ts`). Juries come from a later block's hash, one seat per
+verified human, size 3/7/11 with the pool; votes are sealed then revealed; a
+majority of the seated jury finds not human (ties go to the defendant); one
+appeal with a fresh, non-overlapping jury; one settlement with a conservation
+check. Court burns are true burns. API routes only check, queue and gossip
+signed operations (`src/api/routes/court.ts`); the apps sign them
+(`lib/court-ops.ts`). Court tables for the state-root registry:
+`COURT_CONSENSUS_TABLES` in `src/court/tables.ts`. Gate test:
+`tests/court-chain.e2e.ts`. The October notes below describe the old court and
+are kept for history; where they disagree, the code above wins.
+
 **Court rules, October 16, 2026 (Matt's answers to the court rebuild plan).**
 The plan and his answers live in the Claude Docs "Court Rebuild Plan". Applied to
 `src/court/court.ts`; pinned by `tests/court-oct16-rules.test.ts` and
@@ -184,9 +203,9 @@ items 6 (signatures) and 8:
 - Owner-only reads: contacts, recurring, vouch requests, supportive and ambient
   tags. `POST /accounts` requires a public key and never returns a private key.
 
-**The court must not carry real value until it is rebuilt on-chain.** Still
-true after October 16: it is node-local, votes are a plaintext column, and juror
-identities are public.
+**The court must not carry real value until it is rebuilt on-chain.** Done in
+December 2026 (see "The court runs on chain" above): it is a chain lane, votes
+are sealed until revealed. Juror identities are public on purpose.
 
 **Open decisions for Matt** (section 5 of the document): the email and password
 account option; raising the minimum validator stake.
