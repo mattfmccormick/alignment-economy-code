@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import { sha256 } from '@noble/hashes/sha2.js';
-import { api, fetchEvidenceFile, resetNetworkId } from './api';
+import { api, fetchEvidenceFile, resetNetworkId, sealVote } from './api';
+import { courtCanonicalBytes } from './court-ops';
 import { mnemonicToKeypair, hexToBytes, bytesToHex } from './crypto';
 import { requestSigningString } from './request-signing';
 
@@ -29,19 +30,29 @@ describe('miner signed requests', () => {
   beforeEach(() => resetNetworkId());
   afterEach(() => vi.unstubAllGlobals());
 
-  it('signs a vote over the network id, method, path and payload', async () => {
+  it('signs a sealed court vote over the network and genesis, inside a signed request', async () => {
     const sent: Array<{ url: string; body: string }> = [];
     vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
-      if (url.endsWith('/status')) return jsonResponse({ status: 'ok', networkId: 'ae-local' });
+      if (url.endsWith('/status')) return jsonResponse({ status: 'ok', networkId: 'ae-local', genesisHash: 'cd'.repeat(32) });
       sent.push({ url, body: init.body as string });
-      return jsonResponse({ success: true, data: { recorded: true, verdict: null } });
+      return jsonResponse({ success: true, data: { status: 'pending', type: 'court_vote_commit', caseId: 'case-1' } });
     }));
-    await api.submitVote('case-1', signer, { vote: 'human' });
+    await sealVote(signer, 'case-1', 1, 'human');
     const body = JSON.parse(sent[0].body);
-    expect(body.payload).toEqual({ vote: 'human' });
-    expect(body.nonce).toMatch(/^[0-9a-f]{32}$/);
-    expect(verifies('ae-local', '/api/v1/court/cases/case-1/vote', body)).toBe(true);
-    expect(verifies('ae-local', '/api/v1/court/cases/case-2/vote', body)).toBe(false);
+    const op = body.payload.op;
+    expect(op).toMatchObject({ type: 'court_vote_commit', accountId: signer.accountId, caseId: 'case-1', round: 1 });
+    expect(op.commitment).toMatch(/^[0-9a-f]{64}$/);
+    // The request envelope is signed for this route only.
+    expect(verifies('ae-local', '/api/v1/court/cases/case-1/vote-commit', body)).toBe(true);
+    expect(verifies('ae-local', '/api/v1/court/cases/case-2/vote-commit', body)).toBe(false);
+    // The operation itself is signed over the network id and genesis hash.
+    const binding = { networkId: 'ae-local', genesisHash: 'cd'.repeat(32) };
+    const unsigned = { ...op };
+    delete unsigned.signature;
+    const msg = new TextEncoder().encode(courtCanonicalBytes(unsigned, binding));
+    expect(ml_dsa65.verify(hexToBytes(op.signature), msg, hexToBytes(kp.publicKey))).toBe(true);
+    const other = new TextEncoder().encode(courtCanonicalBytes(unsigned, { ...binding, genesisHash: 'ee'.repeat(32) }));
+    expect(ml_dsa65.verify(hexToBytes(op.signature), other, hexToBytes(kp.publicKey))).toBe(false);
   });
 
   it('re-signs once when the node reports a different network id', async () => {

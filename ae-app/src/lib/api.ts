@@ -4,8 +4,10 @@ import type {
   TransactionData,
   CourtCaseData,
   MyCaseData,
-  JurorData,
-  CaseArgumentData,
+  CaseDetailData,
+  CaseAttachment,
+  CaseOffer,
+  CourtOpReceipt,
   MinerData,
   MinerStatus,
   NetworkStatus,
@@ -28,6 +30,7 @@ import type {
   ScoreBreakdownData,
   SharePoint,
 } from './types';
+import { signCourtOp, type ChainBinding, type UnsignedCourtOp } from './court-ops';
 import { randomNonce, signRequest } from './request-signing';
 import { deriveAccountId } from './crypto';
 import {
@@ -361,6 +364,41 @@ async function registerAccount(args: {
  * JSON. null when the node refuses or cannot be reached; the caller shows a
  * placeholder rather than an error for a preview.
  */
+// The chain every court operation is signed for: this network and its
+// genesis block (GET /status). Cached; a failed read is retried next time.
+let chainBindingPromise: Promise<ChainBinding> | null = null;
+
+export function getChainBinding(): Promise<ChainBinding> {
+  if (!chainBindingPromise) {
+    chainBindingPromise = request<{ networkId?: string; genesisHash?: string }>('GET', '/status').then((res) => {
+      const { networkId, genesisHash } = res.data ?? {};
+      if (!res.success || !networkId || !genesisHash) {
+        chainBindingPromise = null;
+        throw new Error(res.error?.message ?? 'Could not read which network this node is on');
+      }
+      return { networkId, genesisHash };
+    }, (err) => {
+      chainBindingPromise = null;
+      throw err;
+    });
+  }
+  return chainBindingPromise;
+}
+
+type CourtOpFields = UnsignedCourtOp extends infer T ? (T extends unknown ? Omit<T, 'accountId' | 'timestamp'> : never) : never;
+
+/** Sign a court operation here and post it to the court route that takes it. */
+export async function sendCourtOp(signer: Signer, path: string, fields: CourtOpFields): Promise<ApiResponse<CourtOpReceipt>> {
+  let binding: ChainBinding;
+  try {
+    binding = await getChainBinding();
+  } catch (err) {
+    return { success: false, data: {} as CourtOpReceipt, error: { code: 'NETWORK_ERROR', message: err instanceof Error ? err.message : 'Could not reach the node' } };
+  }
+  const op = signCourtOp({ ...fields, accountId: signer.accountId, timestamp: Math.floor(Date.now() / 1000) } as UnsignedCourtOp, signer.privateKey, binding);
+  return signedRequest<CourtOpReceipt>('POST', path, signer, { op });
+}
+
 export async function signedBlob(path: string, signer: Signer): Promise<Blob | null> {
   try {
     const networkId = await getNetworkId();
@@ -566,42 +604,36 @@ export const api = {
   getAccountPanels: (accountId: string) =>
     request<{ panels: PanelSummary[] }>('GET', `/verification/accounts/${accountId}/panels`),
 
-  // Court — disputes and verdicts
-  // List active cases on the network (public).
+  // Court. Reads come from the chain tables. Every write is a court
+  // operation signed on this device (lib/court-ops.ts); the node checks,
+  // queues and gossips it, and it takes effect when a block carries it, so a
+  // write answers "pending" and the case updates a few seconds later.
   getActiveCases: () =>
-    request<{ cases: CourtCaseData[] }>('GET', '/court/cases'),
+    request<CourtCaseData[]>('GET', '/court/cases'),
 
-  // Get full case detail (public). Includes the argument log alongside the
-  // jury panel and the case header.
   getCase: (caseId: string) =>
-    request<{ case: CourtCaseData; jury: JurorData[]; votesRevealed: boolean; arguments: CaseArgumentData[] }>('GET', `/court/cases/${caseId}`),
+    request<CaseDetailData>('GET', `/court/cases/${caseId}`),
 
-  // Submit an argument or rebuttal on a case (signed; backend gates submitter
-  // to challenger or defendant).
-  submitCaseArgument: (caseId: string, signer: Signer, payload: object) =>
-    signedRequest<{ argument: CaseArgumentData }>('POST', `/court/cases/${caseId}/arguments`, signer, payload),
-
-  // Cases involving this account (defendant or challenger). Public.
   getMyCases: (accountId: string) =>
-    request<{ cases: MyCaseData[] }>('GET', `/court/my-cases/${accountId}`),
+    request<MyCaseData[]>('GET', `/court/my-cases/${accountId}`),
 
-  // File a challenge against another account (signed; miner only on backend).
-  fileChallenge: (signer: Signer, payload: object) =>
-    signedRequest<{ case: CourtCaseData }>('POST', '/court/challenges', signer, payload),
+  // Add to a case (challenger or defendant).
+  submitCaseArgument: (caseId: string, signer: Signer, post: { text: string; attachments: CaseAttachment[]; offers: CaseOffer[] }) =>
+    sendCourtOp(signer, `/court/cases/${caseId}/arguments`, { type: 'court_argue', caseId, ...post }),
 
-  // Cases move from arbitration to a jury on their own at day 7. The challenger
-  // may withdraw before then (the 1,440-point floor goes to the defendant); the
-  // defendant may ask for a jury early. Both signed.
+  // The challenger may withdraw during arbitration (the minimum stake goes to
+  // the defendant, the rest comes back).
   withdrawCase: (caseId: string, signer: Signer) =>
-    signedRequest<{ case: CourtCaseData }>('POST', `/court/cases/${caseId}/withdraw`, signer, {}),
+    sendCourtOp(signer, `/court/cases/${caseId}/withdraw`, { type: 'court_withdraw', caseId }),
 
+  // The defendant may skip the rest of arbitration and go straight to a jury.
   demandTrial: (caseId: string, signer: Signer) =>
-    signedRequest<{ case: CourtCaseData }>('POST', `/court/cases/${caseId}/demand-trial`, signer, {}),
+    sendCourtOp(signer, `/court/cases/${caseId}/demand-trial`, { type: 'court_demand_trial', caseId }),
 
-  // Only the side that lost may appeal, within 7 days of the verdict. A fresh
-  // jury of the same size is drawn at the next daily reset. Signed.
-  appealCase: (caseId: string, signer: Signer) =>
-    signedRequest<{ case: CourtCaseData; appealOf: string }>('POST', `/court/cases/${caseId}/appeal`, signer, {}),
+  // Only the side that lost may appeal, once, before the appeal deadline. The
+  // defendant appeals free (stakePercent 0); a challenger stakes again.
+  appealCase: (caseId: string, signer: Signer, stakePercent = 0) =>
+    sendCourtOp(signer, `/court/cases/${caseId}/appeal`, { type: 'court_appeal', caseId, stakePercent }),
 
   // Network
   getNetworkStatus: () =>

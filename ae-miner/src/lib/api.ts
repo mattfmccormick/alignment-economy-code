@@ -1,4 +1,5 @@
 import { randomNonce, signRequest } from './request-signing';
+import { computeVoteCommitment, deriveVoteSalt, signCourtOp, type ChainBinding, type JuryVote, type UnsignedCourtOp } from './court-ops';
 import {
   buildAccountRegistration,
   DEFAULT_REGISTRATION_POW_BITS,
@@ -300,89 +301,161 @@ export interface CallMessage {
   createdAt: number;
 }
 
-// Court — a dispute case header (serializeCase; camelCase).
+// Court. The court runs on chain (ae-node/src/court); these mirror the court
+// routes' reads of the chain tables (ae-node/src/api/routes/court.ts).
+export type CourtCaseStatus =
+  | 'arbitration'
+  | 'jury_pending'
+  | 'voting'
+  | 'revealing'
+  | 'verdict_pending'
+  | 'withdrawn'
+  | 'dismissed'
+  | 'settled';
+
+export type CourtVerdict = 'guilty' | 'innocent';
+
+/** A case on chain. Times are unix seconds; stakes are base-unit strings. */
 export interface CaseHeader {
   id: string;
-  type: string;
-  level: string;
-  status: string;
+  type: 'not_human' | 'duplicate_account';
   challengerId: string;
   defendantId: string;
+  counterpartId: string | null;
   challengerStake: string;
   challengerStakePercent: number;
-  verdict: string | null;
-  appealOf: string | null;
-  arbitrationDeadline: number | null;
-  votingDeadline: number | null;
-  createdAt: number;
-  resolvedAt: number | null;
+  status: CourtCaseStatus;
+  /** 1, or 2 after an appeal. */
+  round: number;
+  filedAt: number;
+  filedHeight: number;
+  arbitrationDeadline: number;
+  trialDemanded: boolean;
+  jurySeedHeight: number | null;
+  seatedAt: number | null;
+  commitDeadline: number | null;
+  revealDeadline: number | null;
+  firstVerdict: CourtVerdict | null;
+  firstVerdictAt: number | null;
+  appealDeadline: number | null;
+  appealedBy: string | null;
+  appealStake: string;
+  appealStakePercent: number;
+  finalVerdict: CourtVerdict | null;
+  outcome: string | null;
+  outcomeReason: string | null;
+  closedAt: number | null;
+  closedHeight: number | null;
 }
 
 // One entry in a case's append-only argument log.
 export interface CaseArgument {
   id: string;
   caseId: string;
+  seq: number;
   submitterId: string;
   role: 'challenger' | 'defendant';
   text: string;
-  attachmentHash: string | null;
   // Files (name + SHA-256; the file stays with its owner) and offers to meet.
   attachments: Array<{ name: string; hash: string }>;
   offers: Array<'call' | 'in_person'>;
   createdAt: number;
+  height: number;
 }
 
-// A juror row on a case's panel. `vote` is 'sealed' until all have voted.
+/** A seat on a case's jury. The vote stays sealed (null) until the juror reveals it. */
 export interface JurorRow {
-  minerId: string;
+  round: number;
+  seat: number;
   jurorAccountId: string;
-  stakeAmount: string;
-  vote: string | null;
-  votedAt: number | null;
+  minerId: string;
+  stake: string;
+  seatedAt: number;
+  committed: boolean;
+  revealed: boolean;
+  /** The sealed vote's hash (public); null until the juror votes. */
+  commitment: string | null;
+  vote: 'human' | 'not_human' | null;
 }
 
-// A case assigned to this miner as a juror (jury-duty queue row).
+/** GET /court/cases/:id */
+export interface CaseDetailData {
+  case: CaseHeader;
+  arguments: CaseArgument[];
+  jury: JurorRow[];
+}
+
+// A seat this miner holds on an open case (jury-duty queue row).
 export interface JuryAssignment {
   caseId: string;
-  caseType: string;
-  caseLevel: string;
-  caseStatus: string;
-  challengerId: string;
+  round: number;
+  seat: number;
+  stake: string;
+  status: CourtCaseStatus;
+  caseType: 'not_human' | 'duplicate_account';
   defendantId: string;
-  votingDeadline: number | null;
-  verdict: string | null;
-  stakeAmount: string;
-  myVote: string | null;
-  votedAt: number | null;
+  commitDeadline: number | null;
+  revealDeadline: number | null;
+  committed: boolean;
+  revealed: boolean;
 }
 
-// A row in "my cases": the case header plus the viewer's role.
-export interface MyCase {
-  id: string;
-  type: string;
-  level: string;
-  status: string;
-  challengerId: string;
-  defendantId: string;
-  challengerStake: string;
-  challengerStakePercent: number;
-  verdict: string | null;
-  createdAt: number;
-  resolvedAt: number | null;
-  isDefendant: boolean;
-  isChallenger: boolean;
+// A row in "my cases": the case plus the viewer's part in it.
+export interface MyCase extends CaseHeader {
+  role: 'challenger' | 'defendant' | 'counterpart';
 }
 
-// A row in the active-cases list (a subset of the case header).
-export interface ActiveCaseSummary {
-  id: string;
+/** What a court route answers: the operation is queued and takes effect in a coming block. */
+export interface CourtOpReceipt {
+  status: 'pending';
   type: string;
-  status: string;
-  challengerId: string;
-  defendantId: string;
-  challengerStake: string;
-  verdict: string | null;
-  createdAt: number;
+  caseId: string;
+  argumentId?: string;
+}
+
+// The chain every court operation is signed for: this network and its
+// genesis block (GET /status). Cached; a failed read is retried next time.
+let chainBindingPromise: Promise<ChainBinding> | null = null;
+
+export function getChainBinding(): Promise<ChainBinding> {
+  if (!chainBindingPromise) {
+    chainBindingPromise = request<ApiResponse<{ networkId?: string; genesisHash?: string }>>('GET', '/status').then((res) => {
+      const { networkId, genesisHash } = res.data ?? {};
+      if (!networkId || !genesisHash) {
+        chainBindingPromise = null;
+        throw new Error('Could not read which network this node is on');
+      }
+      return { networkId, genesisHash };
+    }, (err) => {
+      chainBindingPromise = null;
+      throw err;
+    });
+  }
+  return chainBindingPromise;
+}
+
+type CourtOpFields = UnsignedCourtOp extends infer T ? (T extends unknown ? Omit<T, 'accountId' | 'timestamp'> : never) : never;
+
+/** Sign a court operation on this device and post it to the court route that takes it. */
+export async function sendCourtOp(signer: Signer, path: string, fields: CourtOpFields): Promise<ApiResponse<CourtOpReceipt>> {
+  const binding = await getChainBinding();
+  const op = signCourtOp({ ...fields, accountId: signer.accountId, timestamp: Math.floor(Date.now() / 1000) } as UnsignedCourtOp, signer.privateKey, binding);
+  return signedRequest<ApiResponse<CourtOpReceipt>>('POST', path, signer, { op });
+}
+
+/** Seal a vote: the commitment hides it until reveal; the salt comes from this miner's key, so nothing needs storing. */
+export async function sealVote(signer: Signer, caseId: string, round: number, vote: JuryVote): Promise<ApiResponse<CourtOpReceipt>> {
+  const binding = await getChainBinding();
+  const salt = deriveVoteSalt(signer.privateKey, binding, caseId, round);
+  const commitment = computeVoteCommitment(binding, caseId, round, signer.accountId, vote, salt);
+  return sendCourtOp(signer, `/court/cases/${caseId}/vote-commit`, { type: 'court_vote_commit', caseId, round, commitment });
+}
+
+/** Reveal a sealed vote. The node checks it matches the seal. */
+export async function revealVote(signer: Signer, caseId: string, round: number, vote: JuryVote): Promise<ApiResponse<CourtOpReceipt>> {
+  const binding = await getChainBinding();
+  const salt = deriveVoteSalt(signer.privateKey, binding, caseId, round);
+  return sendCourtOp(signer, `/court/cases/${caseId}/vote-reveal`, { type: 'court_vote_reveal', caseId, round, vote, salt });
 }
 
 // --- API functions ---
@@ -524,45 +597,40 @@ export const api = {
   getMyCallMessages: (signer: Signer) =>
     signedRequest<ApiResponse<{ messages: CallMessage[] }>>('POST', '/verification/call-messages/mine', signer, {}),
 
-  // Court — challenge + jury duty
+  // Court. Reads come from the chain tables. Every write is a court
+  // operation signed on this device; the node checks, queues and gossips it,
+  // and it takes effect when a block carries it ("pending" until then).
   getActiveCases: () =>
-    request<ApiResponse<{ cases: ActiveCaseSummary[] }>>('GET', '/court/cases'),
+    request<ApiResponse<CaseHeader[]>>('GET', '/court/cases'),
 
-  // Get full case detail. Includes the argument log alongside the jury panel.
   getCase: (caseId: string) =>
-    request<ApiResponse<{ case: CaseHeader; jury: JurorRow[]; votesRevealed: boolean; arguments: CaseArgument[] }>>('GET', `/court/cases/${caseId}`),
+    request<ApiResponse<CaseDetailData>>('GET', `/court/cases/${caseId}`),
 
-  // Submit an argument or rebuttal on a case (signed; backend gates submitter
-  // to challenger or defendant — jurors and onlookers cannot post).
-  submitCaseArgument: (caseId: string, signer: Signer, payload: object) =>
-    signedRequest<ApiResponse<{ argument: CaseArgument }>>('POST', `/court/cases/${caseId}/arguments`, signer, payload),
+  // Add to a case (challenger or defendant only).
+  submitCaseArgument: (caseId: string, signer: Signer, post: { text: string; attachments: Array<{ name: string; hash: string }>; offers: Array<'call' | 'in_person'> }) =>
+    sendCourtOp(signer, `/court/cases/${caseId}/arguments`, { type: 'court_argue', caseId, ...post }),
 
-  fileChallenge: (signer: Signer, payload: object) =>
-    signedRequest<ApiResponse<{ case: CaseHeader }>>('POST', '/court/challenges', signer, payload),
+  // File a challenge (active miners only). The case id comes from the signature.
+  fileChallenge: (signer: Signer, f: { defendantId: string; caseType: 'not_human' | 'duplicate_account'; counterpartId: string; stakePercent: number; text: string; attachments: Array<{ name: string; hash: string }> }) =>
+    sendCourtOp(signer, '/court/challenges', { type: 'court_file', ...f }),
 
-  // Drop a case during arbitration (signed; challenger only). The 1,440-point
-  // floor of the stake goes to the defendant.
+  // Drop a case during arbitration (challenger only). The minimum stake goes
+  // to the defendant, the rest comes back.
   withdrawCase: (caseId: string, signer: Signer) =>
-    signedRequest<ApiResponse<{ case: CaseHeader }>>('POST', `/court/cases/${caseId}/withdraw`, signer, {}),
+    sendCourtOp(signer, `/court/cases/${caseId}/withdraw`, { type: 'court_withdraw', caseId }),
 
-  // The side that lost may appeal within 7 days of the verdict (signed). A
-  // fresh jury of the same size is drawn at the next daily reset.
-  appealCase: (caseId: string, signer: Signer) =>
-    signedRequest<ApiResponse<{ case: CaseHeader; appealOf: string }>>('POST', `/court/cases/${caseId}/appeal`, signer, {}),
+  // The losing side may appeal once, before the deadline. A challenger stakes
+  // again (stakePercent); a defendant appeals free (0).
+  appealCase: (caseId: string, signer: Signer, stakePercent: number) =>
+    sendCourtOp(signer, `/court/cases/${caseId}/appeal`, { type: 'court_appeal', caseId, stakePercent }),
 
-  // Cases this account filed or is defending, with role flags.
+  // Cases this account filed or is defending.
   getMyCases: (accountId: string) =>
-    request<ApiResponse<{ cases: MyCase[] }>>('GET', `/court/my-cases/${accountId}`),
+    request<ApiResponse<MyCase[]>>('GET', `/court/my-cases/${accountId}`),
 
-  // Cases assigned to this miner as a juror.
+  // Seats this miner holds on open cases.
   getJuryDuty: (accountId: string) =>
-    request<ApiResponse<{ assignments: JuryAssignment[] }>>('GET', `/court/jury-duty/${accountId}`),
-
-  // Submit a sealed vote on an assigned case (signed).
-  submitVote: (caseId: string, signer: Signer, payload: { vote?: 'human' | 'not_human' }) =>
-    signedRequest<ApiResponse<{ recorded: boolean; verdict: string | null }>>(
-      'POST', `/court/cases/${caseId}/vote`, signer, payload,
-    ),
+    request<ApiResponse<JuryAssignment[]>>('GET', `/court/jury-duty/${accountId}`),
 
   // Only the account being verified can submit its own evidence.
   submitEvidence: (signer: Signer, payload: { evidenceTypeId: string; evidenceHash: string }) =>

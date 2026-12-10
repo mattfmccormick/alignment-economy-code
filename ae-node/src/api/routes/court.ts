@@ -64,6 +64,8 @@ function caseDetail(db: DatabaseSync, c: CourtCaseRow): Record<string, unknown> 
         seatedAt: j.seatedAt,
         committed: Boolean(v),
         revealed: Boolean(v?.vote),
+        // The seal is public (it is on chain); it hides the vote, not the juror.
+        commitment: v?.commitment ?? null,
         // Sealed until revealed: no node knows it before then.
         vote: v?.vote ?? null,
       });

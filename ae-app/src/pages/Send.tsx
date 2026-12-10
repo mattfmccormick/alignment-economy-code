@@ -309,7 +309,7 @@ export function Send() {
 
         {account?.isEscrowed && pointType === 'earned' && (
           <div className="bg-red-500/10 border border-red-500/30 rounded-xl p-3 text-xs text-red-300">
-            Your earned-point transfers are escrowed due to a pending court case. This send will be rejected.
+            Your earned points are frozen while a court case against you is open, so this send will be refused. Daily points still work.
           </div>
         )}
 

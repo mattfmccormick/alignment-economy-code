@@ -273,12 +273,14 @@ export function courtOperationShapeProblem(raw: unknown): string | null {
       if (typeof op.text !== 'string' || op.text.length > MAX_ARGUMENT_CHARS) return `text must be at most ${MAX_ARGUMENT_CHARS} characters`;
       const a = attachmentsProblem(op.attachments);
       if (a) return a;
-      if (op.text.trim() === '' && (op.attachments as unknown[]).length === 0) return 'an argument needs text or a file';
       if (!Array.isArray(op.offers) || op.offers.length > 2) return 'offers must be a list of call and/or in_person';
       const seen = new Set<string>();
       for (const o of op.offers) {
         if (typeof o !== 'string' || !OFFERS.has(o) || seen.has(o)) return 'offers must be a list of call and/or in_person, each once';
         seen.add(o);
+      }
+      if (op.text.trim() === '' && (op.attachments as unknown[]).length === 0 && op.offers.length === 0) {
+        return 'an argument needs text, a file or an offer to meet';
       }
       return null;
     }

@@ -1,8 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import Court from './Court';
 import { api } from '../lib/api';
-import type { CaseHeader } from '../lib/api';
+import type { JuryAssignment } from '../lib/api';
 
 // Filing a challenge stakes the miner's own Earned points on the claim that an
 // account isn't a real human. This flow test guards the request: the app must
@@ -21,18 +22,12 @@ vi.mock('../lib/api', () => ({
     getJuryDuty: vi.fn(),
     getMyCases: vi.fn(),
     fileChallenge: vi.fn(),
-    submitVote: vi.fn(),
   },
 }));
 
 const mockApi = vi.mocked(api);
 
-const fakeCase: CaseHeader = {
-  id: 'case1', type: 'not_human', level: 'arbitration', status: 'arbitration_open',
-  challengerId: 'me', defendantId: 'acc_bad', challengerStake: '100', challengerStakePercent: 5,
-  verdict: null, appealOf: null, arbitrationDeadline: 0, votingDeadline: null,
-  createdAt: 0, resolvedAt: null,
-};
+const receipt = { status: 'pending' as const, type: 'court_file', caseId: 'c'.repeat(40) };
 
 async function openFileTabAndFill(defendant: string, argument: string) {
   // Data loads on mount; wait for the tab bar, then switch to File Challenge.
@@ -46,14 +41,14 @@ async function openFileTabAndFill(defendant: string, argument: string) {
 describe('Court file-challenge flow', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockApi.getJuryDuty.mockResolvedValue({ success: true, data: { assignments: [] } });
-    mockApi.getMyCases.mockResolvedValue({ success: true, data: { cases: [] } });
+    mockApi.getJuryDuty.mockResolvedValue({ success: true, data: [] });
+    mockApi.getMyCases.mockResolvedValue({ success: true, data: [] });
   });
 
   afterEach(() => cleanup());
 
   it('files with the defendant, case type, stake percent, and opening argument', async () => {
-    mockApi.fileChallenge.mockResolvedValue({ success: true, data: { case: fakeCase } });
+    mockApi.fileChallenge.mockResolvedValue({ success: true, data: receipt });
 
     render(<Court />);
     await openFileTabAndFill('acc_bad', 'clearly a bot: posts every 3 seconds, 24/7');
@@ -61,23 +56,26 @@ describe('Court file-challenge flow', () => {
 
     await waitFor(() => expect(mockApi.fileChallenge).toHaveBeenCalledTimes(1));
 
-    // api.fileChallenge signs the request itself (ae-request-v2): the page
-    // passes the wallet as signer and the exact payload to sign.
-    const [signer, payload] = mockApi.fileChallenge.mock.calls[0];
+    // api.fileChallenge signs a court_file operation on this device: the page
+    // passes the wallet as signer and the exact fields to sign.
+    const [signer, fields] = mockApi.fileChallenge.mock.calls[0];
     expect(signer).toMatchObject({ accountId: 'me', privateKey: 'priv' });
-    expect(payload).toMatchObject({
-      defendantAccountId: 'acc_bad',
+    expect(fields).toEqual({
+      defendantId: 'acc_bad',
       caseType: 'not_human',
+      counterpartId: '',
       stakePercent: 5,
-      openingArgument: 'clearly a bot: posts every 3 seconds, 24/7',
+      text: 'clearly a bot: posts every 3 seconds, 24/7',
+      attachments: [],
     });
+    expect(await screen.findByText(/Challenge sent\. It is filed in the next block/)).toBeTruthy();
   });
 
   it('surfaces the error when a filing is rejected', async () => {
     mockApi.fileChallenge.mockResolvedValue({
       success: false,
-      data: { case: fakeCase },
-      error: { code: 'SELF_CHALLENGE', message: 'You cannot challenge your own account' },
+      data: receipt,
+      error: { code: 'OP_NOT_APPLICABLE', message: 'You cannot challenge your own account' },
     });
 
     render(<Court />);
@@ -85,5 +83,37 @@ describe('Court file-challenge flow', () => {
     fireEvent.click(screen.getByRole('button', { name: /File challenge with a 5% stake/ }));
 
     expect(await screen.findByText('You cannot challenge your own account')).toBeTruthy();
+  });
+});
+
+describe('Court jury duty', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockApi.getMyCases.mockResolvedValue({ success: true, data: [] });
+  });
+  afterEach(() => cleanup());
+
+  const duty = (over: Partial<JuryAssignment>): JuryAssignment => ({
+    caseId: 'c'.repeat(40), round: 1, seat: 1, stake: '144000000000', status: 'voting', caseType: 'not_human',
+    defendantId: 'acc_bad', commitDeadline: Math.floor(Date.now() / 1000) + 86400, revealDeadline: null, committed: false, revealed: false,
+    ...over,
+  });
+
+  it('counts a seat that needs a sealed vote, and one that needs a reveal', async () => {
+    mockApi.getJuryDuty.mockResolvedValue({
+      success: true,
+      data: [duty({}), duty({ caseId: 'd'.repeat(40), status: 'revealing', committed: true, revealDeadline: Math.floor(Date.now() / 1000) + 86400 })],
+    });
+    render(<MemoryRouter><Court /></MemoryRouter>);
+    expect(await screen.findByRole('button', { name: 'Jury Duty (2)' })).toBeTruthy();
+    expect(screen.getByText(/Your sealed vote is needed/)).toBeTruthy();
+    expect(screen.getByText(/Reveal your vote/)).toBeTruthy();
+  });
+
+  it('does not count a seat whose vote is sealed while voting is still open', async () => {
+    mockApi.getJuryDuty.mockResolvedValue({ success: true, data: [duty({ committed: true })] });
+    render(<MemoryRouter><Court /></MemoryRouter>);
+    expect(await screen.findByRole('button', { name: 'Jury Duty (0)' })).toBeTruthy();
+    expect(screen.getByText(/Your vote is sealed/)).toBeTruthy();
   });
 });

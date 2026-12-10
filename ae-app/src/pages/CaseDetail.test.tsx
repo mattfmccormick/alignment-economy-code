@@ -29,33 +29,52 @@ const mockApi = vi.mocked(api);
 const CHALLENGER = 'challenger-account-00000000000000000000000';
 const DEFENDANT = 'defendant-account-0000000000000000000000';
 
+const now = Math.floor(Date.now() / 1000);
+
 const baseCase: CourtCaseData = {
   id: 'case-1',
   type: 'not_human',
-  level: 'arbitration',
   challengerId: CHALLENGER,
   defendantId: DEFENDANT,
+  counterpartId: null,
   challengerStake: '500000000000',
   challengerStakePercent: 5,
-  status: 'arbitration_open',
-  arbitrationDeadline: Math.floor(Date.now() / 1000) + 6 * 86400,
-  votingDeadline: 0,
-  verdict: null,
-  appealOf: null,
-  createdAt: Math.floor(Date.now() / 1000) - 3600,
-  resolvedAt: null,
+  status: 'arbitration',
+  round: 1,
+  filedAt: now - 3600,
+  filedHeight: 10,
+  arbitrationDeadline: now + 6 * 86400,
+  trialDemanded: false,
+  jurySeedHeight: null,
+  seatedAt: null,
+  commitDeadline: null,
+  revealDeadline: null,
+  firstVerdict: null,
+  firstVerdictAt: null,
+  appealDeadline: null,
+  appealedBy: null,
+  appealStake: '0',
+  appealStakePercent: 0,
+  finalVerdict: null,
+  outcome: null,
+  outcomeReason: null,
+  closedAt: null,
+  closedHeight: null,
 };
+
+const receipt = { status: 'pending' as const, type: 'court_argue', caseId: 'case-1' };
 
 const evidence: CaseArgumentData = {
   id: 'a1',
   caseId: 'case-1',
+  seq: 1,
   submitterId: CHALLENGER,
   role: 'challenger',
   text: 'The selfie is a stock photo.',
-  attachmentHash: null,
   attachments: [{ name: 'reverse-image-search.png', hash: 'c'.repeat(64) }],
   offers: [],
   createdAt: 1,
+  height: 10,
 };
 
 function renderCase() {
@@ -70,11 +89,12 @@ function renderCase() {
 
 describe('caseProgress', () => {
   it('maps every status to a step', () => {
-    expect(caseProgress('arbitration_open')).toEqual({ current: 'respond', endedEarly: null });
-    expect(caseProgress('court_waiting_jury').current).toBe('jury');
-    expect(caseProgress('court_voting').current).toBe('vote');
+    expect(caseProgress('arbitration')).toEqual({ current: 'respond', endedEarly: null });
+    expect(caseProgress('jury_pending').current).toBe('jury');
+    expect(caseProgress('voting').current).toBe('vote');
+    expect(caseProgress('revealing').current).toBe('vote');
     expect(caseProgress('verdict_pending').current).toBe('verdict');
-    expect(caseProgress('court_verdict').current).toBe('final');
+    expect(caseProgress('settled').current).toBe('final');
     expect(caseProgress('withdrawn')).toEqual({ current: 'respond', endedEarly: 'withdrawn' });
     expect(caseProgress('dismissed')).toEqual({ current: 'jury', endedEarly: 'dismissed' });
   });
@@ -85,7 +105,7 @@ describe('CaseDetail (defendant)', () => {
     vi.clearAllMocks();
     mockApi.getCase.mockResolvedValue({
       success: true,
-      data: { case: baseCase, jury: [], votesRevealed: false, arguments: [evidence] },
+      data: { case: baseCase, jury: [], arguments: [evidence] },
     });
   });
   afterEach(() => cleanup());
@@ -109,7 +129,7 @@ describe('CaseDetail (defendant)', () => {
   });
 
   it('posts a response with a file and an offer to meet', async () => {
-    mockApi.submitCaseArgument.mockResolvedValue({ success: true, data: { argument: evidence } });
+    mockApi.submitCaseArgument.mockResolvedValue({ success: true, data: receipt });
     renderCase();
     await screen.findByText('Post your response');
 
@@ -131,6 +151,44 @@ describe('CaseDetail (defendant)', () => {
       attachments: [{ name: 'my-selfie.jpg', hash: 'b'.repeat(64) }],
       offers: ['in_person'],
     });
+    // It lands in the next block, so the page says it was sent.
+    expect(await screen.findByText(/Sent. It takes effect in the next block/)).toBeTruthy();
+  });
+
+  it('asks for a jury now with a signed demand', async () => {
+    mockApi.demandTrial.mockResolvedValue({ success: true, data: { ...receipt, type: 'court_demand_trial' } });
+    renderCase();
+    fireEvent.click(await screen.findByRole('button', { name: 'Ask for a jury now' }));
+    await waitFor(() => expect(mockApi.demandTrial).toHaveBeenCalledTimes(1));
+    expect(mockApi.demandTrial.mock.calls[0][0]).toBe('case-1');
+    expect(await screen.findByText(/Sent. It takes effect in the next block/)).toBeTruthy();
+  });
+
+  it('shows sealed and revealed votes, and lets a defendant found not human appeal for free', async () => {
+    const jury = [1, 2, 3].map((seat) => ({
+      round: 1, seat, jurorAccountId: `juror-${seat}`.padEnd(40, '0'), minerId: `m${seat}`, stake: '144000000000', seatedAt: now,
+      committed: true, revealed: true, commitment: 'e'.repeat(64), vote: 'not_human' as const,
+    }));
+    mockApi.getCase.mockResolvedValue({
+      success: true,
+      data: {
+        case: { ...baseCase, status: 'verdict_pending', firstVerdict: 'guilty', firstVerdictAt: now, appealDeadline: now + 7 * 86400 },
+        jury,
+        arguments: [evidence],
+      },
+    });
+    mockApi.appealCase.mockResolvedValue({ success: true, data: { ...receipt, type: 'court_appeal' } });
+    renderCase();
+    expect(await screen.findByText('Not human')).toBeTruthy();
+    expect(screen.getByText(/Free for you/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Appeal to a new jury' }));
+    await waitFor(() => expect(mockApi.appealCase).toHaveBeenCalledTimes(1));
+    const [caseId, , stakePercent] = mockApi.appealCase.mock.calls[0];
+    expect(caseId).toBe('case-1');
+    expect(stakePercent).toBe(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Step 4: The jury votes' }));
+    expect(screen.getByText(/3 of 3 jurors have voted. Every vote is revealed./)).toBeTruthy();
+    expect(screen.getAllByText('Voted not human')).toHaveLength(3);
   });
 
   it('shows the error and keeps the draft when the post is rejected', async () => {

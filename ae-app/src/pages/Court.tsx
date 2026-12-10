@@ -4,7 +4,8 @@ import { loadWallet } from '../lib/keys';
 import { api } from '../lib/api';
 import { wsClient } from '../lib/websocket';
 import { displayPoints } from '../lib/formatting';
-import { COURT_STEPS, caseProgress, claimText, stakeNote, stepIndex } from '../lib/courtSteps';
+import { COURT_STEPS, OPEN_CASE_STATUSES, caseProgress, caseVerdict, claimText, stakeNote, stepIndex } from '../lib/courtSteps';
+import type { MyCaseData } from '../lib/types';
 import { CaseTracker } from '../components/court/CaseTracker';
 
 /** "Step 2 of 6: Respond", or how the case closed early. */
@@ -16,27 +17,8 @@ function whereLabel(status: string): string {
   return `Step ${i + 1} of 6: ${COURT_STEPS[i].label}`;
 }
 
-interface MyCase {
-  id: string;
-  type: string;
-  level: string;
-  status: string;
-  challengerId: string;
-  defendantId: string;
-  challengerStake: string;
-  challengerStakePercent?: number;
-  verdict: string | null;
-  createdAt: number;
-  resolvedAt: number | null;
-  isDefendant: boolean;
-  isChallenger: boolean;
-}
-
-// Statuses during which the defendant's earned points stay frozen.
-const FROZEN_STATUSES = new Set([
-  'arbitration_open', 'arbitration_response', 'court_open', 'court_waiting_jury',
-  'court_voting', 'verdict_pending',
-]);
+// A case this account is in, with who they are in it.
+type MyCase = MyCaseData & { isDefendant: boolean; isChallenger: boolean };
 
 export function Court() {
   const wallet = loadWallet();
@@ -44,6 +26,7 @@ export function Court() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [acting, setActing] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     if (!wallet?.accountId) {
@@ -53,7 +36,7 @@ export function Court() {
     try {
       const res = await api.getMyCases(wallet.accountId);
       if (res.success) {
-        setCases(res.data.cases as MyCase[]);
+        setCases(res.data.map((c) => ({ ...c, isDefendant: c.role === 'defendant', isChallenger: c.role === 'challenger' })));
       } else {
         setError(res.error?.message || 'Failed to load cases');
       }
@@ -62,7 +45,6 @@ export function Court() {
     } finally {
       setLoading(false);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wallet?.accountId]);
 
   useEffect(() => {
@@ -81,7 +63,9 @@ export function Court() {
         ? await api.withdrawCase(caseId, wallet)
         : await api.demandTrial(caseId, wallet);
       if (res.success) {
-        await load();
+        // Signed here, it lands in the next block; reload as it does.
+        setNotice('Sent. It takes effect in the next block, usually within a few seconds.');
+        for (const ms of [2500, 6000, 12000]) setTimeout(load, ms);
       } else {
         setError(res.error?.message || 'That did not go through');
       }
@@ -106,6 +90,9 @@ export function Court() {
 
       {error && (
         <div className="p-3 bg-red-900/20 border border-red-900/30 rounded-lg text-sm text-red-400">{error}</div>
+      )}
+      {notice && !error && (
+        <div className="p-3 bg-teal/10 border border-teal/30 rounded-lg text-sm text-teal">{notice}</div>
       )}
 
       {cases.length === 0 ? (
@@ -140,12 +127,12 @@ export function Court() {
                   Challenger staked {displayPoints(c.challengerStake)} pts
                   {' '}{stakeNote(c.challengerStake, c.challengerStakePercent)}
                 </p>
-                {c.isDefendant && FROZEN_STATUSES.has(c.status) && (
+                {c.isDefendant && OPEN_CASE_STATUSES.has(c.status) && (
                   <p className="text-xs text-red-400">Your earned points are frozen until the case ends</p>
                 )}
-                {c.verdict && (
-                  <p className={`text-sm font-medium ${c.verdict === 'guilty' ? 'text-red-400' : 'text-teal'}`}>
-                    The jury says: {c.verdict === 'guilty' ? 'not human' : 'human'}
+                {caseVerdict(c) && (
+                  <p className={`text-sm font-medium ${caseVerdict(c) === 'guilty' ? 'text-red-400' : 'text-teal'}`}>
+                    The jury says: {caseVerdict(c) === 'guilty' ? 'not human' : 'human'}
                     {c.status === 'verdict_pending' && (
                       <span className="block text-xs font-normal text-gray-400 mt-0.5">
                         Final after the 7-day appeal window. Nothing moves until then.
@@ -155,7 +142,7 @@ export function Court() {
                 )}
                 <p className="text-xs text-teal">See the evidence and respond →</p>
               </Link>
-              {c.status === 'arbitration_open' && !c.verdict && c.isChallenger && (
+              {c.status === 'arbitration' && c.isChallenger && (
                 <div className="px-4 pb-4">
                   <button
                     onClick={() => act(c.id, 'withdraw')}
@@ -169,7 +156,7 @@ export function Court() {
                   </p>
                 </div>
               )}
-              {c.status === 'arbitration_open' && !c.verdict && c.isDefendant && (
+              {c.status === 'arbitration' && c.isDefendant && (
                 <div className="px-4 pb-4">
                   <button
                     onClick={() => act(c.id, 'demand-trial')}

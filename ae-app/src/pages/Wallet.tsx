@@ -118,17 +118,17 @@ export function Wallet() {
           <div className="flex items-start gap-3">
             <span className="text-red-400 text-lg shrink-0">⚠</span>
             <div>
-              <p className="text-sm font-medium text-red-300">Account Escrowed</p>
+              <p className="text-sm font-medium text-red-300">You have been challenged in court</p>
               <p className="text-xs text-gray-400 mt-0.5">
-                A court case is pending against this account. Outbound earned-point
-                transfers are blocked until the case resolves. Daily point spending
-                is unaffected.
+                A miner says this account is not a real, unique person. Your earned
+                points are frozen until the case ends. Daily points still work. You
+                can answer, add evidence, and ask for a jury right away.
               </p>
               <Link
                 to="/court"
                 className="inline-block text-xs text-red-300 mt-2 hover:text-red-200"
               >
-                View case details →
+                See the case and tell your side →
               </Link>
             </div>
           </div>

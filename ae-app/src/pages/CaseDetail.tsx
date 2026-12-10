@@ -6,7 +6,10 @@
 // evidence against you, your side, and a form to answer with text, files and
 // an offer to meet on a call or in person.
 //
-// Voting happens in the miner app (jurors are miners).
+// Voting happens in the miner app (jurors are miners). The court runs on
+// chain: every action here is a court operation signed on this device, and it
+// takes effect in the next block, so the page says "sent" and refreshes when
+// the block lands.
 
 import { useEffect, useState, useCallback, useRef, type ChangeEvent, type RefObject } from 'react';
 import { useParams } from 'react-router-dom';
@@ -17,7 +20,9 @@ import { displayPoints, timeAgo } from '../lib/formatting';
 import { hashFileSHA256 } from '../lib/hash';
 import {
   COURT_STEPS,
+  OPEN_CASE_STATUSES,
   caseProgress,
+  caseVerdict,
   claimText,
   stakeNote,
   stepIndex,
@@ -29,18 +34,8 @@ import type { CaseArgumentData, CaseAttachment, CaseOffer, CourtCaseData, JurorD
 
 type Wallet = { accountId: string; privateKey: string };
 
-// While any of these hold, arguments can still be posted.
-const CASE_OPEN_STATUSES = new Set([
-  'arbitration_open', 'arbitration_response',
-  'court_open', 'court_waiting_jury', 'court_voting',
-  'appeal_open', 'appeal_voting',
-]);
-
-// While any of these hold, the defendant's earned points stay frozen.
-const FROZEN_STATUSES = new Set([
-  'arbitration_open', 'arbitration_response', 'court_open', 'court_waiting_jury',
-  'court_voting', 'verdict_pending',
-]);
+/** Shown after an action is sent: it lands in the next block. */
+const SENT_NOTE = 'Sent. It takes effect in the next block, usually within a few seconds.';
 
 const OFFER_LABELS: Record<CaseOffer, string> = {
   call: 'Open to a live call',
@@ -54,6 +49,11 @@ const EXAMPLE_JURORS = [
   'c41d07e9a2b58f63d1e04a9c7b2f85e3a6d10c97',
 ];
 
+/** Reload a few times while the operation lands in a block (WebSocket events also reload). */
+function refreshSoon(load: () => void): void {
+  for (const ms of [2500, 6000, 12000]) setTimeout(load, ms);
+}
+
 /** Whole days from now until a unix-seconds deadline, never negative. */
 function daysUntil(deadline: number): number {
   return Math.max(0, Math.ceil((deadline - Date.now() / 1000) / 86400));
@@ -66,11 +66,11 @@ export function CaseDetail() {
   const [caseHeader, setCaseHeader] = useState<CourtCaseData | null>(null);
   const [argumentLog, setArgumentLog] = useState<CaseArgumentData[]>([]);
   const [jury, setJury] = useState<JurorData[]>([]);
-  const [votesRevealed, setVotesRevealed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<CourtStepId | null>(null);
   const [busy, setBusy] = useState<'jury' | 'appeal' | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const composeRef = useRef<HTMLDivElement>(null);
 
   const load = useCallback(async () => {
@@ -80,8 +80,8 @@ export function CaseDetail() {
       if (r.success) {
         setCaseHeader(r.data.case);
         setArgumentLog(r.data.arguments ?? []);
-        setJury(r.data.jury ?? []);
-        setVotesRevealed(r.data.votesRevealed ?? false);
+        // The jury of the case's current round (an appeal seats a new one).
+        setJury((r.data.jury ?? []).filter((j) => j.round === r.data.case.round));
         setError(null);
       } else {
         setError(r.error?.message ?? 'Failed to load case');
@@ -122,7 +122,8 @@ export function CaseDetail() {
   const isChallenger = myAccountId === caseHeader.challengerId;
   const isDefendant = myAccountId === caseHeader.defendantId;
   const isParty = isChallenger || isDefendant;
-  const caseOpen = caseHeader.verdict === null && CASE_OPEN_STATUSES.has(caseHeader.status);
+  const caseOpen = OPEN_CASE_STATUSES.has(caseHeader.status);
+  const votesRevealed = jury.length > 0 && jury.every((j) => j.revealed);
   const progress = caseProgress(caseHeader.status);
   const shown = selected ?? progress.current;
 
@@ -131,10 +132,14 @@ export function CaseDetail() {
     setBusy(kind);
     setError(null);
     try {
-      const r = kind === 'jury' ? await api.demandTrial(caseHeader.id, wallet) : await api.appealCase(caseHeader.id, wallet);
+      // The defendant appeals free; a challenger stakes the same share again.
+      const r = kind === 'jury'
+        ? await api.demandTrial(caseHeader.id, wallet)
+        : await api.appealCase(caseHeader.id, wallet, isChallenger ? caseHeader.challengerStakePercent : 0);
       if (r.success) {
         setSelected(null);
-        await load();
+        setNotice(SENT_NOTE);
+        refreshSoon(load);
       } else {
         setError(r.error?.message ?? 'That did not go through');
       }
@@ -154,6 +159,9 @@ export function CaseDetail() {
 
       {error && (
         <div className="p-3 bg-red-900/20 border border-red-900/30 rounded-lg text-sm text-red-400">{error}</div>
+      )}
+      {notice && !error && (
+        <div className="p-3 bg-teal/10 border border-teal/30 rounded-lg text-sm text-teal">{notice}</div>
       )}
 
       <div className="bg-navy rounded-xl p-4 border border-navy-light space-y-4">
@@ -197,7 +205,10 @@ export function CaseDetail() {
           caseId={caseHeader.id}
           wallet={wallet}
           role={isChallenger ? 'challenger' : 'defendant'}
-          onPosted={load}
+          onPosted={() => {
+            setNotice(SENT_NOTE);
+            refreshSoon(load);
+          }}
         />
       )}
 
@@ -226,6 +237,9 @@ function CaseSummary({ c, me, progress }: { c: CourtCaseData; me: string; progre
         </span>
         <span className="text-[11px] text-teal">{where}</span>
       </div>
+      {c.round === 2 && (
+        <p className="text-[11px] text-gold">On appeal: a new jury, with nobody from the first, decides the case.</p>
+      )}
 
       <p className="text-sm text-white">
         {isChallenger ? 'You say' : 'The challenger'} {isChallenger ? claimText(c.type).replace(/^says /, '') : claimText(c.type)}
@@ -245,11 +259,11 @@ function CaseSummary({ c, me, progress }: { c: CourtCaseData; me: string; progre
         </div>
         <div>
           <div className="text-gray-500 mb-0.5">Filed</div>
-          <div className="text-gray-300">{timeAgo(c.createdAt)}</div>
+          <div className="text-gray-300">{timeAgo(c.filedAt)}</div>
         </div>
       </div>
 
-      {isDefendant && !c.verdict && FROZEN_STATUSES.has(c.status) && (
+      {isDefendant && OPEN_CASE_STATUSES.has(c.status) && (
         <div className="p-2 rounded bg-red-500/10 text-xs text-red-300">
           Your earned points are frozen until the case ends. Daily points still work.
         </div>
@@ -350,7 +364,7 @@ function ExampleTag() {
 }
 
 function FiledBody({ c, me }: { c: CourtCaseData; me: string }) {
-  const filedOn = new Date(c.createdAt * 1000).toLocaleString();
+  const filedOn = new Date(c.filedAt * 1000).toLocaleString();
   return (
     <p className="text-xs text-gray-400 leading-relaxed">
       Filed {filedOn}. The challenger staked {displayPoints(c.challengerStake)} points.
@@ -404,7 +418,7 @@ function RespondBody({
           {isDefendant ? 'Write your response' : 'Add to your case'}
         </button>
       )}
-      {isDefendant && c.status === 'arbitration_open' && (
+      {isDefendant && c.status === 'arbitration' && (
         <div>
           <button
             onClick={onAskJury}
@@ -414,7 +428,7 @@ function RespondBody({
             {busy === 'jury' ? 'Sending…' : 'Ask for a jury now'}
           </button>
           <p className="text-[11px] text-gray-500 mt-1.5">
-            Skips the rest of the wait. The jury is drawn at the next daily reset.
+            Skips the rest of the wait. The jury is drawn a couple of blocks later, within seconds.
           </p>
         </div>
       )}
@@ -438,11 +452,16 @@ function JuryList({ jurors }: { jurors: Array<{ id: string; status: string; tone
   );
 }
 
-function jurorStatus(vote: string | null): { status: string; tone: 'muted' | 'teal' | 'red' } {
+function jurorStatus(vote: 'human' | 'not_human' | 'sealed' | null): { status: string; tone: 'muted' | 'teal' | 'red' } {
   if (vote === 'human') return { status: 'Voted human', tone: 'teal' };
   if (vote === 'not_human') return { status: 'Voted not human', tone: 'red' };
   if (vote === 'sealed') return { status: 'Voted (sealed)', tone: 'muted' };
   return { status: 'Not voted yet', tone: 'muted' };
+}
+
+/** A seat's vote as shown: the revealed vote, "sealed" once committed, else nothing yet. */
+function seatVote(j: JurorData): 'human' | 'not_human' | 'sealed' | null {
+  return j.vote ?? (j.committed ? 'sealed' : null);
 }
 
 function JuryBody({ state, progress, jury }: { state: StepState; progress: CaseProgress; jury: JurorData[] }) {
@@ -463,7 +482,7 @@ function JuryBody({ state, progress, jury }: { state: StepState; progress: CaseP
     );
   }
   if (jury.length === 0) {
-    return <p className="text-xs text-gray-400">Waiting for jurors. They are drawn at the next daily reset.</p>;
+    return <p className="text-xs text-gray-400">Waiting for jurors. They are drawn from a block a few seconds from now.</p>;
   }
   return (
     <div>
@@ -478,7 +497,7 @@ function VoteBody({ state, jury, votesRevealed }: { state: StepState; jury: Juro
     return (
       <div>
         <ExampleTag />
-        <p className="text-xs text-gray-400 mb-2">2 of 3 jurors have voted. Votes stay sealed until all 3 are in.</p>
+        <p className="text-xs text-gray-400 mb-2">2 of 3 jurors have voted. Each vote stays sealed until that juror reveals it.</p>
         <JuryList
           jurors={[
             { id: EXAMPLE_JURORS[0], ...jurorStatus('sealed') },
@@ -489,13 +508,13 @@ function VoteBody({ state, jury, votesRevealed }: { state: StepState; jury: Juro
       </div>
     );
   }
-  const voted = jury.filter((j) => j.vote !== null).length;
+  const voted = jury.filter((j) => j.committed).length;
   return (
     <div>
       <p className="text-xs text-gray-400 mb-2">
-        {voted} of {jury.length} jurors have voted. {votesRevealed ? 'All votes are in and shown.' : 'Votes stay sealed until all are in.'}
+        {voted} of {jury.length} jurors have voted. {votesRevealed ? 'Every vote is revealed.' : 'Each vote stays sealed until that juror reveals it.'}
       </p>
-      <JuryList jurors={jury.map((j) => ({ id: j.jurorAccountId, ...jurorStatus(j.vote) }))} />
+      <JuryList jurors={jury.map((j) => ({ id: j.jurorAccountId, ...jurorStatus(seatVote(j)) }))} />
     </div>
   );
 }
@@ -534,7 +553,8 @@ function VerdictBody({
   busy: 'jury' | 'appeal' | null;
   onAppeal: () => void;
 }) {
-  if (state === 'later' || state === 'skipped' || !c.verdict) {
+  const verdict = caseVerdict(c);
+  if (state === 'later' || state === 'skipped' || !verdict) {
     return (
       <div className="space-y-2">
         <ExampleTag />
@@ -550,7 +570,7 @@ function VerdictBody({
       </div>
     );
   }
-  const human = c.verdict === 'innocent';
+  const human = verdict === 'innocent';
   const losingParty = human ? c.challengerId : c.defendantId;
   return (
     <div className="space-y-2">
@@ -559,21 +579,29 @@ function VerdictBody({
         <p className={`text-lg font-serif ${human ? 'text-teal' : 'text-red-400'}`}>{human ? 'Human' : 'Not human'}</p>
         {state === 'now' && <p className="text-[11px] text-gray-500 mt-1">Final after the 7-day appeal window. Nothing moves until then.</p>}
       </div>
-      {state === 'now' && c.status === 'verdict_pending' && me === losingParty && (
-        <button
-          onClick={onAppeal}
-          disabled={busy === 'appeal'}
-          className="w-full py-2 bg-gold/20 text-gold rounded-lg text-sm hover:bg-gold/30 transition-colors disabled:opacity-50"
-        >
-          {busy === 'appeal' ? 'Sending…' : 'Appeal to a new jury'}
-        </button>
+      {state === 'now' && c.status === 'verdict_pending' && c.round === 1 && me === losingParty && (
+        <div>
+          <button
+            onClick={onAppeal}
+            disabled={busy === 'appeal'}
+            className="w-full py-2 bg-gold/20 text-gold rounded-lg text-sm hover:bg-gold/30 transition-colors disabled:opacity-50"
+          >
+            {busy === 'appeal' ? 'Sending…' : 'Appeal to a new jury'}
+          </button>
+          <p className="text-[11px] text-gray-500 mt-1.5">
+            {me === c.defendantId
+              ? 'Free for you. A new jury of the same size, with nobody from the first, decides again. One appeal per case.'
+              : 'You stake the same share of your savings again. A new jury of the same size, with nobody from the first, decides again.'}
+          </p>
+        </div>
       )}
     </div>
   );
 }
 
 function FinalBody({ state, c, me }: { state: StepState; c: CourtCaseData; me: string }) {
-  if (state !== 'done' || !c.verdict) {
+  const verdict = caseVerdict(c);
+  if (state !== 'done' || !verdict) {
     return (
       <div>
         <ExampleTag />
@@ -581,7 +609,7 @@ function FinalBody({ state, c, me }: { state: StepState; c: CourtCaseData; me: s
       </div>
     );
   }
-  const human = c.verdict === 'innocent';
+  const human = verdict === 'innocent';
   const isDefendant = me === c.defendantId;
   return (
     <p className={`text-sm ${human ? 'text-teal' : 'text-red-400'}`}>
@@ -706,10 +734,8 @@ function ComposeResponse({
     setErr(null);
     setPosting(true);
     try {
-      const payload: { text: string; attachments?: CaseAttachment[]; offers?: CaseOffer[] } = { text: text.trim() };
-      if (ready.length > 0) payload.attachments = ready.map((f) => ({ name: f.name, hash: f.hash }));
-      if (offers.length > 0) payload.offers = offers;
-      const r = await api.submitCaseArgument(caseId, wallet, payload);
+      const attachments: CaseAttachment[] = ready.map((f) => ({ name: f.name, hash: f.hash }));
+      const r = await api.submitCaseArgument(caseId, wallet, { text: text.trim(), attachments, offers });
       if (r.success) {
         setText('');
         setFiles([]);
