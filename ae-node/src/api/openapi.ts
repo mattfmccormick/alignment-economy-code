@@ -17,7 +17,55 @@ interface Endpoint {
   summary: string;
   auth: boolean;
   payload?: z.ZodType; // inner payload schema, wrapped in the signed envelope
+  body?: Record<string, unknown>; // a whole request body that is not a signed envelope (JSON schema)
 }
+
+// What the routes that check their own body read. Documentation only: the
+// route's own checks (named in each summary's file) are the rule.
+const docPayloads = {
+  evidenceUpload: z.object({
+    mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp', 'video/mp4', 'video/webm']).describe(
+      'What the file is. The node checks the bytes themselves and refuses a mismatch.',
+    ),
+    data: z.string().describe('The file as base64: at most 5 MB decoded, 10 files and 20 MB per review request'),
+  }),
+  empty: z.object({}),
+  panelOp: z.object({
+    op: z.record(z.string(), z.unknown()).describe(
+      'A panel operation signed by the account over the chain domain (verification/panel-operation.ts)',
+    ),
+  }),
+};
+
+// A protocol parameter change bundle (core/consensus/param-change.ts ParamChange).
+const PARAM_CHANGE_BODY: Record<string, unknown> = {
+  type: 'object',
+  description:
+    'The bundle itself, or { "change": bundle }. Each approval signs ae-param-change-v2 with the network id, ' +
+    'genesis hash, proposal id, key, new value, previous value and expiry height (see param-change.ts). ' +
+    'It needs approvals from more than 2/3 of the parent block\'s validators by count AND by stake. ' +
+    'Produced by `npm run param:approve` and `npm run param:bundle`.',
+  required: ['proposalId', 'key', 'value', 'previousValue', 'expiresAtHeight', 'approvals'],
+  properties: {
+    proposalId: { type: 'string', description: '32 lower-case hex characters' },
+    key: { type: 'string', description: 'The setting, for example mining.panel_size' },
+    value: { description: 'The new value' },
+    previousValue: { description: 'The value in force when the approvals were made; the change applies only while it still holds' },
+    expiresAtHeight: { type: 'integer', description: 'The last block height the change may apply in' },
+    approvals: {
+      type: 'array',
+      maxItems: 256,
+      items: {
+        type: 'object',
+        required: ['validatorAccountId', 'signature'],
+        properties: {
+          validatorAccountId: { type: 'string' },
+          signature: { type: 'string', description: 'ML-DSA-65 signature by the validator account key, lower-case hex' },
+        },
+      },
+    },
+  },
+};
 
 // Write endpoints validated by validateBody(). The payload here is exactly the
 // schema enforced at runtime.
@@ -57,6 +105,22 @@ const ENDPOINTS: Endpoint[] = [
   { method: 'get', path: '/court/cases/{id}', summary: 'Get a court case', auth: false },
   { method: 'get', path: '/evidence/uploads/mine', summary: 'List my verification photos and video on this node (owner only)', auth: true },
   { method: 'get', path: '/evidence/panels/{panelId}/files/{hash}', summary: 'Fetch one evidence file of an open review (applicant or active miner)', auth: true },
+
+  // Verification evidence files kept on this node, never on chain (routes/evidence.ts,
+  // routes/verification.ts). Each route checks its own body (docPayloads above).
+  { method: 'post', path: '/evidence/uploads', summary: 'Add one photo or short video to your next review request (kept on this node as a draft; refused past the node\'s storage quota)', auth: true, payload: docPayloads.evidenceUpload },
+  { method: 'get', path: '/evidence/uploads/mine/{hash}', summary: 'Fetch one of your own files on this node, for a preview (owner only)', auth: true },
+  { method: 'delete', path: '/evidence/uploads/{hash}', summary: 'Remove a file that is not yet part of a review (owner only)', auth: true, payload: docPayloads.empty },
+  { method: 'get', path: '/evidence/panels/{panelId}', summary: 'Which of a review\'s committed files this node holds (applicant or active miner)', auth: true },
+  { method: 'post', path: '/verification/panels', summary: 'Ask for a verification review: a signed panel_create operation that commits to your files on this node by hash; it takes effect when a block carries it', auth: true, payload: docPayloads.panelOp },
+  { method: 'post', path: '/verification/panels/{id}/withdraw', summary: 'Withdraw your open review: a signed panel_withdraw operation; it takes effect when a block carries it', auth: true, payload: docPayloads.panelOp },
+
+  // Protocol settings (routes/governance.ts). Reads are public. A change needs
+  // no login: its validator approvals are the authorization.
+  { method: 'get', path: '/governance/params', summary: 'Every protocol setting in force (value, where it came from, its bounds), the latest changes, and the network id, genesis hash and block height an approval signs', auth: false },
+  { method: 'get', path: '/governance/params/history', summary: 'Recorded setting changes, newest first (query: key, limit up to 500)', auth: false },
+  { method: 'post', path: '/governance/param-changes', summary: 'Submit an approved setting change; the node checks it, queues it for a block and gossips it, and it applies as the last lane of the block that carries it', auth: false, body: PARAM_CHANGE_BODY },
+  { method: 'get', path: '/governance/param-changes/pending', summary: 'Setting changes this node has queued for a block', auth: false },
 ];
 
 function payloadJsonSchema(payload: z.ZodType): Record<string, unknown> {
@@ -160,6 +224,8 @@ export function buildOpenApiSpec(): Record<string, unknown> {
         required: true,
         content: { 'application/json': { schema: envelope(ep.payload, ep.auth) } },
       };
+    } else if (ep.body) {
+      op.requestBody = { required: true, content: { 'application/json': { schema: ep.body } } };
     }
 
     if (ep.auth) op.security = [{ signedEnvelope: [] }];

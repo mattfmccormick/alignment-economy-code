@@ -131,7 +131,7 @@ export function Onboarding() {
   const [confirmInputs, setConfirmInputs] = useState<{ [k: number]: string }>({});
   const [confirmError, setConfirmError] = useState(false);
 
-  // Login state â€” paste a mnemonic phrase
+  // Login state: paste a mnemonic phrase
   const [loginMnemonic, setLoginMnemonic] = useState('');
 
   // Founder flow state. The founder's own keys are made on this computer; the
@@ -155,7 +155,7 @@ export function Onboarding() {
   // founder: genesis.json (public, the network spec) and their personal
   // keystore.json (private, contains their account/node/VRF keys). We
   // validate that the keystore is one of the validators listed in the
-  // genesis spec â€” otherwise the keystore is for some other network or
+  // genesis spec, otherwise the keystore is for some other network or
   // got mismatched with this spec.
   // Genesis spec shape (per ae-node/src/node/genesis-config.ts): top-level
   // accounts[] each with optional `validator` field. A validator entry IS
@@ -169,7 +169,7 @@ export function Onboarding() {
   const [joinKeystoreFilename, setJoinKeystoreFilename] = useState<string | null>(null);
   const [joinError, setJoinError] = useState<string | null>(null);
 
-  // Summary card shown on the restart-to-apply screen â€” the network ID +
+  // Summary card shown on the restart-to-apply screen: the network ID +
   // accountId the user just committed to, regardless of which onboarding
   // path they took.
   const [pendingNetworkSummary, setPendingNetworkSummary] = useState<{ networkId: string; accountId: string } | null>(null);
@@ -236,7 +236,7 @@ export function Onboarding() {
    *
    * It failed badly, too. The generic branch below used to read
    * `e.message`, and because the SDK never wraps its fetch rejection the thrown
-   * value is a TypeError â€” so what actually reached the screen was "Failed to
+   * value is a TypeError, so what actually reached the screen was "Failed to
    * fetch". The friendly "Is the platform server running?" string that had been
    * written for precisely this case was unreachable, because it only rendered
    * for non-Error throws.
@@ -960,8 +960,8 @@ export function Onboarding() {
     return (
       <div className="flex flex-col items-center justify-center min-h-dvh px-6 text-center bg-navy-dark">
         {/* AE mark: an A with two horizontal crossbars that extend past
-            the diagonals â€” same geometry as the official website logo
-            (alignment-economy-website/src/app/icon.svg, scaled 32â†’512).
+            the diagonals, same geometry as the official website logo
+            (alignment-economy-website/src/app/icon.svg, scaled 32 to 512).
             The bars + diagonals together read like a $. */}
         <div className="w-16 h-16 rounded-2xl bg-teal/20 flex items-center justify-center mb-6">
           <svg viewBox="0 0 512 512" className="w-12 h-12" aria-hidden="true">
@@ -1077,7 +1077,7 @@ export function Onboarding() {
     );
   }
 
-  // "Start a new network" â€” step 1: collect inputs.
+  // "Start a new network", step 1: collect inputs.
   if (flow === 'start-new-form') {
     const networkIdValid = /^[a-z0-9-]{3,32}$/.test(founderNetworkId.trim());
     const nameValid = founderName.trim().length > 0 && !inviteeCards.some((c) => c.name === founderName.trim());
@@ -1188,7 +1188,7 @@ export function Onboarding() {
     );
   }
 
-  // "Start a new network" â€” step 2: working state while ae-node generates.
+  // "Start a new network", step 2: working state while ae-node generates.
   // Making this computer's keys and assembling the spec is fast, so this is a
   // brief flicker most of the time. Showing it explicitly avoids a blank
   // moment if the API is slow.
@@ -1196,7 +1196,7 @@ export function Onboarding() {
     return (
       <div className="flex flex-col items-center justify-center min-h-dvh px-6 text-center bg-navy-dark">
         <div className="w-12 h-12 rounded-full bg-gold/20 flex items-center justify-center mb-4 animate-pulse">
-          <span className="text-xl text-gold">â‹¯</span>
+          <span className="text-xl text-gold">⋯</span>
         </div>
         <h2 className="text-xl font-serif text-white mb-2">Generating genesis</h2>
         <p className="text-gray-400 text-sm max-w-sm">
@@ -1360,7 +1360,7 @@ export function Onboarding() {
     return (
       <div className="flex flex-col items-center justify-start min-h-dvh px-6 bg-navy-dark py-10 overflow-y-auto">
         <div className="w-12 h-12 rounded-full bg-gold/20 flex items-center justify-center mb-4">
-          <span className="text-xl text-gold">â†’</span>
+          <span className="text-xl text-gold">→</span>
         </div>
         <h2 className="text-2xl font-serif text-white mb-2 text-center">Join an existing network</h2>
         <p className="text-gray-400 text-sm mb-6 max-w-sm text-center">
@@ -1416,7 +1416,7 @@ export function Onboarding() {
             {joinSpecFilename && joinSpec?.networkId && (
               <p className="text-[11px] text-gray-400 mt-2">
                 <span className="text-gray-500">Network:</span> <span className="font-mono text-white">{joinSpec.networkId}</span>
-                {' Â· '}
+                {' · '}
                 <span className="text-gray-500">{validatorAccounts.length} validators</span>
               </p>
             )}
@@ -1509,7 +1509,7 @@ export function Onboarding() {
             {joinKeystoreFilename && joinKeystore?.accountId && (
               <p className="text-[11px] text-gray-400 mt-2">
                 <span className="text-gray-500">Account:</span> <span className="font-mono text-white">{truncateId(joinKeystore.accountId, 16)}</span>
-                {joinKeystore.name && <> Â· <span className="text-gray-500">{joinKeystore.name}</span></>}
+                {joinKeystore.name && <> · <span className="text-gray-500">{joinKeystore.name}</span></>}
               </p>
             )}
           </div>
@@ -1566,7 +1566,7 @@ export function Onboarding() {
     return (
       <div className="flex flex-col items-center justify-center min-h-dvh px-6 text-center bg-navy-dark py-8">
         <div className="w-12 h-12 rounded-full bg-teal/20 flex items-center justify-center mb-4">
-          <span className="text-xl text-teal">âœ“</span>
+          <span className="text-xl text-teal">✓</span>
         </div>
         <h2 className="text-2xl font-serif text-white mb-2">Network saved</h2>
         <p className="text-gray-400 text-sm mb-6 max-w-sm leading-relaxed">
@@ -1732,7 +1732,7 @@ export function Onboarding() {
     return (
       <div className="flex flex-col items-center justify-center min-h-dvh px-6 text-center bg-navy-dark">
         <div className="w-12 h-12 rounded-full bg-teal/20 flex items-center justify-center mb-4 animate-pulse">
-          <span className="text-xl text-teal">â‹¯</span>
+          <span className="text-xl text-teal">⋯</span>
         </div>
         <p className="text-sm text-gray-400 max-w-sm" role="status">{progress ?? 'Working on it...'}</p>
       </div>
