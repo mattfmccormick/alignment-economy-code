@@ -441,7 +441,7 @@ describe('8. court text does not make every block slower', () => {
   });
 });
 
-describe('schema v31 migration', () => {
+describe('schema v32 migration', () => {
   it('rebuilds the court queue and fills content_hash for posts already stored', () => {
     const db = new DatabaseSync(':memory:');
     initializeSchema(db);
@@ -451,7 +451,7 @@ describe('schema v31 migration', () => {
         text TEXT NOT NULL, attachments TEXT, offers TEXT, created_at INTEGER NOT NULL, height INTEGER NOT NULL, UNIQUE (case_id, seq));
       INSERT INTO court_arguments VALUES ('arg-1', 'case-1', 1, 'acct', 'challenger', 'hello', NULL, '["call"]', 1, 1);
       CREATE TABLE pending_court_operations (id INTEGER PRIMARY KEY AUTOINCREMENT, account_id TEXT, signature TEXT, op_json TEXT, created_at INTEGER);
-      UPDATE schema_version SET version = 30;
+      UPDATE schema_version SET version = 31;
     `);
     initializeSchema(db);
     const row = db.prepare('SELECT content_hash FROM court_arguments').get() as { content_hash: string };

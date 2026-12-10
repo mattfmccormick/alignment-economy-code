@@ -54,7 +54,7 @@ payments and never settles them, and never applies miner registration, vouches,
 panels or tags. Retiring it in favour of single-validator BFT is the first item
 on the cleanup list.
 
-**The court runs on chain (December 2026, CHAIN_RULES 2026-12-09.8, schema 30).**
+**The court runs on chain (December 2026, CHAIN_RULES 2026-12-09.8, schema 30; second pass 2026-12-09.10, schema 32).**
 The node-local court (`src/court/court.ts`, `courtRunsOnThisNetwork`,
 `COURT_NOT_ON_CHAIN`) is gone. Court actions are signed court operations
 (`src/court/court-operation.ts`: file, argue, withdraw, demand_trial,
@@ -66,11 +66,17 @@ rule: from the filing block a defendant's savings cannot leave by any lane
 verified human, size 3/7/11 with the pool; votes are sealed then revealed; a
 majority of the seated jury finds not human (ties go to the defendant); one
 appeal with a fresh, non-overlapping jury; one settlement with a conservation
-check. Court burns are true burns. API routes only check, queue and gossip
+check. Second pass: the jury pool is fixed when a case moves to trial
+(`court_jury_pool`), conflicts are the vouches active at filing
+(`court_case_conflicts`), the seed adds the seed block's sealed certificate;
+a filing needs 3 possible jurors and a dismissal costs the challenger the
+minimum stake; a frozen challenger's payouts wait in `court_deferred_payouts`;
+open cases carry across a continuation (`src/court/continuation.ts`); the apps
+read court numbers from `GET /governance/params` (`lib/courtParams.ts`). Court burns are true burns. API routes only check, queue and gossip
 signed operations (`src/api/routes/court.ts`); the apps sign them
 (`lib/court-ops.ts`). The court tables (`COURT_CONSENSUS_TABLES` in
 `src/court/tables.ts`) are appended to the enforced state root's
-`STATE_TABLES`, every column hashed; the queue `pending_court_operations` is
+`STATE_TABLES`, every column hashed (a post's text through `content_hash`); the queue `pending_court_operations` is
 in `EXCLUDED_TABLES`. Gate test: `tests/court-chain.e2e.ts` (3 validators,
 so any court divergence would halt that chain). The October notes below describe the old court and
 are kept for history; where they disagree, the code above wins.

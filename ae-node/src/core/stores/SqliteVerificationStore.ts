@@ -167,6 +167,15 @@ export class SqliteVerificationStore implements IVerificationStore {
       .run(panelId);
   }
 
+  refusePanel(panelId: string, closedAt: number, medianScore: number): void {
+    this.db
+      .prepare(
+        `UPDATE verification_panels SET status = 'refused', completed_at = ?, median_score = ?
+          WHERE id = ? AND status IN ('pending', 'in_progress')`,
+      )
+      .run(closedAt, medianScore, panelId);
+  }
+
   withdrawPanel(panelId: string, closedAt: number): void {
     this.db
       .prepare(

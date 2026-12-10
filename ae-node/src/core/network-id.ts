@@ -144,4 +144,30 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
 // are sealed then revealed, and one settlement moves every point of a case. A
 // defendant's savings are frozen from the filing block on. The court tables
 // join the state root (core/state-root.ts).
-export const CHAIN_RULES_VERSION = '2026-12-09.8';
+// 2026-12-09.9 (lanes, second pass): a validator seat records the height it was
+// bonded at (validators.bonded_height, carried into validator_unbonding), and
+// double-sign evidence slashes only stake whose seat covered the offense height,
+// so stake bonded after the offense is safe; a seat slashed once (the last
+// validator, who keeps its seat) is never slashed again, and its stake unbonds
+// as 'slashed'. Both columns join the state root. A panel whose scores reach a
+// median above zero but names a file another account's completed panel already
+// used closes as 'refused' and leaves percentHuman alone. A panel_create from
+// an account that withdrew a review in the last hour (block time) is skipped.
+// Slash records log as 'slash_to_fee_pool' instead of 'court_burn'.
+// 2026-12-09.10 (court, second pass): a post's files are stored canonically
+// and the state root hashes a digest of each post (court_arguments.content_hash)
+// instead of its text; posts of cases closed 90 days ago leave state. A court
+// lane over 2,000,000 bytes, control characters in court text, and one op twice
+// under two signature spellings are refused. A filing needs 3 possible jurors
+// and the counterpart of a duplicate case must have joined before the
+// defendant; jury conflicts are the vouches active at filing
+// (court_case_conflicts); the pool is fixed when a case moves to trial
+// (court_jury_pool) and the seed adds the seed block's sealed certificate, drawn
+// at seed + 2, at most 10 draws a block. A dismissal costs the challenger the
+// minimum stake and starts the refile cooldown; protection after an innocent
+// verdict is court.protection_window_days against the same challenger and
+// court.protection_window_others_days against others. A frozen challenger
+// cannot withdraw, and payouts from their stakes wait in court_deferred_payouts.
+// A guilty last validator keeps its bonded stake. A party may post 50,000
+// characters per case. Four unread court settings are gone.
+export const CHAIN_RULES_VERSION = '2026-12-09.10';

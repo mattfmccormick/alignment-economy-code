@@ -76,6 +76,14 @@ export interface IVerificationStore {
    */
   completePanel(panelId: string, completedAt: number, medianScore: number): void;
 
+  /**
+   * Close a panel that reached its scores but used a file that already
+   * verified another account: status 'refused', the median kept for the
+   * record, its files NOT recorded as used, percentHuman untouched (the
+   * caller does not write it).
+   */
+  refusePanel(panelId: string, closedAt: number, medianScore: number): void;
+
   /** Close an open panel the applicant withdrew. No-op when it is not open. */
   withdrawPanel(panelId: string, closedAt: number): void;
 

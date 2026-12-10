@@ -70,19 +70,35 @@
 // skips the same ops). Before, the API alone checked them; a create that came
 // in by gossip or straight in a block could open a second panel for the same
 // person, a panel for a company, or a panel naming someone else's files.
-//   - panel_create: an individual account, no open panel of its own, at most
-//     MAX_PANEL_CREATES_PER_BLOCK per block, an evidence host that is not this
-//     computer's own address on a network of more than one validator, and no
-//     file already used by another account's COMPLETED panel (score above
-//     zero). Open, withdrawn and expired panels do not count, so naming a
-//     stranger's file hashes in your own request cannot lock them out.
+//   - panel_create: an individual account, no open panel of its own, no
+//     withdrawal of its own in the last PANEL_WITHDRAW_COOLDOWN_SEC (block
+//     time), at most MAX_PANEL_CREATES_PER_BLOCK per block, an evidence host
+//     that is not this computer's own address on a network of more than one
+//     validator, and no file already used by another account's COMPLETED
+//     panel (score above zero). Open, withdrawn and expired panels do not
+//     count, so naming a stranger's file hashes in your own request cannot
+//     lock them out.
 //   - panel_score: an open panel (by the block timestamp), an active miner
 //     who is not the applicant and has not scored it.
 //   - panel_withdraw: the applicant's own open panel.
 //   - every op: signed no more than a day before the block (5 minutes of
 //     clock skew allowed the other way), so a skipped op cannot be replayed.
-// The local queue is capped (MAX_PENDING_PANEL_OPERATIONS in all, a share per
-// account, one waiting create per account) and dedupes on the signature.
+// Completion checks the files again (two requests naming the same file can be
+// open at once): the first to complete wins, the other closes as 'refused'.
+//
+// The local queue (December 2026, second pass) has a separate share per op
+// type, so a flood of cheap requests from unverified accounts can never crowd
+// out miners' scores for panels already open: requests, scores and
+// withdrawals each have their own cap (MAX_PENDING_PANEL_CREATES / _SCORES /
+// _WITHDRAWS). Requests also remember who handed them over: 'local' (this
+// node's API) or 'peer:<public key>' (gossip, keyed on the key peer.ts
+// authenticated). One peer may hold at most MAX_PENDING_PANEL_CREATES_PER_PEER
+// requests, gossiped requests stop being taken once PEER_PANEL_CREATE_QUEUE_LIMIT
+// are waiting (the rest is kept for this node's own users), and the proposer
+// drains this node's own users first, then one from each peer in turn. Every
+// account holds at most MAX_PENDING_PANEL_OPERATIONS_PER_ACCOUNT ops, one
+// waiting request, and one waiting score or withdrawal per panel. The queue
+// dedupes on the signature.
 //
 // Which chain: every op is signed behind the chain prefix (network id and
 // genesis hash, core/chain-domain.ts), and the panel and review ids derive
@@ -154,10 +170,37 @@ export const OPEN_PANEL_STATUSES: ReadonlySet<string> = new Set(['pending', 'in_
 export const MAX_PANEL_CREATES_PER_BLOCK = 10;
 /** Most panel ops of any kind one block may carry (block validation refuses more). */
 export const MAX_PANEL_OPERATIONS_PER_BLOCK = 200;
-/** Most panel ops this node holds waiting for a block. */
-export const MAX_PENDING_PANEL_OPERATIONS = 10_000;
-/** Most of those one account may hold (a busy miner scores many panels). */
+/**
+ * Most review requests this node holds waiting for a block. A request needs
+ * only an individual account (no verification, no stake), so this share is
+ * kept apart from the scores below: filling it slows new requests, never the
+ * reviews of panels already open. At 10 per block it drains in 200 blocks.
+ */
+export const MAX_PENDING_PANEL_CREATES = 2_000;
+/**
+ * Most miners' scores held waiting. Only an active miner can sign one, and
+ * each miner one per open panel, so this share is reserved for real reviews.
+ */
+export const MAX_PENDING_PANEL_SCORES = 6_000;
+/** Most withdrawals held waiting (one per open panel). */
+export const MAX_PENDING_PANEL_WITHDRAWS = 2_000;
+/** Most panel ops this node holds waiting for a block, all types together. */
+export const MAX_PENDING_PANEL_OPERATIONS = MAX_PENDING_PANEL_CREATES + MAX_PENDING_PANEL_SCORES + MAX_PENDING_PANEL_WITHDRAWS;
+/** Past this many waiting requests, gossiped requests are refused; the rest is kept for this node's own users. */
+export const PEER_PANEL_CREATE_QUEUE_LIMIT = 1_500;
+/** Most waiting requests that came from any one peer. */
+export const MAX_PENDING_PANEL_CREATES_PER_PEER = 200;
+/** Most panel ops one account may hold (a busy miner scores many panels). */
 export const MAX_PENDING_PANEL_OPERATIONS_PER_ACCOUNT = 50;
+/**
+ * After a withdrawal lands, the same account waits this long (block time)
+ * before a new request applies. Slows an account that opens and withdraws
+ * requests over and over to take block room and miners' attention.
+ */
+export const PANEL_WITHDRAW_COOLDOWN_SEC = 3600;
+
+/** Who handed this node a panel op: its own API, or a peer by its authenticated public key. */
+export type PanelOpSource = 'local' | `peer:${string}`;
 
 // Defensive about types: this also runs on ops straight off the wire (hashing,
 // queue cleanup) before or without a shape check, and must never throw there.
@@ -414,8 +457,18 @@ function panelLaneRuleProblem(db: DatabaseSync, op: PanelOperation, atSec: numbe
     const acct = getAccount(db, op.accountId);
     if (!acct) return `account not found: ${op.accountId}`;
     if (acct.type !== 'individual') return 'only individual accounts can be verified';
-    const open = verif.findPanelsByAccount(op.accountId).find((p) => isPanelOpenAt(p, atSec));
+    const panels = verif.findPanelsByAccount(op.accountId);
+    const open = panels.find((p) => isPanelOpenAt(p, atSec));
     if (open) return 'you already have a review open; withdraw it first to start a new one';
+    // completed_at of a withdrawn panel is the block timestamp that closed it.
+    const lastWithdrawn = panels.reduce(
+      (latest, p) => (p.status === 'withdrawn' && p.completedAt !== null ? Math.max(latest, p.completedAt) : latest),
+      Number.NEGATIVE_INFINITY,
+    );
+    if (atSec < lastWithdrawn + PANEL_WITHDRAW_COOLDOWN_SEC) {
+      const minutes = Math.max(1, Math.ceil((lastWithdrawn + PANEL_WITHDRAW_COOLDOWN_SEC - atSec) / 60));
+      return `you withdrew a review recently; you can start a new one in about ${minutes} minute${minutes === 1 ? '' : 's'}`;
+    }
     if (op.evidenceHashes.length > 0) {
       // A loopback address sends every miner on another computer to their own
       // machine. Fine on a one-validator chain (wallet, miner and node share a
@@ -543,11 +596,32 @@ export function applyPanelOperation(
     const median = Math.round(
       sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid],
     );
+    // One file verifies one person. The create-time check cannot catch two
+    // requests naming the same file that are open at once (on two host nodes,
+    // say): neither file is "used" until a panel completes. So check again
+    // here, from chain state only: the first to complete wins, and a later
+    // one closes as 'refused' without raising percentHuman.
+    if (median > 0 && usesFileThatVerifiedAnother(verif, panel.accountId, panel.evidenceHashes)) {
+      verif.refusePanel(op.panelId, blockTimestampSec, median);
+      return op.panelId;
+    }
     verif.completePanel(op.panelId, blockTimestampSec, median);
     updatePercentHuman(db, panel.accountId, median);
     return op.panelId;
   }
   return null;
+}
+
+/** Does any of these files belong to another account's completed review with a score above zero? */
+function usesFileThatVerifiedAnother(
+  verif: ReturnType<typeof verificationStore>,
+  accountId: string,
+  evidenceHashes: readonly string[] | null | undefined,
+): boolean {
+  for (const h of evidenceHashes ?? []) {
+    if (verif.findPanelAccountsByEvidenceHash(h, accountId).length > 0) return true;
+  }
+  return false;
 }
 
 /**
@@ -617,37 +691,64 @@ function opKey(op: PanelOperation): string {
   return sha256(`panel.op.key\n${String(op.signature)}`);
 }
 
+const PENDING_CAP_BY_TYPE: Record<PanelOperation['type'], number> = {
+  panel_create: MAX_PENDING_PANEL_CREATES,
+  panel_score: MAX_PENDING_PANEL_SCORES,
+  panel_withdraw: MAX_PENDING_PANEL_WITHDRAWS,
+};
+
+const QUEUE_FULL_MESSAGE: Record<PanelOperation['type'], string> = {
+  panel_create: 'this node has too many review requests waiting for a block; try again in a few minutes',
+  panel_score: 'this node has too many review scores waiting for a block; try again in a few minutes',
+  panel_withdraw: 'this node has too many withdrawals waiting for a block; try again in a few minutes',
+};
+
+function countQueued(db: DatabaseSync, where: string, ...params: Array<string | number>): number {
+  const row = db.prepare(`SELECT COUNT(*) AS c FROM pending_panel_operations WHERE ${where}`).get(...params) as {
+    c: number;
+  };
+  return Number(row.c);
+}
+
 /**
- * Why this node's queue will not take `op`, or null. Bounds the queue in all
- * and per account, and keeps one waiting create per account (a second could
- * never apply while the first is open). The same op again (same signature) is
- * not a problem: enqueuePanelOperation ignores it.
+ * Why this node's queue will not take `op` from `source`, or null.
+ *
+ *   - each op type has its own cap, so requests (which anyone with an
+ *     individual account can sign) never take the room kept for miners'
+ *     scores and applicants' withdrawals;
+ *   - a gossiped request counts against its peer's share, and is refused
+ *     once PEER_PANEL_CREATE_QUEUE_LIMIT requests wait (the rest is for this
+ *     node's own users);
+ *   - an account holds at most MAX_PENDING_PANEL_OPERATIONS_PER_ACCOUNT ops,
+ *     one waiting request (a second could never apply while the first is
+ *     open), and one waiting score or withdrawal per panel.
+ *
+ * The same op again (same signature) is not a problem: enqueuePanelOperation
+ * ignores it.
  */
-export function panelQueueProblem(db: DatabaseSync, op: PanelOperation): string | null {
+export function panelQueueProblem(db: DatabaseSync, op: PanelOperation, source: PanelOpSource = 'local'): string | null {
   if (db.prepare('SELECT 1 FROM pending_panel_operations WHERE op_key = ?').get(opKey(op))) return null;
-  const total = db.prepare('SELECT COUNT(*) AS c FROM pending_panel_operations').get() as { c: number };
-  if (Number(total.c) >= MAX_PENDING_PANEL_OPERATIONS) {
-    return 'this node has too many review operations waiting for a block; try again in a few minutes';
+  const sameType = countQueued(db, 'op_type = ?', op.type);
+  if (sameType >= PENDING_CAP_BY_TYPE[op.type]) return QUEUE_FULL_MESSAGE[op.type];
+  if (op.type === 'panel_create' && source !== 'local') {
+    if (sameType >= PEER_PANEL_CREATE_QUEUE_LIMIT) {
+      return "review requests are nearly full here; keeping the rest for this node's own users";
+    }
+    if (countQueued(db, "op_type = 'panel_create' AND source = ?", source) >= MAX_PENDING_PANEL_CREATES_PER_PEER) {
+      return `this peer already has ${MAX_PENDING_PANEL_CREATES_PER_PEER} review requests waiting here`;
+    }
   }
-  const mine = db
-    .prepare('SELECT COUNT(*) AS c FROM pending_panel_operations WHERE account_id = ?')
-    .get(op.accountId) as { c: number };
-  if (Number(mine.c) >= MAX_PENDING_PANEL_OPERATIONS_PER_ACCOUNT) {
+  if (countQueued(db, 'account_id = ?', op.accountId) >= MAX_PENDING_PANEL_OPERATIONS_PER_ACCOUNT) {
     return 'this account has too many review operations waiting for a block';
   }
   if (op.type === 'panel_create') {
-    const rows = db
-      .prepare('SELECT op_json FROM pending_panel_operations WHERE account_id = ?')
-      .all(op.accountId) as Array<{ op_json: string }>;
-    for (const r of rows) {
-      try {
-        if ((JSON.parse(r.op_json) as PanelOperation).type === 'panel_create') {
-          return 'a review request from this account is already waiting for a block';
-        }
-      } catch {
-        /* a malformed row is dropped at the next drain */
-      }
+    if (countQueued(db, "account_id = ? AND op_type = 'panel_create'", op.accountId) > 0) {
+      return 'a review request from this account is already waiting for a block';
     }
+  } else if (countQueued(db, 'account_id = ? AND op_type = ? AND panel_id = ?', op.accountId, op.type, op.panelId) > 0) {
+    return op.type === 'panel_score'
+      ? 'a score from this miner for this review is already waiting for a block'
+      : 'a withdrawal of this review is already waiting for a block';
   }
   return null;
 }
@@ -655,26 +756,29 @@ export function panelQueueProblem(db: DatabaseSync, op: PanelOperation): string 
 /**
  * Everything gossip receipt checks before a peer's op may enter this node's
  * queue (the signature is checked separately, after these cheaper reads): the
- * shape, the lane rules at this node's clock, and the queue bounds.
+ * shape, the lane rules at this node's clock, and the queue bounds for
+ * `source` (the peer that sent it).
  */
 export function panelAdmissionProblem(
   db: DatabaseSync,
   op: PanelOperation,
   nowSec: number = Math.floor(Date.now() / 1000),
+  source: PanelOpSource = 'local',
 ): string | null {
-  return validatePanelOperationApplicable(db, op, nowSec) ?? panelQueueProblem(db, op);
+  return validatePanelOperationApplicable(db, op, nowSec) ?? panelQueueProblem(db, op, source);
 }
 
 /**
- * Queue an op for the next block this node proposes. Callers check it first
- * (signature, panelAdmissionProblem). The same op again is ignored: returns
- * the new row id, or 0 when it was already queued.
+ * Queue an op for the next block this node proposes, remembering who handed
+ * it over. Callers check it first (signature, panelAdmissionProblem). The
+ * same op again is ignored: returns the new row id, or 0 when it was already
+ * queued.
  */
-export function enqueuePanelOperation(db: DatabaseSync, op: PanelOperation): number {
+export function enqueuePanelOperation(db: DatabaseSync, op: PanelOperation, source: PanelOpSource = 'local'): number {
   const result = db
     .prepare(
-      `INSERT OR IGNORE INTO pending_panel_operations (account_id, op_json, created_at, panel_id, op_key)
-       VALUES (?, ?, ?, ?, ?)`,
+      `INSERT OR IGNORE INTO pending_panel_operations (account_id, op_json, created_at, panel_id, op_key, op_type, source)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       op.accountId,
@@ -682,19 +786,28 @@ export function enqueuePanelOperation(db: DatabaseSync, op: PanelOperation): num
       Math.floor(Date.now() / 1000),
       panelIdOf(op, chainDomain(db)),
       opKey(op),
+      op.type,
+      source,
     );
   return Number(result.changes) > 0 ? Number(result.lastInsertRowid) : 0;
 }
 
 /**
- * Panel ops for the next block this node proposes, oldest first.
+ * Panel ops for the next block this node proposes.
  *
- * Re-checks every entry against the lane rules at `nowSec` and deletes the ones
- * that can no longer apply (the applicant opened another review, the panel
- * closed, the miner already scored, a malformed row), so one dead op never
- * makes this node's blocks skip work forever. Takes at most `limit` ops and
- * MAX_PANEL_CREATES_PER_BLOCK creates, at most one create per account and one
- * score per miner and panel; the rest wait for the next block.
+ * Re-checks every entry it reads against the lane rules at `nowSec` (the
+ * block's timestamp, so the proposer judges ops exactly as the validators
+ * will) and deletes the ones that can no longer apply (the applicant opened
+ * another review, the panel closed, the miner already scored, a malformed
+ * row), so one dead op never makes this node's blocks skip work forever.
+ *
+ * Takes at most `limit` ops: first up to MAX_PANEL_CREATES_PER_BLOCK requests,
+ * this node's own users' first (oldest first), then one from each peer in turn
+ * (each peer's oldest, then each peer's second, and so on), at most one per
+ * account; then miners' scores and withdrawals, oldest first, one per miner
+ * and panel. Requests are capped at 10 a block, so scores always have room.
+ * The rest wait for the next block. Scores and withdrawals go first in the
+ * block, then the requests.
  */
 export function drainPanelOperations(
   db: DatabaseSync,
@@ -702,48 +815,84 @@ export function drainPanelOperations(
   nowSec: number = Math.floor(Date.now() / 1000),
 ): PanelOperation[] {
   const cap = Math.min(limit, MAX_PANEL_OPERATIONS_PER_BLOCK);
-  const picked: PanelOperation[] = [];
-  const createsBy = new Set<string>();
-  const scoredBy = new Set<string>();
   const drop = db.prepare('DELETE FROM pending_panel_operations WHERE id = ?');
+  const read = db.prepare('SELECT op_json FROM pending_panel_operations WHERE id = ?');
+  const usable = (id: number, json: string | undefined): PanelOperation | null => {
+    let op: PanelOperation | null = null;
+    try {
+      op = json === undefined ? null : (JSON.parse(json) as PanelOperation);
+    } catch {
+      op = null;
+    }
+    if (
+      !op ||
+      panelOperationShapeProblem(op) !== null ||
+      !getAccount(db, op.accountId) ||
+      panelOperationProblem(db, op, nowSec) !== null
+    ) {
+      drop.run(id);
+      return null;
+    }
+    return op;
+  };
+
+  // Requests: local first, then round robin over peers. Ids only, so a long
+  // queue costs a list of integers; each row is read when its turn comes.
+  const creates: PanelOperation[] = [];
+  const createsBy = new Set<string>();
+  const createCap = Math.min(cap, MAX_PANEL_CREATES_PER_BLOCK);
+  if (createCap > 0) {
+    const ids = (
+      db
+        .prepare(
+          `SELECT id FROM (
+             SELECT id, CASE WHEN source = 'local' THEN 0 ELSE 1 END AS grp,
+                    ROW_NUMBER() OVER (PARTITION BY source ORDER BY id) AS rk
+               FROM pending_panel_operations WHERE op_type = 'panel_create'
+           ) ORDER BY grp ASC, rk ASC, id ASC`,
+        )
+        .all() as Array<{ id: number }>
+    ).map((r) => r.id);
+    for (const id of ids) {
+      if (creates.length >= createCap) break;
+      const op = usable(id, (read.get(id) as { op_json: string } | undefined)?.op_json);
+      if (!op) continue;
+      if (op.type !== 'panel_create' || createsBy.has(op.accountId)) continue;
+      createsBy.add(op.accountId);
+      creates.push(op);
+    }
+  }
+
+  // Scores and withdrawals (and any row whose type was never recorded),
+  // oldest first.
+  const others: PanelOperation[] = [];
+  const seen = new Set<string>();
   const page = db.prepare(
     `SELECT id, op_json FROM pending_panel_operations
-      WHERE id > ? ORDER BY id ASC LIMIT ?`,
+      WHERE id > ? AND (op_type IS NULL OR op_type != 'panel_create') ORDER BY id ASC LIMIT ?`,
   );
   let afterId = 0;
-  while (picked.length < cap) {
+  while (others.length + creates.length < cap) {
     const rows = page.all(afterId, 200) as Array<{ id: number; op_json: string }>;
     if (rows.length === 0) break;
     for (const row of rows) {
-      if (picked.length >= cap) break;
+      if (others.length + creates.length >= cap) break;
       afterId = row.id;
-      let op: PanelOperation | null = null;
-      try {
-        op = JSON.parse(row.op_json) as PanelOperation;
-      } catch {
-        op = null;
-      }
-      if (
-        !op ||
-        panelOperationShapeProblem(op) !== null ||
-        !getAccount(db, op.accountId) ||
-        panelOperationProblem(db, op, nowSec) !== null
-      ) {
+      const op = usable(row.id, row.op_json);
+      if (!op) continue;
+      if (op.type === 'panel_create') {
+        // Every request is queued with its type; one without is from a
+        // hand-edited queue and goes.
         drop.run(row.id);
         continue;
       }
-      if (op.type === 'panel_create') {
-        if (createsBy.size >= MAX_PANEL_CREATES_PER_BLOCK || createsBy.has(op.accountId)) continue;
-        createsBy.add(op.accountId);
-      } else if (op.type === 'panel_score') {
-        const key = `${op.accountId}|${op.panelId}`;
-        if (scoredBy.has(key)) continue;
-        scoredBy.add(key);
-      }
-      picked.push(op);
+      const key = `${op.type}|${op.accountId}|${op.panelId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      others.push(op);
     }
   }
-  return picked;
+  return [...others, ...creates];
 }
 
 export function removeAppliedPanelOperations(db: DatabaseSync, applied: PanelOperation[]): number {

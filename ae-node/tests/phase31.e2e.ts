@@ -79,6 +79,9 @@ interface ValidatorSpec {
   accountId: string;
   identity: NodeIdentity;
   vrfPublicKey: string;
+  /** One account key per validator, shared by every node, so every node's
+   *  accounts table is identical (the enforced state root compares them). */
+  accountPublicKey: string;
 }
 
 function buildValidatorSpecs(n: number): ValidatorSpec[] {
@@ -88,6 +91,7 @@ function buildValidatorSpecs(n: number): ValidatorSpec[] {
       accountId: `validator-${i}`,
       identity: generateNodeIdentity(),
       vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
+      accountPublicKey: generateKeyPair().publicKey,
     });
   }
   return out;
@@ -97,7 +101,26 @@ function buildValidatorSpecs(n: number): ValidatorSpec[] {
  * Set up one node's DB. Registers all validators + creates sender +
  * receiver accounts (with the supplied keypairs so id is deterministic).
  */
+// Every node must start from identical state (the enforced state root compares
+// it at block 1). The genesis block and account rows take their time from the
+// clock, so pin it while each node's database is built.
+const SETUP_NOW = Date.now();
+
 function setupNodeDb(
+  specs: ValidatorSpec[],
+  sender: { publicKey: string; privateKey: string },
+  receiver: { publicKey: string },
+): { db: DatabaseSync; set: SqliteValidatorSet; senderId: string; receiverId: string } {
+  const realNow = Date.now;
+  Date.now = () => SETUP_NOW;
+  try {
+    return setupNodeDbAtPinnedTime(specs, sender, receiver);
+  } finally {
+    Date.now = realNow;
+  }
+}
+
+function setupNodeDbAtPinnedTime(
   specs: ValidatorSpec[],
   sender: { publicKey: string; privateKey: string },
   receiver: { publicKey: string },
@@ -107,7 +130,7 @@ function setupNodeDb(
   // Register all validators (re-use Phase 30's pattern: create account,
   // override its id with the deterministic spec.accountId).
   for (const spec of specs) {
-    const acct = createAccount(db, 'individual', 1, 100);
+    const acct = createAccount(db, 'individual', 1, 100, spec.accountPublicKey);
     db.prepare('UPDATE accounts SET id = ? WHERE id = ?').run(
       spec.accountId,
       acct.account.id,
@@ -219,7 +242,7 @@ describe('Phase 31: BFT block production with a real transaction', () => {
     const proposerIndex = specs.findIndex((s) => s.accountId === proposerInfo.accountId);
     assert.ok(proposerIndex >= 0, 'proposer must be one of our specs');
 
-    // Submit a real signed tx to the PROPOSER's DB only.
+    // Submit a real signed tx to the PROPOSER's DB only (as pending, like the API).
     const txAmount = pts(100);
     const txTimestamp = Math.floor(Date.now() / 1000);
     const payload = {
@@ -243,7 +266,7 @@ describe('Phase 31: BFT block production with a real transaction', () => {
       memo: '',
       timestamp: txTimestamp,
       signature: txSig,
-    });
+    }, { defer: true }); // filed as pending, as POST /transactions does; it moves no balance until the block applies it
     const txId = result.transaction.id;
 
     // Sanity: proposer's DB shows the tx pending; followers don't have it yet

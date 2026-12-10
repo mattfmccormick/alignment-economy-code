@@ -120,19 +120,19 @@ export const COURT_CONSENSUS_TABLES: readonly StateTableSpec[] = [
     table: 'court_case_conflicts',
     columns: ['case_id', 'account_id'],
     orderBy: ['case_id', 'account_id'],
-    why: 'Who had an active vouch with a party at the filing block; the jury pool leaves them out (schema v31).',
+    why: 'Who had an active vouch with a party at the filing block; the jury pool leaves them out (schema v32).',
   },
   {
     table: 'court_jury_pool',
     columns: ['case_id', 'round', 'juror_account_id', 'miner_id'],
     orderBy: ['case_id', 'round', 'juror_account_id'],
-    why: 'The pool a jury round is drawn from, fixed before the seed is known (schema v31).',
+    why: 'The pool a jury round is drawn from, fixed before the seed is known (schema v32).',
   },
   {
     table: 'court_deferred_payouts',
     columns: ['id', 'case_id', 'holder_id', 'recipient_id', 'amount', 'kind', 'created_at'],
     orderBy: ['id'],
-    why: "Payouts from a frozen challenger's stakes, held until the challenger's own case ends (schema v31).",
+    why: "Payouts from a frozen challenger's stakes, held until the challenger's own case ends (schema v32).",
   },
 ];
 

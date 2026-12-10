@@ -73,6 +73,9 @@ describe('changeMeta / amountSign', () => {
   it('maps known change types and falls back for unknown ones', () => {
     expect(changeMeta('tx_receive').direction).toBe('in');
     expect(changeMeta('court_burn').direction).toBe('out');
+    // A validator slash moves stake to the fee pool; it has its own label.
+    expect(changeMeta('slash_to_fee_pool').direction).toBe('out');
+    expect(changeMeta('slash_to_fee_pool').label).not.toBe(changeMeta('court_burn').label);
     expect(changeMeta('rebase').direction).toBe('neutral');
     const unknown = changeMeta('brand_new_type');
     expect(unknown.direction).toBe('neutral');

@@ -1,13 +1,18 @@
 import { DatabaseSync } from 'node:sqlite';
 import { courtArgumentContentHash } from '../court/argument-hash.js';
 
-export const SCHEMA_VERSION = 31;
+export const SCHEMA_VERSION = 32;
 
 // Evidence files an applicant uploads for a verification panel do NOT live in
 // this database (schema v28). They sit in a separate evidence database next to
 // it (verification/evidence-files.ts), so uploads can never fill the file that
 // holds consensus state. v25 to v27 kept them here in an evidence_files table;
 // the v28 migration drops it.
+
+// Indexes on columns added in v31 (kept out of INDEXES, like the two below).
+const V31_INDEXES = `
+  CREATE INDEX IF NOT EXISTS idx_pending_panel_ops_type ON pending_panel_operations(op_type, source);
+`;
 
 // Indexes on columns added in v28. Kept out of INDEXES for the same reason as
 // V26_INDEXES: older migrations re-run INDEXES before the v28 columns exist.
@@ -140,7 +145,7 @@ export const COURT_TABLES = `
     offers TEXT,
     created_at INTEGER NOT NULL,
     height INTEGER NOT NULL,
-    -- sha256 over text, attachments and offers (schema v31): the state root
+    -- sha256 over text, attachments and offers (schema v32): the state root
     -- hashes this instead of the long text (court/case-apply.ts).
     content_hash TEXT NOT NULL DEFAULT '',
     UNIQUE (case_id, seq)
@@ -169,7 +174,7 @@ export const COURT_TABLES = `
     PRIMARY KEY (case_id, round, juror_account_id)
   );
   -- Who had an active vouch either way with a party at the filing block
-  -- (schema v31). The jury pool leaves them out; vouches made or pulled later
+  -- (schema v32). The jury pool leaves them out; vouches made or pulled later
   -- change nothing. Deleted when the case closes.
   CREATE TABLE IF NOT EXISTS court_case_conflicts (
     case_id TEXT NOT NULL,
@@ -177,7 +182,7 @@ export const COURT_TABLES = `
     PRIMARY KEY (case_id, account_id)
   );
   -- The eligible pool of a case's jury round, fixed in the block that moves the
-  -- case to trial, before the seed is known (schema v31). The draw reads only
+  -- case to trial, before the seed is known (schema v32). The draw reads only
   -- this; it is deleted once the draw has run.
   CREATE TABLE IF NOT EXISTS court_jury_pool (
     case_id TEXT NOT NULL,
@@ -187,7 +192,7 @@ export const COURT_TABLES = `
     PRIMARY KEY (case_id, round, juror_account_id)
   );
   -- Payouts held back from the stakes of a challenger who is frozen (a
-  -- defendant in another case) when their own case ends (schema v31). The
+  -- defendant in another case) when their own case ends (schema v32). The
   -- amount stays in the holder's locked balance until the holder's case ends:
   -- found human (or dismissed, or withdrawn) pays the recipient; found not
   -- human takes it with the rest of the holder's points.
@@ -200,7 +205,7 @@ export const COURT_TABLES = `
     kind TEXT NOT NULL,
     created_at INTEGER NOT NULL
   );
-  -- This node's queue (schema v31 shape). source: 'local' (this node's API) or
+  -- This node's queue (schema v32 shape). source: 'local' (this node's API) or
   -- 'peer:<key>' (gossip, by the sender's authenticated key), for per-source
   -- shares. op_key: hash of the operation's canonical fields, one row per
   -- operation however its signature is written. op_timestamp: when it was
@@ -495,11 +500,17 @@ const TABLES = `
   -- until the double-sign evidence window has passed (schema v27,
   -- core/consensus/unbonding.ts). Chain state, written and released only while
   -- applying a block. amount is a fixed-precision bigint as text.
+  --
+  -- bonded_height (schema v31): the height of the block that seated the
+  -- validator for the stake in this record. The seat signed blocks
+  -- bonded_height+1 through started_height, so only an offense in that range
+  -- can slash the record (stake bonded after an offense is not touched).
   CREATE TABLE IF NOT EXISTS validator_unbonding (
     account_id TEXT NOT NULL,
     amount TEXT NOT NULL,
     started_height INTEGER NOT NULL,
     reason TEXT NOT NULL,
+    bonded_height INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (account_id, started_height, reason)
   );
 
@@ -751,6 +762,14 @@ ${REQUEST_NONCES_TABLE}
   --
   -- Stake is locked when registering and unlocked on deregister. Slashing
   -- (forfeiting stake for misbehavior) lives in a future session.
+  --
+  -- bonded_height (schema v31): the height of the block that seated this
+  -- validator (0 for a genesis validator). The seat signs from the next block
+  -- on, so a double-sign at height h can slash the active stake only when
+  -- bonded_height < h. double_sign_slashed: 1 once the active stake has been
+  -- slashed for double-signing in this seat (only the last validator keeps its
+  -- seat after a slash); it is not slashed again. Both reset when a returning
+  -- validator takes a new seat.
   CREATE TABLE IF NOT EXISTS validators (
     account_id TEXT PRIMARY KEY,
     node_public_key TEXT NOT NULL UNIQUE,
@@ -759,6 +778,8 @@ ${REQUEST_NONCES_TABLE}
     is_active INTEGER NOT NULL DEFAULT 1,
     registered_at INTEGER NOT NULL,
     deregistered_at INTEGER,
+    bonded_height INTEGER NOT NULL DEFAULT 0,
+    double_sign_slashed INTEGER NOT NULL DEFAULT 0,
     FOREIGN KEY (account_id) REFERENCES accounts(id)
   );
 
@@ -835,12 +856,21 @@ ${REQUEST_NONCES_TABLE}
   -- 'peer:<nodeId>' of the peer that gossiped it. The proposer drains local
   -- ones first and each peer may hold only a share of the queue, so one
   -- sender cannot crowd out everyone else's sign-ups.
+  --
+  -- pow_bits and gossiped_at (schema v31): how many leading zero bits the
+  -- entry's proof of work really has, so the periodic re-check
+  -- (account-registration.ts maintainAccountRegistrationQueue) drops entries
+  -- a busier hour no longer accepts with one comparison (NULL on older rows:
+  -- worked out then), and when this node last sent it to its peers, so the
+  -- re-check sends the longest-silent survivors again.
   CREATE TABLE IF NOT EXISTS pending_account_registrations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     account_id TEXT NOT NULL UNIQUE,
     registration_json TEXT NOT NULL,
     created_at INTEGER NOT NULL,
-    source TEXT NOT NULL DEFAULT 'local'
+    source TEXT NOT NULL DEFAULT 'local',
+    pow_bits INTEGER,
+    gossiped_at INTEGER
   );
 
   -- Signed vouch operations (create / withdraw) awaiting inclusion in a block
@@ -880,13 +910,20 @@ ${REQUEST_NONCES_TABLE}
   -- evidence cleanup can tell a request still waiting for a block from one
   -- that will never land. op_key: sha256 of the signature, so the same op
   -- gossiped twice is queued once.
+  --
+  -- op_type and source (schema v31): each op type has its own share of the
+  -- queue (a flood of requests cannot crowd out miners' scores), and source is
+  -- 'local' for this node's API or 'peer:<public key>' for gossip, so each peer
+  -- gets a bounded share of the requests and this node's own users go first.
   CREATE TABLE IF NOT EXISTS pending_panel_operations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     account_id TEXT NOT NULL,
     op_json TEXT NOT NULL,
     created_at INTEGER NOT NULL,
     panel_id TEXT,
-    op_key TEXT
+    op_key TEXT,
+    op_type TEXT,
+    source TEXT NOT NULL DEFAULT 'local'
   );
 
   -- Evidence hashes of every panel that completed with a score above zero
@@ -995,6 +1032,7 @@ export function initializeSchema(db: DatabaseSync): void {
       db.exec(INDEXES);
       db.exec(V26_INDEXES);
       db.exec(V28_INDEXES);
+      db.exec(V31_INDEXES);
       db.exec(COURT_TABLES);
       // DELETE first so a retry after a partial init cannot leave two rows.
       db.prepare('DELETE FROM schema_version').run();
@@ -1448,6 +1486,33 @@ function runMigrations(db: DatabaseSync, from: number, _to: number): void {
     }
   }
   if (from < 31) {
+    // Validator seats and the panel queue's shares:
+    //   - validators.bonded_height / double_sign_slashed and
+    //     validator_unbonding.bonded_height: a slash takes only stake that was
+    //     bonded at the offense, and the last validator is slashed once;
+    //   - pending_panel_operations.op_type / source: a share of the queue per
+    //     op type and per peer, this node's own users first;
+    //   - pending_account_registrations.pow_bits / gossiped_at: the periodic
+    //     queue re-check.
+    // Existing rows: bonded_height 0 (bonded since genesis, the old reading),
+    // op_type read from the queued JSON, source 'local'.
+    const addColumn = (table: string, column: string, ddl: string) => {
+      const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+      if (!cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl}`);
+    };
+    addColumn('validators', 'bonded_height', 'bonded_height INTEGER NOT NULL DEFAULT 0');
+    addColumn('validators', 'double_sign_slashed', 'double_sign_slashed INTEGER NOT NULL DEFAULT 0');
+    addColumn('validator_unbonding', 'bonded_height', 'bonded_height INTEGER NOT NULL DEFAULT 0');
+    addColumn('pending_account_registrations', 'pow_bits', 'pow_bits INTEGER');
+    addColumn('pending_account_registrations', 'gossiped_at', 'gossiped_at INTEGER');
+    addColumn('pending_panel_operations', 'op_type', 'op_type TEXT');
+    addColumn('pending_panel_operations', 'source', "source TEXT NOT NULL DEFAULT 'local'");
+    db.exec(
+      "UPDATE pending_panel_operations SET op_type = json_extract(op_json, '$.type') WHERE op_type IS NULL AND json_valid(op_json)",
+    );
+    db.exec(V31_INDEXES);
+  }
+  if (from < 32) {
     // Court fixes (wave 4). The node-local court queue gains its source, a
     // content key, the signing time and the wire size; its rows are only
     // waiting operations, so it is rebuilt empty (senders resend what never

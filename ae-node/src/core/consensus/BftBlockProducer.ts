@@ -319,9 +319,11 @@ export interface BftBlockProducerConfig {
   /**
    * Pull account registrations to include in the next block this node
    * proposes. Same contract as pendingValidatorChanges: the proposer reads its
-   * own local queue; receivers take whatever arrives in the payload.
+   * own local queue; receivers take whatever arrives in the payload. Gets the
+   * timestamp of the block being built, so entries are judged (proof-of-work
+   * difficulty) exactly as validators will judge the block.
    */
-  pendingAccountRegistrations?: () => AccountRegistration[];
+  pendingAccountRegistrations?: (blockTimestampSec: number) => AccountRegistration[];
   /**
    * Fired after a block's account registrations have been applied locally.
    * Used to drain the proposer's queue. Every node calls this, including ones
@@ -339,8 +341,8 @@ export interface BftBlockProducerConfig {
   pendingMinerOperations?: () => MinerOperation[];
   /** Fired after a block's miner operations applied locally; must be idempotent. */
   onMinerOperationsApplied?: (ops: MinerOperation[]) => void;
-  /** Pull signed panel operations to include in the next block this node proposes. */
-  pendingPanelOperations?: () => PanelOperation[];
+  /** Pull signed panel operations for the next block this node proposes, checked at the block's timestamp. */
+  pendingPanelOperations?: (blockTimestampSec: number) => PanelOperation[];
   /** Fired after a block's panel operations applied locally; must be idempotent. */
   onPanelOperationsApplied?: (ops: PanelOperation[]) => void;
   /** Pull signed tagging operations to include in the next block this node proposes. */
@@ -508,7 +510,7 @@ export class BftBlockProducer {
   private readonly onVouchOperationsApplied: ((ops: VouchOperation[]) => void) | undefined;
   private readonly pendingMinerOperations: (() => MinerOperation[]) | undefined;
   private readonly onMinerOperationsApplied: ((ops: MinerOperation[]) => void) | undefined;
-  private readonly pendingPanelOperations: (() => PanelOperation[]) | undefined;
+  private readonly pendingPanelOperations: ((blockTimestampSec: number) => PanelOperation[]) | undefined;
   private readonly onPanelOperationsApplied: ((ops: PanelOperation[]) => void) | undefined;
   private readonly pendingTaggingOperations: (() => TaggingOperation[]) | undefined;
   private readonly onTaggingOperationsApplied: ((ops: TaggingOperation[]) => void) | undefined;
@@ -518,7 +520,7 @@ export class BftBlockProducer {
   private readonly onEvidenceApplied: ((evidence: EquivocationEvidence[]) => void) | undefined;
   private readonly pendingParamChanges: (() => ParamChange[]) | undefined;
   private readonly onParamChangesApplied: ((changes: ParamChange[]) => void) | undefined;
-  private readonly pendingAccountRegistrations: (() => AccountRegistration[]) | undefined;
+  private readonly pendingAccountRegistrations: ((blockTimestampSec: number) => AccountRegistration[]) | undefined;
   private readonly onAccountRegistrationsApplied:
     | ((regs: AccountRegistration[]) => void)
     | undefined;
@@ -1327,9 +1329,10 @@ export class BftBlockProducer {
     // New accounts waiting in our queue (submitted here or gossiped to us).
     // Same shape as the validator-change queue: only our own queue feeds a
     // block, and every node writes the rows from the payload. Never more than
-    // the per-block cap: validators refuse a block that carries more.
+    // the per-block cap: validators refuse a block that carries more. Judged at
+    // this block's timestamp (the difficulty validators will ask), not later.
     const accountRegistrations: AccountRegistration[] = (
-      this.pendingAccountRegistrations ? this.pendingAccountRegistrations() : []
+      this.pendingAccountRegistrations ? this.pendingAccountRegistrations(timestamp) : []
     ).slice(0, maxRegistrationsPerBlock(this.db));
     const accountRegistrationsHash =
       accountRegistrations.length > 0
@@ -1352,7 +1355,7 @@ export class BftBlockProducer {
       minerOperations.length > 0 ? computeMinerOperationsHash(minerOperations) : null;
 
     const panelOperations: PanelOperation[] = this.pendingPanelOperations
-      ? this.pendingPanelOperations()
+      ? this.pendingPanelOperations(timestamp)
       : [];
     const panelOperationsHash =
       panelOperations.length > 0 ? computePanelOperationsHash(panelOperations) : null;
