@@ -121,9 +121,9 @@ export const COURT_TABLES = `
     seat INTEGER NOT NULL,
     stake TEXT NOT NULL,
     seated_at INTEGER NOT NULL,
-    -- 1 when the juror could not post the full juror stake at seating (savings
-    -- spent since the pool was fixed, or frozen): seated anyway, votes, stakes
-    -- what it could, and takes no share of what others forfeit (schema v33).
+    -- 1 when the juror sits with nothing at risk (schema v33): a guilty verdict
+    -- in its own case took the stake it had in escrow (it is a closed account
+    -- then, and cannot vote). Such a seat takes no share of what others forfeit.
     stake_short INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (case_id, round, juror_account_id)
   );
@@ -183,8 +183,9 @@ export const COURT_TABLES = `
   );
   -- Who had an active vouch FOR the challenger or the defendant at the filing
   -- block (schema v32; since v33 a party's own vouches for others do not
-  -- count). The jury pool leaves them out; vouches made or pulled later change
-  -- nothing. Deleted when the case closes.
+  -- count), and who reviewed the panel that set the defendant's score (v33).
+  -- The jury pool leaves them out; vouches and panels made or ended later
+  -- change nothing. Deleted when the case closes.
   CREATE TABLE IF NOT EXISTS court_case_conflicts (
     case_id TEXT NOT NULL,
     account_id TEXT NOT NULL,
@@ -192,12 +193,15 @@ export const COURT_TABLES = `
   );
   -- The eligible pool of a case's jury round, fixed in the block that moves the
   -- case to trial, before the seed is known (schema v32). The draw reads only
-  -- this; it is deleted once the draw has run.
+  -- this; it is deleted once the draw has run. stake (schema v33): the juror
+  -- stake each member put in escrow (locked) when the pool was fixed; the
+  -- drawn keep it as their juror stake, the others get it back at the draw.
   CREATE TABLE IF NOT EXISTS court_jury_pool (
     case_id TEXT NOT NULL,
     round INTEGER NOT NULL,
     juror_account_id TEXT NOT NULL,
     miner_id TEXT NOT NULL,
+    stake TEXT NOT NULL DEFAULT '0',
     PRIMARY KEY (case_id, round, juror_account_id)
   );
   -- Payouts held back from the stakes of a challenger who is frozen (a
@@ -860,6 +864,15 @@ ${REQUEST_NONCES_TABLE}
     account_id TEXT PRIMARY KEY,
     last_signed_height INTEGER NOT NULL,
     last_signed_at INTEGER NOT NULL
+  );
+
+  -- The proposer roster in force from each epoch boundary (schema v33,
+  -- core/consensus/proposer-roster.ts): the active validators and their
+  -- proposer weights after that block, as JSON [[accountId, weight], ...].
+  -- Proposers of an epoch are drawn from the roster of two epochs earlier.
+  CREATE TABLE IF NOT EXISTS proposer_rosters (
+    height INTEGER PRIMARY KEY,
+    roster TEXT NOT NULL
   );
 
   CREATE TABLE IF NOT EXISTS pending_validator_changes (
@@ -1575,6 +1588,13 @@ function runMigrations(db: DatabaseSync, from: number, _to: number): void {
     if (jurorCols.length > 0 && !jurorCols.some((c) => c.name === 'stake_short')) {
       db.exec('ALTER TABLE court_jurors ADD COLUMN stake_short INTEGER NOT NULL DEFAULT 0');
     }
+    // Pool members' juror stakes go into escrow when the pool is fixed. A pool
+    // fixed under the old rules holds no escrow ('0').
+    const poolCols = db.prepare('PRAGMA table_info(court_jury_pool)').all() as Array<{ name: string }>;
+    if (poolCols.length > 0 && !poolCols.some((c) => c.name === 'stake')) {
+      db.exec("ALTER TABLE court_jury_pool ADD COLUMN stake TEXT NOT NULL DEFAULT '0'");
+    }
     db.exec(COURT_TABLES);
+    db.exec('CREATE TABLE IF NOT EXISTS proposer_rosters (height INTEGER PRIMARY KEY, roster TEXT NOT NULL)');
   }
 }

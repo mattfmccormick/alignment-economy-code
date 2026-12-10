@@ -201,6 +201,14 @@ export interface RoundControllerConfig {
    */
   proposerSeed: string;
   /**
+   * Who proposes (height, round), or null when that round has no proposer.
+   * The node supplies the chain's rule (core/consensus/proposer-roster.ts
+   * scheduledProposer: a draw from the epoch's fixed roster). Without it,
+   * the draw is from the live active set with proposerSeed (unit tests that
+   * run consensus over an in-memory validator set).
+   */
+  proposerFor?: (height: number, round: number) => ValidatorInfo | null;
+  /**
    * Local validator credentials. Omit to run in follower mode (track
    * votes + commit when we see quorum, but never emit broadcast-vote /
    * broadcast-proposal).
@@ -311,6 +319,7 @@ export class RoundController {
 
   private readonly validators: IValidatorSet;
   private readonly proposerSeed: string;
+  private readonly proposerFor: ((height: number, round: number) => ValidatorInfo | null) | undefined;
   private readonly localValidator: LocalValidator | undefined;
   private readonly blockProvider: (() => string) | undefined;
   private readonly timeouts: TimeoutConfig;
@@ -338,6 +347,7 @@ export class RoundController {
     this.round = config.round;
     this.validators = config.validatorSet;
     this.proposerSeed = config.proposerSeed;
+    this.proposerFor = config.proposerFor;
     this.localValidator = config.localValidator;
     this.blockProvider = config.blockProvider;
     this.timeouts = { ...DEFAULT_TIMEOUTS, ...config.timeouts };
@@ -399,6 +409,7 @@ export class RoundController {
 
   /** Current proposer for this (height, round). */
   getExpectedProposer(): ValidatorInfo | null {
+    if (this.proposerFor) return this.proposerFor(this.height, this.round);
     return selectProposer(
       this.validators.listActive(),
       this.height,

@@ -26,6 +26,10 @@ import { createAccount } from '../src/core/account.js';
 import { createApp } from '../src/api/server.js';
 import { computeStateRoot, recordStateRoot } from '../src/core/state-root.js';
 import { registerValidator } from '../src/core/consensus/registration.js';
+import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js';
+
+/** A real VRF public key (registration refuses one that is not a usable point). */
+const VRF_PUBLIC_KEY = Ed25519VrfProvider.generateKeyPair().publicKey;
 
 let db: DatabaseSync;
 let server: Server;
@@ -207,7 +211,7 @@ describe('GET /status — node identity', () => {
     registerValidator(idb, {
       accountId,
       nodePublicKey: 'a'.repeat(64),
-      vrfPublicKey: 'b'.repeat(64),
+      vrfPublicKey: VRF_PUBLIC_KEY,
       stake: 100n * 100_000_000n, // the 100-point minimum
     });
 

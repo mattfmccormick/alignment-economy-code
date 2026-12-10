@@ -8,15 +8,19 @@
 //     seed(0)   = the genesis hash
 //
 // Who uses it: proposer selection for height h+1 (the seed of block h picks
-// the proposer, BftBlockProducer proposerSeedFor) and the court's jury draw
-// (court/jury.ts).
+// the proposer from the epoch's fixed roster, proposer-roster.ts), the court's
+// jury draw (court/jury.ts) and the fee lottery (mining/rewards.ts).
 //
 // Why a VRF and not the block hash or a signature: an ECVRF output is unique
 // for a key and an input, so the proposer of block h can compute its seed
 // before anyone else but cannot choose it. Nothing else in the block (its
-// transactions, its timestamp, which precommits it seals) changes the seed,
-// and because the next proposer is picked from this seed too, nobody can try
-// out block contents to pick who proposes next.
+// transactions, its timestamp, which precommits it seals) changes the seed.
+// And since the roster the next proposer is drawn from was fixed epochs
+// earlier (proposer-roster.ts), nothing in the block changes who proposes
+// next either: nobody can try out block contents to pick the next proposer.
+// (A proof itself can be re-randomized without changing its output, so
+// nothing may ever be seeded by a block's hash or its proof bytes, only by
+// this output.)
 //
 // What is left (bias by withholding): the proposer of block h learns seed(h)
 // first and can refuse to propose, so the round passes to another validator
@@ -28,14 +32,16 @@
 // the options at a height are the outputs of that height's scheduled
 // proposers so far.
 //
-// Checks, both reading chain data only:
+// Checks, all reading chain data only:
 //   - consensus (BftBlockProducer vote gate): the block names its proposer, the
 //     proposer is the one scheduled for some round of this height up to the
 //     current one, and the proof verifies against that validator's registered
 //     vrfPublicKey;
 //   - catch-up sync (block-validator.ts validateIncomingBlock): the proposer is
-//     an active validator and the proof verifies (the certificate shows the
-//     validators already checked the schedule).
+//     an active validator and the proof verifies; then, once the block's own
+//     commit certificate is checked (network/sync.ts, and the continuation
+//     file's block), the same schedule check as the vote gate, up to the
+//     certificate's round.
 
 import type { DatabaseSync } from 'node:sqlite';
 import { bytesToHex } from '@noble/hashes/utils.js';
@@ -45,7 +51,7 @@ import { blockStore } from '../block.js';
 import { SqliteValidatorSet } from './SqliteValidatorSet.js';
 import type { IValidatorSet } from './IValidatorSet.js';
 import { chainDomainFor } from './chain-domain.js';
-import { selectProposer } from './proposer-selection.js';
+import { proposerRosterFor, scheduledProposer } from './proposer-roster.js';
 
 export const BLOCK_VRF_TAG = 'ae-block-vrf-v1';
 
@@ -57,7 +63,14 @@ const PROPOSER_ID_RE = /^[0-9a-z][0-9a-z-]{0,63}$/;
 
 /** The two block fields this module adds. */
 export interface BlockVrfFields {
-  /** Account id of the validator that proposed the block. */
+  /**
+   * Account id of the validator whose proof the block carries: the proposer
+   * scheduled for the round the block was first proposed in. It need not be
+   * the validator that proposed it in the round it committed in (a later
+   * round's proposer may re-propose an earlier round's block, proof
+   * included, as Tendermint locking requires), so it must never be used to
+   * reward or blame anyone for a block.
+   */
   proposerId?: string | null;
   /** Its ECVRF proof (80 bytes, lower-case hex) over alpha(h). */
   vrfProof?: string | null;
@@ -105,6 +118,33 @@ export function vrfKeyMatches(vrfSecretKeyHex: string, vrfPublicKeyHex: string):
   return sk !== null && bytesToHex(ecvrfPublicKey(sk)) === vrfPublicKeyHex;
 }
 
+/**
+ * Why a node may not start as this validator, or null when it may: an active
+ * seat needs the VRF secret key that makes its registered vrfPublicKey. A node
+ * without a seat (an observer, or a validator that left) needs none.
+ */
+export function vrfKeyStartProblem(
+  seat: { isActive: boolean; vrfPublicKey: string; accountId: string } | null,
+  vrfSecretKeyHex: string | undefined,
+): string | null {
+  if (!seat || !seat.isActive) return null;
+  if (!vrfSecretKeyHex) {
+    return (
+      `This node runs as validator ${seat.accountId}, but its key file has no VRF key pair (the "vrf" entry), so it ` +
+      'could not prove the blocks it proposes and every one would be refused. Restore the key file this validator ' +
+      'was set up with, or start the node without the validator account (as an observer) and deregister the seat.'
+    );
+  }
+  if (!vrfKeyMatches(vrfSecretKeyHex, seat.vrfPublicKey)) {
+    return (
+      `This node runs as validator ${seat.accountId}, but the VRF key in its key file is not the one registered for ` +
+      'that seat, so every block it proposed would be refused. Restore the key file this validator was set up with, ' +
+      'or start the node without the validator account (as an observer) and register again with the new key.'
+    );
+  }
+  return null;
+}
+
 /** Shape of the two fields on a wire payload, or null when they are fine (absent counts as fine here). */
 export function blockVrfShapeProblem(payload: BlockVrfFields): string | null {
   const { proposerId, vrfProof } = payload;
@@ -150,10 +190,12 @@ export function blockVrfProblem(
   const proposer = set.findByAccountId(payload.proposerId);
   if (!proposer || !proposer.isActive) return `block ${payload.number} names ${payload.proposerId}, not an active validator`;
   if (opts.round !== undefined) {
-    const active = set.listActive();
+    // Drawn from the epoch's fixed roster (proposer-roster.ts), read and
+    // sorted once for every round checked.
+    const roster = proposerRosterFor(db, set, payload.number);
     let scheduled = false;
     for (let r = 0; r <= opts.round && !scheduled; r++) {
-      scheduled = selectProposer(active, payload.number, parentSeed, r)?.accountId === payload.proposerId;
+      scheduled = scheduledProposer(db, set, payload.number, parentSeed, r, roster)?.accountId === payload.proposerId;
     }
     if (!scheduled) return `block ${payload.number} names ${payload.proposerId}, who is not the scheduled proposer of any round up to ${opts.round}`;
   }

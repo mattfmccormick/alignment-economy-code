@@ -222,16 +222,26 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
 // blocks.proposer_id and vrf_proof). Validators vote NIL on a block without a
 // proof that verifies against the proposer's registered VRF key, or naming a
 // proposer not scheduled for the current round or an earlier one; catch-up
-// sync refuses one. The proof's output is the block's seed: proposers are
-// drawn from the parent's seed instead of its hash, and the jury seed is the
-// seed block's output alone (ae.court.jury.v3), the seed block three blocks
-// after the move, drawn the block after it. Court: only vouches FOR a party
-// exclude jurors; the snapshot pool is seated as drawn (a frozen juror stakes
-// nothing, a juror short of the stake posts what it has and takes no share);
-// dismissal and withdrawal fees go to the fee pool; held payouts are rebased
-// and paid to their recipient before a guilty holder's stake is taken; a
-// convicted validator leaves (stake taken) once at least three others remain
-// and the others still make a quorum (court_validator_removals), and cannot
-// deregister first. Pool ops are capped at 20 a block, trial moves at 10;
-// post lengths are stored (court_arguments.text_chars).
+// sync (and a continuation's block H) refuses one. VRF public keys must be
+// valid, torsion-free, non-small-order points at registration, genesis and
+// continuation. The proof's output is the block's seed: proposers are drawn
+// from the parent's seed instead of its hash, out of a roster fixed per
+// 16-block epoch from the set two epochs back (proposer_rosters, consensus
+// state; a drawn validator no longer active means a NIL round), and the miner
+// lottery is seeded by the parent's seed too. The jury seed hashes the outputs
+// of the 16 blocks after the move (ae.court.jury.v4), drawn the block after
+// them. Court: only vouches FOR a party, and the reviewers of the panel that
+// set the defendant's score, exclude jurors, both recorded at filing; a
+// frozen account cannot open a review panel; every pool member's juror stake
+// goes into escrow when the pool is fixed (court_jury_pool.stake), the drawn
+// keep it, the rest get it back at the draw; frozen miners stay in pools; a
+// guilty verdict zeroes the defendant's stakes in its other open cases, no
+// court take reaches below the bond of a convicted validator waiting for
+// removal, and a closed account cannot vote; dismissal and withdrawal fees go
+// to the fee pool; held payouts are rebased and paid to their recipient
+// before a guilty holder's stake is taken; a convicted validator leaves
+// (stake taken) once at least three others remain and the others still make
+// a quorum (court_validator_removals), and cannot deregister first. Pool ops
+// are capped at 20 a block, trial moves at 10; post lengths are stored
+// (court_arguments.text_chars).
 export const CHAIN_RULES_VERSION = '2026-12-09.15';

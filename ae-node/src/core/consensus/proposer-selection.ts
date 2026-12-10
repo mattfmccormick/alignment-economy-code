@@ -63,26 +63,56 @@ export function selectProposer(
   seed: string,
   round: number = 0,
 ): ValidatorInfo | null {
-  if (validators.length === 0) return null;
+  const id = drawFromRoster(rosterOf(validators), height, seed, round);
+  return id === null ? null : (validators.find((v) => v.accountId === id) ?? null);
+}
 
-  // Sort by accountId so every node's iteration order matches.
-  const sorted = [...validators].sort((a, b) => (a.accountId < b.accountId ? -1 : a.accountId > b.accountId ? 1 : 0));
+/** One validator a proposer draw can land on, with its weight. */
+export interface RosterEntry {
+  accountId: string;
+  weight: bigint;
+}
 
-  // weight = accuracy-derived proposerWeight when populated, else stake.
-  const weightOf = (v: ValidatorInfo): bigint => v.proposerWeight ?? v.stake;
+/** Roster entries for a validator list: weight = accuracy-derived proposerWeight when populated, else stake. */
+export function rosterOf(validators: readonly ValidatorInfo[]): RosterEntry[] {
+  return validators.map((v) => ({ accountId: v.accountId, weight: v.proposerWeight ?? v.stake }));
+}
+
+/**
+ * Sort a roster by accountId (every node iterates in the same order) and
+ * check its weights. Done once per roster, then reused for every round drawn
+ * from it.
+ */
+export function sortRoster(entries: readonly RosterEntry[]): RosterEntry[] {
+  const sorted = [...entries].sort((a, b) => (a.accountId < b.accountId ? -1 : a.accountId > b.accountId ? 1 : 0));
+  for (const e of sorted) {
+    if (e.weight < 0n) throw new Error(`Validator ${e.accountId} has negative weight; cannot select proposer`);
+  }
+  return sorted;
+}
+
+/**
+ * The draw itself, on a roster sorted by sortRoster (pass `sorted: true`) or
+ * not: the account id of the entry the hash of (height, round, seed) lands on,
+ * walking cumulative weights. Null only for an empty roster.
+ */
+export function drawFromRoster(
+  entries: readonly RosterEntry[],
+  height: number,
+  seed: string,
+  round: number = 0,
+  sorted = false,
+): string | null {
+  if (entries.length === 0) return null;
+  const list = sorted ? entries : sortRoster(entries);
 
   let totalWeight = 0n;
-  for (const v of sorted) {
-    if (weightOf(v) < 0n) {
-      throw new Error(`Validator ${v.accountId} has negative weight; cannot select proposer`);
-    }
-    totalWeight += weightOf(v);
-  }
+  for (const e of list) totalWeight += e.weight;
   if (totalWeight === 0n) {
     // Degenerate case: every validator has zero weight. Fall back to
     // round-robin (rotating by round to give every NIL recovery a fresh
     // proposer).
-    return sorted[(height + round) % sorted.length];
+    return list[(height + round) % list.length].accountId;
   }
 
   // Hash (height, round, seed) → 256-bit value → modulo totalWeight.
@@ -92,16 +122,15 @@ export function selectProposer(
   const hashBig = BigInt('0x' + hashHex);
   const target = hashBig % totalWeight;
 
-  // Walk the cumulative weight and pick the validator whose range covers
-  // `target`.
+  // Walk the cumulative weight and pick the entry whose range covers `target`.
   let acc = 0n;
-  for (const v of sorted) {
-    acc += weightOf(v);
-    if (target < acc) return v;
+  for (const e of list) {
+    acc += e.weight;
+    if (target < acc) return e.accountId;
   }
   // Shouldn't reach here because target < totalWeight = acc-final, but
-  // defensive fallback to last validator.
-  return sorted[sorted.length - 1];
+  // defensive fallback to the last entry.
+  return list[list.length - 1].accountId;
 }
 
 /**

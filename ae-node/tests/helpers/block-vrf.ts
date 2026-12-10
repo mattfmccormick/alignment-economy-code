@@ -16,7 +16,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { blockStore } from '../../src/core/block.js';
 import { blockSeed, proveBlockVrf } from '../../src/core/consensus/block-vrf.js';
 import { chainDomainFor } from '../../src/core/consensus/chain-domain.js';
-import { selectProposer } from '../../src/core/consensus/proposer-selection.js';
+import { scheduledProposer as scheduledOn } from '../../src/core/consensus/proposer-roster.js';
 import { SqliteValidatorSet } from '../../src/core/consensus/SqliteValidatorSet.js';
 import { computeBlockPayloadHash, type IncomingBlockPayload } from '../../src/network/block-validator.js';
 import { Ed25519VrfProvider } from '../../src/core/consensus/Ed25519VrfProvider.js';
@@ -49,8 +49,8 @@ export function testVrfPublicKey(accountId: string): string {
 export function scheduledProposer(db: DatabaseSync, height: number, round = 0): string {
   const parent = blockStore(db).findByNumber(height - 1);
   if (!parent) throw new Error(`no block ${height - 1} on this database`);
-  const p = selectProposer(new SqliteValidatorSet(db).listActive(), height, blockSeed(parent), round);
-  if (!p) throw new Error('no active validators');
+  const p = scheduledOn(db, new SqliteValidatorSet(db), height, blockSeed(parent), round);
+  if (!p) throw new Error(`no active validator is scheduled for height ${height} round ${round}`);
   return p.accountId;
 }
 

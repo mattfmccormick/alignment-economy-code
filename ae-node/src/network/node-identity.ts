@@ -14,6 +14,7 @@ import { dirname } from 'node:path';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { verifyEd25519 } from '../core/ed25519-strict.js';
 import { canonicalHexToBytes } from '../core/hex.js';
+import { ecvrfPublicKey } from '../core/consensus/ecvrf.js';
 
 export interface NodeIdentity {
   /** Hex-encoded Ed25519 public key. 32 bytes. Acts as the node's network identity. */
@@ -69,6 +70,21 @@ export function loadOrCreateNodeIdentity(path: string): NodeIdentity {
     }
     if (bytesToHex(ed25519.getPublicKey(secret)) !== parsed.publicKey) {
       throw new Error(`Node identity at ${path} is malformed: its publicKey is not the key its secretKey makes`);
+    }
+    // The VRF key pair, when present, is checked the same way: a secret that is
+    // not 64 lower-case hex characters, or a public key it does not make, would
+    // otherwise only fail when this node first proposed a block.
+    if (parsed.vrf !== undefined) {
+      const v = parsed.vrf as unknown as { publicKey?: unknown; secretKey?: unknown } | null;
+      const vrfSecret = v && typeof v.secretKey === 'string' ? canonicalHexToBytes(v.secretKey, 32) : null;
+      if (!v || typeof v.publicKey !== 'string' || canonicalHexToBytes(v.publicKey, 32) === null || vrfSecret === null) {
+        throw new Error(
+          `Node identity at ${path} is malformed: vrf.publicKey and vrf.secretKey must each be 64 lower-case hex characters`,
+        );
+      }
+      if (bytesToHex(ecvrfPublicKey(vrfSecret)) !== v.publicKey) {
+        throw new Error(`Node identity at ${path} is malformed: its vrf.publicKey is not the key its vrf.secretKey makes`);
+      }
     }
     return parsed;
   }

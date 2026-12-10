@@ -169,7 +169,7 @@ describe('verdict and settlement', () => {
     assert.ok(appealStake > 0n);
     assert.equal(balances(nodes[0], alice).locked - beforeAppeal.locked, appealStake);
     // 4 jurors, 3 already sat: no fresh jury of 3.
-    for (let i = 0; i < 4 && caseRow(nodes[0], caseId).status === 'jury_pending'; i++) commitCourt(nodes);
+    for (let i = 0; i < 24 && caseRow(nodes[0], caseId).status === 'jury_pending'; i++) commitCourt(nodes);
     const row = caseRow(nodes[0], caseId);
     assert.equal(row.status, 'settled');
     assert.equal(row.final_verdict, 'innocent');

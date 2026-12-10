@@ -1,49 +1,63 @@
 // Jury draw for the on-chain court.
 //
-// Pool: fixed before anyone can know the seed. When a case moves to trial (the
-// defendant demands one, the response window closes, or an appeal is filed)
-// the eligible pool for that round is written to court_jury_pool, in that same
-// block. The draw happens later and reads only that snapshot, so nothing done
-// after the seed is known (a vouch, a filing, a sign-up, a payment, closing a
-// miner) can add anyone to the pool, take anyone out of it, or change its size.
-// Whoever the seed picks from the snapshot is seated, whatever they did since:
-// a member who emptied their savings (or is frozen now) still votes, stakes
-// what they can (nothing while frozen, since a lost stake would leave a frozen
-// account), and takes no share of what other jurors forfeit (stake_short); a
-// member who closed their miner still holds the seat and is a no-show if they
-// do not vote. Nobody can swap a seat, shrink the jury or knock a juror off it
-// (by filing against them, say) after seeing the draw.
+// Pool: fixed before anyone can know the seed, with every member's stake in
+// escrow. When a case moves to trial (the defendant demands one, the response
+// window closes, or an appeal is filed) the eligible pool for that round is
+// written to court_jury_pool in that same block, and each member's juror stake
+// moves from earned into locked there and then. The draw happens later and
+// reads only that snapshot, so nothing done after the seed is known (a vouch,
+// a filing, a sign-up, a payment, closing a miner, spending or locking
+// savings) can add anyone to the pool, take anyone out of it, change its size,
+// or change what a member has at risk. The drawn keep their escrow as their
+// juror stake; the rest get theirs back at the draw. A member who would rather
+// risk nothing can only stay out of the pool, by not being able to cover the
+// stake when it is fixed, never after seeing who was drawn. (The one stake that
+// can still drop to zero: a member found not human in its own case meanwhile
+// loses everything to that verdict, escrow included; it stays seated with no
+// stake and cannot vote, as a closed account.) Nobody can swap a seat, shrink
+// the jury or knock a juror off it after seeing the draw.
 //
-// Seed: the VRF output of the seed block, JURY_SEED_DELAY blocks after the
-// move (core/consensus/block-vrf.ts): its proposer's ECVRF proof over the seed
-// the block before it left. One output per key and input, so nothing the seed
-// block's proposer puts in the block, and nothing anyone does with timestamps
-// or certificate signatures, changes the jury; and since the same seeds pick
-// each next proposer, nobody can steer which validator proposes the seed
-// block either. What is left is withholding: the seed block's proposer sees
-// the output first and may refuse to propose, which hands the round to
-// another validator with a different output (one more draw per refused round,
-// never a choice). Knowing the seed when the case moves would take holding
-// the proposer turns of all JURY_SEED_DELAY blocks in between. The draw runs
-// in the block after the seed block. (A block without a proof, possible only
-// on hand-built test chains since every real block after genesis must carry
-// one, seeds with its hash.)
+// Seed: the VRF outputs of the JURY_SEED_BLOCKS blocks after the move
+// (core/consensus/block-vrf.ts), hashed together with the case and round. Each
+// output is its proposer's ECVRF output over the seed the block before left:
+// one value per key and input, so nothing a proposer puts in a block, and
+// nothing anyone does with timestamps or certificate signatures, changes it;
+// and the proposers of those blocks are drawn from rosters fixed epochs before
+// the move (core/consensus/proposer-roster.ts), so nobody can steer who
+// proposes them either. To know the jury in advance (and move a case to trial,
+// or appeal, only when the jury suits) a validator would have to propose the
+// move's block and all JURY_SEED_BLOCKS after it, JURY_SEED_BLOCKS + 1 proposer
+// turns in a row. What is left is withholding: a proposer of one of those
+// blocks may refuse to propose after seeing its own output, which hands the
+// round to another validator with a different output (one more draw per
+// refused round, never a choice). A solo validator, or a network so small that
+// one validator holds most proposer turns, cannot be protected this way: it
+// proposes every block and knows every output. The draw runs in the block
+// after the last seed block. (A block without a proof, possible only on
+// hand-built test chains since every real block after genesis must carry one,
+// seeds with its hash.)
 //
 // Who is eligible: one seat per verified human. Active miners whose account is
-// an active individual at or above court.juror_min_percent_human, read from
-// chain tables only, so every node computes the same pool. Left out: the
-// parties (and the other account of a duplicate case); anyone who had an
-// ACTIVE vouch FOR the challenger or the defendant when the case was filed
-// (court_case_conflicts, written at filing: a voucher's stake rides on the
-// verdict, and vouches pulled earlier, or made later, do not count). A party's
-// OWN vouches for others never exclude anyone: vouching needs nobody's
-// consent and the stake comes back, so counting them let a challenger strike
-// every juror but three friends, and a defendant vouch for enough miners that
-// no case could ever be filed. Also left out: anyone who reviewed the
-// defendant's verification panels; anyone already seated on this case (an
-// appeal jury never overlaps the first); frozen accounts (a defendant in an
-// open case); jurors suspended for not voting; and anyone who cannot cover the
-// juror stake when the pool is fixed.
+// an active individual at or above court.juror_min_percent_human and who can
+// cover the juror stake when the pool is fixed, read from chain tables only, so
+// every node computes the same pool. Left out: the parties (and the other
+// account of a duplicate case); the case's conflicts, recorded once, at
+// filing (court_case_conflicts): anyone who had an ACTIVE vouch FOR the
+// challenger or the defendant (a voucher's stake rides on the verdict), and
+// the reviewers of the panel that set the defendant's current score (they
+// judged the same question). Nothing done after the filing adds a conflict:
+// vouches pulled earlier, or made later, do not count, and neither do panels
+// the defendant opens later (it cannot open one while frozen) or panels that
+// never set its score. A party's OWN vouches for others never exclude anyone:
+// vouching needs nobody's consent and the stake comes back, so counting them
+// let a challenger strike every juror but three friends, and a defendant vouch
+// for enough miners that no case could ever be filed. Also left out: anyone
+// already seated on this case (an appeal jury never overlaps the first) and
+// jurors suspended for not voting. A member who is a defendant elsewhere
+// (frozen) is NOT left out: its stake goes into escrow like anyone's, and it
+// is seated if drawn. Leaving frozen members out let an ally strike honest
+// miners for the price of a minimum-stake filing each, withdrawn after the
+// pool was fixed.
 //
 // How many: 3, then 7 once 21 are eligible, then 11 once 33 are (steps of 4,
 // never more than a third of the pool above the minimum of 3), capped by
@@ -53,12 +67,11 @@ import type { DatabaseSync } from 'node:sqlite';
 import { sha256 } from '../core/crypto.js';
 import { blockStore } from '../core/block.js';
 import { blockSeed } from '../core/consensus/block-vrf.js';
-import { getAccount } from '../core/account.js';
 import { getNumberParam } from '../config/params.js';
 import type { CourtCaseRow } from './case-apply.js';
 import { daysToSec } from './case-apply.js';
-import { OPEN_CASE_STATUSES } from './freeze.js';
-import { jurorFloor, lockStake, stakeFor } from './stakes.js';
+import { jurorFloor, lockStake, stakeFor, unlockStake } from './stakes.js';
+import { JURY_SEED_BLOCKS } from './case-apply.js';
 
 export const MIN_JURY = 3;
 
@@ -82,7 +95,7 @@ export interface EligibleJuror {
 
 /**
  * Everyone with an active vouch FOR the challenger or the defendant, right now
- * (written at filing). The vouches the parties gave others do not count (see
+ * (recorded at filing). The vouches the parties gave others do not count (see
  * the top of this file).
  */
 export function vouchConflicts(db: DatabaseSync, challengerId: string, defendantId: string): Set<string> {
@@ -97,26 +110,44 @@ export function vouchConflicts(db: DatabaseSync, challengerId: string, defendant
   return out;
 }
 
-/** Record a new case's conflicts: who had an active vouch for the challenger or the defendant at the filing block. */
-export function recordCaseConflicts(db: DatabaseSync, caseId: string, challengerId: string, defendantId: string): void {
-  const insert = db.prepare('INSERT OR IGNORE INTO court_case_conflicts (case_id, account_id) VALUES (?, ?)');
-  for (const id of [...vouchConflicts(db, challengerId, defendantId)].sort()) insert.run(caseId, id);
+/**
+ * The reviewers of the panel that set the defendant's current score: its most
+ * recently completed panel. Panels that never completed (withdrawn, expired,
+ * still open, or refused) set no score and do not count, so a defendant cannot
+ * strike miners by opening panels, letting them score, and withdrawing.
+ */
+export function panelConflicts(db: DatabaseSync, defendantId: string): Set<string> {
+  const panel = db
+    .prepare(
+      "SELECT id FROM verification_panels WHERE account_id = ? AND status = 'complete' ORDER BY completed_at DESC, id DESC LIMIT 1",
+    )
+    .get(defendantId) as { id: string } | undefined;
+  const out = new Set<string>();
+  if (!panel) return out;
+  for (const r of db
+    .prepare('SELECT m.account_id FROM panel_reviews pr JOIN miners m ON m.id = pr.miner_id WHERE pr.panel_id = ?')
+    .all(panel.id) as Array<{ account_id: string }>) {
+    out.add(r.account_id);
+  }
+  out.delete(defendantId);
+  return out;
 }
 
-const OPEN_LIST = OPEN_CASE_STATUSES.map((s) => `'${s}'`).join(', ');
+/** A case's conflicts as they stand now: vouches for either party, and the reviewers of the defendant's scoring panel. */
+function currentConflicts(db: DatabaseSync, challengerId: string, defendantId: string): Set<string> {
+  return new Set([...vouchConflicts(db, challengerId, defendantId), ...panelConflicts(db, defendantId)]);
+}
 
-/** Accounts frozen right now (defendants of open cases), in one query. */
-function frozenAccounts(db: DatabaseSync): Set<string> {
-  return new Set(
-    (db.prepare(`SELECT defendant_id FROM court_cases WHERE status IN (${OPEN_LIST})`).all() as Array<{ defendant_id: string }>).map((r) => r.defendant_id),
-  );
+/** Record a new case's conflicts, once, at the filing block (see the top of this file). */
+export function recordCaseConflicts(db: DatabaseSync, caseId: string, challengerId: string, defendantId: string): void {
+  const insert = db.prepare('INSERT OR IGNORE INTO court_case_conflicts (case_id, account_id) VALUES (?, ?)');
+  for (const id of [...currentConflicts(db, challengerId, defendantId)].sort()) insert.run(caseId, id);
 }
 
 interface PoolInput {
   caseId: string | null;
   parties: string[];
-  defendantId: string;
-  /** Vouch conflicts: the case's recorded ones, or (before a filing applies) the current ones. */
+  /** The case's recorded conflicts, or (before a filing applies) the current ones. */
   conflicts: Set<string>;
 }
 
@@ -126,16 +157,6 @@ function poolFor(db: DatabaseSync, input: PoolInput, now: number): EligibleJuror
   const floor = jurorFloor(db);
   const suspensionSec = daysToSec(db, 'court.no_show_suspension_days');
   const excluded = new Set<string>([...input.parties, ...input.conflicts]);
-  for (const r of db
-    .prepare(
-      `SELECT m.account_id FROM panel_reviews pr
-         JOIN verification_panels vp ON vp.id = pr.panel_id
-         JOIN miners m ON m.id = pr.miner_id
-        WHERE vp.account_id = ?`,
-    )
-    .all(input.defendantId) as Array<{ account_id: string }>) {
-    excluded.add(r.account_id);
-  }
   if (input.caseId !== null) {
     for (const r of db.prepare('SELECT juror_account_id FROM court_jurors WHERE case_id = ?').all(input.caseId) as Array<{ juror_account_id: string }>) {
       excluded.add(r.juror_account_id);
@@ -153,11 +174,9 @@ function poolFor(db: DatabaseSync, input: PoolInput, now: number): EligibleJuror
         ORDER BY a.id`,
     )
     .all(minPh) as Array<{ miner_id: string; account_id: string; earned: string }>;
-  const frozen = frozenAccounts(db);
   const out: EligibleJuror[] = [];
   for (const cand of candidates) {
     if (excluded.has(cand.account_id)) continue;
-    if (frozen.has(cand.account_id)) continue;
     const stake = stakeFor(BigInt(cand.earned), stakePct, floor);
     if (stake === null) continue;
     out.push({ accountId: cand.account_id, minerId: cand.miner_id, stake });
@@ -169,63 +188,84 @@ function partiesOf(c: Pick<CourtCaseRow, 'challengerId' | 'defendantId' | 'count
   return [c.challengerId, c.defendantId, c.counterpartId].filter((p): p is string => p !== null);
 }
 
-/** The pool for this case at `now`, in account-id order. */
+/** The pool for this case at `now`, in account-id order, each with the stake it would put in escrow. */
 export function eligibleJurors(db: DatabaseSync, c: CourtCaseRow, now: number): EligibleJuror[] {
   const conflicts = new Set(
     (db.prepare('SELECT account_id FROM court_case_conflicts WHERE case_id = ?').all(c.id) as Array<{ account_id: string }>).map((r) => r.account_id),
   );
-  return poolFor(db, { caseId: c.id, parties: partiesOf(c), defendantId: c.defendantId, conflicts }, now);
+  return poolFor(db, { caseId: c.id, parties: partiesOf(c), conflicts }, now);
 }
 
 /** How many could sit on a case these parties would bring now (a filing is refused below MIN_JURY). */
 export function prospectivePoolSize(db: DatabaseSync, challengerId: string, defendantId: string, counterpartId: string | null, now: number): number {
   const parties = partiesOf({ challengerId, defendantId, counterpartId });
-  return poolFor(db, { caseId: null, parties, defendantId, conflicts: vouchConflicts(db, challengerId, defendantId) }, now).length;
-}
-
-/** Write the case's pool for its current round (called in the block that moves it to trial). */
-export function snapshotJuryPool(db: DatabaseSync, c: CourtCaseRow, round: number, now: number): number {
-  db.prepare('DELETE FROM court_jury_pool WHERE case_id = ? AND round = ?').run(c.id, round);
-  const insert = db.prepare('INSERT INTO court_jury_pool (case_id, round, juror_account_id, miner_id) VALUES (?, ?, ?, ?)');
-  const pool = eligibleJurors(db, c, now);
-  for (const j of pool) insert.run(c.id, round, j.accountId, j.minerId);
-  return pool.length;
-}
-
-/** Every member of a round's pool snapshot, account-id order. Nobody is passed over (see the top of this file). */
-export function poolSnapshot(db: DatabaseSync, caseId: string, round: number): Array<{ accountId: string; minerId: string }> {
-  return (
-    db
-      .prepare('SELECT juror_account_id, miner_id FROM court_jury_pool WHERE case_id = ? AND round = ? ORDER BY juror_account_id')
-      .all(caseId, round) as Array<{ juror_account_id: string; miner_id: string }>
-  ).map((r) => ({ accountId: r.juror_account_id, minerId: r.miner_id }));
+  return poolFor(db, { caseId: null, parties, conflicts: currentConflicts(db, challengerId, defendantId) }, now).length;
 }
 
 /**
- * The stake a drawn juror posts at seating: the usual juror stake when they
- * can cover it (short: false); else whatever earned points they have left;
- * nothing while they are frozen (their savings may not leave, and a lost juror
- * stake leaves).
+ * Write the case's pool for its current round and put every member's juror
+ * stake in escrow (called in the block that moves it to trial).
  */
-function stakeAtSeating(db: DatabaseSync, accountId: string, frozen: Set<string>): { stake: bigint; short: boolean } {
-  if (frozen.has(accountId)) return { stake: 0n, short: true };
-  const earned = getAccount(db, accountId)?.earnedBalance ?? 0n;
-  const full = stakeFor(earned, getNumberParam(db, 'court.juror_stake_percent'), jurorFloor(db));
-  if (full !== null) return { stake: full, short: false };
-  return { stake: earned > 0n ? earned : 0n, short: true };
+export function snapshotJuryPool(db: DatabaseSync, c: CourtCaseRow, round: number, now: number): number {
+  releaseJuryPool(db, c.id, now, round);
+  const insert = db.prepare('INSERT INTO court_jury_pool (case_id, round, juror_account_id, miner_id, stake) VALUES (?, ?, ?, ?, ?)');
+  const pool = eligibleJurors(db, c, now);
+  for (const j of pool) {
+    insert.run(c.id, round, j.accountId, j.minerId, j.stake.toString());
+    lockStake(db, j.accountId, j.stake, `court:${c.id}:juror-escrow:${round}`, now);
+  }
+  return pool.length;
 }
 
-/** The height of the first block that may draw this case's jury: the one after the seed block. */
+export interface PoolMember {
+  accountId: string;
+  minerId: string;
+  /** Its juror stake in escrow. */
+  stake: bigint;
+}
+
+/** Every member of a round's pool snapshot, account-id order. Nobody is passed over (see the top of this file). */
+export function poolSnapshot(db: DatabaseSync, caseId: string, round: number): PoolMember[] {
+  return (
+    db
+      .prepare('SELECT juror_account_id, miner_id, stake FROM court_jury_pool WHERE case_id = ? AND round = ? ORDER BY juror_account_id')
+      .all(caseId, round) as Array<{ juror_account_id: string; miner_id: string; stake: string }>
+  ).map((r) => ({ accountId: r.juror_account_id, minerId: r.miner_id, stake: BigInt(r.stake) }));
+}
+
+/**
+ * Give pool members their escrow back and delete the rows: one round's
+ * (`round` given) or every round's of the case. Used when a case closes with
+ * a pool still fixed, and before a pool is fixed again.
+ */
+export function releaseJuryPool(db: DatabaseSync, caseId: string, now: number, round?: number): void {
+  const rounds = round === undefined ? [1, 2] : [round];
+  for (const r of rounds) {
+    for (const m of poolSnapshot(db, caseId, r)) unlockStake(db, m.accountId, m.stake, `court:${caseId}:juror-escrow-return:${r}`, now);
+    db.prepare('DELETE FROM court_jury_pool WHERE case_id = ? AND round = ?').run(caseId, r);
+  }
+}
+
+/** The height of the first block that may draw this case's jury: the one after the last seed block. */
 export function juryDrawHeight(c: Pick<CourtCaseRow, 'jurySeedHeight'>): number | null {
   return c.jurySeedHeight === null ? null : c.jurySeedHeight + 1;
 }
 
-/** The seed for a round's draw (see the top of this file), or null when the seed block is not there yet. */
+/**
+ * The seed for a round's draw (see the top of this file): the VRF outputs of
+ * the JURY_SEED_BLOCKS blocks ending at jury_seed_height, hashed together with
+ * the case and round. Null when one of them is not there yet.
+ */
 export function jurySeed(db: DatabaseSync, c: CourtCaseRow, round: number): string | null {
   if (c.jurySeedHeight === null) return null;
-  const seedBlock = blockStore(db).findByNumber(c.jurySeedHeight);
-  if (!seedBlock) return null;
-  return sha256(`ae.court.jury.v3|${c.id}|${round}|${blockSeed(seedBlock)}`);
+  const store = blockStore(db);
+  const outputs: string[] = [];
+  for (let h = c.jurySeedHeight - JURY_SEED_BLOCKS + 1; h <= c.jurySeedHeight; h++) {
+    const b = h >= 0 ? store.findByNumber(h) : null;
+    if (!b) return null;
+    outputs.push(blockSeed(b));
+  }
+  return sha256(`ae.court.jury.v4|${c.id}|${round}|${outputs.join('|')}`);
 }
 
 /**
@@ -238,22 +278,25 @@ export function drawJury(db: DatabaseSync, c: CourtCaseRow, now: number, forcedS
   const seed = jurySeed(db, c, c.round);
   if (seed === null) return 0;
   const pool = poolSnapshot(db, c.id, c.round);
-  db.prepare('DELETE FROM court_jury_pool WHERE case_id = ? AND round = ?').run(c.id, c.round);
   const size = forcedSize ?? jurySizeFor(pool.length, getNumberParam(db, 'court.jury_size'));
-  if (size === 0 || pool.length < size) return 0;
+  if (size === 0 || pool.length < size) {
+    releaseJuryPool(db, c.id, now, c.round);
+    return 0;
+  }
   const order = pool
     .map((j) => ({ j, score: sha256(`${seed}|${j.accountId}`) }))
-    .sort((a, b) => (a.score < b.score ? -1 : a.score > b.score ? 1 : a.j.accountId < b.j.accountId ? -1 : 1))
-    .slice(0, size);
+    .sort((a, b) => (a.score < b.score ? -1 : a.score > b.score ? 1 : a.j.accountId < b.j.accountId ? -1 : 1));
   const insert = db.prepare(
     'INSERT INTO court_jurors (case_id, round, juror_account_id, miner_id, seat, stake, seated_at, stake_short) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
   );
-  const frozen = frozenAccounts(db);
-  order.forEach(({ j }, seat) => {
-    const { stake, short } = stakeAtSeating(db, j.accountId, frozen);
-    insert.run(c.id, c.round, j.accountId, j.minerId, seat, stake.toString(), now, short ? 1 : 0);
-    lockStake(db, j.accountId, stake, `court:${c.id}:juror-stake:${c.round}`, now);
+  // The drawn keep their escrow as their juror stake (a stake of zero means a
+  // guilty verdict elsewhere took it: seated with nothing at risk, no share).
+  // Everyone else gets theirs back.
+  order.forEach(({ j }, i) => {
+    if (i < size) insert.run(c.id, c.round, j.accountId, j.minerId, i, j.stake.toString(), now, j.stake > 0n ? 0 : 1);
+    else unlockStake(db, j.accountId, j.stake, `court:${c.id}:juror-escrow-return:${c.round}`, now);
   });
+  db.prepare('DELETE FROM court_jury_pool WHERE case_id = ? AND round = ?').run(c.id, c.round);
   db.prepare("UPDATE court_cases SET status = 'voting', seated_at = ?, commit_deadline = ?, reveal_deadline = NULL WHERE id = ?").run(
     now,
     now + daysToSec(db, 'court.court_voting_days'),

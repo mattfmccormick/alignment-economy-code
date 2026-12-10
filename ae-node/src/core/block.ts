@@ -18,6 +18,7 @@ import { runTransaction } from '../db/connection.js';
 import { computeStateRoot, recordStateRoot } from './state-root.js';
 import { blockSeed, proveBlockVrf } from './consensus/block-vrf.js';
 import { chainDomainFor } from './consensus/chain-domain.js';
+import { ensureProposerRoster, recordProposerRoster } from './consensus/proposer-roster.js';
 
 export function blockStore(db: DatabaseSync): IBlockStore {
   return new SqliteBlockStore(db);
@@ -275,9 +276,13 @@ export function createBlock(
     computeStateRoot(db),
     vrf,
   );
+  // The proposer roster, as the two BFT paths keep it (after the parent root
+  // above was taken, so a node syncing this block computes the same root).
+  ensureProposerRoster(db, block.number);
   // Distribute the block's fees per the WP economics (20% Tier 1, 80% Tier 2
   // with a 60/40 lottery/baseline split). Idempotent â€” safe to re-call.
   commitBlockSideEffects(db, block.number, block.hash, block.timestamp);
+  recordProposerRoster(db, block.number);
   // Fingerprint the state this block produced, same as the two BFT paths.
   //
   // Easy to miss, because the runner's Authority handler already records a root

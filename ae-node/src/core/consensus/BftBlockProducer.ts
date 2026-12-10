@@ -244,7 +244,8 @@ import type { CommitCertificate } from './commit-certificate.js';
 import { computeCertHash, verifyCommitCertificate } from './commit-certificate.js';
 import { SnapshotValidatorSet } from './SnapshotValidatorSet.js';
 import { chainDomainFor } from './chain-domain.js';
-import { blockSeed, blockVrfProblem, proveBlockVrf, vrfKeyMatches } from './block-vrf.js';
+import { blockSeed, blockVrfProblem, proveBlockVrf, vrfKeyStartProblem } from './block-vrf.js';
+import { ensureProposerRoster, recordProposerRoster, scheduledProposer } from './proposer-roster.js';
 import type { ISignerGuard } from './signer-state.js';
 import { blockContentDigest } from '../../network/content-digest.js';
 import { BlockByteBudget, BLOCK_BUILD_BUDGET_BYTES, jsonBytes } from '../block-size.js';
@@ -603,12 +604,13 @@ export class BftBlockProducer {
     const initialHeight = (latest?.number ?? 0) + 1;
     this.localValidator = config.localValidator;
     if (config.localValidator) {
-      const seat = config.validatorSet.findByAccountId(config.localValidator.accountId);
-      if (seat && !config.localValidator.vrfSecretKey) {
-        logger.warn('bft', 'this validator has no VRF secret key loaded: blocks it proposes cannot be proven, and validators will vote NIL on them');
-      } else if (seat && config.localValidator.vrfSecretKey && !vrfKeyMatches(config.localValidator.vrfSecretKey, seat.vrfPublicKey)) {
-        logger.warn('bft', "this validator's VRF secret key does not match its registered vrfPublicKey: validators will vote NIL on blocks it proposes");
-      }
+      // A seated validator must be able to prove the blocks it proposes
+      // (core/consensus/block-vrf.ts). Without its VRF key, or with one that
+      // does not match its seat, every block it proposed would get NIL, and a
+      // chain with no other validator would stop for good. Refuse to start
+      // instead, saying what to fix.
+      const problem = vrfKeyStartProblem(config.validatorSet.findByAccountId(config.localValidator.accountId), config.localValidator.vrfSecretKey);
+      if (problem) throw new Error(problem);
     }
 
     this.runtime = new BftRuntime({
@@ -625,6 +627,13 @@ export class BftBlockProducer {
         // the next proposer it wants, but cannot change its VRF output.
         const parent = h <= 1 ? (latest ?? blockStore(this.db).findByNumber(0)) : blockStore(this.db).findByNumber(h - 1);
         return parent ? blockSeed(parent) : '';
+      },
+      // Who proposes: a draw from the epoch's roster, fixed two epochs
+      // earlier (proposer-roster.ts), so nothing in block h-1 changes who
+      // proposes h. The same rule the vote gate checks (blockVrfProblem).
+      proposerFor: (h, r) => {
+        const parent = blockStore(this.db).findByNumber(h - 1);
+        return parent ? scheduledProposer(this.db, this.validatorSet, h, blockSeed(parent), r) : null;
       },
       blockProviderFor: (h, r, lockedHash) => this.provideBlock(h, r, lockedHash),
       // Content-validation gate (Session 45). The stash holds the only
@@ -1486,7 +1495,16 @@ export class BftBlockProducer {
       return null;
     }
     const parentSeed = parent ? blockSeed(parent) : '';
-    return { proposerId: local.accountId, vrfProof: proveBlockVrf(local.vrfSecretKey, chainDomainFor(this.db), height, parentSeed) };
+    // This runs on a consensus timer: a throw here (a key file edited after
+    // start, say) would reach the process's uncaught-exception handler and
+    // stop the node every time it proposed. A block without a proof only
+    // gets NIL; the round moves on.
+    try {
+      return { proposerId: local.accountId, vrfProof: proveBlockVrf(local.vrfSecretKey, chainDomainFor(this.db), height, parentSeed) };
+    } catch (err) {
+      logger.error('bft', `cannot prove block ${height}: ${err instanceof Error ? err.message : String(err)}; validators will vote NIL on it`);
+      return null;
+    }
   }
 
   private buildCandidateBlock(height: number, round: number): string {
@@ -1836,6 +1854,9 @@ export class BftBlockProducer {
 
     try {
       runTransaction(this.db, () => {
+        // A chain's first block records the roster it starts with
+        // (proposer-roster.ts); a no-op once a roster is stored.
+        ensureProposerRoster(this.db, height);
         // Registrations FIRST. An account registered in this block starts
         // empty, so within this block it can only receive — and receiving
         // requires its row to exist before the transaction replays. Applying
@@ -1945,6 +1966,10 @@ export class BftBlockProducer {
         // A deterministic failure halts every node alike rather than letting
         // them drift apart. The sync path does the same (runner.ts).
         applyChainDayCycle(this.db, block.timestamp);
+
+        // An epoch boundary records the roster later epochs draw proposers
+        // from (proposer-roster.ts). After the day cycle, before the root.
+        recordProposerRoster(this.db, height);
 
         // Fingerprint the resulting state, last of all and inside the same
         // transaction: after the day cycle (a block that crosses 08:59 UTC

@@ -116,6 +116,7 @@ import { getNumberParam } from '../config/params.js';
 import { verificationStore } from './panel.js';
 import { isLoopbackEvidenceHost, isValidEvidenceHostUrl } from './evidence-host.js';
 import { EVIDENCE_MAX_FILES, PANEL_OP_MAX_AGE_SEC, PANEL_OP_MAX_FUTURE_SEC } from './evidence-files.js';
+import { openCaseAgainst } from '../court/freeze.js';
 
 export interface PanelOpCreate {
   type: 'panel_create';
@@ -464,6 +465,13 @@ function panelLaneRuleProblem(db: DatabaseSync, op: PanelOperation, atSec: numbe
     const acct = getAccount(db, op.accountId);
     if (!acct) return `account not found: ${op.accountId}`;
     if (acct.type !== 'individual') return 'only individual accounts can be verified';
+    // Not while a court case against the account is open: the case judges the
+    // score as it stood at filing, and the reviewers of the panel that set it
+    // were recorded then (court/jury.ts panelConflicts).
+    const caseId = openCaseAgainst(db, op.accountId);
+    if (caseId !== null) {
+      return `account ${op.accountId} is frozen by court case ${caseId}: it cannot ask for a new review panel until the case closes`;
+    }
     const panels = verif.findPanelsByAccount(op.accountId);
     const open = panels.find((p) => isPanelOpenAt(p, atSec));
     if (open) return 'you already have a review open; withdraw it first to start a new one';

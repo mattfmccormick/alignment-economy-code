@@ -8,7 +8,7 @@
 //   so every carried height becomes height - H (as if the old chain had
 //   carried on). A case waiting for its jury seed would otherwise wait for a
 //   block that never comes, or read a block from the wrong chain: it gets a
-//   fresh seed JURY_SEED_DELAY blocks into the new chain, drawn from the pool
+//   fresh seed from the new chain's first JURY_SEED_BLOCKS blocks, drawn from the pool
 //   it already fixed (nobody can know the new chain's blocks yet).
 // - Sealed votes. A commitment binds the network id and genesis hash it was
 //   made on (vote-commitment.ts), and both change, so a carried sealed vote can
@@ -23,7 +23,7 @@
 // timestamp, so every node makes the same changes.
 
 import type { DatabaseSync } from 'node:sqlite';
-import { getCourtCase, JURY_SEED_DELAY } from './case-apply.js';
+import { getCourtCase, JURY_SEED_BLOCKS } from './case-apply.js';
 import { snapshotJuryPool } from './jury.js';
 import { seatedJurors } from './votes.js';
 import { unlockStake } from './stakes.js';
@@ -32,7 +32,7 @@ export function carryCourtIntoContinuation(db: DatabaseSync, previousHeight: num
   const h = previousHeight;
   db.prepare('UPDATE court_cases SET filed_height = filed_height - ?, closed_height = closed_height - ? ').run(h, h);
   db.prepare('UPDATE court_arguments SET height = height - ?').run(h);
-  db.prepare("UPDATE court_cases SET jury_seed_height = ? WHERE status = 'jury_pending'").run(JURY_SEED_DELAY);
+  db.prepare("UPDATE court_cases SET jury_seed_height = ? WHERE status = 'jury_pending'").run(JURY_SEED_BLOCKS);
   db.prepare("UPDATE court_cases SET jury_seed_height = jury_seed_height - ? WHERE status <> 'jury_pending' AND jury_seed_height IS NOT NULL").run(h);
 
   const voting = db.prepare("SELECT id FROM court_cases WHERE status IN ('voting', 'revealing') ORDER BY id").all() as Array<{ id: string }>;
@@ -45,7 +45,7 @@ export function carryCourtIntoContinuation(db: DatabaseSync, previousHeight: num
     db.prepare('DELETE FROM court_jurors WHERE case_id = ? AND round = ?').run(id, c.round);
     db.prepare(
       "UPDATE court_cases SET status = 'jury_pending', jury_seed_height = ?, seated_at = NULL, commit_deadline = NULL, reveal_deadline = NULL WHERE id = ?",
-    ).run(JURY_SEED_DELAY, id);
+    ).run(JURY_SEED_BLOCKS, id);
     snapshotJuryPool(db, getCourtCase(db, id)!, c.round, genesisTimestamp);
   }
 }

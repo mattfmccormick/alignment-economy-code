@@ -30,7 +30,7 @@ import type { IncomingBlockPayload } from '../../src/network/block-validator.js'
 import type { PeerManager } from '../../src/network/peer.js';
 import { createAccount } from '../../src/core/account.js';
 import { registerValidator } from '../../src/core/consensus/registration.js';
-import { selectProposer } from '../../src/core/consensus/proposer-selection.js';
+import { scheduledProposer } from '../../src/core/consensus/proposer-roster.js';
 import { PRECISION } from '../../src/core/constants.js';
 import type { TestValidator } from './bft-chain.js';
 import { proveTestBlock } from './block-vrf.js';
@@ -259,7 +259,7 @@ export function splitProposer(
   b: TestValidator,
 ): { local: TestValidator; remote: TestValidator } {
   const seed = blockSeed(getLatestBlock(db)!);
-  const p = selectProposer(set.listActive(), 1, seed, 0)!;
+  const p = scheduledProposer(db, set, 1, seed, 0)!;
   return p.accountId === a.accountId ? { local: b, remote: a } : { local: a, remote: b };
 }
 

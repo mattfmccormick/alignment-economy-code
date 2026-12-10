@@ -20,6 +20,7 @@
 
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { sha512 } from '@noble/hashes/sha2.js';
+import { canonicalHexToBytes } from '../hex.js';
 
 const Point = ed25519.Point;
 type EdPoint = InstanceType<typeof Point>;
@@ -121,6 +122,26 @@ function decodeProof(pi: Uint8Array): { gamma: EdPoint; c: bigint; s: bigint } |
   const s = leToInt(pi.slice(PT_LEN + C_LEN));
   if (s >= Q) return null;
   return { gamma, c, s };
+}
+
+/**
+ * Why a registered VRF public key is unusable, or null when it is fine: 64
+ * lower-case hex characters, a point under strict RFC 8032 decoding, not of
+ * small order (Section 5.4.5, ECVRF_validate_key), and in the prime-order
+ * subgroup (no torsion part; stricter than the RFC, and every key made by
+ * RFC 8032 key generation passes). Checked wherever a key enters the chain
+ * (validator registration, genesis, continuation): a key that fails could
+ * never prove a block, so every block its validator proposed would get NIL,
+ * and a chain whose only validator held one would stop for good.
+ */
+export function vrfPublicKeyProblem(hex: unknown): string | null {
+  const bytes = typeof hex === 'string' ? canonicalHexToBytes(hex, PT_LEN) : null;
+  if (!bytes) return 'vrfPublicKey must be 32 bytes as 64 lower-case hex characters';
+  const Y = decodePoint(bytes);
+  if (!Y) return 'vrfPublicKey is not a valid Ed25519 public key (it does not decode to a curve point)';
+  if (Y.clearCofactor().is0()) return 'vrfPublicKey is a small-order point, which cannot be a VRF key';
+  if (!Y.isTorsionFree()) return 'vrfPublicKey is not a key Ed25519 key generation makes (it has a torsion component)';
+  return null;
 }
 
 /** The public key (RFC 8032) of a 32-byte secret. */

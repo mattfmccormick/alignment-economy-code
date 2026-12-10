@@ -53,12 +53,36 @@ export function lockStake(db: DatabaseSync, accountId: string, amount: bigint, r
   recordLog(db, accountId, 'vouch_lock', 'earned', amount, a.earnedBalance, a.earnedBalance - amount, ref, now);
 }
 
-/** Take up to `amount` out of an account's locked balance (clamped, never negative). Returns what was taken. */
+/**
+ * The part of a locked balance the court may move: all of it, except for a
+ * validator found not human whose removal is still waiting
+ * (court_validator_removals). Its bonded stake stays locked, matching its
+ * validator record, until removeConvictedValidators takes it; no stake record
+ * of another case may reach into it.
+ */
+export function courtTakeable(db: DatabaseSync, accountId: string): bigint {
+  const a = getAccount(db, accountId);
+  if (!a) return 0n;
+  const pending = db
+    .prepare(
+      `SELECT v.stake FROM court_validator_removals r JOIN validators v ON v.account_id = r.account_id
+        WHERE r.account_id = ? AND v.is_active = 1`,
+    )
+    .get(accountId) as { stake: string } | undefined;
+  const bond = pending ? BigInt(pending.stake) : 0n;
+  return a.lockedBalance > bond ? a.lockedBalance - bond : 0n;
+}
+
+/**
+ * Take up to `amount` out of an account's locked balance (clamped to what the
+ * court may move, courtTakeable; never negative). Returns what was taken.
+ */
 export function takeLocked(db: DatabaseSync, accountId: string, amount: bigint): bigint {
   if (amount <= 0n) return 0n;
   const a = getAccount(db, accountId);
   if (!a) return 0n;
-  const take = amount > a.lockedBalance ? a.lockedBalance : amount;
+  const available = courtTakeable(db, accountId);
+  const take = amount > available ? available : amount;
   if (take > 0n) updateBalance(db, accountId, 'locked_balance', a.lockedBalance - take);
   return take;
 }
@@ -148,4 +172,10 @@ export function rebaseCourtStakes(db: DatabaseSync, targetTotal: bigint, preReba
   const deferred = db.prepare('SELECT id, amount FROM court_deferred_payouts ORDER BY id').all() as Array<{ id: string; amount: string }>;
   const updD = db.prepare('UPDATE court_deferred_payouts SET amount = ? WHERE id = ?');
   for (const d of deferred) updD.run(scale(d.amount), d.id);
+  // Jury pool escrow sits in the members' locked balances the same way.
+  const pool = db
+    .prepare('SELECT case_id, round, juror_account_id, stake FROM court_jury_pool ORDER BY case_id, round, juror_account_id')
+    .all() as Array<{ case_id: string; round: number; juror_account_id: string; stake: string }>;
+  const updP = db.prepare('UPDATE court_jury_pool SET stake = ? WHERE case_id = ? AND round = ? AND juror_account_id = ?');
+  for (const p of pool) updP.run(scale(p.stake), p.case_id, p.round, p.juror_account_id);
 }

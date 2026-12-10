@@ -17,7 +17,7 @@ export function fileCase(net: CourtNetwork, nodes: DatabaseSync[], stakePercent 
 export function seatJury(net: CourtNetwork, nodes: DatabaseSync[], caseId: string): string[] {
   const row = caseRow(nodes[0], caseId);
   if (row.status === 'arbitration') commitCourt(nodes, { court: [net.sign(nodes[0], 'bob', { type: 'court_demand_trial', caseId })] });
-  for (let i = 0; i < 5 && caseRow(nodes[0], caseId).status === 'jury_pending'; i++) commitCourt(nodes);
+  for (let i = 0; i < 24 && caseRow(nodes[0], caseId).status === 'jury_pending'; i++) commitCourt(nodes);
   return jurorNames(net, nodes[0], caseId, caseRow(nodes[0], caseId).round as number);
 }
 

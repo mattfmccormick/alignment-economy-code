@@ -10,6 +10,7 @@ import type { IConsensusEngine } from '../core/consensus/IConsensusEngine.js';
 import type { IValidatorSet } from '../core/consensus/IValidatorSet.js';
 import { verifyCommitCertificate, type CommitCertificate } from '../core/consensus/commit-certificate.js';
 import { chainDomainFor } from '../core/consensus/chain-domain.js';
+import { blockVrfProblem } from '../core/consensus/block-vrf.js';
 import { logger } from '../node/logger.js';
 
 /**
@@ -481,6 +482,17 @@ export class ChainSync {
                 senderPublicKey,
                 `bad sync block: block ${blockData.number} has no valid commit certificate`,
               );
+              this.finishSync();
+              return;
+            }
+            // The proposer it names must be the one scheduled for some round up
+            // to the round it committed in: the vote gate's own check
+            // (block-vrf.ts), against the roster this node replayed
+            // (proposer-roster.ts), so a node that caught up agrees with the
+            // validators that voted.
+            const schedule = blockVrfProblem(this.db, blockData, { round: proof.round, validatorSet: this.validatorSet });
+            if (schedule) {
+              this.peerManager.banPeer(senderPublicKey, `bad sync block: ${schedule}`);
               this.finishSync();
               return;
             }

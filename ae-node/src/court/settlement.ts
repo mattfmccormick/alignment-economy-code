@@ -34,7 +34,7 @@ import {
   payFromStake,
   releaseHeldStakes,
 } from './case-apply.js';
-import { frozenProblem } from './freeze.js';
+import { frozenProblem, OPEN_CASE_STATUSES } from './freeze.js';
 import {
   challengeFloor,
   creditEarned,
@@ -45,6 +45,7 @@ import {
   stakeFor,
   takeLocked,
   unlockStake,
+  courtTakeable,
 } from './stakes.js';
 import { roundVotes, seatedJurors, tallyRound } from './votes.js';
 
@@ -241,6 +242,27 @@ function settleJurors(db: DatabaseSync, c: CourtCaseRow, final: 'guilty' | 'inno
 // ─── Settlement ────────────────────────────────────────────────────────────
 
 /**
+ * A guilty verdict took everything the defendant held, including the stakes
+ * it had posted in its other open cases. Settle those records by the guilty
+ * rules: its challenger and appeal stakes, its seats' juror stakes (the seats
+ * stay, with nothing at risk and no share; a closed account cannot vote), its
+ * jury pool escrow, and voucher stakes of its own held by other cases all go
+ * to zero. Those cases then go on as if it had posted nothing.
+ */
+function clearConvictedStakeRecords(db: DatabaseSync, accountId: string, caseId: string): void {
+  const open = OPEN_CASE_STATUSES.map((s) => `'${s}'`).join(', ');
+  db.prepare(
+    `UPDATE court_cases SET challenger_stake = '0', appeal_stake = '0' WHERE challenger_id = ? AND id <> ? AND status IN (${open})`,
+  ).run(accountId, caseId);
+  db.prepare(
+    `UPDATE court_jurors SET stake = '0', stake_short = 1
+      WHERE juror_account_id = ? AND case_id <> ? AND case_id IN (SELECT id FROM court_cases WHERE status IN (${open}))`,
+  ).run(accountId, caseId);
+  db.prepare("UPDATE court_jury_pool SET stake = '0' WHERE juror_account_id = ?").run(accountId);
+  db.prepare('DELETE FROM court_held_stakes WHERE account_id = ?').run(accountId);
+}
+
+/**
  * Guilty: payouts the defendant owes from its own earlier cases (held while it
  * was frozen) go to their recipients first, since another verdict awarded them;
  * then the defendant's account closes; its miner role ends, and a validator
@@ -298,6 +320,10 @@ export function settleCase(db: DatabaseSync, c: CourtCaseRow, final: 'guilty' | 
     db.prepare('DELETE FROM court_held_stakes WHERE case_id = ?').run(c.id);
     // Vouches the defendant gave end with it (their stakes were in its locked balance, taken above).
     db.prepare('UPDATE vouches SET is_active = 0, withdrawn_at = ? WHERE voucher_id = ? AND is_active = 1').run(now, c.defendantId);
+    // So did every court stake it had posted elsewhere: zero their records, or
+    // its other cases would later pay out of (or unlock) points that are gone,
+    // reaching into a still-seated validator's bond.
+    clearConvictedStakeRecords(db, c.defendantId, c.id);
     deactivateAccount(db, c.defendantId);
     const miner = getMinerByAccount(db, c.defendantId);
     if (miner?.isActive) deactivateMiner(db, miner.id, 'court: found not human', now);
@@ -305,7 +331,7 @@ export function settleCase(db: DatabaseSync, c: CourtCaseRow, final: 'guilty' | 
       db.prepare('INSERT OR REPLACE INTO court_validator_removals (account_id, case_id, found_at) VALUES (?, ?, ?)').run(c.defendantId, c.id, now);
     }
   } else {
-    const locked = getAccount(db, c.challengerId)?.lockedBalance ?? 0n;
+    const locked = courtTakeable(db, c.challengerId);
     const forfeited = challengerStakes < locked ? challengerStakes : locked;
     const share = getNumberParam(db, 'court.forfeited_challenger_def_share');
     // Paid now, or held while the challenger is frozen (case-apply.ts payFromStake).

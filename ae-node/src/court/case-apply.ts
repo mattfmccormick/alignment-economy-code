@@ -37,18 +37,20 @@ import {
   deriveCaseId,
 } from './court-operation.js';
 import { frozenProblem, openCaseAgainst } from './freeze.js';
-import { challengeFloor, creditEarned, lockStake, sendCourtFeeToFeePool, stakeFor, takeLocked, unlockStake } from './stakes.js';
+import { challengeFloor, courtTakeable, creditEarned, lockStake, sendCourtFeeToFeePool, stakeFor, takeLocked, unlockStake } from './stakes.js';
 import { applyVoteCommit, applyVoteReveal, voteCommitProblem, voteRevealProblem } from './votes.js';
 import { applyAppeal, appealProblem } from './settlement.js';
-import { MIN_JURY, prospectivePoolSize, recordCaseConflicts, snapshotJuryPool } from './jury.js';
+import { MIN_JURY, prospectivePoolSize, recordCaseConflicts, releaseJuryPool, snapshotJuryPool } from './jury.js';
 import { courtArgumentContentHash } from './argument-hash.js';
 
 /**
- * Blocks between the one that moves a case to trial and the one whose VRF
- * output seeds its jury (court/jury.ts). Three, so that knowing the seed when
- * the case moves takes controlling the next three proposer turns.
+ * How many blocks' VRF outputs seed a jury: the JURY_SEED_BLOCKS blocks after
+ * the one that moves the case to trial (court/jury.ts). Knowing the jury when
+ * the case moves (to move it only when the jury suits) takes proposing that
+ * block and all of these, JURY_SEED_BLOCKS + 1 proposer turns in a row. A
+ * protocol constant, so every node waits for the same blocks.
  */
-export const JURY_SEED_DELAY = 3;
+export const JURY_SEED_BLOCKS = 16;
 
 export type CaseStatus =
   | 'arbitration'
@@ -310,7 +312,7 @@ export function payFromStake(
   now: number,
 ): bigint {
   if (amount <= 0n) return 0n;
-  const locked = getAccount(db, payerId)?.lockedBalance ?? 0n;
+  const locked = courtTakeable(db, payerId);
   const due = amount < locked ? amount : locked;
   if (due <= 0n) return 0n;
   if (isFrozen(db, payerId)) {
@@ -357,7 +359,7 @@ export function endDeferredPayouts(db: DatabaseSync, holderId: string, release: 
   db.prepare('DELETE FROM court_deferred_payouts WHERE holder_id = ?').run(holderId);
 }
 
-/** Close a case for good. Its working rows (filing-time conflicts, any pool snapshot) go with it. */
+/** Close a case for good. Its working rows go with it: filing-time conflicts, and any pool snapshot (escrow returned). */
 export function closeCase(
   db: DatabaseSync,
   caseId: string,
@@ -371,15 +373,16 @@ export function closeCase(
     'UPDATE court_cases SET status = ?, outcome = ?, outcome_reason = ?, closed_at = ?, closed_height = ? WHERE id = ?',
   ).run(status, outcome, reason, now, height, caseId);
   db.prepare('DELETE FROM court_case_conflicts WHERE case_id = ?').run(caseId);
-  db.prepare('DELETE FROM court_jury_pool WHERE case_id = ?').run(caseId);
+  releaseJuryPool(db, caseId, now);
 }
 
 /**
- * Move a case to trial: the jury is drawn from a block that does not exist
- * yet, out of the pool fixed here, in this block (court/jury.ts).
+ * Move a case to trial: the jury is drawn with a seed from the next
+ * JURY_SEED_BLOCKS blocks, none of which exists yet, out of the pool fixed
+ * here, in this block, with every member's stake in escrow (court/jury.ts).
  */
 export function moveToJury(db: DatabaseSync, caseId: string, height: number, now: number): void {
-  db.prepare("UPDATE court_cases SET status = 'jury_pending', jury_seed_height = ? WHERE id = ?").run(height + JURY_SEED_DELAY, caseId);
+  db.prepare("UPDATE court_cases SET status = 'jury_pending', jury_seed_height = ? WHERE id = ?").run(height + JURY_SEED_BLOCKS, caseId);
   const c = getCourtCase(db, caseId)!;
   snapshotJuryPool(db, c, c.round, now);
 }

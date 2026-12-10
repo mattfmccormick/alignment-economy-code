@@ -25,7 +25,8 @@ import { claimInheritance } from '../src/core/inheritance.js';
 import { checkBlockContentIntegrity, type WireTransaction } from '../src/network/block-validator.js';
 import { computeBlockHash, computeMerkleRoot, getLatestBlock } from '../src/core/block.js';
 import { chainBinding, computeCourtOperationsHash, deriveCaseId, type CourtOpFile } from '../src/court/court-operation.js';
-import { validateCourtOperationApplicable, getCourtCase } from '../src/court/case-apply.js';
+import { validateCourtOperationApplicable, getCourtCase, JURY_SEED_BLOCKS } from '../src/court/case-apply.js';
+import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js';
 import { eligibleJurors } from '../src/court/jury.js';
 import { isFrozen } from '../src/court/freeze.js';
 import { getFeePool } from '../src/core/fee-pool.js';
@@ -128,7 +129,7 @@ describe('court freeze: one rule, every lane', () => {
     const db = openCourtNode(net);
     const ts = getLatestBlock(db)!.timestamp + 10;
     const change = {
-      type: 'register', accountId: net.actor('bob').accountId, nodePublicKey: 'aa'.repeat(32), vrfPublicKey: 'bb'.repeat(32),
+      type: 'register', accountId: net.actor('bob').accountId, nodePublicKey: 'aa'.repeat(32), vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
       stake: pts(1000).toString(), timestamp: ts, signature: 'cc'.repeat(32),
     } as never;
     assert.equal(validateValidatorChangeApplicable(db, change, ts), null);
@@ -173,7 +174,7 @@ describe('court freeze: one rule, every lane', () => {
     assert.deepEqual(courtState(nodes[1]), courtState(nodes[0]));
   });
 
-  it('court stakes: a defendant cannot file a case, and cannot sit on a jury', () => {
+  it('court stakes: a defendant cannot file a case, but stays in jury pools (its stake goes into escrow like any member)', () => {
     const net = makeCourtNetwork();
     const nodes = [openCourtNode(net)];
     const bobCase = openCase(net, nodes, 'alice', 'bob');
@@ -182,9 +183,10 @@ describe('court freeze: one rule, every lane', () => {
     // A frozen miner cannot file.
     const byJuror = file(net, nodes[0], 'juror-1', 'juror-2');
     assert.match(String(validateCourtOperationApplicable(nodes[0], byJuror, byJuror.timestamp)), /frozen by court case/);
-    // And is left out of every jury pool.
+    // It is NOT left out of jury pools: leaving frozen miners out let an ally
+    // strike honest jurors with cheap filings (court/jury.ts).
     const pool = eligibleJurors(nodes[0], getCourtCase(nodes[0], bobCase)!, getLatestBlock(nodes[0])!.timestamp).map((j) => j.accountId);
-    assert.ok(!pool.includes(net.actor('juror-1').accountId));
+    assert.ok(pool.includes(net.actor('juror-1').accountId));
     assert.ok(pool.includes(net.actor('juror-2').accountId));
   });
 
@@ -209,7 +211,7 @@ describe('court freeze: one rule, every lane', () => {
     for (const db of nodes) db.exec("UPDATE miners SET is_active = 0 WHERE id LIKE 'miner-juror-%'");
     commitCourt(nodes, { advance: 120 }); // response window closes
     assert.equal(caseRow(nodes[0], caseId).status, 'jury_pending');
-    advanceBlocks(nodes, 4);
+    advanceBlocks(nodes, JURY_SEED_BLOCKS + 1);
     for (const db of nodes) {
       const row = caseRow(db, caseId);
       assert.equal(row.status, 'dismissed');
@@ -290,7 +292,7 @@ describe('filing and arbitration', () => {
       const row = caseRow(db, caseId);
       assert.equal(row.status, 'jury_pending');
       assert.equal(row.trial_demanded, 1);
-      assert.equal(row.jury_seed_height, p.number + 3);
+      assert.equal(row.jury_seed_height, p.number + JURY_SEED_BLOCKS);
     }
     // Withdrawal is over once the case leaves arbitration.
     const late = net.sign(nodes[0], 'alice', { type: 'court_withdraw', caseId });

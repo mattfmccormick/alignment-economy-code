@@ -32,6 +32,7 @@ import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { sha256, deriveAccountId, ML_DSA65_PUBLIC_KEY_BYTES } from '../core/crypto.js';
 import { canonicalHexToBytes } from '../core/hex.js';
+import { vrfPublicKeyProblem } from '../core/consensus/ecvrf.js';
 import { computeBlockHash } from '../core/block.js';
 import { blockStore, getLatestBlock } from '../core/block.js';
 import { accountStore } from '../core/account.js';
@@ -379,6 +380,10 @@ export function validateGenesisSpec(parsed: unknown): GenesisSpec {
       if (typeof v.vrfPublicKey !== 'string' || !HEX_64.test(v.vrfPublicKey)) {
         throw new Error(`accounts[${i}].validator.vrfPublicKey must be 64 lower-case hex characters`);
       }
+      // A key that is not a usable VRF point could never prove a block, and a
+      // chain whose validators cannot prove blocks never makes one.
+      const vrfKey = vrfPublicKeyProblem(v.vrfPublicKey);
+      if (vrfKey) throw new Error(`accounts[${i}].validator: ${vrfKey}`);
       if (seenVrfKeys.has(v.vrfPublicKey)) {
         throw new Error(`duplicate vrfPublicKey in validators: ${v.vrfPublicKey.slice(0, 16)}â€¦`);
       }

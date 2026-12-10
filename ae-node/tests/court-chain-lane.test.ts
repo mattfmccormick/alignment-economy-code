@@ -20,6 +20,7 @@ import { admitCourtOperation, selectCourtOperationsForBlock } from '../src/court
 import { checkBlockContentIntegrity } from '../src/network/block-validator.js';
 import { blockStore } from '../src/core/block.js';
 import { COURT_CONSENSUS_TABLES } from '../src/court/tables.js';
+import { JURY_SEED_BLOCKS } from '../src/court/case-apply.js';
 import { STATE_TABLES, computeStateRoot } from '../src/core/state-root.js';
 import { AENode } from '../src/network/node.js';
 import { generateNodeIdentity } from '../src/network/node-identity.js';
@@ -143,8 +144,8 @@ describe('court op lane', () => {
     for (const db of nodes) {
       const row = caseRow(db, caseId);
       assert.equal(row.status, 'jury_pending');
-      // Seeded by a block that did not exist yet when the case moved.
-      assert.equal(row.jury_seed_height, p.number + 3);
+      // Seeded by blocks that did not exist yet when the case moved.
+      assert.equal(row.jury_seed_height, p.number + JURY_SEED_BLOCKS);
     }
     assert.deepEqual(courtState(nodes[1]), courtState(nodes[0]));
   });

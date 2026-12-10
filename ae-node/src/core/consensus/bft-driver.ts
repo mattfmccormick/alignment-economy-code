@@ -17,7 +17,7 @@
 // the actual PeerManager is a thin adapter step that doesn't add new
 // state-machine code.
 
-import type { IValidatorSet } from './IValidatorSet.js';
+import type { IValidatorSet, ValidatorInfo } from './IValidatorSet.js';
 import type { Vote } from './votes.js';
 import type { Proposal } from './proposal.js';
 import type { CommitCertificate } from './commit-certificate.js';
@@ -132,6 +132,14 @@ export interface BftDriverConfig {
    * config.proposerSeedFor(height)).
    */
   proposerSeedFor: (height: number) => string;
+  /**
+   * Who proposes (height, round), or null when that round has no proposer.
+   * The node supplies the chain's rule (core/consensus/proposer-roster.ts
+   * scheduledProposer: a draw from the epoch's fixed roster). Without it,
+   * the draw is from the live active set with proposerSeed (unit tests that
+   * run consensus over an in-memory validator set).
+   */
+  proposerFor?: (height: number, round: number) => ValidatorInfo | null;
   /**
    * Local validator credentials. Omit for follower-only mode (track
    * commits, never propose or vote).
@@ -539,6 +547,7 @@ export class BftDriver {
       height: this.currentHeight,
       round: this.currentRound,
       proposerSeed: this.config.proposerSeedFor(this.currentHeight),
+      proposerFor: this.config.proposerFor,
       localValidator: this.config.localValidator,
       blockProvider: this.config.blockProviderFor
         ? () =>
@@ -747,7 +756,9 @@ export class BftDriver {
       if (!verifyProposal(p, { nowSec: this.config.nowSec?.(), chainDomain: this.config.chainDomain })) return;
       const seed = this.config.proposerSeedFor(p.height);
       if (!seed) return;
-      const expected = selectProposer(this.config.validatorSet.listActive(), p.height, seed, p.round);
+      const expected = this.config.proposerFor
+        ? this.config.proposerFor(p.height, p.round)
+        : selectProposer(this.config.validatorSet.listActive(), p.height, seed, p.round);
       if (!expected || expected.accountId !== p.proposerAccountId || expected.nodePublicKey !== p.proposerPublicKey) return;
       this.bufferedProposalPins.set(p, p.blockHash);
     } catch {

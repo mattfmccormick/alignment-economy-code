@@ -40,6 +40,7 @@ import { frozenProblem } from '../../court/freeze.js';
 import { getNumberParam } from '../../config/params.js';
 import { startUnbonding, rebaseUnbonding } from './unbonding.js';
 import { canonicalHexToBytes } from '../hex.js';
+import { vrfPublicKeyProblem } from './ecvrf.js';
 
 // Minimum stake to become a validator: 100 points.
 //
@@ -100,7 +101,10 @@ export function checkValidatorRegistration(
   input: Omit<RegisterValidatorInput, 'now'>,
 ): string | null {
   if (!isHex32(input.nodePublicKey)) return 'nodePublicKey must be 32 bytes as 64 lower-case hex characters';
-  if (!isHex32(input.vrfPublicKey)) return 'vrfPublicKey must be 32 bytes as 64 lower-case hex characters';
+  // A real VRF key, not only 64 hex characters: a validator holding a key that
+  // is not a usable point could never prove a block (core/consensus/ecvrf.ts).
+  const vrfKey = vrfPublicKeyProblem(input.vrfPublicKey);
+  if (vrfKey) return vrfKey;
   if (typeof input.stake !== 'bigint' || input.stake < MIN_VALIDATOR_STAKE) {
     return `Validator stake ${input.stake} below minimum ${MIN_VALIDATOR_STAKE}`;
   }

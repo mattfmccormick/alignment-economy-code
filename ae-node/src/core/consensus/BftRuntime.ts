@@ -18,7 +18,7 @@
 
 import { BftDriver, RealClock, type IBftClock } from './bft-driver.js';
 import { PeerManagerBftTransport } from './PeerManagerBftTransport.js';
-import type { IValidatorSet } from './IValidatorSet.js';
+import type { IValidatorSet, ValidatorInfo } from './IValidatorSet.js';
 import type { LocalValidator, TimeoutConfig } from './round-controller.js';
 import type { CommitCertificate } from './commit-certificate.js';
 import type { EquivocationEvidence } from './vote-aggregator.js';
@@ -35,6 +35,8 @@ export interface BftRuntimeConfig {
   initialHeight: number;
   /** Per-height seed for proposer selection (typically previous block hash). */
   proposerSeedFor: (height: number) => string;
+  /** Who proposes (height, round) under the chain's rule (proposer-roster.ts); see BftDriverConfig.proposerFor. */
+  proposerFor?: (height: number, round: number) => ValidatorInfo | null;
   /** When local is the proposer, returns the blockHash to put up for vote. */
   blockProviderFor: (height: number, round: number, lockedHash?: string) => string;
   /**
@@ -103,6 +105,7 @@ export class BftRuntime {
       currentHeight: () => this.driver.getCurrentHeight(),
       currentRound: () => this.driver.getCurrentRound(),
       proposerSeedFor: config.proposerSeedFor,
+      proposerFor: config.proposerFor,
       extraSigners: config.extraSigners,
       chainDomain: config.chainDomain,
     });
@@ -118,6 +121,7 @@ export class BftRuntime {
       validatorSet: config.validatorSet,
       initialHeight: config.initialHeight,
       proposerSeedFor: config.proposerSeedFor,
+      proposerFor: config.proposerFor,
       localValidator: config.localValidator,
       blockProviderFor: config.blockProviderFor,
       validateBlockContent: config.validateBlockContent,
