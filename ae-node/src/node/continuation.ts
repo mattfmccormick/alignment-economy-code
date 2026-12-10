@@ -65,6 +65,7 @@ import { deriveAccountId } from '../core/crypto.js';
 import { carryCourtIntoContinuation } from '../court/continuation.js';
 import { getLatestBlock } from '../core/block.js';
 import { readStoredNetworkId } from '../core/network-id.js';
+import { canonicalHexToBytes } from '../core/hex.js';
 import { SqliteValidatorSet } from '../core/consensus/SqliteValidatorSet.js';
 import { getAccount, updateBalance } from '../core/account.js';
 import { recordLog } from '../core/transaction.js';
@@ -116,7 +117,6 @@ export interface ContinuationSpec {
 }
 
 const HEX_64_LOWER = /^[0-9a-f]{64}$/;
-const HEX_64 = /^[0-9a-fA-F]{64}$/;
 const ACCOUNT_ID = /^[0-9a-f]{40}$/;
 const NETWORK_ID = /^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$/;
 
@@ -175,11 +175,20 @@ export function validateContinuation(raw: unknown, newNetworkId: string): Contin
     }
     if (seen.has(x.accountId)) throw new Error(`continuation.validators lists ${x.accountId} twice`);
     seen.add(x.accountId);
-    if (typeof x.nodePublicKey !== 'string' || !HEX_64.test(x.nodePublicKey)) {
-      throw new Error(`continuation.validators[${i}].nodePublicKey must be 64 hex characters`);
+    // Lower-case only (core/hex.ts), as at validator registration: votes are
+    // matched to a seat by its key text, so a seat spelled in upper case could
+    // never vote on the new chain. Such a seat can only be dropped from the list.
+    if (canonicalHexToBytes(x.nodePublicKey, 32) === null) {
+      throw new Error(
+        `continuation.validators[${i}].nodePublicKey must be 64 lower-case hex characters ` +
+          '(a validator whose key is spelled otherwise could never vote; drop it from the list)',
+      );
     }
-    if (typeof x.vrfPublicKey !== 'string' || !HEX_64.test(x.vrfPublicKey)) {
-      throw new Error(`continuation.validators[${i}].vrfPublicKey must be 64 hex characters`);
+    if (canonicalHexToBytes(x.vrfPublicKey, 32) === null) {
+      throw new Error(
+        `continuation.validators[${i}].vrfPublicKey must be 64 lower-case hex characters ` +
+          '(a validator whose key is spelled otherwise could never vote; drop it from the list)',
+      );
     }
     if (typeof x.stake !== 'string' || !/^[0-9]+$/.test(x.stake)) {
       throw new Error(`continuation.validators[${i}].stake must be an integer string`);
