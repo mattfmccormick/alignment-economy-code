@@ -30,6 +30,7 @@ import { SqliteValidatorSet } from './SqliteValidatorSet.js';
 import type { ValidatorInfo } from './IValidatorSet.js';
 import { PRECISION } from '../constants.js';
 import { jailProblem } from './jail.js';
+import { frozenProblem } from '../../court/freeze.js';
 
 // Minimum stake to become a validator: 100 points.
 //
@@ -97,6 +98,10 @@ export function checkValidatorRegistration(
   // every node agrees.
   const jailed = jailProblem(db, input.accountId, input.atHeight ?? nextBlockHeight(db));
   if (jailed) return jailed;
+  // The court freeze (court/freeze.ts): a defendant cannot lock savings into a
+  // validator stake (deregistering stays allowed: the stake returns to earned).
+  const frozen = frozenProblem(db, input.accountId);
+  if (frozen) return frozen;
   if (account.earnedBalance < input.stake) {
     return `Insufficient earned balance to stake: has ${account.earnedBalance}, needs ${input.stake}`;
   }

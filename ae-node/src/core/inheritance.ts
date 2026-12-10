@@ -51,6 +51,7 @@ import { runTransaction } from '../db/connection.js';
 import { accountStore, getAccount, updateBalance, deactivateAccount } from './account.js';
 import { recordLog } from './transaction.js';
 import type { AccountInheritance } from './types.js';
+import { frozenProblem } from '../court/freeze.js';
 
 const MIN_DEAD_MAN_SWITCH_DAYS = 30;
 const SECONDS_PER_DAY = 86_400;
@@ -192,6 +193,9 @@ export function claimInheritance(
   const deceased = getAccount(db, deceasedId);
   if (!deceased) throw new InheritanceError('DECEASED_NOT_FOUND', `Deceased account not found: ${deceasedId}`);
   if (!deceased.isActive) throw new InheritanceError('ALREADY_INACTIVE', 'Account already inactive');
+  // The court freeze (court/freeze.ts): a claim would move a defendant's savings out.
+  const frozen = frozenProblem(db, deceasedId);
+  if (frozen) throw new InheritanceError('ACCOUNT_FROZEN', frozen);
   if (!deceased.inheritance) throw new InheritanceError('NO_INHERITANCE', 'No inheritance configured on this account');
 
   const cfg = deceased.inheritance;
