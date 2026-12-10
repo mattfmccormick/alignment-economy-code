@@ -36,6 +36,9 @@ const phrase = newMnemonic();
 const { publicKey, privateKey } = mnemonicToKeypair(phrase);
 const { accountId } = await client.createAccount('individual', publicKey, privateKey);
 const me = await client.waitForAccount(accountId);
+// Or both in one call, which also makes a fresh registration if the node
+// drops the first or no block takes it for a minute:
+// const me = await client.registerAccount('individual', publicKey, privateKey);
 
 // Send a transaction. The signature names the node's network (ae-tx-v2), so
 // read the network id first; the client caches it.
@@ -122,6 +125,21 @@ builds either one.
 - Timestamps are unix seconds, integer.
 
 ## Changes
+
+### Unreleased
+
+- New `registerAccount(type, publicKey, privateKey, opts)`: createAccount
+  plus waitForAccount, making a fresh registration (up to 3 in all) when the
+  node drops one or it sits pending longer than `repostAfterMs` (default 60
+  seconds).
+- `waitForAccount` throws `REGISTRATION_DROPPED` as soon as the node says it
+  let the registration go (it waited an hour, or a busy hour raised the proof
+  of work), and `REGISTRATION_STALE` after `repostAfterMs` when that is given.
+  Before, both ended in `REGISTRATION_TIMEOUT`.
+- `SDKError.error` carries the node's whole error object (for example
+  `pending` and `dropped` on GET /accounts/:id).
+- A refused signature drops the cached network id and chain, so a node
+  restarted on a fresh chain is picked up on the next call.
 
 ### 0.5.0
 

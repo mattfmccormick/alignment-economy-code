@@ -25,6 +25,10 @@
 // default 2 GB). The files live in their own database next to the node
 // database, never in the consensus database, so a full evidence disk refuses
 // uploads with a plain message and never stops this node applying blocks.
+// Uploads from one internet address share a cap, and past 80 percent of the
+// quota an account that already holds a file cannot add another
+// (evidence-files.ts storeEvidenceDraft), so throwaway accounts cannot fill
+// the disk for everyone.
 //
 // The two panel read routes are called from miner apps on OTHER nodes, so the
 // CORS layer lets any origin call them (server.ts corsMiddleware, open paths).
@@ -162,7 +166,9 @@ export function evidenceRoutes(db: DatabaseSync, hostCfg: EvidenceHostConfig = {
         return fail(res, 409, 'DUPLICATE_CREDENTIAL', 'This exact file was already used to verify another account.');
       }
 
-      const file = storeEvidenceDraft(store(), { accountId, declaredType: mimeType, bytes, nowSec: nowSec() });
+      // req.ip honours the node's trustProxy setting, so behind a reverse
+      // proxy it is the uploader's address, not the proxy's.
+      const file = storeEvidenceDraft(store(), { accountId, declaredType: mimeType, bytes, nowSec: nowSec(), sourceIp: req.ip });
       res.json({
         success: true,
         data: { file, host: host.url, limits: LIMITS },

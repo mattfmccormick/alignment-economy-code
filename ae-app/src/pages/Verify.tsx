@@ -468,6 +468,10 @@ export function Verify() {
   }
 
   const openPanel = panels.find(isOpenPanel) || null;
+  // The newest review, when it closed as 'refused' (a file in it had already
+  // verified another account), so the page can say why nothing changed.
+  const newestPanel = [...panels].sort((a, b) => b.createdAt - a.createdAt)[0];
+  const refusedPanel = !openPanel && newestPanel?.status === 'refused' ? newestPanel : null;
   const reviewRequested = !!openPanel || panelRequested;
   const evidenceFiles = myEvidence?.files ?? [];
   const draftFiles = evidenceFiles.filter((f) => f.panelId === null);
@@ -939,6 +943,12 @@ export function Verify() {
 
               {evidenceError && <p className="text-xs text-red-400">{evidenceError}</p>}
               {evidenceNotice && <p className="text-xs text-teal">{evidenceNotice}</p>}
+              {refusedPanel && (
+                <p className="text-xs text-gold">
+                  Your last review closed without a score: one of its files had already been used to verify
+                  another account, and each file can prove only one person. Add your own photos and send a new review.
+                </p>
+              )}
 
               {openPanel ? (
                 <p className="text-xs text-gray-400">

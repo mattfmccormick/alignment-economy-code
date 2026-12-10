@@ -29,8 +29,9 @@ export class SqliteValidatorSet implements IValidatorSet {
   insert(info: ValidatorRegistration): void {
     this.db
       .prepare(
-        `INSERT INTO validators (account_id, node_public_key, vrf_public_key, stake, is_active, registered_at)
-         VALUES (?, ?, ?, ?, 1, ?)`,
+        `INSERT INTO validators
+           (account_id, node_public_key, vrf_public_key, stake, is_active, registered_at, bonded_height, double_sign_slashed)
+         VALUES (?, ?, ?, ?, 1, ?, ?, 0)`,
       )
       .run(
         info.accountId,
@@ -38,7 +39,26 @@ export class SqliteValidatorSet implements IValidatorSet {
         info.vrfPublicKey,
         info.stake.toString(),
         info.registeredAt,
+        info.bondedHeight ?? 0,
       );
+  }
+
+  /**
+   * The current seat of a validator: the height of the block that seated it
+   * and whether its active stake was already slashed for double-signing in
+   * this seat (only the last validator keeps a seat after a slash). Null when
+   * the account was never a validator.
+   */
+  findSeat(accountId: string): { bondedHeight: number; doubleSignSlashed: boolean } | null {
+    const row = this.db
+      .prepare('SELECT bonded_height, double_sign_slashed FROM validators WHERE account_id = ?')
+      .get(accountId) as { bonded_height: number; double_sign_slashed: number } | undefined;
+    return row ? { bondedHeight: Number(row.bonded_height), doubleSignSlashed: Number(row.double_sign_slashed) === 1 } : null;
+  }
+
+  /** Record that this seat's active stake has been slashed for double-signing (it is not slashed again). */
+  markSeatSlashed(accountId: string): void {
+    this.db.prepare('UPDATE validators SET double_sign_slashed = 1 WHERE account_id = ?').run(accountId);
   }
 
   markInactive(accountId: string, deregisteredAt: number): void {
@@ -67,7 +87,7 @@ export class SqliteValidatorSet implements IValidatorSet {
       .prepare(
         `UPDATE validators
             SET node_public_key = ?, vrf_public_key = ?, stake = ?, is_active = 1,
-                registered_at = ?, deregistered_at = NULL
+                registered_at = ?, deregistered_at = NULL, bonded_height = ?, double_sign_slashed = 0
           WHERE account_id = ? AND is_active = 0`,
       )
       .run(
@@ -75,6 +95,7 @@ export class SqliteValidatorSet implements IValidatorSet {
         info.vrfPublicKey,
         info.stake.toString(),
         info.registeredAt,
+        info.bondedHeight ?? 0,
         info.accountId,
       );
   }

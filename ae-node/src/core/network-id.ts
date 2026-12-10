@@ -144,4 +144,14 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
 // are sealed then revealed, and one settlement moves every point of a case. A
 // defendant's savings are frozen from the filing block on. The court tables
 // join the state root (core/state-root.ts).
-export const CHAIN_RULES_VERSION = '2026-12-09.8';
+// 2026-12-09.9 (lanes, second pass): a validator seat records the height it was
+// bonded at (validators.bonded_height, carried into validator_unbonding), and
+// double-sign evidence slashes only stake whose seat covered the offense height,
+// so stake bonded after the offense is safe; a seat slashed once (the last
+// validator, who keeps its seat) is never slashed again, and its stake unbonds
+// as 'slashed'. Both columns join the state root. A panel whose scores reach a
+// median above zero but names a file another account's completed panel already
+// used closes as 'refused' and leaves percentHuman alone. A panel_create from
+// an account that withdrew a review in the last hour (block time) is skipped.
+// Slash records log as 'slash_to_fee_pool' instead of 'court_burn'.
+export const CHAIN_RULES_VERSION = '2026-12-09.9';

@@ -15,15 +15,20 @@
 // --------
 // Whenever a validator leaves the active set, the stake it had at risk stays in
 // its locked balance and an unbonding record is written: account, amount, the
-// height it left at, and why. The record is chain state, written and released
-// only while applying blocks, so every node holds the same rows.
+// height it left at (started_height), the height of the block that seated it
+// for that stake (bonded_height), and why. The record is chain state, written
+// and released only while applying blocks, so every node holds the same rows.
 //
 //   - Released by block apply once more than consensus.evidence_max_age_blocks
 //     blocks have passed since it started (releaseMaturedUnbonding). The amount
 //     moves from locked back to earned.
-//   - Evidence of a double-sign at height h slashes every record that started
-//     at h or later (the stake was still bonded when the offense happened), by
-//     the same percentage it takes from an active validator (slashing.ts).
+//   - Evidence of a double-sign at height h slashes every record whose seat
+//     signed height h: bonded_height < h <= started_height (the seat signs from
+//     the block after the one that seated it, through the block that removed
+//     it). A stake bonded after the offense is not touched, so a validator that
+//     left, came back with new stake and left again loses only the stake that
+//     was at risk then. The same percentage is taken as from an active
+//     validator (slashing.ts).
 //   - Stake is slashed for double-signing once. What a slash leaves of a
 //     record (or of an active stake) unbonds as a 'slashed' record, which
 //     further double-sign evidence does not touch. One leaked key, or one
@@ -64,6 +69,8 @@ export interface UnbondingRecord {
   /** The block height the validator left the active set at. */
   startedHeight: number;
   reason: UnbondingReason;
+  /** The height of the block that seated the validator for this stake; the seat signed bondedHeight+1 to startedHeight. */
+  bondedHeight: number;
 }
 
 /** How many blocks a departed validator's stake stays locked: the double-sign evidence window. */
@@ -81,16 +88,27 @@ interface Row {
   amount: string;
   started_height: number;
   reason: UnbondingReason;
+  bonded_height: number;
 }
 
 function toRecord(r: Row): UnbondingRecord {
-  return { accountId: r.account_id, amount: BigInt(r.amount), startedHeight: r.started_height, reason: r.reason };
+  return {
+    accountId: r.account_id,
+    amount: BigInt(r.amount),
+    startedHeight: r.started_height,
+    reason: r.reason,
+    bondedHeight: Number(r.bonded_height),
+  };
 }
 
 /**
  * Start (or add to) an unbonding record. The stake is already in the locked
  * balance; nothing moves. One record per account, height and reason: a second
- * one in the same block adds to it.
+ * one in the same block adds to it (one seat ends once, so both parts belong
+ * to the seat already on record, whose bondedHeight is kept).
+ *
+ * `bondedHeight`: the height of the block that seated the validator for this
+ * stake (validators.bonded_height when the seat ends).
  */
 export function startUnbonding(
   db: DatabaseSync,
@@ -98,6 +116,7 @@ export function startUnbonding(
   amount: bigint,
   height: number,
   reason: UnbondingReason,
+  bondedHeight = 0,
 ): void {
   if (amount <= 0n) return;
   const existing = db
@@ -113,8 +132,8 @@ export function startUnbonding(
     return;
   }
   db.prepare(
-    'INSERT INTO validator_unbonding (account_id, amount, started_height, reason) VALUES (?, ?, ?, ?)',
-  ).run(accountId, amount.toString(), height, reason);
+    'INSERT INTO validator_unbonding (account_id, amount, started_height, reason, bonded_height) VALUES (?, ?, ?, ?, ?)',
+  ).run(accountId, amount.toString(), height, reason, bondedHeight);
 }
 
 /** Unbonding records, oldest first; all of them, or one account's. */
@@ -123,12 +142,12 @@ export function listUnbonding(db: DatabaseSync, accountId?: string): UnbondingRe
     accountId === undefined
       ? db
           .prepare(
-            'SELECT account_id, amount, started_height, reason FROM validator_unbonding ORDER BY started_height, account_id, reason',
+            'SELECT account_id, amount, started_height, reason, bonded_height FROM validator_unbonding ORDER BY started_height, account_id, reason',
           )
           .all()
       : db
           .prepare(
-            'SELECT account_id, amount, started_height, reason FROM validator_unbonding WHERE account_id = ? ORDER BY started_height, reason',
+            'SELECT account_id, amount, started_height, reason, bonded_height FROM validator_unbonding WHERE account_id = ? ORDER BY started_height, reason',
           )
           .all(accountId)
   ) as unknown as Row[];
@@ -137,27 +156,28 @@ export function listUnbonding(db: DatabaseSync, accountId?: string): UnbondingRe
 
 /**
  * Take `basisPoints` / 10,000 of every not-yet-slashed record of `accountId`
- * that started at `fromHeight` or later (stake that was bonded when an offense
- * at `fromHeight` happened), never more than `maxTotal` in all. Returns the
- * total taken; the caller moves that amount out of the locked balance. What
- * is left of each record it touched keeps its start height and becomes a
- * 'slashed' record (see the header: stake is slashed once).
+ * whose seat signed `offenseHeight` (bonded_height < offenseHeight <=
+ * started_height: the stake that was bonded when the offense happened, and
+ * no stake bonded later), never more than `maxTotal` in all. Returns the total
+ * taken; the caller moves that amount out of the locked balance. What is left
+ * of each record it touched keeps its heights and becomes a 'slashed' record
+ * (see the header: stake is slashed once).
  */
 export function slashUnbonding(
   db: DatabaseSync,
   accountId: string,
-  fromHeight: number,
+  offenseHeight: number,
   basisPoints: bigint,
   maxTotal: bigint,
 ): bigint {
   if (basisPoints <= 0n || maxTotal <= 0n) return 0n;
   const rows = db
     .prepare(
-      `SELECT account_id, amount, started_height, reason FROM validator_unbonding
-        WHERE account_id = ? AND started_height >= ? AND reason != 'slashed'
+      `SELECT account_id, amount, started_height, reason, bonded_height FROM validator_unbonding
+        WHERE account_id = ? AND started_height >= ? AND bonded_height < ? AND reason != 'slashed'
         ORDER BY started_height, reason`,
     )
-    .all(accountId, fromHeight) as unknown as Row[];
+    .all(accountId, offenseHeight, offenseHeight) as unknown as Row[];
   let taken = 0n;
   for (const r of rows) {
     if (taken >= maxTotal) break;
@@ -171,7 +191,7 @@ export function slashUnbonding(
       r.started_height,
       r.reason,
     );
-    startUnbonding(db, accountId, amount - take, r.started_height, 'slashed');
+    startUnbonding(db, accountId, amount - take, r.started_height, 'slashed', Number(r.bonded_height));
   }
   return taken;
 }

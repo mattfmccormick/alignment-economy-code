@@ -11,15 +11,19 @@
 //      double-sign. Pure, needs nothing but the votes.
 //   2. slashValidator: in the block's transaction, take
 //      `consensus.double_sign_slash_percent` of every stake that was bonded
-//      when the offense happened: the active stake if the validator has been
-//      in the set ever since, and every unbonding record that started at or
-//      after the offense height (unbonding.ts). The amount goes into the fee
-//      pool (so total supply is conserved, the same rule the court's burns
-//      follow). An active validator is then taken out of the set and what is
-//      left of its stake stays locked until the evidence window passes, but
-//      is not slashed again: stake is slashed for double-signing once (see
-//      unbonding.ts). The last active validator is never removed: with no
-//      validators nobody can sign the block that would add one back.
+//      when the offense happened: the active stake if its seat began before
+//      the offense height (validators.bonded_height), and every unbonding
+//      record whose seat signed that height (unbonding.ts). The amount goes
+//      into the fee pool (so total supply is conserved, the same rule the
+//      court's burns follow). An active validator is then taken out of the set
+//      and what is left of its stake stays locked until the evidence window
+//      passes, but is not slashed again: stake is slashed for double-signing
+//      once (see unbonding.ts). The last active validator is never removed:
+//      with no validators nobody can sign the block that would add one back.
+//      It keeps what the slash left, and its seat is marked slashed
+//      (validators.double_sign_slashed), so more evidence against the same
+//      seat takes nothing more from it, and that stake unbonds as 'slashed'
+//      when the seat ends.
 //
 // Leaving the set is not a way out. Before unbonding existed, a validator that
 // deregistered in block H, double-signed during H and had its stake back by
@@ -173,8 +177,8 @@ function nextBlockHeight(db: DatabaseSync): number {
  *
  * Atomic. Takes `slashPercent` of every stake that was bonded at the offense
  * height and has not been slashed for double-signing already (the active
- * stake, when the validator has been in the set ever since, plus each
- * unbonding record that started at or after it), capped at what is actually
+ * stake, when its seat began before the offense and was not slashed already,
+ * plus each unbonding record whose seat signed that height), capped at what is actually
  * locked, out of the locked balance and into the fee pool. Then, if
  * the validator is active and another validator remains, marks it inactive and
  * starts the unbonding of the rest of its active stake; the last active
@@ -224,8 +228,13 @@ export function slashValidator(
   const basisPoints = BigInt(Math.round(Math.min(100, Math.max(0, Number.isFinite(pct) ? pct : 100)) * 100));
   const offenseHeight = evidence.first.height;
 
-  // The active stake counts only if it was the stake bonded at the offense.
-  const activeAtRisk = validator.isActive && !leftSetSince(db, accountId, offenseHeight);
+  // The active stake counts only if it was the stake bonded at the offense
+  // (its seat began before the offense height) and this seat has not been
+  // slashed for double-signing already (the last validator, kept on after an
+  // earlier slash: stake is slashed once).
+  const seat = validatorSet.findSeat(accountId) ?? { bondedHeight: 0, doubleSignSlashed: false };
+  const seatCoversOffense = seat.bondedHeight < offenseHeight && !leftSetSince(db, accountId, offenseHeight);
+  const activeAtRisk = validator.isActive && seatCoversOffense && !seat.doubleSignSlashed;
   let fromActive = activeAtRisk ? (validator.stake * basisPoints) / 10_000n : 0n;
   if (fromActive > account.lockedBalance) fromActive = account.lockedBalance;
   if (fromActive < 0n) fromActive = 0n;
@@ -243,9 +252,19 @@ export function slashValidator(
     if (slash > 0n) {
       updateBalance(db, accountId, 'locked_balance', lockedAfterSlash);
       addToFeePool(db, slash);
-      // 'court_burn' is the existing change type for "stake taken by protocol
-      // enforcement"; the amount goes to the fee pool, like the court's burns.
-      recordLog(db, accountId, 'court_burn', 'earned', slash, account.lockedBalance, lockedAfterSlash, `slash:${ref}`, now);
+      // Its own change type: the stake moves to the fee pool and stays in
+      // supply, so a supply audit must be able to tell it from a court burn.
+      recordLog(
+        db,
+        accountId,
+        'slash_to_fee_pool',
+        'earned',
+        slash,
+        account.lockedBalance,
+        lockedAfterSlash,
+        `slash:${ref}`,
+        now,
+      );
     }
     if (removing) {
       // What is left of the active stake stays locked until the evidence
@@ -253,16 +272,20 @@ export function slashValidator(
       // now been slashed and is not slashed again ('slashed'). If the offense
       // predates the current seat (it left and came back), the seat's stake
       // was untouched and stays slashable for anything done in that seat
-      // ('removed').
+      // ('removed'). A seat slashed earlier (the last validator) stays
+      // 'slashed'.
       const remaining = validator.stake - fromActive;
       const bonded = remaining <= 0n ? 0n : remaining > lockedAfterSlash ? lockedAfterSlash : remaining;
       validatorSet.markInactive(accountId, now);
       db.prepare('DELETE FROM validator_liveness WHERE account_id = ?').run(accountId);
-      startUnbonding(db, accountId, bonded, height, activeAtRisk ? 'slashed' : 'removed');
+      const reason = activeAtRisk || seat.doubleSignSlashed ? 'slashed' : 'removed';
+      startUnbonding(db, accountId, bonded, height, reason, seat.bondedHeight);
     } else if (validator.isActive && fromActive > 0n) {
       // The last validator keeps the chain alive; it keeps only the stake the
-      // slash left it.
+      // slash left it, and the seat is marked slashed so further evidence
+      // (another conflicting vote of the same fault) takes nothing more.
       db.prepare('UPDATE validators SET stake = ? WHERE account_id = ?').run((validator.stake - fromActive).toString(), accountId);
+      validatorSet.markSeatSlashed(accountId);
     }
   });
 

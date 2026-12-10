@@ -179,6 +179,60 @@ describe('registerAccount', () => {
     expect(registrationPowZeroBits('ae-test', kp.publicKey, posts[1].signature as string, posts[1].nonce as number)).toBeGreaterThanOrEqual(10);
   });
 
+  it('makes a fresh registration when one sits pending too long (the validators may never have got it)', async () => {
+    commitAfterPolls = Number.POSITIVE_INFINITY;
+    let sent = 0;
+    postAnswer = () => {
+      sent++;
+      pendingOnNode = true;
+      if (sent === 2) commitAfterPolls = polls; // the fresh one lands
+      return json({ success: true, data: { accountId, pending: true } }, 202);
+    };
+    const res = await api.registerAccount({ publicKey: kp.publicKey, privateKey: kp.privateKey, pollMs: 1, repostAfterMs: 5 });
+    expect(res.success).toBe(true);
+    expect(posts).toHaveLength(2);
+    expect(posts[1].signature).not.toBe(posts[0].signature);
+  });
+
+  it('a retry while the node still holds a stuck registration also makes a fresh one', async () => {
+    // A registration from an earlier visit is waiting on the node and never lands.
+    pendingOnNode = true;
+    commitAfterPolls = Number.POSITIVE_INFINITY;
+    postAnswer = () => {
+      commitAfterPolls = polls;
+      return json({ success: true, data: { accountId, pending: true } }, 202);
+    };
+    const res = await api.registerAccount({ publicKey: kp.publicKey, privateKey: kp.privateKey, pollMs: 1, repostAfterMs: 5 });
+    expect(res.success).toBe(true);
+    expect(posts).toHaveLength(1);
+  });
+
+  it('makes a fresh registration as soon as the node says it dropped the first, and why', async () => {
+    commitAfterPolls = Number.POSITIVE_INFINITY;
+    let sent = 0;
+    let droppedOnce = false;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      if (url.endsWith('/status')) return json({ status: 'ok', networkId: 'ae-test', genesisHash: GENESIS, accountRegistration: { powBits } });
+      if (url.endsWith('/accounts') && init.method === 'POST') {
+        posts.push(JSON.parse(String(init.body)));
+        sent++;
+        return json({ success: true, data: { accountId, pending: true } }, 202);
+      }
+      if (sent >= 2) return json({ success: true, data: { id: accountId, publicKey: kp.publicKey, percentOfEconomy: 0 } });
+      if (sent === 0) return json({ success: false, error: { code: 'NOT_FOUND', message: 'not found', pending: false } }, 404);
+      if (sent === 1 && !droppedOnce) {
+        droppedOnce = true;
+        return json({ success: false, error: { code: 'NOT_FOUND', message: 'gone', pending: false, dropped: { reason: 'expired', message: 'Send a fresh one.' } } }, 404);
+      }
+      // Afterwards the node reads as still holding something (another copy
+      // arrived by gossip), so only the explicit drop note can trigger this.
+      return json({ success: false, error: { code: 'NOT_FOUND', message: 'waiting', pending: true } }, 404);
+    }));
+    const res = await api.registerAccount({ publicKey: kp.publicKey, privateKey: kp.privateKey, pollMs: 1, timeoutMs: 200 });
+    expect(res.success).toBe(true);
+    expect(posts).toHaveLength(2);
+  });
+
   it('returns an existing account without any work', async () => {
     exists = true;
     const res = await api.registerAccount({ publicKey: kp.publicKey, privateKey: kp.privateKey });

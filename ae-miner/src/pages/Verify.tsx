@@ -13,6 +13,7 @@ function isOpenStatus(status: string): boolean {
 const CLOSED_LABELS: Record<string, string> = {
   withdrawn: 'Withdrawn by the applicant',
   expired: 'Closed: ran out of time',
+  refused: 'Closed: a file in it already verified someone else',
 };
 
 /**

@@ -264,8 +264,12 @@ export interface AmbientTagData {
 export interface PanelSummary {
   id: string;
   accountId: string;
-  /** withdrawn: the applicant took it back. expired: its deadline passed first. */
-  status: 'pending' | 'in_progress' | 'complete' | 'withdrawn' | 'expired';
+  /**
+   * withdrawn: the applicant took it back. expired: its deadline passed first.
+   * refused: scores came in, but a file in it had already verified another
+   * account, so it closed without changing percentHuman.
+   */
+  status: 'pending' | 'in_progress' | 'complete' | 'withdrawn' | 'expired' | 'refused';
   createdAt: number;
   completedAt: number | null;
   medianScore: number | null;

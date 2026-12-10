@@ -5,6 +5,7 @@ import { isFrozen } from '../../court/freeze.js';
 import { deriveAccountId } from '../../core/crypto.js';
 import {
   isAccountRegistrationPending,
+  registrationDropFor,
   requiredRegistrationPowBits,
   submitAccountRegistration,
   type AccountRegistration,
@@ -183,15 +184,22 @@ export function accountRoutes(db: DatabaseSync, accountBroadcaster?: AccountBroa
       if (!account) {
         // pending: this node holds a registration for the account that has
         // not reached a block yet, so a waiting wallet knows to keep waiting.
+        // dropped: this node held one and let it go (it waited too long, or a
+        // busier hour now asks more proof of work), with the reason, so the
+        // wallet sends a fresh registration instead of waiting forever.
         const pending = isAccountRegistrationPending(db, req.params.id);
+        const dropped = pending ? null : registrationDropFor(db, req.params.id);
         res.status(404).json({
           success: false,
           error: {
             code: 'NOT_FOUND',
             message: pending
               ? `Account ${req.params.id} is waiting for the next block`
-              : `Account not found: ${req.params.id}`,
+              : dropped
+                ? `Account ${req.params.id} is not waiting here any more. ${dropped.message}`
+                : `Account not found: ${req.params.id}`,
             pending,
+            ...(dropped ? { dropped: { reason: dropped.reason, message: dropped.message } } : {}),
           },
         });
         return;

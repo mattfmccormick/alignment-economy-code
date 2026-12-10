@@ -88,7 +88,17 @@ export class AlignmentEconomyClient {
       const wrapped = parsed as ApiResponse<T>;
       if (!wrapped.success) {
         const err = wrapped.error;
-        throw new SDKError(err?.message ?? 'API request failed', err?.code ?? 'API_ERROR', res.status, err?.details);
+        const code = err?.code ?? 'API_ERROR';
+        // A refused signature may mean the node is on another chain now (a
+        // fresh genesis); forget the cached one so the next call reads it.
+        if (SIGNATURE_REFUSED_CODES.has(code) || /signature does not verify/i.test(err?.message ?? '')) this.resetNetworkId();
+        throw new SDKError(
+          err?.message ?? 'API request failed',
+          code,
+          res.status,
+          err?.details,
+          err as Record<string, unknown> | undefined,
+        );
       }
       return wrapped.data;
     }
@@ -260,13 +270,19 @@ export class AlignmentEconomyClient {
 
   /**
    * Wait until a block has added the account, polling GET /accounts/:id.
-   * Throws SDKError REGISTRATION_TIMEOUT after timeoutMs (default 90 seconds).
+   * Throws SDKError REGISTRATION_TIMEOUT after timeoutMs (default 90 seconds),
+   * REGISTRATION_DROPPED as soon as the node says it let the registration go
+   * (it waited too long, or a busy hour raised the proof of work: send a fresh
+   * one), and, when repostAfterMs is given, REGISTRATION_STALE once the node
+   * has held it that long with no block taking it. registerAccount handles
+   * all three for you.
    */
   async waitForAccount(
     accountId: string,
-    opts: { timeoutMs?: number; pollMs?: number; signal?: AbortSignal } = {},
+    opts: { timeoutMs?: number; pollMs?: number; repostAfterMs?: number; signal?: AbortSignal } = {},
   ): Promise<Account> {
-    const deadline = Date.now() + (opts.timeoutMs ?? 90_000);
+    const started = Date.now();
+    const deadline = started + (opts.timeoutMs ?? 90_000);
     const pollMs = opts.pollMs ?? 1_000;
     for (;;) {
       if (opts.signal?.aborted) throw new SDKError('Stopped waiting for the account', 'CANCELLED', 0);
@@ -274,6 +290,22 @@ export class AlignmentEconomyClient {
         return await this.getAccount(accountId);
       } catch (err) {
         if (!(err instanceof SDKError && err.code === 'NOT_FOUND')) throw err;
+        const dropped = err.error?.dropped as { reason?: string; message?: string } | undefined;
+        if (err.error?.pending !== true && dropped) {
+          throw new SDKError(
+            dropped.message ?? `The node let the registration for ${accountId} go. Send a fresh one.`,
+            'REGISTRATION_DROPPED',
+            0,
+            { reason: dropped.reason },
+          );
+        }
+        if (err.error?.pending === true && opts.repostAfterMs !== undefined && Date.now() - started >= opts.repostAfterMs) {
+          throw new SDKError(
+            `The registration for ${accountId} has waited a while with no block taking it. Send a fresh one.`,
+            'REGISTRATION_STALE',
+            0,
+          );
+        }
       }
       if (Date.now() >= deadline) {
         throw new SDKError(
@@ -284,6 +316,52 @@ export class AlignmentEconomyClient {
       }
       await new Promise((r) => setTimeout(r, pollMs));
     }
+  }
+
+  /**
+   * createAccount and waitForAccount together, the way the Alignment Economy
+   * wallet does it. If the node drops the registration, or it sits pending
+   * longer than repostAfterMs (default 60 seconds, about six blocks at the
+   * default pace: the validators may never have got it), a fresh registration
+   * is made and sent, up to `attempts` times in all (default 3). The node
+   * keeps the account's place in line and passes the fresh one to its peers.
+   * Throws REGISTRATION_TIMEOUT when every attempt ran out.
+   */
+  async registerAccount(
+    type: Account['type'],
+    publicKey: string,
+    privateKey: string,
+    opts: {
+      timeoutMs?: number;
+      pollMs?: number;
+      repostAfterMs?: number;
+      attempts?: number;
+      onProgress?: (p: RegistrationProgress) => void;
+      signal?: AbortSignal;
+    } = {},
+  ): Promise<Account> {
+    const attempts = Math.max(1, Math.floor(opts.attempts ?? 3));
+    let accountId = deriveAccountId(publicKey.toLowerCase());
+    for (let i = 0; i < attempts; i++) {
+      const sent = await this.createAccount(type, publicKey, privateKey, { onProgress: opts.onProgress, signal: opts.signal });
+      if (sent.account) return sent.account;
+      accountId = sent.accountId;
+      try {
+        return await this.waitForAccount(accountId, {
+          timeoutMs: opts.timeoutMs,
+          pollMs: opts.pollMs,
+          signal: opts.signal,
+          repostAfterMs: opts.repostAfterMs ?? 60_000,
+        });
+      } catch (err) {
+        if (!(err instanceof SDKError && (err.code === 'REGISTRATION_DROPPED' || err.code === 'REGISTRATION_STALE'))) throw err;
+      }
+    }
+    throw new SDKError(
+      `Account ${accountId} was not added to the chain after ${attempts} registrations. The node may be catching up; try again later.`,
+      'REGISTRATION_TIMEOUT',
+      0,
+    );
   }
 
   async getAccount(id: string): Promise<Account> {
@@ -499,12 +577,22 @@ export interface CreateAccountResult {
   account?: Account;
 }
 
+/** The codes a node answers with when a signature does not verify. */
+const SIGNATURE_REFUSED_CODES = new Set(['AUTH_INVALID', 'INVALID_SIGNATURE', 'INVALID_OP_SIGNATURE', 'INVALID_COUNTERSIGNATURE']);
+
 export class SDKError extends Error {
   constructor(
     message: string,
     public readonly code: string,
     public readonly httpStatus: number,
     public readonly details?: unknown,
+    /**
+     * The node's error object as sent, for fields beyond code and message:
+     * GET /accounts/:id answers NOT_FOUND with `pending` (a registration is
+     * waiting for a block) and `dropped` ({ reason, message }: the node let
+     * it go, send a fresh one).
+     */
+    public readonly error?: Record<string, unknown>,
   ) {
     super(message);
     this.name = 'SDKError';
