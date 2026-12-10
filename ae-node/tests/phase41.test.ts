@@ -221,10 +221,12 @@ describe('Phase 41: Slashing pipeline', () => {
     assert.equal(postAcct.earnedBalance, preAcct.earnedBalance, 'earned must not change');
     assert.equal(env.set.findByAccountId(env.accountId)!.isActive, false);
 
-    // Audit log entry tagged 'court_burn' for the burn
-    const logs = transactionStore(env.db).findLogsByAccount(env.accountId, 'court_burn');
+    // Audit log entry tagged 'slash_to_fee_pool' (the stake went to the fee
+    // pool), never 'court_burn', which is kept for points the court destroys.
+    const logs = transactionStore(env.db).findLogsByAccount(env.accountId, 'slash_to_fee_pool');
     assert.equal(logs.length, 1);
     assert.equal(BigInt(logs[0].amount), env.stake);
+    assert.equal(transactionStore(env.db).findLogsByAccount(env.accountId, 'court_burn').length, 0);
   });
 
   // ── slashValidator: rejection paths ─────────────────────────────────
@@ -296,7 +298,7 @@ describe('Phase 41: Slashing pipeline', () => {
     // No double-burn
     assert.equal(getAccount(env.db, env.accountId)!.lockedBalance, 0n);
     // Single audit-log entry, not two
-    const logs = transactionStore(env.db).findLogsByAccount(env.accountId, 'court_burn');
+    const logs = transactionStore(env.db).findLogsByAccount(env.accountId, 'slash_to_fee_pool');
     assert.equal(logs.length, 1);
   });
 

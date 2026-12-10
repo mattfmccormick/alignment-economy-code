@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
-import { api, resetNetworkId } from './api';
+import { api, getChainDomain, getNetworkId, resetNetworkId, sendCourtOp } from './api';
 import { mnemonicToKeypair, deriveAccountId, hexToBytes } from './crypto';
 import { requestSigningString } from './request-signing';
 
@@ -148,5 +148,79 @@ describe('signed requests', () => {
     const res = await api.getRecurring(signer);
     expect(rejected).toBe(true);
     expect(res.success).toBe(true);
+  });
+});
+
+// The chain (network id and genesis hash) is cached for signing. A node can be
+// restarted on a fresh chain under the same name; ops signed for the old
+// genesis are then refused. The cache must notice.
+describe('the cached chain follows the node', () => {
+  let calls: Call[];
+  let genesisHash: string;
+  let refuseOps: number;
+
+  beforeEach(() => {
+    resetNetworkId();
+    calls = [];
+    genesisHash = 'a'.repeat(64);
+    refuseOps = 0;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      if (url.endsWith('/status')) return jsonResponse({ status: 'ok', networkId: 'ae-local', genesisHash });
+      if (url.includes('/court/') && refuseOps > 0) {
+        refuseOps--;
+        return jsonResponse({ success: false, error: { code: 'OP_NOT_APPLICABLE', message: 'signature does not verify' } }, 400);
+      }
+      if (url.includes('/vouch')) {
+        return jsonResponse({ success: false, error: { code: 'INVALID_OP_SIGNATURE', message: 'vouch operation signature does not verify' } }, 400);
+      }
+      return jsonResponse({ success: true, data: { status: 'pending', type: 'court_withdraw', caseId: 'case-1' } });
+    }));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('a /status naming another genesis block drops the cached chain', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(1_000_000);
+    await getNetworkId();
+    vi.setSystemTime(1_030_000);
+    expect((await getChainDomain()).genesisHash).toBe('a'.repeat(64));
+    genesisHash = 'b'.repeat(64); // the node restarted on a fresh chain
+    vi.setSystemTime(1_061_000); // the network id is re-read; its /status names the new genesis
+    await getNetworkId();
+    expect((await getChainDomain()).genesisHash).toBe('b'.repeat(64));
+  });
+
+  it('a refused signature drops the cached chain', async () => {
+    expect((await getChainDomain()).genesisHash).toBe('a'.repeat(64));
+    genesisHash = 'b'.repeat(64);
+    const refused = await api.createVouch(signer, { op: { type: 'vouch_create' } });
+    expect(refused.error?.code).toBe('INVALID_OP_SIGNATURE');
+    expect((await getChainDomain()).genesisHash).toBe('b'.repeat(64));
+  });
+
+  it('a court step refused for its signature is signed again for the new chain, once', async () => {
+    expect((await getChainDomain()).genesisHash).toBe('a'.repeat(64));
+    genesisHash = 'b'.repeat(64);
+    refuseOps = 1;
+    const res = await sendCourtOp(signer, '/court/cases/case-1/withdraw', { type: 'court_withdraw', caseId: 'case-1' });
+    expect(res.success).toBe(true);
+    const posts = calls.filter((c) => c.url.includes('/court/'));
+    expect(posts).toHaveLength(2);
+    const first = JSON.parse(String(posts[0].init.body)).payload.op;
+    const second = JSON.parse(String(posts[1].init.body)).payload.op;
+    expect(second.signature).not.toBe(first.signature);
+  });
+
+  it('does not sign again when the chain did not change', async () => {
+    await getChainDomain();
+    refuseOps = 2;
+    const res = await sendCourtOp(signer, '/court/cases/case-1/withdraw', { type: 'court_withdraw', caseId: 'case-1' });
+    expect(res.success).toBe(false);
+    expect(calls.filter((c) => c.url.includes('/court/'))).toHaveLength(1);
   });
 });

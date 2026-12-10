@@ -46,6 +46,12 @@ export interface ValidatorRegistration {
   vrfPublicKey: string;
   stake: bigint;
   registeredAt: number;
+  /**
+   * Height of the block that seats the validator (0 for genesis). The seat
+   * signs from the next block on; a double-sign slash takes only stake whose
+   * seat covered the offense height (unbonding.ts). Defaults to 0.
+   */
+  bondedHeight?: number;
 }
 
 export interface IValidatorSet {

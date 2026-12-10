@@ -586,7 +586,8 @@ function applyAccountGenesis(db: DatabaseSync, spec: GenesisSpec, genesis: Block
   }
 
   // 3. Validators. registerValidator handles the earned->locked transfer
-  // + audit log. Pass now=genesisTimestamp so timestamps stay deterministic.
+  // + audit log. Pass now=genesisTimestamp so timestamps stay deterministic,
+  // and atHeight 0: the genesis block seats them, so they sign from block 1.
   for (const a of spec.accounts) {
     if (!a.validator) continue;
     const id = deriveAccountId(a.publicKey);
@@ -596,6 +597,7 @@ function applyAccountGenesis(db: DatabaseSync, spec: GenesisSpec, genesis: Block
       vrfPublicKey: a.validator.vrfPublicKey,
       stake: BigInt(a.validator.stake),
       now: spec.genesisTimestamp,
+      atHeight: 0,
     });
   }
 }

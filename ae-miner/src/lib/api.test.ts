@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import { sha256 } from '@noble/hashes/sha2.js';
-import { api, fetchEvidenceFile, resetNetworkId, sealVote } from './api';
+import { api, ApiError, fetchEvidenceFile, getChainDomain, resetNetworkId, sealVote, sendCourtOp } from './api';
 import { courtCanonicalBytes } from './court-ops';
 import { mnemonicToKeypair, hexToBytes, bytesToHex } from './crypto';
 import { requestSigningString } from './request-signing';
@@ -206,5 +206,72 @@ describe('fetchEvidenceFile', () => {
     const res = await fetchEvidenceFile('https://node.example.org', 'panel-1', HASH, signer, { timeoutMs: 20 });
     expect(res).toMatchObject({ ok: false, reason: 'unreachable' });
     if (!res.ok) expect(res.message).toMatch(/too long/);
+  });
+});
+
+// The chain (network id and genesis hash) is cached for signing. A node can be
+// restarted on a fresh chain under the same name; ops signed for the old
+// genesis are then refused. The cache must notice.
+describe('the cached chain follows the node', () => {
+  let genesisHash: string;
+  let courtPosts: string[];
+  let refuseOps: number;
+
+  beforeEach(() => {
+    resetNetworkId();
+    genesisHash = 'a'.repeat(64);
+    courtPosts = [];
+    refuseOps = 0;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      if (url.endsWith('/status')) return jsonResponse({ status: 'ok', networkId: 'ae-local', genesisHash });
+      if (url.includes('/court/')) {
+        courtPosts.push(init.body as string);
+        if (refuseOps > 0) {
+          refuseOps--;
+          return jsonResponse({ success: false, error: { code: 'OP_NOT_APPLICABLE', message: 'signature does not verify' } }, 400);
+        }
+        return jsonResponse({ success: true, data: { status: 'pending', type: 'court_withdraw', caseId: 'case-1' } });
+      }
+      return jsonResponse({ success: false, error: { code: 'INVALID_OP_SIGNATURE', message: 'miner operation signature does not verify' } }, 400);
+    }));
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('a /status naming another genesis block drops the cached chain', async () => {
+    expect((await getChainDomain()).genesisHash).toBe('a'.repeat(64));
+    genesisHash = 'b'.repeat(64); // the node restarted on a fresh chain
+    await api.nodeStatus();
+    expect((await getChainDomain()).genesisHash).toBe('b'.repeat(64));
+  });
+
+  it('a refused signature drops the cached chain', async () => {
+    expect((await getChainDomain()).genesisHash).toBe('a'.repeat(64));
+    genesisHash = 'b'.repeat(64);
+    await expect(api.registerMiner(signer, { op: { type: 'miner_register' } })).rejects.toBeInstanceOf(ApiError);
+    expect((await getChainDomain()).genesisHash).toBe('b'.repeat(64));
+  });
+
+  it('a court step refused for its signature is signed again for the new chain, once', async () => {
+    await getChainDomain();
+    genesisHash = 'b'.repeat(64);
+    refuseOps = 1;
+    const res = await sendCourtOp(signer, '/court/cases/case-1/withdraw', { type: 'court_withdraw', caseId: 'case-1' });
+    expect(res.success).toBe(true);
+    expect(courtPosts).toHaveLength(2);
+    const first = JSON.parse(courtPosts[0]).payload.op;
+    const second = JSON.parse(courtPosts[1]).payload.op;
+    const unsigned = { ...second };
+    delete unsigned.signature;
+    const msg = new TextEncoder().encode(courtCanonicalBytes(unsigned, { networkId: 'ae-local', genesisHash: 'b'.repeat(64) }));
+    expect(ml_dsa65.verify(hexToBytes(second.signature), msg, hexToBytes(kp.publicKey))).toBe(true);
+    expect(second.signature).not.toBe(first.signature);
+  });
+
+  it('does not sign again when the chain did not change', async () => {
+    await getChainDomain();
+    refuseOps = 2;
+    await expect(sendCourtOp(signer, '/court/cases/case-1/withdraw', { type: 'court_withdraw', caseId: 'case-1' })).rejects.toBeInstanceOf(ApiError);
+    expect(courtPosts).toHaveLength(1);
   });
 });

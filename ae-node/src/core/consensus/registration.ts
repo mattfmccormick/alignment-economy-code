@@ -167,12 +167,16 @@ export function registerValidator(
   runTransaction(db, () => {
     updateBalance(db, input.accountId, 'earned_balance', newEarned);
     updateBalance(db, input.accountId, 'locked_balance', newLocked);
+    // bondedHeight: the block that seats it (genesis passes 0). The seat signs
+    // from the next block on, and a double-sign slash takes only stake whose
+    // seat covered the offense height (unbonding.ts).
     const row = {
       accountId: input.accountId,
       nodePublicKey: input.nodePublicKey,
       vrfPublicKey: input.vrfPublicKey,
       stake: input.stake,
       registeredAt: now,
+      bondedHeight: input.atHeight ?? nextBlockHeight(db),
     };
     if (returning) validatorSet.reactivate(row);
     else validatorSet.insert(row);
@@ -264,8 +268,26 @@ export function deregisterValidator(
 
   runTransaction(db, () => {
     validatorSet.markInactive(input.accountId, now);
-    startUnbonding(db, input.accountId, bonded, height, 'deregister');
+    startSeatUnbonding(db, validatorSet, input.accountId, bonded, height, 'deregister');
   });
+}
+
+/**
+ * Start the unbonding of a seat that is ending, carrying the seat's start
+ * height so a later slash knows which offenses this stake was bonded for. A
+ * seat already slashed for double-signing (the last validator, kept on after a
+ * slash) unbonds as 'slashed': stake is slashed for double-signing once.
+ */
+function startSeatUnbonding(
+  db: DatabaseSync,
+  validatorSet: SqliteValidatorSet,
+  accountId: string,
+  amount: bigint,
+  height: number,
+  reason: 'deregister' | 'offline',
+): void {
+  const seat = validatorSet.findSeat(accountId);
+  startUnbonding(db, accountId, amount, height, seat?.doubleSignSlashed ? 'slashed' : reason, seat?.bondedHeight ?? 0);
 }
 
 /**
@@ -293,7 +315,7 @@ export function removeOfflineValidator(db: DatabaseSync, accountId: string, now:
     // What is actually locked, capped at the stake. Genesis validators may
     // have been seated without a lock, and this must never fail halfway.
     const bonded = account.lockedBalance < validator.stake ? account.lockedBalance : validator.stake;
-    startUnbonding(db, accountId, bonded, height, 'offline');
+    startSeatUnbonding(db, validatorSet, accountId, bonded, height, 'offline');
   });
   return true;
 }

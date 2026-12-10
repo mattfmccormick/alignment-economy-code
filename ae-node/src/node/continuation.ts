@@ -778,7 +778,13 @@ export function importContinuationState(db: DatabaseSync, c: ContinuationSpec, g
     c.previous.height,
   );
   db.exec('DELETE FROM validator_jail WHERE jailed_until_height <= 0');
-  db.prepare('UPDATE validator_unbonding SET started_height = started_height - ?').run(c.previous.height);
+  // An unbonding record's seat start moves the same way. A carried seat is
+  // seated by this genesis, like any genesis validator (bonded_height 0), so
+  // it covers this chain's blocks from 1 on.
+  db.prepare(
+    'UPDATE validator_unbonding SET started_height = started_height - ?, bonded_height = bonded_height - ?',
+  ).run(c.previous.height, c.previous.height);
+  db.exec('UPDATE validators SET bonded_height = 0');
 }
 
 // ── File format ─────────────────────────────────────────────────────────

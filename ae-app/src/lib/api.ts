@@ -88,6 +88,17 @@ async function request<T>(
   body?: unknown,
   extraHeaders?: Record<string, string>,
 ): Promise<ApiResponse<T>> {
+  const res = await fetchJson<T>(method, path, body, extraHeaders);
+  watchChain(method, path, res);
+  return res;
+}
+
+async function fetchJson<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  extraHeaders?: Record<string, string>,
+): Promise<ApiResponse<T>> {
   const opts: RequestInit = {
     method,
     headers: { 'Content-Type': 'application/json', ...(extraHeaders ?? {}) },
@@ -151,32 +162,81 @@ export interface Signer {
   privateKey: string;
 }
 
-// The node's network id, read once from GET /status and folded into every
+// The node's network id, read from GET /status and folded into every
 // signature. Cached as a promise so concurrent first requests share one fetch.
 // A failed fetch is not cached, so the next request tries again.
+//
+// When the cache is dropped (December 2026, second pass): a node can be moved
+// to another network, or restarted on a fresh chain with the same name (a new
+// genesis block). Before, only an AUTH_INVALID answer reset the cache, and
+// ops signed over a chain domain never get that answer, so after a fresh
+// genesis every vouch, review, tag and court step was refused until the app
+// restarted. Now the cache is dropped when any /status answer names another
+// network or genesis block, when the node refuses any signature (watchChain),
+// and in any case once it is CHAIN_CACHE_MS old.
 let networkIdPromise: Promise<string> | null = null;
+let networkIdAt = 0;
+let cachedNetworkId: string | null = null;
+
+/** How long the network id and chain are trusted before /status is read again. */
+const CHAIN_CACHE_MS = 60_000;
+
+/** The codes a node answers with when a signature does not verify. */
+const SIGNATURE_REFUSED_CODES = new Set(['AUTH_INVALID', 'INVALID_SIGNATURE', 'INVALID_OP_SIGNATURE', 'INVALID_COUNTERSIGNATURE']);
+
+/** Did the node refuse a signature? One cause is a cached chain that is out of date. */
+export function isSignatureRefused(error: { code?: string; message?: string } | undefined): boolean {
+  if (!error) return false;
+  return SIGNATURE_REFUSED_CODES.has(error.code ?? '') || /signature does not verify/i.test(error.message ?? '');
+}
+
+// Every answer passes through here: a refused signature, or a /status that
+// names another network or genesis block, drops the cached chain so the next
+// signature uses the node's current one.
+function watchChain(method: string, path: string, res: ApiResponse<unknown>): void {
+  if (!res.success) {
+    if (isSignatureRefused(res.error)) resetNetworkId();
+    return;
+  }
+  if (method !== 'GET' || path !== '/status') return;
+  const d = res.data as { networkId?: unknown; genesisHash?: unknown } | undefined;
+  const networkId = typeof d?.networkId === 'string' ? d.networkId : null;
+  const genesisHash = typeof d?.genesisHash === 'string' ? d.genesisHash : null;
+  const idMoved = networkId !== null && cachedNetworkId !== null && networkId !== cachedNetworkId;
+  const chainMoved =
+    cachedDomain !== null &&
+    ((networkId !== null && networkId !== cachedDomain.networkId) ||
+      (genesisHash !== null && genesisHash !== cachedDomain.genesisHash));
+  if (idMoved || chainMoved) resetNetworkId();
+}
 
 export function getNetworkId(): Promise<string> {
+  if (networkIdPromise && Date.now() - networkIdAt > CHAIN_CACHE_MS) networkIdPromise = null;
   if (!networkIdPromise) {
-    networkIdPromise = request<{ networkId?: string }>('GET', '/status').then((res) => {
+    networkIdAt = Date.now();
+    const p: Promise<string> = request<{ networkId?: string }>('GET', '/status').then((res) => {
       const id = res.data?.networkId;
       if (!res.success || typeof id !== 'string' || id.length === 0) {
-        networkIdPromise = null;
+        if (networkIdPromise === p) networkIdPromise = null;
         throw new Error(res.error?.message ?? 'Could not read the network id from the node');
       }
+      if (networkIdPromise === p) cachedNetworkId = id;
       return id;
     }, (err) => {
-      networkIdPromise = null;
+      if (networkIdPromise === p) networkIdPromise = null;
       throw err;
     });
+    networkIdPromise = p;
   }
   return networkIdPromise;
 }
 
-/** Forget the cached network id and chain (the node may have switched networks). */
+/** Forget the cached network id and chain (the node may have switched networks or chains). */
 export function resetNetworkId(): void {
   networkIdPromise = null;
   chainDomainPromise = null;
+  cachedNetworkId = null;
+  cachedDomain = null;
 }
 
 // The chain this node is on: its network id and genesis block hash, from GET
@@ -184,21 +244,28 @@ export function resetNetworkId(): void {
 // verification requests, tags) is signed over both (crypto.ts ChainDomain), so
 // an op signed for one chain is worthless on another. Cached like the id.
 let chainDomainPromise: Promise<ChainDomain> | null = null;
+let chainDomainAt = 0;
+let cachedDomain: ChainDomain | null = null;
 
 export function getChainDomain(): Promise<ChainDomain> {
+  if (chainDomainPromise && Date.now() - chainDomainAt > CHAIN_CACHE_MS) chainDomainPromise = null;
   if (!chainDomainPromise) {
-    chainDomainPromise = request<{ networkId?: string; genesisHash?: string }>('GET', '/status').then((res) => {
+    chainDomainAt = Date.now();
+    const p: Promise<ChainDomain> = request<{ networkId?: string; genesisHash?: string }>('GET', '/status').then((res) => {
       const networkId = res.data?.networkId;
       const genesisHash = res.data?.genesisHash;
       if (!res.success || typeof networkId !== 'string' || !networkId || typeof genesisHash !== 'string' || !genesisHash) {
-        chainDomainPromise = null;
+        if (chainDomainPromise === p) chainDomainPromise = null;
         throw new Error(res.error?.message ?? 'Could not read which chain this node is on.');
       }
-      return { networkId, genesisHash };
+      const domain = { networkId, genesisHash };
+      if (chainDomainPromise === p) cachedDomain = domain;
+      return domain;
     }, (err) => {
-      chainDomainPromise = null;
+      if (chainDomainPromise === p) chainDomainPromise = null;
       throw err;
     });
+    chainDomainPromise = p;
   }
   return chainDomainPromise;
 }
@@ -284,6 +351,14 @@ export type RegisterAccountResult =
   | { success: true; accountId: string; account: AccountDetail }
   | { success: false; accountId: string; code: string; message: string };
 
+/**
+ * How long a registration may sit pending on the node before the wallet makes
+ * a fresh one: about six blocks at the default 10-second pace. The node keeps
+ * the place in line and sends the fresh one to its peers, so a registration
+ * the validators missed still gets to them.
+ */
+const REGISTRATION_REPOST_AFTER_MS = 60_000;
+
 const REGISTRATION_TIMEOUT_MESSAGE =
   'The Alignment Economy network has not added your account yet. Your node may still be ' +
   'starting up or catching up. Wait a minute, then try again. Trying again picks up where this left off.';
@@ -299,8 +374,14 @@ async function waitForAccount(
     pollMs?: number;
     onTick?: (secondsWaited: number) => void;
     signal?: AbortSignal;
-    /** Stop with REGISTRATION_DROPPED when the node says twice in a row it no longer holds the registration. */
+    /**
+     * Stop with REGISTRATION_DROPPED when the node says it dropped the
+     * registration (it waited too long, or a busier hour asks more work), or
+     * says twice in a row it no longer holds it.
+     */
     detectDrop?: boolean;
+    /** Stop with REGISTRATION_STALE once the node has held it this long with no block taking it. */
+    repostAfterMs?: number;
   } = {},
 ): Promise<RegisterAccountResult> {
   const started = Date.now();
@@ -315,12 +396,17 @@ async function waitForAccount(
     if (res.success && res.data?.id === accountId) return { success: true, accountId, account: res.data };
     // The node drops a waiting registration whose proof of work fell below
     // what a busy hour now asks. The caller then makes a fresh one.
-    const held = (res.error as { pending?: boolean } | undefined)?.pending;
+    const answer = res.error as { pending?: boolean; dropped?: unknown } | undefined;
+    const held = answer?.pending;
     notHeld = res.error?.code === 'NOT_FOUND' && held === false ? notHeld + 1 : 0;
-    if (opts.detectDrop && notHeld >= 2) {
+    const droppedNow = res.error?.code === 'NOT_FOUND' && held === false && Boolean(answer?.dropped);
+    if (opts.detectDrop && (droppedNow || notHeld >= 2)) {
       return { success: false, accountId, code: 'REGISTRATION_DROPPED', message: REGISTRATION_TIMEOUT_MESSAGE };
     }
     const waited = Date.now() - started;
+    if (held === true && opts.repostAfterMs !== undefined && waited >= opts.repostAfterMs) {
+      return { success: false, accountId, code: 'REGISTRATION_STALE', message: REGISTRATION_TIMEOUT_MESSAGE };
+    }
     if (waited >= timeoutMs) {
       return { success: false, accountId, code: 'REGISTRATION_TIMEOUT', message: REGISTRATION_TIMEOUT_MESSAGE };
     }
@@ -333,10 +419,13 @@ async function waitForAccount(
  * Create an account on the network for a keypair made on this device.
  *
  * 1. If the account already exists, return it (a restore, or a retry after it
- *    landed). If this node already holds its registration, just wait.
+ *    landed). If this node already holds its registration, wait for it.
  * 2. Otherwise sign the registration and do the proof of work, in slices so
  *    the page stays responsive (onStage reports progress).
  * 3. Send it, then wait for a block to carry it.
+ * 4. If the node drops it, or it sits pending longer than repostAfterMs (the
+ *    validators may never have got it), make a fresh one and send that, up to
+ *    three times in all.
  *
  * Only the public key, the signature and the proof leave this device.
  * Calling this again with the same keys is safe and resumes.
@@ -348,6 +437,7 @@ async function registerAccount(args: {
   onStage?: (stage: RegistrationStage) => void;
   timeoutMs?: number;
   pollMs?: number;
+  repostAfterMs?: number;
   signal?: AbortSignal;
 }): Promise<RegisterAccountResult> {
   const publicKey = args.publicKey.toLowerCase();
@@ -359,6 +449,7 @@ async function registerAccount(args: {
       pollMs: args.pollMs,
       signal: args.signal,
       detectDrop,
+      repostAfterMs: args.repostAfterMs ?? REGISTRATION_REPOST_AFTER_MS,
       onTick: (secondsWaited) => args.onStage?.({ stage: 'waiting', secondsWaited }),
     });
 
@@ -366,21 +457,21 @@ async function registerAccount(args: {
   if (existing.success && existing.data?.id === accountId) return { success: true, accountId, account: existing.data };
   const notFound = existing.error?.code === 'NOT_FOUND';
   if (!notFound) return fail(existing.error?.code ?? 'UNKNOWN', existing.error?.message ?? 'Could not reach the node.');
+  const makeFresh = (r: RegisterAccountResult) =>
+    !r.success && (r.code === 'REGISTRATION_DROPPED' || r.code === 'REGISTRATION_STALE');
   if ((existing.error as { pending?: boolean } | undefined)?.pending) {
     args.onStage?.({ stage: 'waiting', secondsWaited: 0 });
-    return wait();
+    const held = await wait(true);
+    if (!makeFresh(held)) return held;
   }
 
-  // Up to three tries: if a busy hour raises the proof of work before the
-  // registration lands, the node drops it, and a fresh one is made with the
-  // number /status gives now.
+  // Up to three tries: if a busy hour raises the proof of work, or no block
+  // takes the registration for a while, a fresh one is made with the number
+  // /status gives now.
   for (let attempt = 1; ; attempt++) {
     const result = await proveSendAndWait();
-    if (result.success || result.code !== 'REGISTRATION_DROPPED' || attempt >= 3) {
-      return result.success || result.code !== 'REGISTRATION_DROPPED'
-        ? result
-        : fail('REGISTRATION_TIMEOUT', REGISTRATION_TIMEOUT_MESSAGE);
-    }
+    if (!makeFresh(result)) return result;
+    if (attempt >= 3) return fail('REGISTRATION_TIMEOUT', REGISTRATION_TIMEOUT_MESSAGE);
   }
 
   async function proveSendAndWait(): Promise<RegisterAccountResult> {
@@ -439,8 +530,22 @@ export async function sendCourtOp(signer: Signer, path: string, fields: CourtOpF
   } catch (err) {
     return { success: false, data: {} as CourtOpReceipt, error: { code: 'NETWORK_ERROR', message: err instanceof Error ? err.message : 'Could not reach the node' } };
   }
-  const op = signCourtOp({ ...fields, accountId: signer.accountId, timestamp: Math.floor(Date.now() / 1000) } as UnsignedCourtOp, signer.privateKey, binding);
-  return signedRequest<CourtOpReceipt>('POST', path, signer, { op });
+  const send = (domain: ChainDomain) =>
+    signedRequest<CourtOpReceipt>('POST', path, signer, {
+      op: signCourtOp({ ...fields, accountId: signer.accountId, timestamp: Math.floor(Date.now() / 1000) } as UnsignedCourtOp, signer.privateKey, domain),
+    });
+  const res = await send(binding);
+  if (res.success || !isSignatureRefused(res.error)) return res;
+  // The refusal dropped the cached chain. If the node is on another chain now
+  // (a fresh genesis), sign once more for that one.
+  let fresh: ChainDomain;
+  try {
+    fresh = await getChainDomain();
+  } catch {
+    return res;
+  }
+  if (fresh.networkId === binding.networkId && fresh.genesisHash === binding.genesisHash) return res;
+  return send(fresh);
 }
 
 export async function signedBlob(path: string, signer: Signer): Promise<Blob | null> {

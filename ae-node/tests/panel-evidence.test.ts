@@ -25,6 +25,8 @@ import {
   applyPanelOperation,
   derivePanelId,
   drainPanelOperations,
+  PANEL_WITHDRAW_COOLDOWN_SEC,
+  panelOperationProblem,
   panelOperationShapeProblem,
   removeAppliedPanelOperations,
   signPanelCreate,
@@ -539,9 +541,12 @@ describe('panel evidence: retention', () => {
     const res = await signedGet(base, `/api/v1/evidence/panels/${panelId}/files/${hash}`, reviewer);
     assert.equal(res.status, 410);
 
-    // A new request is allowed once the old one is withdrawn.
-    const again = await openPanelWithEvidence(db, base, alice, t0 + 60);
-    assert.notEqual(again.panelId, panelId);
+    // A new request is allowed once the old one is withdrawn, after an hour
+    // of block time (so nobody can open and withdraw requests over and over).
+    const again = signPanelCreate({ domain: chainDomain(db), accountId: alice.id, timestamp: nowSec(), accountPrivateKey: alice.privateKey });
+    assert.match(panelOperationProblem(db, again, t0 + 60) ?? '', /withdrew a review recently/);
+    assert.equal(panelOperationProblem(db, again, t0 + 30 + PANEL_WITHDRAW_COOLDOWN_SEC), null);
+    assert.notEqual(derivePanelId(again, chainDomain(db)), panelId);
   });
 
   it('only the applicant can withdraw', async () => {
