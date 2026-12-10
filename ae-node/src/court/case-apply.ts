@@ -161,6 +161,21 @@ export function listCourtArguments(db: DatabaseSync, caseId: string): CourtArgum
   }));
 }
 
+/**
+ * The stored form of a post's files: rebuilt field by field as {name, hash}, in
+ * that order, never the object as it arrived. The signature, the lane hash and
+ * the block's content digest all see a file as its two values, so two copies of
+ * one block whose files list the keys in a different order (hash before name)
+ * are the same block to every check. Storing the arrived JSON would write
+ * different text on different nodes, and court_arguments is in the state root:
+ * the roots would split. Offers need no rebuild: they are strings, in the
+ * signed order.
+ */
+export function canonicalAttachmentsJson(attachments: CourtAttachment[]): string | null {
+  if (attachments.length === 0) return null;
+  return JSON.stringify(attachments.map((a) => ({ name: a.name, hash: a.hash })));
+}
+
 function insertArgument(
   db: DatabaseSync,
   id: string,
@@ -184,7 +199,7 @@ function insertArgument(
     submitterId,
     role,
     text,
-    attachments.length > 0 ? JSON.stringify(attachments) : null,
+    canonicalAttachmentsJson(attachments),
     offers.length > 0 ? JSON.stringify(offers) : null,
     now,
     height,

@@ -338,7 +338,14 @@ export function courtTimestampProblem(op: CourtOperation, nowSec: number): strin
   return null;
 }
 
-/** Order-dependent hash of the lane (apply order matters), folded into the block hash. */
+/**
+ * Order-dependent hash of the lane (apply order matters), folded into the block
+ * hash. It covers each operation's canonical fields (the same positional list
+ * the signature covers, so every value of the operation and nothing about how
+ * its JSON was laid out) plus the signature. Anything the lane hash does not
+ * fix (the key order inside a file object) must never reach a consensus table
+ * as arrived: case-apply.ts stores a rebuilt form.
+ */
 export function computeCourtOperationsHash(ops: CourtOperation[]): string {
   if (ops.length === 0) return sha256('no-court-operations');
   // Signatures included: case and argument ids come from them.
