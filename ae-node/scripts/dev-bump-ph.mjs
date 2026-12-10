@@ -1,34 +1,28 @@
-// Dev-only helper: bump every individual account's percentHuman to 100 and
-// seed a spendable earned balance, so the wallet and miner UIs can be
-// exercised end-to-end without running a full genesis ceremony. Reads the
-// same SQLite DB the running node uses (WAL mode, so concurrent reads are
-// safe).
+// SOLO DEV ONLY. For the private one-validator chain of `npm run dev:solo`
+// (or a node started with no network settings), never a network.
 //
-// Run: node scripts/dev-bump-ph.mjs [path/to/ae-node.db] [--check]
-// Default path: ./data/ae-node.db  (relative to CWD — run this from ae-node/)
+// Bumps every individual account's percentHuman to 100 and seeds a spendable
+// earned balance, so the wallet and miner UIs can be exercised end to end
+// without verification panels. Reads the same SQLite file the running node
+// uses (WAL mode, so the node can keep running).
 //
-// WARNING — this writes account state directly to one node's SQLite file,
-// outside consensus. Nothing replicates it. On a multi-validator network that
-// is a way to fork state, in two different ways:
+// Run: node scripts/dev-bump-ph.mjs [path/to/db] [--check]
+// Default path: ./data/solo-dev.db, the dev:solo chain (relative to the
+// current folder: run this from ae-node/).
 //
-//   - Run it on one node only and that node's balances stop matching its
-//     peers. The first block touching a divergent account cannot be applied by
-//     somebody, and consensus fail-stops (deliberately — halting beats
-//     diverging silently; see BftDriverConfig.onApplyFailed).
-//   - Run it on every node but at different moments and you can STILL diverge,
-//     because it only touches accounts that exist locally at that instant. If
-//     one node has not yet learned about an account the other has, the two end
-//     up with different sets bumped.
+// Why solo only. This writes account state straight into one node's database,
+// outside any block. Every block carries the fingerprint (state root) of the
+// state before it, and every node checks it: a node whose state was edited by
+// hand no longer matches the chain, and it stops. On a private chain with one
+// validator nobody else holds the state, so the validator simply carries on
+// from the edited state. On a network the edit would stop the edited node (or
+// every other one), and even editing every node identically would break every
+// node that joins later, because replaying the chain from genesis never
+// produces the edit. So the script refuses a database whose chain has more
+// than one active validator. It cannot see whether other nodes follow this one
+// as observers: do not run it on a chain anyone else follows.
 //
-// Safe procedure on a multi-node network:
-//   1. Stop every node.
-//   2. Run this on every node.
-//   3. Compare the STATE ROOT each run prints. Identical means the nodes agree
-//      and it is safe to restart. Different means DO NOT start the chain.
-//   4. Restart every node.
-//
-// `--check` prints the state root without changing anything — the quickest way
-// to answer "do these two machines actually agree right now?"
+// `--check` prints the state root without changing anything.
 
 import { DatabaseSync } from 'node:sqlite';
 import { existsSync } from 'node:fs';
@@ -40,20 +34,7 @@ const SEED_EARNED = '500000000000'; // 5,000.00 points at 8 decimals
 
 const args = argv.slice(2);
 const checkOnly = args.includes('--check');
-const dbPath = resolve(args.find((a) => !a.startsWith('--')) ?? './data/ae-node.db');
-
-// Import the node's own state-root implementation rather than re-deriving it
-// here. A second copy that drifted would make two disagreeing nodes print
-// matching roots, which is worse than having no check at all.
-const stateRootPath = join(dirname(fileURLToPath(import.meta.url)), '..', 'dist', 'core', 'state-root.js');
-if (!existsSync(stateRootPath)) {
-  console.error(`Cannot find ${stateRootPath}`);
-  console.error('');
-  console.error('Run "npm run build" in ae-node first. This script reuses the node\'s');
-  console.error('own state-root code so the comparison between machines is meaningful.');
-  exit(1);
-}
-const { computeStateRoot } = await import(pathToFileURL(stateRootPath).href);
+const dbPath = resolve(args.find((a) => !a.startsWith('--')) ?? './data/solo-dev.db');
 
 // Guard before opening: DatabaseSync happily creates a missing file, so
 // without this a wrong CWD produces a stray empty DB and a confusing
@@ -70,6 +51,35 @@ if (!existsSync(dbPath)) {
 
 const db = new DatabaseSync(dbPath);
 
+// Solo chains only (see the header). Checked first, before anything else can
+// fail, so the refusal is what the operator sees.
+if (!checkOnly) {
+  const validators = db.prepare('SELECT COUNT(*) AS n FROM validators WHERE is_active = 1').get().n;
+  if (validators !== 1) {
+    console.error(`Refusing: the chain in ${dbPath} has ${validators} active validators.`);
+    console.error('');
+    console.error('This script edits balances outside any block, which only a private');
+    console.error('one-validator chain (npm run dev:solo) can take. On a network the edited');
+    console.error('node no longer matches the chain and stops. Nothing was changed.');
+    db.close();
+    exit(1);
+  }
+}
+
+// Import the node's own state-root implementation rather than re-deriving it
+// here. A second copy that drifted would make two disagreeing nodes print
+// matching roots, which is worse than having no check at all.
+const stateRootPath = join(dirname(fileURLToPath(import.meta.url)), '..', 'dist', 'core', 'state-root.js');
+if (!existsSync(stateRootPath)) {
+  console.error(`Cannot find ${stateRootPath}`);
+  console.error('');
+  console.error('Run "npm run build" in ae-node first. This script reuses the node\'s');
+  console.error('own state-root code so the comparison between machines is meaningful.');
+  db.close();
+  exit(1);
+}
+const { computeStateRoot } = await import(pathToFileURL(stateRootPath).href);
+
 const before = db.prepare(
   "SELECT id, percent_human, earned_balance FROM accounts WHERE type = 'individual'",
 ).all();
@@ -79,7 +89,7 @@ if (checkOnly) {
   console.log(`Individuals: ${before.length}`);
   console.log(`STATE ROOT:  ${computeStateRoot(db)}`);
   console.log('');
-  console.log('Compare that value across every node. Identical means they agree.');
+  console.log('Two nodes on the same chain at the same height must print the same value.');
   db.close();
   exit(0);
 }
@@ -119,11 +129,6 @@ db.close();
 
 console.log('');
 console.log(`STATE ROOT: ${root}`);
-console.log('');
-console.log('Multi-node network? Run this on EVERY node while they are all stopped,');
-console.log('confirm they all print the SAME state root above, and only then restart.');
-console.log('A mismatch means the account sets differ — starting the chain in that');
-console.log('state fail-stops on the first block touching a divergent account.');
 console.log('');
 console.log('Done. The miner dashboard picks this up within 30s (it polls).');
 console.log('The wallet has no poll and emits no balance:updated event for a raw');

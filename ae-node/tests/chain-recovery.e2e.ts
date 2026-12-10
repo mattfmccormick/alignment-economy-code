@@ -15,7 +15,7 @@
 
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -117,7 +117,12 @@ describe('recovering a stopped chain from a continuation genesis', () => {
     return d;
   }
 
-  async function startRunner(ks: ValidatorKeystore, genesisConfigPath: string, seedPort?: number): Promise<AENodeRunner> {
+  async function startRunner(
+    ks: ValidatorKeystore,
+    genesisConfigPath: string,
+    seedPort?: number,
+    extra: Partial<AENodeConfig> = {},
+  ): Promise<AENodeRunner> {
     const dir = tempDir('recover-e2e-node-');
     const keyPath = join(dir, 'node-key.json');
     writeFileSync(keyPath, JSON.stringify(ks), { mode: 0o600 });
@@ -136,6 +141,7 @@ describe('recovering a stopped chain from a continuation genesis', () => {
       blockIntervalMs: 1_000,
       logLevel: 'warn',
       corsOrigins: [],
+      ...extra,
     };
     const r = new AENodeRunner(config);
     runners.push(r);
@@ -184,17 +190,17 @@ describe('recovering a stopped chain from a continuation genesis', () => {
       recipientIsHuman: false,
       memo: 'before the stop',
     };
-    const txSig = signTransactionPayload({ from: v1.accountId, ...payload }, ts, v1.account.privateKey, NETWORK);
+    // Payments, requests and ops are signed for one chain: its network id and genesis hash.
+    const domain = { networkId: NETWORK, genesisHash: genesisBlockHash(spec) };
+    const txSig = signTransactionPayload({ from: v1.accountId, ...payload }, ts, v1.account.privateKey, domain);
     const tx = await postJson(r1.getApiPort(), '/api/v1/transactions', { accountId: v1.accountId, timestamp: ts, signature: txSig, payload });
     assert.equal(tx.status, 200, JSON.stringify(tx.data));
 
-    // Ops are signed for one chain: its network id and genesis hash.
-    const domain = { networkId: NETWORK, genesisHash: genesisBlockHash(spec) };
     const vouch = signVouchCreate({ voucherId: v1.accountId, vouchedId: alice.id, stakePercent: 5, timestamp: now(), voucherPrivateKey: v1.account.privateKey, domain });
     const vouchRes = await postJson(
       r1.getApiPort(),
       '/api/v1/miners/vouches',
-      signedBody('POST', '/api/v1/miners/vouches', v1.accountId, v1.account.privateKey, { op: vouch }, { networkId: NETWORK }),
+      signedBody('POST', '/api/v1/miners/vouches', v1.accountId, v1.account.privateKey, { op: vouch }, domain),
     );
     assert.equal(vouchRes.status, 200, JSON.stringify(vouchRes.data));
 
@@ -202,7 +208,7 @@ describe('recovering a stopped chain from a continuation genesis', () => {
     const minerRes = await postJson(
       r2.getApiPort(),
       '/api/v1/miners/register',
-      signedBody('POST', '/api/v1/miners/register', v2.accountId, v2.account.privateKey, { op: minerOp }, { networkId: NETWORK }),
+      signedBody('POST', '/api/v1/miners/register', v2.accountId, v2.account.privateKey, { op: minerOp }, domain),
     );
     assert.equal(minerRes.status, 200, JSON.stringify(minerRes.data));
 
@@ -292,12 +298,33 @@ describe('recovering a stopped chain from a continuation genesis', () => {
     assert.equal(exported.status, 0, exported.out);
     assert.match(exported.out, /Continuation genesis written/);
     assert.match(exported.out, new RegExp(`${NETWORK}-r2`));
-    const checked = chainExport(['--check', continuationPath]);
+    // Each survivor checks the file against its own database of the stopped
+    // chain. A brand-new node has none: it checks the file on its own and
+    // compares the spec hash.
+    const checked = chainExport(['--check', continuationPath, '--db', exporterDbPath]);
     assert.equal(checked.status, 0, checked.out);
     assert.match(checked.out, /Continuation file checks out/);
+    assert.match(checked.out, /verified against/);
+    const trusted = chainExport(['--check', continuationPath, '--trust-file']);
+    assert.equal(trusted.status, 0, trusted.out);
+    assert.match(trusted.out, /NOT checked against a database of the stopped chain/);
     const hashOf = (out: string) => /Spec hash:\s+([0-9a-f]{64})/.exec(out)?.[1];
     assert.ok(hashOf(exported.out));
     assert.equal(hashOf(checked.out), hashOf(exported.out), 'every operator sees the same spec hash');
+    assert.equal(hashOf(trusted.out), hashOf(exported.out));
+
+    // An edited file (one more point for alice) is refused against the old
+    // database.
+    const edited = JSON.parse(readFileSync(continuationPath, 'utf8'));
+    const accounts = edited.continuation.state.accounts;
+    const idCol = accounts.columns.indexOf('id');
+    const earnedCol = accounts.columns.indexOf('earned_balance');
+    const aliceRow = accounts.rows.find((row: unknown[]) => row[idCol] === alice.id);
+    aliceRow[earnedCol] = (BigInt(aliceRow[earnedCol]) + PRECISION).toString();
+    const editedPath = join(outDir, 'edited.json');
+    writeFileSync(editedPath, JSON.stringify(edited, null, 2));
+    const editedCheck = chainExport(['--check', editedPath, '--db', exporterDbPath]);
+    assert.notEqual(editedCheck.status, 0, editedCheck.out);
 
     // A wrong height is refused with a plain message.
     const wrong = chainExport(['--db', exporterDbPath, '--height', String(stoppedAt - 1), '--out', join(outDir, 'x.json')]);
@@ -305,8 +332,34 @@ describe('recovering a stopped chain from a continuation genesis', () => {
     assert.match(wrong.out, /newest block is/);
 
     // ── 4. The two survivors restart from the continuation. ────────────
-    const n1 = await startRunner(v1, continuationPath);
-    const n2 = await startRunner(v2, continuationPath, n1.getP2PPort());
+    // The exporter checks the file against its old database on the way up.
+    // The other survivor may have stopped a block behind, so it starts as a
+    // node that trusts the file (after comparing the spec hash above). A node
+    // that names neither is refused.
+    const [exporterKs, otherKs] = exporter === r1 ? [v1, v2] : [v2, v1];
+    const refused = new AENodeRunner({
+      nodeId: exporterKs.accountId,
+      apiPort: 0,
+      p2pPort: 0,
+      apiHost: '127.0.0.1',
+      p2pHost: '127.0.0.1',
+      dbPath: join(tempDir('recover-e2e-refused-'), 'node.db'),
+      nodeKeyPath: join(outDir, 'unused-key.json'),
+      genesisConfigPath: continuationPath,
+      seedNodes: [],
+      maxPeers: 5,
+      blockIntervalMs: 1_000,
+      logLevel: 'warn',
+      corsOrigins: [],
+    });
+    assert.throws(() => refused.start(), /previousChainDbPath/);
+    try {
+      refused.stop();
+    } catch {
+      /* never started */
+    }
+    const n1 = await startRunner(exporterKs, continuationPath, undefined, { previousChainDbPath: exporterDbPath });
+    const n2 = await startRunner(otherKs, continuationPath, n1.getP2PPort(), { trustContinuationFile: true });
     await waitFor('peers to connect on the new chain', () => n1.getP2PNode().peerManager.getPeerCount() >= 1, 15_000);
     await waitFor('the new chain to advance', () => [n1, n2].every((r) => head(r) >= 3));
 

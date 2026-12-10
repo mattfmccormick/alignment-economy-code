@@ -4,9 +4,9 @@ import { api, getChainDomain, getNetworkId, resetNetworkId, sendCourtOp } from '
 import { mnemonicToKeypair, deriveAccountId, hexToBytes } from './crypto';
 import { requestSigningString } from './request-signing';
 
-// The wallet signs every auth-gated request itself (ae-request-v2). These
-// tests watch what actually goes over fetch(): the network id is read from
-// /status, a GET carries the signature in X-AE-* headers, a write carries it
+// The wallet signs every auth-gated request itself (ae-request-v3). These
+// tests watch what actually goes over fetch(): the network id and genesis hash
+// are read from /status, a GET carries the signature in X-AE-* headers, a write carries it
 // in the body with a nonce, and each signature verifies over the exact
 // method + path + payload it was sent with.
 
@@ -19,25 +19,29 @@ function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 }
 
+const GEN = 'f'.repeat(64);
+
 function verifies(
   sig: string,
-  input: { networkId: string; method: string; path: string; timestamp: number; nonce: string; payload: unknown },
+  input: { networkId: string; genesisHash?: string; method: string; path: string; timestamp: number; nonce: string; payload: unknown },
 ): boolean {
-  const msg = requestSigningString({ ...input, accountId: signer.accountId });
+  const msg = requestSigningString({ genesisHash: GEN, ...input, accountId: signer.accountId });
   return ml_dsa65.verify(hexToBytes(sig), new TextEncoder().encode(msg), hexToBytes(kp.publicKey));
 }
 
 describe('signed requests', () => {
   let calls: Call[];
   let networkId: string;
+  let genesisHash: string;
 
   beforeEach(() => {
     resetNetworkId();
     calls = [];
     networkId = 'ae-local';
+    genesisHash = GEN;
     vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
       calls.push({ url, init });
-      if (url.endsWith('/status')) return jsonResponse({ status: 'ok', networkId });
+      if (url.endsWith('/status')) return jsonResponse({ status: 'ok', networkId, genesisHash });
       return jsonResponse({ contacts: [] });
     }));
   });
@@ -97,10 +101,38 @@ describe('signed requests', () => {
     let rejected = false;
     vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
       calls.push({ url, init });
-      if (url.endsWith('/status')) return jsonResponse({ status: 'ok', networkId });
+      if (url.endsWith('/status')) return jsonResponse({ status: 'ok', networkId, genesisHash });
       const h = (init.headers ?? {}) as Record<string, string>;
       const ok = verifies(h['X-AE-Signature'], {
         networkId: 'ae-testnet',
+        method: 'GET',
+        path: `/api/v1/recurring/${signer.accountId}`,
+        timestamp: Number(h['X-AE-Timestamp']),
+        nonce: h['X-AE-Nonce'],
+        payload: {},
+      });
+      if (!ok) {
+        rejected = true;
+        return jsonResponse({ success: false, error: { code: 'AUTH_INVALID', message: 'Invalid signature' } }, 401);
+      }
+      return jsonResponse({ transfers: [] });
+    }));
+    const res = await api.getRecurring(signer);
+    expect(rejected).toBe(true);
+    expect(res.success).toBe(true);
+  });
+
+  it('re-signs once when the node is on a new chain under the same network id', async () => {
+    await api.getContacts(signer); // caches ae-local and the first genesis hash
+    genesisHash = 'e'.repeat(64); // the chain was restarted under the same name
+    let rejected = false;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      if (url.endsWith('/status')) return jsonResponse({ status: 'ok', networkId, genesisHash });
+      const h = (init.headers ?? {}) as Record<string, string>;
+      const ok = verifies(h['X-AE-Signature'], {
+        networkId: 'ae-local',
+        genesisHash: 'e'.repeat(64),
         method: 'GET',
         path: `/api/v1/recurring/${signer.accountId}`,
         timestamp: Number(h['X-AE-Timestamp']),

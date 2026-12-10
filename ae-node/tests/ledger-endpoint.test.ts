@@ -14,6 +14,7 @@ import { createGenesisBlock } from '../src/core/block.js';
 import { createAccount } from '../src/core/account.js';
 import { processTransaction } from '../src/core/transaction.js';
 import { signTransactionPayload } from '../src/core/crypto.js';
+import { chainDomain } from '../src/core/chain-domain.js';
 import { createApp } from '../src/api/server.js';
 import { PRECISION } from '../src/core/constants.js';
 
@@ -40,7 +41,7 @@ async function startApp(db: DatabaseSync): Promise<{ port: number; server: Serve
 
 function send(db: DatabaseSync, from: ReturnType<typeof createAccount>, to: ReturnType<typeof createAccount>, amount: bigint, ts: number): void {
   const payload = { from: from.account.id, to: to.account.id, amount: amount.toString(), pointType: 'active' as const, isInPerson: false, recipientIsHuman: false, memo: '' };
-  const signature = signTransactionPayload(payload, ts, from.privateKey);
+  const signature = signTransactionPayload(payload, ts, from.privateKey, chainDomain(db));
   processTransaction(db, { from: from.account.id, to: to.account.id, amount, pointType: 'active', isInPerson: false, recipientIsHuman: false, memo: '', timestamp: ts, signature });
 }
 

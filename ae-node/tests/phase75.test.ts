@@ -14,6 +14,7 @@ import { createAccount, getAccount, updateBalance } from '../src/core/account.js
 import { createGenesisBlock, createBlock, getBlock, getLatestBlock, pruneChain } from '../src/core/block.js';
 import { processTransaction } from '../src/core/transaction.js';
 import { signTransactionPayload } from '../src/core/crypto.js';
+import { chainDomain } from '../src/core/chain-domain.js';
 import { PRECISION } from '../src/core/constants.js';
 
 function freshDb(): DatabaseSync {
@@ -90,7 +91,7 @@ describe('Phase 75: Blockchain pruning (WP v2 §7)', () => {
       recipientIsHuman: false,
       memo: '',
     };
-    const signature = signTransactionPayload(payload, timestamp, sender.privateKey);
+    const signature = signTransactionPayload(payload, timestamp, sender.privateKey, chainDomain(db));
     const txResult = processTransaction(db, {
       from: sender.account.id,
       to: receiver.account.id,

@@ -32,8 +32,8 @@ import { courtArgumentContentHash } from '../src/court/argument-hash.js';
 import { eligibleJurors, jurySeed, MAX_JURY_DRAWS_PER_BLOCK } from '../src/court/jury.js';
 import { PRECISION } from '../src/core/constants.js';
 import { commitOp, fileCase, jurorNames, seatJury, vote } from './helpers/court-case.js';
-import { openNode } from './helpers/lane-chain.js';
-import { validateGenesisSpec } from '../src/node/genesis-config.js';
+import { applyGenesisSpec, validateGenesisSpec, type GenesisSpec } from '../src/node/genesis-config.js';
+import { bindNetworkId } from '../src/core/network-id.js';
 import { buildContinuationSpec, formatContinuationSpec } from '../src/node/continuation.js';
 import { registerMiner } from '../src/mining/registration.js';
 import { checkBlockContentIntegrity } from '../src/network/block-validator.js';
@@ -540,6 +540,16 @@ describe('11. a frozen challenger cannot pay anyone out of their stakes', () => 
   });
 });
 
+/** A node started from a continuation genesis, checked against its operator's database of the stopped chain. */
+function openContinuationNode(spec: GenesisSpec, previousChainDb: DatabaseSync): DatabaseSync {
+  const db = new DatabaseSync(':memory:');
+  db.exec('PRAGMA foreign_keys = ON');
+  initializeSchema(db);
+  applyGenesisSpec(db, spec, { continuation: { previousChainDb } });
+  bindNetworkId(db, spec.networkId);
+  return db;
+}
+
 describe('6. open cases carry across a continuation genesis', () => {
   it('converts heights, gives a waiting case a fresh seed, and gives a voting jury its stakes back and a fresh round', () => {
     const net = makeCourtNetwork({ jurors: 9, extra: ['carol'] });
@@ -561,7 +571,7 @@ describe('6. open cases carry across a continuation genesis', () => {
     const spec = validateGenesisSpec(
       JSON.parse(formatContinuationSpec(buildContinuationSpec(old, { height: head.number, networkId: 'ae-test-court-next', genesisTimestamp: head.timestamp + 100 }))),
     );
-    const nodes = [openNode(spec), openNode(spec)];
+    const nodes = [openContinuationNode(spec, old), openContinuationNode(spec, old)];
     for (const db of nodes) {
       assert.equal(caseRow(db, caseA).status, 'jury_pending');
       assert.equal(caseRow(db, caseA).jury_seed_height, 2);

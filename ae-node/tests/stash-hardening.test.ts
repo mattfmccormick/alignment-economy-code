@@ -31,6 +31,7 @@ import { selectProposer } from '../src/core/consensus/proposer-selection.js';
 import type { CommitCertificate } from '../src/core/consensus/commit-certificate.js';
 import { createAccount, updateBalance } from '../src/core/account.js';
 import { generateKeyPair, signTransactionPayload } from '../src/core/crypto.js';
+import { chainDomain } from '../src/core/chain-domain.js';
 import { deriveTxId } from '../src/core/transaction.js';
 import { computeStateRoot } from '../src/core/state-root.js';
 import { makeValidator, freshValidatorDb, type TestValidator } from './helpers/bft-chain.js';
@@ -98,7 +99,7 @@ function paymentBlock(db: DatabaseSync): { honest: IncomingBlockPayload; tampere
     recipientIsHuman: false,
     memo: '',
   };
-  const signature = signTransactionPayload(body, ts, kp.privateKey);
+  const signature = signTransactionPayload(body, ts, kp.privateKey, chainDomain(db));
   const id = deriveTxId(signature);
   const tx: WireTransaction = {
     id,

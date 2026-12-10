@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { getAccount } from '../../core/account.js';
 import { getMinerByAccount } from '../../mining/registration.js';
 import { getNetworkId } from '../../core/network-id.js';
+import { getGenesisHash } from '../../core/chain-domain.js';
 import {
   REQUEST_SIGNATURE_PREFIX,
   SIGNATURE_WINDOW_SECONDS,
@@ -192,6 +193,7 @@ export function authMiddleware(db: DatabaseSync) {
     // start with /api/v1, so prefix + path can never read as another route.
     const signed = {
       networkId: getNetworkId(db),
+      genesisHash: getGenesisHash(db),
       method: req.method,
       accountId,
       timestamp,

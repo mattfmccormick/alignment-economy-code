@@ -12,6 +12,7 @@
 import { mkdirSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { ed25519 } from '@noble/curves/ed25519.js';
+import { canonicalHexToBytes } from '../core/hex.js';
 
 export interface NodeIdentity {
   /** Hex-encoded Ed25519 public key. 32 bytes. Acts as the node's network identity. */
@@ -71,10 +72,10 @@ export function verifyNodeMessage(
   signatureHex: string,
 ): boolean {
   try {
-    const pk = hexToBytes(publicKeyHex);
-    if (pk.length !== 32) return false;
-    const sig = hexToBytes(signatureHex);
-    if (sig.length !== 64) return false;
+    // One accepted spelling per key and signature (core/hex.ts).
+    const pk = canonicalHexToBytes(publicKeyHex, 32);
+    const sig = canonicalHexToBytes(signatureHex, 64);
+    if (!pk || !sig) return false;
     const msg = new TextEncoder().encode(payload);
     return ed25519.verify(sig, msg, pk);
   } catch {

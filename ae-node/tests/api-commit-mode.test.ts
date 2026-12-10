@@ -20,6 +20,7 @@ import { createAccount } from '../src/core/account.js';
 import { transactionStore } from '../src/core/transaction.js';
 import { createApp, type CreateAppOptions } from '../src/api/server.js';
 import { signTransactionPayload } from '../src/core/crypto.js';
+import { chainDomain } from '../src/core/chain-domain.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
 import { PRECISION } from '../src/core/constants.js';
 import { commitPendingTransactions } from './helpers/commit-block.js';
@@ -71,7 +72,7 @@ function payment(ctx: Ctx, amountPts: number, timestamp: number) {
   return {
     accountId: ctx.alice.id,
     timestamp,
-    signature: signTransactionPayload(payload, timestamp, ctx.alice.priv),
+    signature: signTransactionPayload(payload, timestamp, ctx.alice.priv, chainDomain(ctx.db)),
     payload: {
       to: payload.to,
       amount: payload.amount,

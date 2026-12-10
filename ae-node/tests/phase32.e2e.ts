@@ -49,6 +49,7 @@ import { AENode } from '../src/network/node.js';
 import { PeerManager } from '../src/network/peer.js';
 import { PRECISION } from '../src/core/constants.js';
 import { wait, waitForCondition } from './helpers/wait.js';
+import { chainDomain } from '../src/core/chain-domain.js';
 
 function freshDb(): DatabaseSync {
   const db = new DatabaseSync(':memory:');
@@ -228,7 +229,7 @@ describe('Phase 32: BFT-mode transaction gossip', () => {
       recipientIsHuman: false,
       memo: '',
     };
-    const txSig = signTransactionPayload(payload, txTimestamp, senderKeys.privateKey);
+    const txSig = signTransactionPayload(payload, txTimestamp, senderKeys.privateKey, chainDomain(setupA.db));
     const result = processTransaction(setupA.db, {
       from: senderId,
       to: receiverId,
@@ -388,7 +389,7 @@ describe('Phase 32: BFT-mode transaction gossip', () => {
       recipientIsHuman: false,
       memo: '',
     };
-    const txSig = signTransactionPayload(txPayload, txTimestamp, senderKeys.privateKey);
+    const txSig = signTransactionPayload(txPayload, txTimestamp, senderKeys.privateKey, chainDomain(setupA.db));
     const result = processTransaction(setupA.db, {
       from: senderId,
       to: receiverId,

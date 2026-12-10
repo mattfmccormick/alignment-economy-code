@@ -54,7 +54,7 @@ payments and never settles them, and never applies miner registration, vouches,
 panels or tags. Retiring it in favour of single-validator BFT is the first item
 on the cleanup list.
 
-**The court runs on chain (December 2026, CHAIN_RULES 2026-12-09.8, schema 30; second pass 2026-12-09.10, schema 32).**
+**The court runs on chain (December 2026, CHAIN_RULES 2026-12-09.8, schema 30; second pass 2026-12-09.11, schema 32).**
 The node-local court (`src/court/court.ts`, `courtRunsOnThisNetwork`,
 `COURT_NOT_ON_CHAIN`) is gone. Court actions are signed court operations
 (`src/court/court-operation.ts`: file, argue, withdraw, demand_trial,
@@ -146,9 +146,10 @@ that makes an existing chain replay differently).
   hierarchy walks stop after 8 levels, every payout is capped at the tagger's
   real balance (`tagging/payout-cap.ts`). An older tag submission can never
   overwrite a newer one. `tests/tag-payout-conservation.test.ts`.
-- **Payments name their network and expire.** Payment signatures are
-  `ae-tx-v2` + network id (`core/crypto.ts` signTransactionPayload; the apps
-  and SDK build the same bytes). A database is bound to one network id
+- **Payments name their chain and expire.** Payment signatures are
+  `ae-tx-v3` + network id + genesis hash (`core/crypto.ts`
+  signTransactionPayload; the apps and SDK build the same bytes; v3 since the
+  December 2026 recovery review, v2 named only the network id). A database is bound to one network id
   (`chain_meta`). A payment must reach a block within 1 hour of signing (5
   minutes of clock skew allowed); validators vote NIL on a block carrying a
   stale one and a sweep frees the sender's held funds (`core/tx-expiry.ts`).
@@ -196,10 +197,11 @@ that makes an existing chain replay differently).
 **API auth and exposure, December 2026 (merged with the fixes above).** Closes the
 "transaction signature is a login token" finding below and state-of-the-code
 items 6 (signatures) and 8:
-- Every signed request is ae-request-v2: tag, network id, method, path, account,
-  timestamp, single-use nonce, payload hash (`src/core/request-signing.ts`).
-  v1 is removed. GETs sign in `X-AE-*` headers. `GET /status` returns
-  `networkId`. The WebSocket subscribe is ae-ws-subscribe-v2 with a nonce.
+- Every signed request is ae-request-v3: tag, network id, genesis hash, method,
+  path, account, timestamp, single-use nonce, payload hash
+  (`src/core/request-signing.ts`). v1 and v2 are removed. GETs sign in `X-AE-*`
+  headers. `GET /status` returns `networkId` and `genesisHash`. The WebSocket
+  subscribe is ae-ws-subscribe-v3 with a nonce.
   Clients: `ae-app/src/lib/api.ts` and `ae-miner/src/lib/api.ts`
   (`signedRequest`), `sdk/src/signing.ts`. Tests: `tests/request-auth-v2.test.ts`,
   shared builders in `tests/helpers/auth.ts`.
@@ -1034,8 +1036,8 @@ bytes behind a per-purpose prefix, and stop returning `signature` from public
 read routes. Both halves are needed; either alone leaves a path open.
 
 **Fixed.** Signatures stopped being published in October (#2). Request auth is
-ae-request-v2 since December 2026 (tag, network id, method, path, account,
-nonce), so a payment signature can no longer verify as a request.
+ae-request-v3 since December 2026 (tag, network id, genesis hash, method, path,
+account, nonce), so a payment signature can no longer verify as a request.
 
 **2. `npm run validator:register` never put anything on the chain.**
 

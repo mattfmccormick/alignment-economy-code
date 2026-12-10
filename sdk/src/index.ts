@@ -21,7 +21,7 @@
 //     amountBaseUnits: 100_00000000n, // 100.00 points (PRECISION = 10^8)
 //     pointType: 'earned',
 //     privateKey,
-//     networkId: await client.getNetworkId(),
+//     domain: await client.getChainDomain(),
 //   });
 //   await client.submitTransaction({
 //     accountId: me.id,

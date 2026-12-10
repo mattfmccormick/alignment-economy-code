@@ -154,7 +154,16 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
 // used closes as 'refused' and leaves percentHuman alone. A panel_create from
 // an account that withdrew a review in the last hour (block time) is skipped.
 // Slash records log as 'slash_to_fee_pool' instead of 'court_burn'.
-// 2026-12-09.10 (court, second pass): a post's files are stored canonically
+// 2026-12-09.10 (recovery review): payments (ae-tx-v3) and validator intents
+// carried in blocks sign the genesis block hash as well as the network id (new
+// signed bytes), and so do signed API requests and subscribes. Every signature
+// and public key is accepted only as lower-case hex of exactly its length
+// (core/hex.ts), so a block carrying a respelled copy is refused. Protocol
+// params are stored as canonical JSON (object keys sorted), which changes the
+// stored text, and so the state root, of object-valued params such as the
+// verification policy. A continuation genesis starts with an empty list of
+// punished double-signs (applied_evidence).
+// 2026-12-09.11 (court, second pass): a post's files are stored canonically
 // and the state root hashes a digest of each post (court_arguments.content_hash)
 // instead of its text; posts of cases closed 90 days ago leave state. A court
 // lane over 2,000,000 bytes, control characters in court text, and one op twice
@@ -170,4 +179,4 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
 // cannot withdraw, and payouts from their stakes wait in court_deferred_payouts.
 // A guilty last validator keeps its bonded stake. A party may post 50,000
 // characters per case. Four unread court settings are gone.
-export const CHAIN_RULES_VERSION = '2026-12-09.10';
+export const CHAIN_RULES_VERSION = '2026-12-09.11';

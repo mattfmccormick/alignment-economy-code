@@ -52,6 +52,7 @@ import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js'
 import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
 import { registerValidator } from '../src/core/consensus/registration.js';
 import { generateKeyPair } from '../src/core/crypto.js';
+import { chainDomain, type ChainDomain } from '../src/core/chain-domain.js';
 import {
   signValidatorChangeRegister,
   computeValidatorChangesHash,
@@ -92,7 +93,7 @@ function createFundedAccount(db: DatabaseSync, earnedDisplay: number): AccountHa
   return { accountId: acct.account.id, publicKey: kp.publicKey, privateKey: kp.privateKey };
 }
 
-function makeRegisterChange(acct: AccountHandle, ts = 1714838400): ValidatorChange {
+function makeRegisterChange(acct: AccountHandle, ts = 1714838400, domain?: ChainDomain): ValidatorChange {
   const node = generateNodeIdentity();
   const vrf = Ed25519VrfProvider.generateKeyPair();
   return signValidatorChangeRegister({
@@ -102,6 +103,7 @@ function makeRegisterChange(acct: AccountHandle, ts = 1714838400): ValidatorChan
     stake: pts(200).toString(),
     timestamp: ts,
     accountPrivateKey: acct.privateKey,
+    domain,
   });
 }
 
@@ -193,7 +195,7 @@ describe('Phase 58: Block-hash inclusion of validator changes', () => {
   it('validateIncomingBlock accepts a properly-bound payload', () => {
     const env = setupValidatorEnv();
     createGenesisBlock(env.db);
-    const change = makeRegisterChange(env.candidate, Math.floor(Date.now() / 1000));
+    const change = makeRegisterChange(env.candidate, Math.floor(Date.now() / 1000), chainDomain(env.db));
     const ts = Math.floor(Date.now() / 1000);
     const merkleRoot = computeMerkleRoot([]);
     const prev = getLatestBlock(env.db)!;
@@ -239,7 +241,7 @@ describe('Phase 58: Block-hash inclusion of validator changes', () => {
     // the mismatch.
     const env = setupValidatorEnv();
     createGenesisBlock(env.db);
-    const change = makeRegisterChange(env.candidate, Math.floor(Date.now() / 1000));
+    const change = makeRegisterChange(env.candidate, Math.floor(Date.now() / 1000), chainDomain(env.db));
     const ts = Math.floor(Date.now() / 1000);
     const merkleRoot = computeMerkleRoot([]);
     const prev = getLatestBlock(env.db)!;
@@ -283,10 +285,10 @@ describe('Phase 58: Block-hash inclusion of validator changes', () => {
     const merkleRoot = computeMerkleRoot([]);
     const prev = getLatestBlock(env.db)!;
 
-    const setA = [makeRegisterChange(env.candidate, ts)];
+    const setA = [makeRegisterChange(env.candidate, ts, chainDomain(env.db))];
     // Set B: a different signed change for a different account
     const candidateB = createFundedAccount(env.db, 500);
-    const setB = [makeRegisterChange(candidateB, ts)];
+    const setB = [makeRegisterChange(candidateB, ts, chainDomain(env.db))];
 
     // Block hash bound to set A
     const hash = computeBlockHash(
@@ -328,7 +330,7 @@ describe('Phase 58: Block-hash inclusion of validator changes', () => {
   it('validateIncomingBlock rejects a payload with the changes DROPPED (committed to set, shipped empty)', () => {
     const env = setupValidatorEnv();
     createGenesisBlock(env.db);
-    const change = makeRegisterChange(env.candidate, Math.floor(Date.now() / 1000));
+    const change = makeRegisterChange(env.candidate, Math.floor(Date.now() / 1000), chainDomain(env.db));
     const ts = Math.floor(Date.now() / 1000);
     const merkleRoot = computeMerkleRoot([]);
     const prev = getLatestBlock(env.db)!;
@@ -376,9 +378,9 @@ describe('Phase 58: Block-hash inclusion of validator changes', () => {
     // the block validators signed.
     const env = setupValidatorEnv();
     createGenesisBlock(env.db);
-    const ca = makeRegisterChange(env.candidate, 1700000000);
+    const ca = makeRegisterChange(env.candidate, 1700000000, chainDomain(env.db));
     const candidateB = createFundedAccount(env.db, 500);
-    const cb = makeRegisterChange(candidateB, 1700000001);
+    const cb = makeRegisterChange(candidateB, 1700000001, chainDomain(env.db));
 
     const ts = Math.floor(Date.now() / 1000);
     const merkleRoot = computeMerkleRoot([]);

@@ -12,15 +12,38 @@
 //      stateRoot}, a NEW network id, and the validator list.
 //   2. Operators delete the validators that are not coming back from that
 //      list (they may only delete; adding or editing is refused).
-//   3. Every surviving operator starts a fresh database from the same file.
-//      On import the node recomputes the state root of the imported tables
-//      and refuses to start if it is not the root the old chain recorded,
-//      then removes the dropped validators (stake unlocked, no penalty).
+//   3. Every surviving operator starts a fresh database from the same file,
+//      with their OWN database of the stopped chain beside it as the trust
+//      anchor (see ContinuationTrust below). The node refuses to start unless
+//      the file continues exactly that database: same network, the file's
+//      height is the database's newest block, the same block hash and state
+//      root, every carried row identical to the database's rows, and a
+//      validator list that only drops validators the database has. Then it
+//      removes the dropped validators (stake unlocked, no penalty).
+//
+// Why the old database and not the file itself. The file carries the state
+// AND the root it claims, so a check of one against the other proves nothing:
+// anyone can edit a balance or add a validator, recompute the root and hand the
+// result around. Each surviving operator's own database is the one copy of the
+// stopped chain they did not get from someone else.
+//
+// A brand-new node (no database of the stopped chain, for example someone
+// joining the continued chain later, or an operator whose old database is
+// gone) trusts the file like any genesis file: it says so explicitly
+// (trustContinuationFile), and its operator compares the spec hash with the
+// others before starting. It can only ever peer with nodes that started from
+// the same file, because the whole file is folded into the genesis hash.
 //
 // What is carried: everything in the state root (balances, verification
 // scores, vouches, miners, panels, products, spaces, open tags, params,
-// validators, jail, unbonding stakes, applied evidence, replay counters, and
-// the on-chain court: cases, jurors, sealed votes, arguments, held stakes). Like
+// validators, jail, unbonding stakes, replay counters, and the on-chain court:
+// cases, jurors, sealed votes, arguments, held stakes). Two height-keyed
+// records start empty instead: validator liveness, and the list of double-sign
+// offenses already punished (applied_evidence). That list names offenses by
+// height, the new chain counts heights from 0 again, and a carried entry would
+// stop a real double-sign at the same height on the new chain from ever being
+// punished. An old-chain offense cannot be brought on the new chain anyway:
+// votes name their chain and pre-genesis votes are refused. Like
 // every genesis file it also lists the full settings map (protocolParams),
 // which must equal the carried protocol_params rows. What is not: block
 // and transaction history, and node-local data (contacts, pending queues,
@@ -29,12 +52,12 @@
 // seeds, and sealed votes that could never be revealed replaced by a new
 // jury round).
 //
-// The new network id is required, not optional: payments and requests are
-// signed for one network id, and the old chain's transaction history is not
-// carried, so reusing the id would let an old signed payment be replayed.
-// (Vouch, miner, panel and tagging ops and account registrations are also
-// bound to the genesis hash, core/chain-domain.ts, which a continuation always
-// changes; payments are bound only to the network id.)
+// The new network id is required, not optional, and it is checked against the
+// old database's own id (not the file's claim of it). Every signed message
+// (payments, signed requests, validator changes, ops, votes) names the network
+// id and the genesis hash (core/chain-domain.ts), and a continuation always has
+// a new genesis hash; the new id keeps the two chains apart for people and
+// tools as well, and is a second line against replaying an old payment.
 
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
@@ -451,6 +474,182 @@ export function buildContinuationSpec(db: DatabaseSync, opts: BuildContinuationO
   };
 }
 
+// ── Trust ───────────────────────────────────────────────────────────────
+
+/**
+ * What a node checks a continuation genesis against before starting from it.
+ *
+ *  - previousChainDb: the operator's own database of the stopped chain (opened
+ *    read-only). The file must continue exactly that chain
+ *    (checkContinuationAgainstPreviousChain). Every operator who ran the old
+ *    chain uses this.
+ *  - trustFile: a brand-new node with no database of the stopped chain. It
+ *    trusts the file like any genesis file; its operator compares the spec
+ *    hash with the others first.
+ *
+ * There is deliberately no default: a node that forgot to name its old
+ * database must not quietly fall back to trusting the file.
+ */
+export type ContinuationTrust =
+  | { previousChainDb: DatabaseSync; previousChainDbPath?: string }
+  | { trustFile: true };
+
+/** The parts of a continuation genesis the old database is checked against. */
+export interface ContinuationGenesisHeader {
+  networkId: string;
+  genesisTimestamp: number;
+  continuation: ContinuationSpec;
+}
+
+function activeValidatorRows(
+  db: DatabaseSync,
+): Array<{ account_id: string; node_public_key: string; vrf_public_key: string; stake: string }> {
+  return db
+    .prepare(
+      `SELECT account_id, node_public_key, vrf_public_key, stake FROM validators
+        WHERE is_active = 1 ORDER BY account_id ASC`,
+    )
+    .all() as Array<{ account_id: string; node_public_key: string; vrf_public_key: string; stake: string }>;
+}
+
+/**
+ * Refuse (throw, with what to do) unless `spec` continues exactly the chain in
+ * `old`, the operator's own database of the stopped chain:
+ *
+ *   - the old database belongs to the network the file continues, and the new
+ *     network id differs from it;
+ *   - the file's height is the old database's newest block, with the same
+ *     block hash;
+ *   - the file's state root is the one the old database recorded for that
+ *     block AND the root it computes for its state now (nothing changed it
+ *     since);
+ *   - every carried row, every column, is exactly the old database's row;
+ *   - the validator list only drops validators the old database has active,
+ *     with the same keys and stake;
+ *   - the new genesis time is not before the old head's time.
+ *
+ * Read-only on `old`. Every value it trusts comes from `old`, never the file.
+ */
+export function checkContinuationAgainstPreviousChain(
+  old: DatabaseSync,
+  spec: ContinuationGenesisHeader,
+  oldLabel = 'your database of the stopped chain',
+): void {
+  const c = spec.continuation;
+  function fail(msg: string): never {
+    throw new Error(`This continuation file does not continue ${oldLabel}: ${msg}`);
+  }
+
+  let oldNetworkId: string | null;
+  try {
+    oldNetworkId = readStoredNetworkId(old);
+  } catch {
+    oldNetworkId = null;
+  }
+  if (!oldNetworkId) {
+    fail('that database does not record which network it belongs to (is it really a node database?).');
+  }
+  if (oldNetworkId !== c.previous.networkId) {
+    fail(
+      `that database belongs to network "${oldNetworkId}", but the file says it continues "${c.previous.networkId}". ` +
+        'Point it at the database of the chain that stopped.',
+    );
+  }
+  if (spec.networkId === oldNetworkId) {
+    fail(
+      `the new chain's network id must differ from the stopped chain's ("${oldNetworkId}"). Payments are signed ` +
+        'for one network id and the old history is not carried, so reusing it would let old signed payments be replayed.',
+    );
+  }
+
+  const h = getLatestBlock(old);
+  if (!h || h.number < 1) fail('that database has no blocks past genesis.');
+  if (h.number !== c.previous.height) {
+    if (h.number < c.previous.height) {
+      fail(
+        `that database's newest block is ${h.number}, and the file continues from block ${c.previous.height}. ` +
+          `Your node never got block${c.previous.height - h.number > 1 ? 's' : ''} ${h.number + 1}` +
+          `${c.previous.height - h.number > 1 ? `-${c.previous.height}` : ''}, so it cannot vouch for the state at ` +
+          `block ${c.previous.height}. Either start your old node once next to the exporter's old node so it syncs ` +
+          'up to that block (then stop it and check again), or start as a new node that trusts the file ' +
+          '(trustContinuationFile) after comparing the spec hash with the others.',
+      );
+    }
+    fail(
+      `that database's newest block is ${h.number}, past the file's block ${c.previous.height}. The file was not ` +
+        'made from the survivor with the highest block: export again from the node with the highest block ' +
+        '(your node may be that node).',
+    );
+  }
+  if (h.hash !== c.previous.blockHash) {
+    fail(
+      `block ${h.number} in that database is ${h.hash.slice(0, 16)}..., but the file says ` +
+        `${c.previous.blockHash.slice(0, 16)}.... The file continues a different chain, or was edited.`,
+    );
+  }
+  const recorded = (old.prepare('SELECT state_root FROM blocks WHERE number = ?').get(h.number) as
+    | { state_root: string | null }
+    | undefined)?.state_root ?? null;
+  if (!recorded) fail(`block ${h.number} in that database has no recorded state root; it predates enforced state roots.`);
+  if (recorded !== c.previous.stateRoot) {
+    fail(
+      `that database recorded state fingerprint ${recorded.slice(0, 16)}... after block ${h.number}, but the file ` +
+        `says ${c.previous.stateRoot.slice(0, 16)}.... The file was edited.`,
+    );
+  }
+  const local = computeStateRoot(old);
+  if (local !== recorded) {
+    fail(
+      `that database's state (fingerprint ${local.slice(0, 16)}...) is no longer the state it recorded after block ` +
+        `${h.number}; something changed it outside the chain. Check against another survivor's database, or start ` +
+        'as a new node that trusts the file (trustContinuationFile) after comparing the spec hash with the others.',
+    );
+  }
+  if (spec.genesisTimestamp < h.timestamp) {
+    fail(`the new genesis time (${spec.genesisTimestamp}) is earlier than block ${h.number}'s time (${h.timestamp}).`);
+  }
+
+  // Every carried row, every column (including the few the root leaves out,
+  // such as account public keys), exactly as the old database holds it.
+  for (const tableSpec of STATE_TABLES) {
+    const t = c.state[tableSpec.table];
+    const oldColumns = tableColumns(old, tableSpec.table);
+    if (oldColumns.length !== t.columns.length || !t.columns.every((col) => oldColumns.includes(col))) {
+      fail(
+        `its ${tableSpec.table} table has columns [${t.columns.join(', ')}] but that database's has ` +
+          `[${oldColumns.join(', ')}]. Export and check with the same software version.`,
+      );
+    }
+    let i = 0;
+    for (const values of iterateStateRows(old, tableSpec, t.columns)) {
+      const want = JSON.stringify(values.map((v, k) => toContinuationValue(v, tableSpec.table, t.columns[k])));
+      const got = i < t.rows.length ? JSON.stringify(t.rows[i]) : undefined;
+      if (got !== want) {
+        fail(
+          `row ${i + 1} of its ${tableSpec.table} table is not that database's row ${i + 1}` +
+            `${got === undefined ? ' (the file has fewer rows)' : ''}. The file was edited.`,
+        );
+      }
+      i++;
+    }
+    if (i !== t.rows.length) {
+      fail(`its ${tableSpec.table} table has ${t.rows.length} rows, that database has ${i}. The file was edited.`);
+    }
+  }
+
+  // The validator list may only drop validators the old chain had.
+  const byId = new Map(activeValidatorRows(old).map((v) => [v.account_id, v]));
+  for (const v of c.validators) {
+    const row = byId.get(v.accountId);
+    if (!row || row.node_public_key !== v.nodePublicKey || row.vrf_public_key !== v.vrfPublicKey || row.stake !== v.stake) {
+      fail(
+        `its validator list names ${v.accountId}, which was not an active validator with those keys and stake at ` +
+          `block ${h.number} in that database. The list can only have validators removed, not added or changed.`,
+      );
+    }
+  }
+}
+
 // ── Import ──────────────────────────────────────────────────────────────
 
 /**
@@ -458,6 +657,11 @@ export function buildContinuationSpec(db: DatabaseSync, opts: BuildContinuationO
  * already inserted, inside the same transaction as this call), verify it, then
  * apply the operators' validator edits. Throws, leaving the caller to roll
  * back, when anything does not check out.
+ *
+ * This checks the file against itself only (its rows hash to the root it
+ * claims, keys match ids). Whether the file is the real stopped chain is
+ * checkContinuationAgainstPreviousChain's job, run first by applyGenesisSpec
+ * unless the node explicitly trusts the file.
  */
 export function importContinuationState(db: DatabaseSync, c: ContinuationSpec, genesisTimestamp: number): void {
   // 1. Rows, exactly as exported.
@@ -478,6 +682,19 @@ export function importContinuationState(db: DatabaseSync, c: ContinuationSpec, g
         `VALUES (${t.columns.map(() => '?').join(', ')})`,
     );
     for (const row of t.rows) insert.run(...row);
+    // Only rows the state root counts. The export writes nothing else (a
+    // finalized tag, a local param edit), so anything else was added by hand
+    // and would ride along unchecked by the root.
+    if (spec.where) {
+      const all = (db.prepare(`SELECT COUNT(*) AS n FROM "${spec.table}"`).get() as { n: number }).n;
+      const counted = (db.prepare(`SELECT COUNT(*) AS n FROM "${spec.table}" WHERE ${spec.where}`).get() as { n: number }).n;
+      if (all !== counted) {
+        throw new Error(
+          `The continuation's ${spec.table} table holds ${all - counted} row(s) the state fingerprint does not ` +
+            'count; an export never writes those. The file was altered.',
+        );
+      }
+    }
   }
 
   // 2. Every account id must be the one its key derives. The state root does
@@ -500,12 +717,7 @@ export function importContinuationState(db: DatabaseSync, c: ContinuationSpec, g
   }
 
   // 4. Validator edits: the list may only drop validators.
-  const active = db
-    .prepare(
-      `SELECT account_id, node_public_key, vrf_public_key, stake FROM validators
-        WHERE is_active = 1 ORDER BY account_id ASC`,
-    )
-    .all() as Array<{ account_id: string; node_public_key: string; vrf_public_key: string; stake: string }>;
+  const active = activeValidatorRows(db);
   const byId = new Map(active.map((v) => [v.account_id, v]));
   for (const v of c.validators) {
     const row = byId.get(v.accountId);
@@ -557,8 +769,13 @@ export function importContinuationState(db: DatabaseSync, c: ContinuationSpec, g
   // again at 0. Liveness starts fresh for everyone (the first block records
   // each active validator); jail terms and unbonding windows keep only what is
   // left of them, as if the old chain had carried on (its height H is this
-  // chain's 0).
+  // chain's 0). The list of punished double-sign offenses starts empty: it
+  // names each offense by (kind, height, round, validator), so an old-chain
+  // entry would make a real double-sign at the same height on this chain read
+  // as "already punished". Old-chain offenses cannot be brought here anyway
+  // (votes name their chain, and pre-genesis votes are refused).
   db.exec('DELETE FROM validator_liveness');
+  db.exec('DELETE FROM applied_evidence');
   db.prepare('UPDATE validator_jail SET jailed_at_height = 0, jailed_until_height = jailed_until_height - ?').run(
     c.previous.height,
   );

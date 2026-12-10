@@ -37,6 +37,7 @@ import {
 } from '../src/core/consensus/validator-change.js';
 import { generateNodeIdentity } from '../src/network/node-identity.js';
 import { createApp } from '../src/api/server.js';
+import { chainDomain } from '../src/core/chain-domain.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
 import { PRECISION } from '../src/core/constants.js';
 import {
@@ -323,6 +324,7 @@ describe('double-sign evidence', () => {
         stake: (100n * PRECISION).toString(),
         timestamp,
         accountPrivateKey: offender.account.privateKey,
+        domain: chainDomain(db),
       });
 
     // The API refuses it before queueing (next block is 3, still jailed).

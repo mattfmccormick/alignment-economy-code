@@ -1,12 +1,13 @@
-// Signed API requests (ae-request-v2) and the WebSocket subscribe handshake
-// (ae-ws-subscribe-v2), miner side. Same code as ae-app/src/lib/request-signing.ts.
+// Signed API requests (ae-request-v3) and the WebSocket subscribe handshake
+// (ae-ws-subscribe-v3), miner side. Same code as ae-app/src/lib/request-signing.ts.
 //
 // This must build byte-for-byte the same strings as ae-node's
 // src/core/request-signing.ts, or the node rejects every signed request. The
 // node's header comment explains the format and why each field is there; in
-// short, a signature now names the network, the method, the path, the account,
-// the time, a single-use nonce and the payload, so it cannot be reused for a
-// different action, on a different network, or twice.
+// short, a signature names the chain (network id and genesis hash, both from
+// GET /status), the method, the path, the account, the time, a single-use nonce
+// and the payload, so it cannot be reused for a different action, on a
+// different chain, or twice.
 //
 // Transactions are NOT signed here. They keep their own format in crypto.ts.
 
@@ -14,8 +15,8 @@ import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { hexToBytes, bytesToHex } from './crypto';
 
-export const REQUEST_SIGNATURE_PREFIX = 'ae-request-v2';
-export const SUBSCRIBE_SIGNATURE_PREFIX = 'ae-ws-subscribe-v2';
+export const REQUEST_SIGNATURE_PREFIX = 'ae-request-v3';
+export const SUBSCRIBE_SIGNATURE_PREFIX = 'ae-ws-subscribe-v3';
 
 /**
  * Deterministic JSON: keys sorted, no whitespace, undefined values dropped
@@ -49,6 +50,8 @@ export function randomNonce(): string {
 
 export interface RequestSigningInput {
   networkId: string;
+  /** GET /status genesisHash: block 0's hash. */
+  genesisHash: string;
   method: string;
   /** Path as sent on the wire from /api/v1 on, query string included. */
   path: string;
@@ -63,6 +66,7 @@ export function requestSigningString(input: RequestSigningInput): string {
   return [
     REQUEST_SIGNATURE_PREFIX,
     input.networkId,
+    input.genesisHash,
     input.method.toUpperCase(),
     input.path,
     input.accountId,
@@ -79,6 +83,8 @@ export function signRequest(input: RequestSigningInput, privateKeyHex: string): 
 
 export interface SubscribeSigningInput {
   networkId: string;
+  /** GET /status genesisHash: block 0's hash. */
+  genesisHash: string;
   accountId: string;
   role: string;
   timestamp: number;
@@ -89,6 +95,7 @@ export function subscribeSigningString(input: SubscribeSigningInput): string {
   return [
     SUBSCRIBE_SIGNATURE_PREFIX,
     input.networkId,
+    input.genesisHash,
     input.accountId,
     input.role,
     String(input.timestamp),
