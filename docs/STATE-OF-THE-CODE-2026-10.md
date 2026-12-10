@@ -1,5 +1,147 @@
 # State of the code, October 12, 2026
 
+## December 2026 update (December 10)
+
+Everything below this section is the October review, kept as it was. Where it
+disagrees with this section, this section and the code win. Each line here was
+checked against the code on December 10, 2026 (chain rules `2026-12-09.12`,
+schema 32).
+
+**Every chain needs a fresh database and a new genesis.** A node refuses a
+database whose blocks were built under older chain rules
+(`CHAIN_RULES_VERSION` in `ae-node/src/core/network-id.ts`).
+
+### What changed since October
+
+Of the October cleanup list (section 3): items 1 to 14 and 16 are done; item
+15 is done for the day boundary (no wipe-and-resync test was checked); item
+17 is done for the evidence itself; items 18 and 19 are partly done; items 20
+to 22 are still open.
+
+- **One way to run a node.** The single-authority producer is gone (item 1).
+  Every node runs BFT. A node with no genesis file makes and runs its own
+  private one-validator chain (`node/solo-network.ts`); `npm run dev:solo`
+  does the same with its own config and database. A config that asks for
+  `authority` or `receipt` mode stops the node with a message.
+- **Operation lanes never halt** (item 2). An operation that cannot apply is
+  skipped the same way on every node (`core/consensus/apply-operations.ts`).
+- **Accounts exist only on chain** (item 3). A new account is a signed
+  registration (`ae-account-register-v2`, naming the network and genesis
+  hash) with proof of work (`ae-account-pow-v2`, 20 bits by default, up to 8
+  more in a busy hour), and the row appears when the block carrying it
+  commits (`core/account-registration.ts`). Mint, rebase and tags only see
+  committed accounts.
+- **Tag payouts conserve points** (item 4).
+- **Miner tiers come from the chain** (item 5). Heartbeats are gone. Tiers are
+  set at the day boundary from block time (`mining/tiers.ts`).
+- **Every signature names one chain** (items 6 and 9). Payments
+  (`ae-tx-v3`), signed requests (`ae-request-v3`), the WebSocket subscribe
+  (`ae-ws-subscribe-v3`), every chain operation (`ae-chain-op-v1`),
+  registrations and inheritance claims (`ae-inheritance-claim-v2`) cover the
+  network id and the genesis hash. Request nonces are stored in the node's
+  database (`request_nonces`), so a restart no longer forgets them. Payments
+  expire an hour after signing. The wallet and miner sign the WebSocket
+  subscribe, and account events go only to a verified subscriber.
+- **Sync trusts certificates, not peers** (item 7). Every synced block needs a
+  commit certificate checked against the validators of its own height, so a
+  new computer can join after every genesis validator has left
+  (`tests/sync-after-genesis-left.e2e.ts`).
+- **API exposure closed** (item 8). Local-only by default, CORS allow-list,
+  owner-only private reads, no server-made private keys.
+- **Validators.** Minimum stake 100 points and 90 percent human. Offline
+  validators are removed on chain (never below 3) and jailed for
+  `consensus.jail_blocks`. Double-signing is slashed (100% by default) into the
+  fee pool, logged `slash_to_fee_pool`. A leaving validator's stake stays
+  locked for the evidence window (`core/consensus/unbonding.ts`). Item 10
+  closed, slashing included.
+- **The state root covers every consensus table and is enforced** (item 11).
+  Each block carries the root of the state it builds on, in its hash. A
+  validator votes NIL on a block whose parent state it does not share; a node
+  whose state differs from a committed block stops (fail-stop) and names the
+  first table that differs. A chain that lost its quorum restarts from its
+  last state with `npm run chain:export` (`docs/recover-a-stopped-chain.md`).
+- **Settings live in the genesis file and change only on chain** (item 12).
+  A change needs more than two thirds of the parent block's validators by
+  head AND by stake (`core/consensus/param-change.ts`), within bounds, and
+  applies on every node at the same block.
+- **Tests** (items 13 to 16). Receipt mode is gone, so every API test runs
+  the production execution model. `npm test` runs the unit suite plus two
+  multi-node smoke chains (`smoke-multiblock`, and `day-boundary`: two
+  validators cross 08:59 UTC and a third node syncs across it). The
+  12-minute simulation file is gone.
+- **Verification reviewers see the evidence** (item 17). Applicants upload
+  photos and video to their node; only fingerprints go on chain; miners the
+  chain picks for the panel fetch the files while it is open. The files live
+  in a separate evidence database with quotas, never in consensus
+  (`verification/evidence-files.ts`). Not end-to-end encrypted: the node
+  operator can read them.
+- **Dead code** (items 18 and 19). `life-fingerprint/`, `smart-contracts.ts`,
+  `mining/vrf.ts`, the mempool, the legacy panel create and score, and the
+  duplicate schema initializers are deleted; the smart-contract tables are no
+  longer created. The wallet's 12 locale files remain.
+- **The court runs on chain** (section 4). Signed court operations ride their
+  own block lane; juries are drawn from a later block's hash, one seat per
+  verified human; votes are sealed, then revealed; one settlement after the
+  appeal window. Court burns are true burns, logged `court_burn`. Open cases
+  carry across a chain restart.
+- **Signer guard.** A validator records what it last signed next to its key,
+  on disk, before each vote leaves the machine, so a crash and restart cannot
+  make it double-sign (`core/consensus/signer-state.ts`).
+- **Founder ceremony moves no private keys.** Each founding validator makes
+  its own keys and sends a validator card of public keys.
+- **Consensus gossip is checked before it is passed on.** Proposals and votes
+  are relayed only when signed by a validator of that height, fresh, and near
+  the current height (`core/consensus/gossip-gate.ts`). Blocks have a size
+  limit (`core/block-size.ts`).
+
+### Still open
+
+- **Ed25519 accepts non-canonical encodings.** `@noble/curves` `ed25519.verify`
+  defaults to ZIP-215 rules, and no call passes `zip215: false`. Votes,
+  proposals and node messages can be re-encoded into different bytes that
+  still verify.
+- **Rebase dust is mostly handled.** A dust pass gives each lost unit back to
+  an account that holds earned points, so supply is exact. Only when no
+  account holds earned points is the dust dropped.
+- **SQLite only.** No Postgres yet (Phase 2), and much raw SQL still sits
+  outside `core/stores` (item 20).
+- **No privacy layer.** Balances, payments, vouches, tags (where and how long
+  someone was somewhere) and court posts are public chain data.
+- **Inheritance has no route or chain lane.** `core/inheritance.ts` signs and
+  checks claims (v2), but nothing in the API or the block lanes calls it.
+- **Verification accuracy is never recorded.** Nothing writes verification
+  assignments since panels moved on chain, so Tier 2 and proposer weight rest
+  on the jury record alone (comment in `mining/tiers.ts`).
+- **A chain that loses quorum cannot heal itself.** Recovery is a coordinated
+  restart (`chain:export`). Run at least 4 validators.
+- **Consensus keys are Ed25519, not post-quantum, and no key can be rotated**
+  (item 21). Pruning exists (`pruneChain`) and nothing calls it (item 22).
+- **Rate limits are in memory** and reset on restart.
+- **The custody service** (`platform-server`) is code complete and has no host
+  yet. The marketing website lives in the separate `alignment-economy-website`
+  repo and was not checked here.
+
+### Decisions for Matt (new since October)
+
+1. Court burns are true burns while slashing feeds the fee pool. Keep the
+   difference, or route court burns to the fee pool too?
+2. Jurors are paid from losers' stakes and votes are sealed. Is that enough
+   against bribery, given juror identities are public from seating?
+3. A guilty verdict removes a validator from the set, down to one. Should the
+   court be able to change who runs consensus?
+4. Juror seats are drafted, not volunteered. Keep the draft, or let verified
+   humans opt in?
+5. A frozen defendant still gets daily points. Keep that?
+6. Account proof of work is cheap for a GPU farm and slow on a phone. Is
+   20 bits the right base?
+7. The rebase target counts every active person the same, whatever their
+   percent human. Weight it by percent human?
+8. Validators (two thirds by head and stake) change settings in place of the
+   white paper's citizen referendum. Is that acceptable until a referendum
+   exists?
+
+---
+
 A fresh read of the whole codebase, written for two readers: Matt, and the
 professional team this gets handed to. Three independent reviewers read the
 backend (one on everything except the court, two on the court: implementation

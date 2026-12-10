@@ -4,9 +4,9 @@ Walks one founder through standing up a fresh AE network and inviting a small gr
 
 ## What you're doing
 
-Generating a **genesis ceremony**: a public network spec everyone shares, plus one private keystore per validator. The spec defines who the founding validators are, their starting balances, and the network ID. Each keystore holds one validator's secret keys.
+Running a **genesis ceremony**: a public network spec everyone shares. The spec defines who the founding validators are, their starting balances, the network ID and every network setting.
 
-The founder runs the ceremony, distributes keystores privately to invitees, and shares the spec publicly. Each invitee installs the wallet, joins the network with their keystore, and starts validating.
+No private key travels. Each founding validator makes their own keys in their own app and sends the founder a **validator card**, which holds only public keys. The founder adds the cards, generates the spec and shares it. Each validator loads the spec in their app, the app checks they are in it, and they start validating.
 
 > **Running from source instead of the packaged app?** Build the SDK before
 > either app: `cd sdk && npm install && npm run build`. `ae-app` and `ae-miner`
@@ -22,7 +22,11 @@ The founder runs the ceremony, distributes keystores privately to invitees, and 
 > The genesis ceremony is also available from the terminal without the desktop
 > app: `npm run genesis:init -- --output ./testnet --network-id <id>
 > --validators <n> --names <a,b>` from `ae-node/`. It writes `genesis.json` plus
-> one keystore per validator under `keys/`, and prints the spec hash.
+> one keystore per validator under `keys/`, and prints the spec hash. That
+> path makes every validator's private keys on one machine, so each keystore
+> then has to reach its owner privately (see "Keystores from the command line"
+> below). Node settings for operators who run from source are in
+> [running-a-node.md](running-a-node.md#every-setting).
 
 ## Network settings
 
@@ -97,8 +101,8 @@ built yet; for now validators decide.)
 
 ## How many validators
 
-**Run at least 4.** Every block needs votes from validators holding more than
-two thirds of the stake. With equal stakes:
+**Run at least 4.** Every block needs votes from `floor(2n/3) + 1` of the `n`
+validators, counted by head, not by stake:
 
 | Validators | Can be offline and the chain keeps going |
 |---|---|
@@ -120,25 +124,29 @@ running instead of letting it disappear.
 
 ## Founder flow
 
-1. **Open the wallet's network setup screen.** It is not on the welcome screen (that one is only Create Account and Sign In). Go to `#/onboarding?setup=network` on the wallet's address, for example `http://localhost:5173/#/onboarding?setup=network` in a browser build. The desktop app has no address bar, so from the desktop app use the CLI path above.
-2. On the network choice screen, pick **"Start a new network."**
-3. Fill in the form:
-   - **Network ID** as above.
-   - **Number of validators**: how many people will be in this network including you. Minimum 1, but 4 or more is what keeps the chain running when someone drops out (see "How many validators" above). Practical max for a friend group: under 10.
-   - **Names**: short labels per validator. The first name is yours; the rest label each invitee's keystore so you don't mix them up. Names like `matt`, `kira`, `josh` work.
-4. Click **"Generate genesis."**
-5. The result screen shows a **spec hash** (a 64-character fingerprint), an **invite link**, a **Download genesis.json** button, and one keystore download per validator.
+To open network setup in a browser build, go to `#/onboarding?setup=network` on the wallet's address, for example `http://localhost:5173/#/onboarding?setup=network`. It is not on the welcome screen (that one is only Create Account and Sign In). The desktop app has no address bar, so from the desktop app use the CLI path above.
 
-## Distributing the keystores
+**1. Every other founding validator makes a validator card.** In their own app: network setup, **"Join an existing network,"** then **"Make my validator card."** Their app makes their node and VRF keys on their computer and uses their wallet's account key (or a new wallet, which goes through the 12-word backup first). The card holds only public keys, so they can send it any way: chat, email, a file.
+
+**2. The founder generates the spec.**
+
+1. Open network setup and pick **"Start a new network."**
+2. Fill in the form:
+   - **Network ID** as above.
+   - **Your validator name**: a short label the others will see, different from theirs (`alice`, `bob`).
+   - **Other validators**: paste or load each card and press **Add card**. Running alone? Leave it empty. Four or more validators in total is what keeps the chain running when someone drops out (see "How many validators" above).
+3. Click **"Generate genesis."**
+4. The result screen shows a **spec hash** (a 64-character fingerprint), an **invite link**, a **Download genesis.json** button, and the validators in the network. Nothing on it is secret.
+
+**3. Share the spec.** Send everyone the invite link or `genesis.json`. Each validator opens network setup, picks **"Join an existing network,"** loads it and presses **Join network**; the app checks that their keys are in the spec.
+
+### Keystores from the command line
+
+`npm run genesis:init` makes one private keystore per validator on the founder's machine.
 
 > **Each keystore is a private secret. Anyone who has it can validate as that person and sign their transactions. Treat it like a password file.**
 
-For each invitee:
-- Download their keystore (the one labeled with their name).
-- Send it to them through a private channel: DM, signal, encrypted email, or a USB stick if they're nearby.
-- Send them the invite link in the same message. The link contains the public spec; it doesn't need to be private.
-
-Don't email keystores. Don't post them in a group chat. One keystore per recipient.
+Send each one to its owner through a private channel (DM, Signal, encrypted email, a USB stick), with the invite link or `genesis.json` in the same message. Don't post keystores in a group chat. One keystore per recipient. The app still accepts a keystore on the join screen.
 
 ## Confirming everyone got the same spec
 
@@ -146,7 +154,7 @@ After invitees paste the invite link in their wallets, ask them to read the spec
 
 ## Continuing as the founder
 
-After downloading everything, click **"I've saved everything, continue."** The wallet saves your keystore as your validator identity, then shows a "Network saved" screen. Click **"Apply now (restart app)"**. The app relaunches and your node boots in BFT mode for the new network.
+Click **"Continue"** on the result screen (a new wallet first shows its 12-word recovery phrase). The wallet saves the network and your validator identity, then shows a "Network saved" screen. Click **"Apply now (restart app)"**. The app relaunches and your node boots for the new network.
 
 Until at least one other validator is online, your node holds the chain alone. Once invitees are running, the validators peer up and produce blocks together.
 
@@ -163,12 +171,13 @@ What you can't do yet:
 
 ## Recovery
 
-The keystore IS the recovery file for a validator account. Lose it, lose the account. There's no mnemonic backup for founder/joiner identities yet. Keep the keystore somewhere safe.
+A validator made in the app has two parts. The account comes back from the wallet's 12 words. The node and VRF keys live in a key file on that computer (`%AppData%\Alignment Economy Wallet\ae-node-data\validator-keys\<node public key>.json`), with the signing record next to it (`.last-signed` and `.last-signed.b`). Back up the key file and its record together, and never run the same key file on two machines at once: see [The signing record](running-a-node.md#the-signing-record). A keystore from the command line holds all three keys: lose it, lose the validator.
 
 If the chain itself has stopped because too many validators are gone for good, see [Recover a stopped chain](recover-a-stopped-chain.md).
 
 ## Where things live (Windows)
 
 - Wallet config + DB: `%AppData%\Alignment Economy Wallet\`
-- Network config (spec + keystore): `%AppData%\Alignment Economy Wallet\ae-network\`
+- Network config (spec + validator identity): `%AppData%\Alignment Economy Wallet\ae-network\`
+- Validator key files and their signing records: `%AppData%\Alignment Economy Wallet\ae-node-data\validator-keys\`
 - Logs: ae-node prints to the wallet's stdout. Run the wallet from a terminal to see them.

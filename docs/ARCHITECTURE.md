@@ -52,12 +52,16 @@ BFT consensus.
 - **Consensus** (`src/core/consensus/`): Tendermint-style BFT.
   `BftDriver`/`BftRuntime`/`RoundController` (engine), `BftBlockProducer`
   (producer), `SqliteValidatorSet` (validator set + per-height snapshots),
-  `IVrfProvider` + `Ed25519VrfProvider` (stake-weighted proposer selection),
+  `proposer-selection.ts` (a SHA-256 draw weighted by miner accuracy, else
+  stake; `Ed25519VrfProvider` only makes the VRF keys recorded at genesis),
+  `gossip-gate.ts` (checks proposals and votes before relay),
   `commit-certificate.ts` / `votes.ts` / `vote-aggregator.ts`,
-  `slashing.ts`, `registration.ts` / `validator-change.ts` (on-chain
-  validator add/remove).
+  `slashing.ts` / `jail.ts` / `unbonding.ts` / `validator-liveness.ts`,
+  `signer-state.ts` (double-sign guard next to the key),
+  `registration.ts` / `validator-change.ts` (on-chain validator add/remove),
+  `param-change.ts` (settings changes, two thirds by head and stake).
 - **Economics** (`src/core/`): `transaction.ts` (transfers + the
-  fee + percentHuman math), `account.ts`, `day-cycle.ts`, `treasury.ts`,
+  fee + percentHuman math), `account.ts`, `account-registration.ts`, `day-cycle.ts`,
   `inheritance.ts`.
 - **Day cycle** (`src/core/day-cycle.ts`): pure functions over a db handle.
   **Chain-driven, not wall-clock**: when a block's timestamp crosses
@@ -78,7 +82,7 @@ BFT consensus.
 - **Mining / verification / court / tagging**: `src/mining/` (fee
   distribution + rewards), `src/verification/` (evidence, vouching, panels),
   `src/court/` (challenges, juries, verdicts), `src/tagging/` (supportive +
-  ambient point flows, smart contracts).
+  ambient point flows).
 
 ### Data model (SQLite, `src/db/schema.ts`)
 
@@ -108,8 +112,10 @@ snapshots; `verification_evidence` / `verification_panels` /
    those interfaces over any wire drops in without touching consensus. A
    deployment team's first step is routing `connectToPeer` and the inbound
    `WebSocketServer` path through an `IPeerTransport` implementation.
-3. **VRF.** `IVrfProvider` (Ed25519 today). Swap ECVRF (RFC 9381) for
-   stricter unbiasability in adversarial settings.
+3. **VRF.** `IVrfProvider` (Ed25519 today) makes the VRF keys each
+   validator records at genesis. Proposer selection does not use it yet (a
+   plain hash, see `proposer-selection.ts`); a deployment that wants
+   unbiasable selection wires ECVRF (RFC 9381) in there.
 4. **Custodial host.** `platform-server` ships a Dockerfile, `fly.toml`, and
    `render.yaml`. Pick a host: `docs/deploy-platform-server.md`.
 

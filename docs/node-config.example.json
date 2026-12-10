@@ -1,7 +1,6 @@
 {
-  "_comment": "EXAMPLE. Copy to ae-node/node-config.json and edit the four marked fields.",
+  "_comment": "EXAMPLE. Copy to ae-node/node-config.json and edit the four REPLACE fields. Every setting, its environment variable and its default is in docs/running-a-node.md, 'Every setting'. Keys starting with _ are notes; the node ignores them.",
   "_identity": "REPLACE: which machine and which validator this is",
-  "consensusMode": "bft",
   "genesisConfigPath": "./testnet/genesis.json",
   "nodeKeyPath": "./testnet/keys/REPLACE-WITH-YOUR-ACCOUNT-ID.json",
   "bftLocalAccountId": "REPLACE-WITH-YOUR-ACCOUNT-ID",
@@ -10,14 +9,38 @@
   "p2pPort": 9000,
   "_apiHost": "0.0.0.0 lets other machines call this node's API (validator registration, snapshot checks). Use 127.0.0.1 to keep it private to this computer, which is the node's default when apiHost is left out. See docs/running-a-node.md, 'Who can reach the API'.",
   "apiHost": "0.0.0.0",
+  "p2pHost": "0.0.0.0",
+  "_corsOrigins": "Browser pages allowed to call the API. These are the wallet, miner and explorer dev servers (the default). Add the address you serve the wallet from.",
+  "corsOrigins": [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:5174",
+    "http://127.0.0.1:5174",
+    "http://localhost:5175",
+    "http://127.0.0.1:5175"
+  ],
+  "_apiPublicUrl": "The address other computers use to reach this API, the part in front of /api/v1, for example https://node.example.org. Needed on a network with more than one validator before this node takes verification photos and video. Empty means not set.",
+  "apiPublicUrl": "",
+  "_apiPublicPathPrefix": "Only behind a reverse proxy that serves the API under an extra path, for example /ae. Empty means no prefix.",
+  "apiPublicPathPrefix": "",
+  "_trustProxy": "Only behind a reverse proxy: true, a hop count, loopback, or the proxy's address. Empty means trust no forwarding header.",
+  "trustProxy": "",
   "dbPath": "./data/ae-node.db",
+  "_evidenceDbPath": "Leave this key out to keep verification photos and video in data/ae-node-evidence.db, next to the database. To use another disk, add \"evidenceDbPath\": \"D:/ae/evidence.db\". Never part of consensus.",
+  "_evidenceQuotaMb": "Most megabytes of verification files this node stores (default 2048).",
+  "evidenceQuotaMb": 2048,
   "seedNodes": [
     {
       "host": "REPLACE-WITH-A-PEER-IP",
       "port": 9000
     }
   ],
+  "maxPeers": 20,
+  "_blockIntervalMs": "Every validator on a network must use the same value.",
   "blockIntervalMs": 10000,
   "bftStartupDelayMs": 20000,
+  "_continuation": "Only when starting a chain that continues a stopped one (docs/recover-a-stopped-chain.md): set previousChainDbPath to your database of the stopped chain, or trustContinuationFile to true on a node that never had one.",
+  "previousChainDbPath": "",
+  "trustContinuationFile": false,
   "logLevel": "info"
 }
