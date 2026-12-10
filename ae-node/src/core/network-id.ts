@@ -204,4 +204,15 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
 // 2026-12-09.12: blocks have a size limit. Validators vote NIL on a block over
 // MAX_BLOCK_BYTES (core/block-size.ts), so every block fits in one message on
 // every socket; proposers fill blocks to a smaller budget, lane by lane.
-export const CHAIN_RULES_VERSION = '2026-12-09.12';
+// 2026-12-09.14 (wave 5 leftovers; .13 is the court re-fix): Ed25519 votes,
+// proposals, certificates, VRF proofs and node messages verify under strict
+// RFC 8032 rules (core/ed25519-strict.ts: no non-canonical encodings, no
+// small-order keys), where @noble's default (ZIP-215) accepted some forgeries
+// for a crafted key. A block whose parentStateTables are not exactly the
+// per-table digests behind its parentStateRoot is refused. A gossiped proposal
+// or vote with a field of the wrong type, upper-case hex, or a field nobody
+// signs is refused before its signature is checked, and verifyProposal refuses
+// a malformed proposal outright. Validator registration (API,
+// on-chain lane, genesis) and a continuation's validator list take only
+// lower-case hex keys.
+export const CHAIN_RULES_VERSION = '2026-12-09.14';
