@@ -123,9 +123,10 @@ describe('Phase 24: BFT proposal primitive', () => {
       timestamp: 1_000_000,
     });
     assert.notEqual(proposalBytes, voteBytes);
-    // The 'proposal' tag is the domain separator
-    assert.ok(proposalBytes.startsWith('proposal|'));
-    assert.ok(voteBytes.startsWith('prevote|'));
+    // The message-type tag is the domain separator (then the chain, then the kind)
+    assert.ok(proposalBytes.startsWith('ae-proposal-v2|'));
+    assert.ok(voteBytes.startsWith('ae-vote-v2|'));
+    assert.ok(voteBytes.includes('|prevote|'));
   });
 
   // ── Replay window ────────────────────────────────────────────────────

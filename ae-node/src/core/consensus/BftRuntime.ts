@@ -23,6 +23,7 @@ import type { LocalValidator, TimeoutConfig } from './round-controller.js';
 import type { CommitCertificate } from './commit-certificate.js';
 import type { EquivocationEvidence } from './vote-aggregator.js';
 import type { PeerManager } from '../../network/peer.js';
+import type { ISignerGuard } from './signer-state.js';
 
 export interface BftRuntimeConfig {
   peerManager: PeerManager;
@@ -72,6 +73,10 @@ export interface BftRuntimeConfig {
   startupDelayMs?: number;
   /** Minimum gap between blocks. See BftDriverConfig.blockIntervalMs. */
   blockIntervalMs?: number;
+  /** The chain signatures are made and checked for. See BftDriverConfig.chainDomain. */
+  chainDomain?: string;
+  /** Double-sign guard. See BftDriverConfig.signerGuard. */
+  signerGuard?: ISignerGuard;
 }
 
 export class BftRuntime {
@@ -97,6 +102,8 @@ export class BftRuntime {
       timeouts: config.timeouts,
       startupDelayMs: config.startupDelayMs,
       blockIntervalMs: config.blockIntervalMs,
+      chainDomain: config.chainDomain,
+      signerGuard: config.signerGuard,
     });
   }
 
@@ -122,8 +129,8 @@ export class BftRuntime {
   }
 
   /** Move to a later height after the chain advanced by another path. See BftDriver.advanceToHeight. */
-  advanceToHeight(height: number): void {
-    this.driver.advanceToHeight(height);
+  advanceToHeight(height: number, pauseMs?: number): void {
+    this.driver.advanceToHeight(height, pauseMs);
   }
 
   /** True while paused on a certified block whose content has not arrived. */

@@ -22,6 +22,9 @@ import type { Vote } from './votes.js';
 import type { Proposal } from './proposal.js';
 import type { CommitCertificate } from './commit-certificate.js';
 import type { EquivocationEvidence } from './vote-aggregator.js';
+import type { ISignerGuard } from './signer-state.js';
+import { verifyProposal } from './proposal.js';
+import { selectProposer } from './proposer-selection.js';
 import { logger } from '../../node/logger.js';
 import {
   RoundController,
@@ -247,6 +250,20 @@ export interface BftDriverConfig {
   blockIntervalMs?: number;
   /** Injectable wallclock-seconds for the controllers (replay window). */
   nowSec?: () => number;
+  /**
+   * The chain votes and proposals are signed for (chainDomainFor in
+   * chain-domain.ts). Forwarded to every round. Defaults to
+   * DEFAULT_CHAIN_DOMAIN, for tests that run consensus without a chain.
+   */
+  chainDomain?: string;
+  /**
+   * Double-sign guard (signer-state.ts). Asked before every signature, and
+   * on entering a height for the round to start at (one past the last round
+   * this key signed there) and the lock to carry, so a restarted validator
+   * never signs a second, different message for a slot it already signed.
+   * Omitted: no guard (tests, observers).
+   */
+  signerGuard?: ISignerGuard;
 }
 
 /**
@@ -305,6 +322,14 @@ export class BftDriver {
   private preStartupVotes: Vote[] = [];
   private static readonly MAX_PRESTARTUP_BUFFER = 256;
   /**
+   * Block hashes of buffered proposals that verified (signature, and signed by
+   * the proposer expected for their height and round), one per (height,
+   * round). Pinned in the producer's stash like hashes the live round accepted:
+   * otherwise a flood arriving between the proposal and the start of its round
+   * could evict the real block before the round replays the proposal.
+   */
+  private readonly bufferedProposalPins = new Map<Proposal, string>();
+  /**
    * Every block hash the round state has referenced at the CURRENT height:
    * accepted proposals (any round), hashes this node prevoted or precommitted,
    * locks and polkas. Cleared on every height change. The block producer pins
@@ -324,6 +349,7 @@ export class BftDriver {
   constructor(config: BftDriverConfig) {
     this.config = config;
     this.currentHeight = config.initialHeight;
+    this.enterHeight(config.initialHeight);
     this.proposalHandler = (p) => this.routeProposal(p);
     this.voteHandler = (v) => this.routeVote(v);
   }
@@ -368,7 +394,10 @@ export class BftDriver {
 
   /** Block hashes the round state references at the current height. See heightReferencedHashes. */
   getPinnedHashes(): ReadonlySet<string> {
-    return this.heightReferencedHashes;
+    if (this.bufferedProposalPins.size === 0) return this.heightReferencedHashes;
+    const all = new Set(this.heightReferencedHashes);
+    for (const h of this.bufferedProposalPins.values()) all.add(h);
+    return all;
   }
 
   /** True while paused on a certified block whose content has not arrived. */
@@ -395,7 +424,7 @@ export class BftDriver {
    * The validator set is read afresh by the next round, so whether this node
    * votes at the new height reflects any validator changes just applied.
    */
-  advanceToHeight(height: number): void {
+  advanceToHeight(height: number, pauseMs?: number): void {
     if (height <= this.currentHeight) return;
     const local = this.config.localValidator;
     const inSet = local ? this.config.validatorSet.findByAccountId(local.accountId)?.isActive === true : false;
@@ -404,23 +433,56 @@ export class BftDriver {
       `advancing h=${this.currentHeight} → h=${height} (chain moved without this driver's commit); ` +
         (inSet ? 'voting' : local ? 'not in the validator set yet, following only' : 'observer'),
     );
+    // One height up is the ordinary case (a certified block arrived late, or
+    // sync applied the block this node was working on): peers that committed
+    // it themselves are in their block-interval pause, so wait out what is
+    // left of it rather than racing into round 0 ahead of them. The caller
+    // knows how much is left (`pauseMs`, from the block's timestamp); waiting
+    // the whole interval again would keep a node that learned the block late
+    // exactly one block behind for good. A bigger jump is a catch-up; start at
+    // once.
+    const interval = this.config.blockIntervalMs ?? 0;
+    const delay =
+      height === this.currentHeight + 1 ? Math.min(interval, Math.max(0, pauseMs ?? interval)) : 0;
     this.cancelAllTimers();
     this.currentHeight = height;
-    this.currentRound = 0;
-    this.currentLock = null;
-    this.latestPolka = null;
-    this.heightReferencedHashes.clear();
+    this.enterHeight(height);
     this.awaitingContent = false;
     this.controller = null;
     this.preStartupProposals = this.preStartupProposals.filter((p) => p.height >= height);
     this.preStartupVotes = this.preStartupVotes.filter((v) => v.height >= height);
+    for (const p of [...this.bufferedProposalPins.keys()]) {
+      if (p.height < height) this.bufferedProposalPins.delete(p);
+    }
     if (!this.running) return;
     // Still inside the startup delay: that timer starts the round, at the new height.
     if (this.startupTimer !== null) return;
     this.pacingTimer = this.config.clock.setTimeout(() => {
       this.pacingTimer = null;
       if (this.running) this.startRound();
-    }, 0);
+    }, delay);
+  }
+
+  /**
+   * Reset the per-height state for `height` (already set as currentHeight).
+   * Round and lock come from the double-sign guard when there is one: a
+   * validator restarted mid-height starts one round past the last it signed
+   * in, still locked on what it precommitted.
+   */
+  private enterHeight(height: number): void {
+    const guard = this.config.signerGuard;
+    this.currentRound = guard ? guard.startRoundFor(height) : 0;
+    this.currentLock = guard?.lockFor(height) ?? null;
+    this.latestPolka = null;
+    this.heightReferencedHashes.clear();
+    if (this.currentLock) this.heightReferencedHashes.add(this.currentLock.blockHash);
+    if (this.currentRound > 0) {
+      logger.info(
+        'bft',
+        `h=${height}: this key already signed in round ${this.currentRound - 1}; starting at round ${this.currentRound}` +
+          (this.currentLock ? `, locked on ${this.currentLock.blockHash.slice(0, 10)}…` : ''),
+      );
+    }
   }
 
   getCurrentRound(): number {
@@ -481,6 +543,8 @@ export class BftDriver {
       priorPolka: this.latestPolka ?? undefined,
       // Content-validation gate (Session 45) — forwarded as-is.
       validateBlockContent: this.config.validateBlockContent,
+      chainDomain: this.config.chainDomain,
+      beforeSign: this.config.signerGuard ? (msg) => this.config.signerGuard!.approve(msg) : undefined,
     });
     // A round can now finish inside the call that starts it (startNextRound
     // explains why). Mark that window so the commit/advance it triggers defers
@@ -509,8 +573,15 @@ export class BftDriver {
       if (!stillThisRound()) return;
       const bufferedProposals = this.preStartupProposals;
       const bufferedVotes = this.preStartupVotes;
-      this.preStartupProposals = [];
-      this.preStartupVotes = [];
+      // Messages for a later height stay buffered for that height's round
+      // (see routeProposal); everything else is replayed now or dropped.
+      this.preStartupProposals = bufferedProposals.filter((p) => p.height > this.currentHeight);
+      this.preStartupVotes = bufferedVotes.filter((v) => v.height > this.currentHeight);
+      // A replayed proposal the round accepts is pinned through the round
+      // state from here on; the rest are dropped with the buffer.
+      for (const p of [...this.bufferedProposalPins.keys()]) {
+        if (p.height <= this.currentHeight) this.bufferedProposalPins.delete(p);
+      }
       for (const p of bufferedProposals) {
         if (stillThisRound() && p.height === this.currentHeight && p.round === this.currentRound) {
           this.dispatch({ type: 'received-proposal', proposal: p });
@@ -585,7 +656,17 @@ export class BftDriver {
         this.preStartupProposals.length < BftDriver.MAX_PRESTARTUP_BUFFER
       ) {
         this.preStartupProposals.push(p);
+        this.pinBufferedProposal(p);
       }
+      return;
+    }
+    if (p.height > this.currentHeight) {
+      // For a later height while a round here is still running: keep it for
+      // that height's round. A node a block behind (it learns each block by
+      // sync, just after the validators moved on) used to drop the next
+      // height's proposal and votes because they came during its stale round,
+      // so it never committed live and stayed a block behind for good.
+      if (this.bufferForLaterHeight(p, this.preStartupProposals)) this.pinBufferedProposal(p);
       return;
     }
     if (p.height !== this.currentHeight || p.round !== this.currentRound) return;
@@ -600,8 +681,19 @@ export class BftDriver {
       }
       return;
     }
+    if (v.height > this.currentHeight) {
+      this.bufferForLaterHeight(v, this.preStartupVotes); // see routeProposal
+      return;
+    }
     if (v.height !== this.currentHeight || v.round !== this.currentRound) return;
     this.dispatch({ type: 'received-vote', vote: v });
+  }
+
+  /** Buffer a message for a later height (at most two out, capped like the startup buffer). */
+  private bufferForLaterHeight<T extends { height: number }>(msg: T, buffer: T[]): boolean {
+    if (!this.isBufferable(msg.height) || buffer.length >= BftDriver.MAX_PRESTARTUP_BUFFER) return false;
+    buffer.push(msg);
+    return true;
   }
 
   /**
@@ -611,8 +703,34 @@ export class BftDriver {
    * too, so only later heights qualify.
    */
   private isBufferable(height: number): boolean {
-    if (typeof height !== 'number') return false;
+    if (typeof height !== 'number' || !Number.isSafeInteger(height)) return false;
+    // Nothing more than two heights out: no round this node can run soon would
+    // use it, and a flood of far-future messages would crowd the capped buffer.
+    if (height > this.currentHeight + 2) return false;
     return this.awaitingContent ? height > this.currentHeight : height >= this.currentHeight;
+  }
+
+  /**
+   * Pin a buffered proposal's block once it checks out: a valid signature for
+   * this chain from the proposer selected for its height and round. Only the
+   * first such proposal per (height, round) is pinned, and only when the
+   * proposer can be worked out (the seed for that height, its parent's hash,
+   * is known), so a flood cannot pin anything. See bufferedProposalPins.
+   */
+  private pinBufferedProposal(p: Proposal): void {
+    try {
+      for (const q of this.bufferedProposalPins.keys()) {
+        if (q.height === p.height && q.round === p.round) return;
+      }
+      if (!verifyProposal(p, { nowSec: this.config.nowSec?.(), chainDomain: this.config.chainDomain })) return;
+      const seed = this.config.proposerSeedFor(p.height);
+      if (!seed) return;
+      const expected = selectProposer(this.config.validatorSet.listActive(), p.height, seed, p.round);
+      if (!expected || expected.accountId !== p.proposerAccountId || expected.nodePublicKey !== p.proposerPublicKey) return;
+      this.bufferedProposalPins.set(p, p.blockHash);
+    } catch {
+      // Pinning is best effort; a proposal that cannot be checked is just buffered.
+    }
   }
 
   /**
@@ -735,8 +853,9 @@ export class BftDriver {
     // escape would unwind into the transport's raw ws.on('message') handler,
     // which has no catch, killing the process. So: stop cleanly, stay at this
     // height, and hand the error to the operator.
+    const committedHeight = this.currentHeight;
     try {
-      this.config.onCommit(this.currentHeight, blockHash, cert);
+      this.config.onCommit(committedHeight, blockHash, cert);
     } catch (err) {
       if (err instanceof BlockContentUnavailableError) {
         // Not a disagreement, just missing bytes: pause at this height rather
@@ -757,13 +876,14 @@ export class BftDriver {
       return;
     }
     if (!this.running) return; // onCommit may have called stop()
+    // onCommit may also have moved us itself (advanceToHeight): the chain was
+    // already past this height, applied by catch-up sync. Incrementing again
+    // would skip a height.
+    if (this.currentHeight !== committedHeight) return;
     // Advance to height+1, round 0. Clear the lock AND the polka — both
     // are scoped to the height we just left.
     this.currentHeight += 1;
-    this.currentRound = 0;
-    this.currentLock = null;
-    this.latestPolka = null;
-    this.heightReferencedHashes.clear();
+    this.enterHeight(this.currentHeight);
 
     // Pace the next round if an interval is configured.
     //

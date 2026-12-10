@@ -21,6 +21,9 @@ import { checkBlockContentIntegrity } from '../src/network/block-validator.js';
 import { blockStore } from '../src/core/block.js';
 import { COURT_CONSENSUS_TABLES } from '../src/court/tables.js';
 import { STATE_TABLES, computeStateRoot } from '../src/core/state-root.js';
+import { AENode } from '../src/network/node.js';
+import { generateNodeIdentity } from '../src/network/node-identity.js';
+import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
 import {
   makeCourtNetwork,
   openCourtNode,
@@ -244,6 +247,35 @@ describe('court op lane', () => {
     const next = buildCourtPayload(honest);
     assert.throws(() => applyCourtPayload(other, next), /State fingerprint mismatch.*"court_cases"/);
     applyCourtPayload(honest, next);
+  });
+
+  it('gossip: the node queues a court op it checked and relays it once; one that cannot apply is neither', () => {
+    const net = makeCourtNetwork();
+    const db = openCourtNode(net);
+    const n = new AENode(db, {
+      nodeId: 'validator-1',
+      genesisHash: chainBinding(db).genesisHash,
+      networkId: chainBinding(db).networkId,
+      p2pPort: 0,
+      identity: generateNodeIdentity(),
+      validatorSet: new SqliteValidatorSet(db),
+    });
+    let relayed = 0;
+    const now = Math.floor(Date.now() / 1000);
+    // bob is not a miner, so he cannot file: not queued, not relayed.
+    const bad = net.sign(db, 'bob', { type: 'court_file', defendantId: net.actor('alice').accountId, caseType: 'not_human', counterpartId: '', stakePercent: 10, text: 'x', attachments: [], timestamp: now } as never);
+    n.peerManager.emit('court_op:received', bad, 'peer-1', undefined, () => relayed++);
+    assert.equal(pendingCourtOperationCount(db), 0);
+    assert.equal(relayed, 0);
+
+    const good = fileOp(net, db, { timestamp: now });
+    n.peerManager.emit('court_op:received', good, 'peer-1', undefined, () => relayed++);
+    assert.equal(pendingCourtOperationCount(db), 1);
+    assert.equal(relayed, 1);
+    // The same op again (say, from a second peer): already queued, not relayed again.
+    n.peerManager.emit('court_op:received', good, 'peer-2', undefined, () => relayed++);
+    assert.equal(pendingCourtOperationCount(db), 1);
+    assert.equal(relayed, 1);
   });
 });
 

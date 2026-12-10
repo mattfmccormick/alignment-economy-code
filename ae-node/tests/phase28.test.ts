@@ -33,6 +33,7 @@ import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js'
 import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
 import { registerValidator } from '../src/core/consensus/registration.js';
 import { signVote, type Vote } from '../src/core/consensus/votes.js';
+import { chainDomainFor } from '../src/core/consensus/chain-domain.js';
 import { computeCertHash, type CommitCertificate } from '../src/core/consensus/commit-certificate.js';
 import { BFTConsensus } from '../src/core/consensus/BFTConsensus.js';
 import {
@@ -83,8 +84,9 @@ function setupValidators(count: number): {
   return { db, set: new SqliteValidatorSet(db), validators };
 }
 
-function precommit(v: ValidatorHandle, height: number, blockHash: string): Vote {
+function precommit(v: ValidatorHandle, height: number, blockHash: string, chainDomain?: string): Vote {
   return signVote({
+    chainDomain,
     kind: 'precommit',
     height,
     round: 0,
@@ -211,7 +213,7 @@ describe('Phase 28: CommitCertificate-in-block integration', () => {
       height: 1,
       round: 0,
       blockHash: block1.hash,
-      precommits: env.validators.slice(0, 3).map((vv) => precommit(vv, 1, block1.hash)),
+      precommits: env.validators.slice(0, 3).map((vv) => precommit(vv, 1, block1.hash, chainDomainFor(db))),
     };
 
     const payload = buildPayload(db, { parentCertificate: cert });
@@ -271,7 +273,7 @@ describe('Phase 28: CommitCertificate-in-block integration', () => {
       height: 99, // WRONG: should be 1
       round: 0,
       blockHash: block1.hash,
-      precommits: env.validators.slice(0, 3).map((vv) => precommit(vv, 99, block1.hash)),
+      precommits: env.validators.slice(0, 3).map((vv) => precommit(vv, 99, block1.hash, chainDomainFor(db))),
     };
 
     const payload = buildPayload(db, { parentCertificate: cert });
@@ -307,7 +309,7 @@ describe('Phase 28: CommitCertificate-in-block integration', () => {
       height: 1,
       round: 0,
       blockHash: wrongHash,
-      precommits: env.validators.slice(0, 3).map((vv) => precommit(vv, 1, wrongHash)),
+      precommits: env.validators.slice(0, 3).map((vv) => precommit(vv, 1, wrongHash, chainDomainFor(db))),
     };
 
     const payload = buildPayload(db, { parentCertificate: cert });
@@ -342,7 +344,7 @@ describe('Phase 28: CommitCertificate-in-block integration', () => {
       height: 1,
       round: 0,
       blockHash: block1.hash,
-      precommits: env.validators.slice(0, 2).map((vv) => precommit(vv, 1, block1.hash)),
+      precommits: env.validators.slice(0, 2).map((vv) => precommit(vv, 1, block1.hash, chainDomainFor(db))),
     };
 
     const payload = buildPayload(db, { parentCertificate: cert });
@@ -373,7 +375,7 @@ describe('Phase 28: CommitCertificate-in-block integration', () => {
 
     const validPrecommits = env.validators
       .slice(0, 3)
-      .map((vv) => precommit(vv, 1, block1.hash));
+      .map((vv) => precommit(vv, 1, block1.hash, chainDomainFor(db)));
     const orig = validPrecommits[0];
     // Flip one signature byte
     validPrecommits[0] = {
@@ -433,6 +435,7 @@ describe('Phase 28: CommitCertificate-in-block integration', () => {
           validatorPublicKey: vv.identity.publicKey,
           validatorSecretKey: vv.identity.secretKey,
           now: oldNow,
+          chainDomain: chainDomainFor(db),
         }),
       ),
     };

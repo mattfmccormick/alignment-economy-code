@@ -243,6 +243,9 @@ import type { LocalValidator, TimeoutConfig } from './round-controller.js';
 import type { CommitCertificate } from './commit-certificate.js';
 import { computeCertHash, verifyCommitCertificate } from './commit-certificate.js';
 import { SnapshotValidatorSet } from './SnapshotValidatorSet.js';
+import { chainDomainFor } from './chain-domain.js';
+import type { ISignerGuard } from './signer-state.js';
+import { blockContentDigest } from '../../network/content-digest.js';
 import { applyBlockAccountRegistrations, applyBlockOperations, applyBlockParamChanges } from './apply-operations.js';
 import {
   computeValidatorChangesHash,
@@ -398,6 +401,18 @@ export interface BftBlockProducerConfig {
    * Forwarded to BftDriver. Must be identical on every validator.
    */
   blockIntervalMs?: number;
+  /**
+   * The chain votes, proposals and certificates are signed for (network id
+   * and genesis hash). Defaults to this database's (chainDomainFor).
+   */
+  chainDomain?: string;
+  /**
+   * Double-sign guard for this node's validator key (signer-state.ts),
+   * forwarded to the driver. The runner passes one backed by a file next to
+   * the node key; without one a restarted validator can sign a second,
+   * different vote for a round it already voted in, and be slashed for it.
+   */
+  signerGuard?: ISignerGuard;
 }
 
 /** A stashed candidate block and who handed it to us. */
@@ -407,6 +422,10 @@ interface StashEntry {
   relayer: string;
   /** The relayer is an active validator (or us). Kept longer under pressure. */
   fromValidator: boolean;
+  /** blockContentDigest of the copy held: which copy of this hash it is. */
+  digest: string;
+  /** The vote gate refused this copy. Only then may a different copy replace it (see addToStash). */
+  failedValidation?: boolean;
 }
 
 export class BftBlockProducer {
@@ -440,12 +459,30 @@ export class BftBlockProducer {
    * sync applies the block (syncToChainHead).
    */
   private awaitingContent: { height: number; hash: string; cert: CommitCertificate } | null = null;
+  private readonly blockIntervalMs: number | undefined;
+  /** Set when sync applied a block other than the one this node holds a certificate for: consensus stays stopped. */
+  private syncConflictHalted = false;
   /**
-   * Parent-certificate verdicts by (height, cert hash). Every candidate at a
-   * height seals one of very few distinct parent certificates, so admission
-   * pays for the signature checks once per certificate, not once per block.
+   * Parent certificates that verified, by (height, cert hash). Every candidate
+   * at a height seals one of very few distinct parent certificates, so
+   * admission pays for the signature checks once per certificate, not once per
+   * block.
+   *
+   * Positive verdicts only, keyed on the canonical certificate hash (the seal
+   * check proved the block's prevCommitCertHash is that hash). A refusal was
+   * once cached too, under a hash that a malformed copy of a real certificate
+   * could share: one junk copy made this node refuse every honest candidate
+   * sealing the real one.
    */
-  private readonly parentCertVerdicts = new Map<string, boolean>();
+  private readonly parentCertVerified = new Set<string>();
+  /**
+   * Admission verdicts for candidates not (or no longer) stashed, by
+   * `hash:digest`, for the current head: null = admissible, else the reason.
+   * A copy relayed again under another round tag costs a map lookup instead of
+   * the integrity, seal and certificate checks. Cleared when the head moves.
+   */
+  private readonly admissionVerdicts = new Map<string, string | null>();
+  private readonly chainDomain: string;
   private readonly onApplyFailed: ((height: number, blockHash: string, err: unknown) => void) | undefined;
   /**
    * Memoised dry-run verdicts, keyed by block hash. The round controller
@@ -487,7 +524,7 @@ export class BftBlockProducer {
     | undefined;
   private readonly onTransactionsApplied: ((txs: WireTransaction[]) => void) | undefined;
   private incomingBlockHandler:
-    | ((data: unknown, senderId?: unknown, senderPublicKey?: unknown) => void)
+    | ((data: unknown, senderId?: unknown, senderPublicKey?: unknown, relay?: unknown) => void)
     | null = null;
 
   constructor(config: BftBlockProducerConfig) {
@@ -516,6 +553,8 @@ export class BftBlockProducer {
     this.onParamChangesApplied = config.onParamChangesApplied;
     this.onTransactionsApplied = config.onTransactionsApplied;
     this.onApplyFailed = config.onApplyFailed;
+    this.chainDomain = config.chainDomain ?? chainDomainFor(config.db);
+    this.blockIntervalMs = config.blockIntervalMs;
 
     const latest = getLatestBlock(this.db);
     const initialHeight = (latest?.number ?? 0) + 1;
@@ -549,6 +588,8 @@ export class BftBlockProducer {
       clock: config.clock,
       startupDelayMs: config.startupDelayMs,
       blockIntervalMs: config.blockIntervalMs,
+      chainDomain: this.chainDomain,
+      signerGuard: config.signerGuard,
     });
   }
 
@@ -564,13 +605,17 @@ export class BftBlockProducer {
     // forming if quorum signs blindly. Future work: gate prevote on
     // content validation inside RoundController.
     //
-    // peer.ts passes (data, senderId, senderPublicKey); the sender is the
-    // peer that handed us this copy, which may be a relay rather than the
-    // block's producer (the payload does not name its producer).
-    this.incomingBlockHandler = (data: unknown, senderId?: unknown, senderPublicKey?: unknown) => {
+    // peer.ts passes (data, senderId, senderPublicKey, relay); the sender is
+    // the peer that handed us this copy, which may be a relay rather than the
+    // block's producer (the payload does not name its producer). relay() passes
+    // the copy on to our other peers, once: called only for a copy this node
+    // accepted (stashed, held already, or the content of a certified block),
+    // so junk stops at the first honest node instead of crossing the network.
+    this.incomingBlockHandler = (data: unknown, senderId?: unknown, senderPublicKey?: unknown, relay?: unknown) => {
       const payload = data as IncomingBlockPayload;
       if (typeof payload?.hash !== 'string') return;
       if (typeof payload?.timestamp !== 'number') return;
+      const relayOnce = typeof relay === 'function' ? (relay as () => void) : () => {};
       // Only the heights consensus can be working on: the next block, or one
       // past it if a peer is a round ahead. Anything older is already decided
       // and anything further out cannot be voted on yet (sync fetches it).
@@ -580,6 +625,31 @@ export class BftBlockProducer {
       if (typeof payload.number !== 'number' || payload.number <= headNumber || payload.number > headNumber + 2) {
         return;
       }
+      let digest: string;
+      try {
+        digest = blockContentDigest(payload);
+      } catch {
+        return; // nested too deep to serialize: not a block
+      }
+      const relayer = typeof senderPublicKey === 'string' && senderPublicKey ? senderPublicKey : 'unknown';
+      const fromValidator =
+        typeof senderId === 'string' &&
+        typeof senderPublicKey === 'string' &&
+        this.isActiveValidator(senderId, senderPublicKey);
+
+      // A copy of a block already held. The same copy (typically a locked
+      // re-proposal under a later round tag) is passed on; a different copy
+      // never replaces the one held (first copy wins, see addToStash), unless
+      // the held one failed this node's vote gate.
+      const held = this.stash.get(payload.hash);
+      if (held && (held.digest === digest || held.relayer === 'self' || !held.failedValidation)) {
+        if (held.digest === digest) {
+          this.addToStash(payload, relayer, fromValidator, digest);
+          relayOnce();
+        }
+        return;
+      }
+
       // A block we already hold a commit certificate for: the certificate is
       // the proof, so the clock-drift and admission checks below do not apply.
       const awaited = this.awaitingContent?.hash === payload.hash;
@@ -597,32 +667,37 @@ export class BftBlockProducer {
           return;
         }
       }
-      // The contents must be the ones the hash commits to before they are
-      // filed under that hash. Otherwise a proposer could hand different
-      // validators different transactions under one hash, they would all
-      // vote for "the same" block, and each would apply something else.
-      const integrity = checkBlockContentIntegrity(payload);
-      const seal = integrity.valid ? checkParentCertificateSeal(payload) : integrity;
-      if (!seal.valid) {
-        logger.warn('bft', `Ignoring block ${payload.hash.slice(0, 12)}…: ${seal.error}`);
-        return;
+      const verdictKey = `${payload.hash}:${digest}`;
+      // Not cached for a certified block: admission does not apply to it.
+      let problem = awaited ? undefined : this.admissionVerdicts.get(verdictKey);
+      if (problem === undefined) {
+        // The contents must be the ones the hash commits to before they are
+        // filed under that hash. Otherwise a proposer could hand different
+        // validators different transactions under one hash, they would all
+        // vote for "the same" block, and each would apply something else.
+        const integrity = checkBlockContentIntegrity(payload);
+        const seal = integrity.valid ? checkParentCertificateSeal(payload) : integrity;
+        problem = seal.valid
+          ? awaited
+            ? null
+            : this.admissionProblem(payload, head?.hash ?? null, headNumber)
+          : seal.error ?? 'invalid block';
+        if (!awaited) {
+          if (this.admissionVerdicts.size >= 512) this.admissionVerdicts.clear();
+          this.admissionVerdicts.set(verdictKey, problem);
+        }
+        if (problem && !seal.valid) logger.warn('bft', `Ignoring block ${payload.hash.slice(0, 12)}…: ${problem}`);
       }
-      const relayer = typeof senderPublicKey === 'string' && senderPublicKey ? senderPublicKey : 'unknown';
-      const fromValidator =
-        typeof senderId === 'string' &&
-        typeof senderPublicKey === 'string' &&
-        this.isActiveValidator(senderId, senderPublicKey);
-      if (awaited) {
-        this.addToStash(payload, relayer, fromValidator);
-        this.applyAwaitedContent();
-        return;
-      }
-      const problem = this.admissionProblem(payload, head?.hash ?? null, headNumber);
       if (problem) {
         logger.debug('bft', `Not stashing block ${payload.hash.slice(0, 12)}…: ${problem}`);
         return;
       }
-      this.addToStash(payload, relayer, fromValidator);
+      if (awaited) {
+        this.addToStash(payload, relayer, fromValidator, digest);
+        if (this.applyAwaitedContent()) relayOnce();
+        return;
+      }
+      if (this.addToStash(payload, relayer, fromValidator, digest)) relayOnce();
     };
     this.peerManager.on('block:received', this.incomingBlockHandler);
 
@@ -639,7 +714,8 @@ export class BftBlockProducer {
     this.dryRunCache.clear();
     this.stateRootVerdicts.clear();
     this.ownCandidates.clear();
-    this.parentCertVerdicts.clear();
+    this.parentCertVerified.clear();
+    this.admissionVerdicts.clear();
     this.awaitingContent = null;
   }
 
@@ -676,16 +752,21 @@ export class BftBlockProducer {
     return this.parentCertVerifies(payload, this.validatorSet) ? null : 'parent certificate does not verify';
   }
 
-  /** Cached verifyCommitCertificate on a block's (already seal-checked) parent certificate. */
+  /** verifyCommitCertificate on a block's (already seal-checked) parent certificate; successes cached. */
   private parentCertVerifies(payload: IncomingBlockPayload, signers: IValidatorSet): boolean {
     const cert = payload.parentCertificate!;
-    // The seal check proved prevCommitCertHash === computeCertHash(cert).
+    // The seal check proved prevCommitCertHash === computeCertHash(cert), and
+    // that hash is canonical: only this certificate has it.
     const key = `${payload.number - 1}:${payload.prevCommitCertHash}`;
-    const known = this.parentCertVerdicts.get(key);
-    if (known !== undefined) return known;
-    const ok = verifyCommitCertificate(cert, signers, { skipTimestampWindow: true }).valid;
-    if (this.parentCertVerdicts.size >= 256) this.parentCertVerdicts.clear();
-    this.parentCertVerdicts.set(key, ok);
+    if (this.parentCertVerified.has(key)) return true;
+    const ok = verifyCommitCertificate(cert, signers, {
+      skipTimestampWindow: true,
+      chainDomain: this.chainDomain,
+    }).valid;
+    if (ok) {
+      if (this.parentCertVerified.size >= 256) this.parentCertVerified.clear();
+      this.parentCertVerified.add(key);
+    }
     return ok;
   }
 
@@ -717,15 +798,35 @@ export class BftBlockProducer {
    * re-propose. Now pinned entries are never evicted, and among the rest the
    * least useful go first (see evictionRank).
    */
-  private addToStash(payload: IncomingBlockPayload, relayer: string, fromValidator: boolean): void {
+  /**
+   * First copy wins. A block hash does not cover everything a gossiped copy
+   * carries (transaction bodies are checked by their signatures at replay, not
+   * by the hash), and this used to overwrite whatever was held with each new
+   * copy: a peer could let this node validate, and vote for, the real block,
+   * then swap in a copy with altered transaction bodies under the same hash,
+   * which the cached verdict waved through and the commit failed to apply,
+   * halting the node. Now a different copy is refused, except that our own
+   * candidate replaces anything, and a copy the vote gate already refused may
+   * be replaced (it cannot have been voted for; the newcomer is validated from
+   * scratch). Returns whether `payload` is now the copy held.
+   */
+  private addToStash(payload: IncomingBlockPayload, relayer: string, fromValidator: boolean, digest: string): boolean {
     const existing = this.stash.get(payload.hash);
+    if (existing && existing.digest !== digest) {
+      const mayReplace = relayer === 'self' || (existing.failedValidation === true && existing.relayer !== 'self');
+      if (!mayReplace) return false;
+      this.dryRunCache.delete(payload.hash);
+    }
+    const sameCopy = existing !== undefined && existing.digest === digest;
     // A block already held keeps its best provenance: a validator's copy does
     // not become a stranger's because the stranger relayed it again.
-    const keepOld = existing !== undefined && existing.fromValidator && !fromValidator;
+    const keepOld = sameCopy && existing.fromValidator && !fromValidator;
     const entry: StashEntry = {
-      payload,
+      payload: sameCopy ? existing.payload : payload,
       relayer: keepOld ? existing.relayer : relayer,
-      fromValidator: fromValidator || (existing?.fromValidator ?? false),
+      fromValidator: fromValidator || (sameCopy && existing.fromValidator),
+      digest,
+      failedValidation: sameCopy ? existing.failedValidation : undefined,
     };
     this.stash.delete(payload.hash); // re-insert moves it to the newest slot
     this.stash.set(payload.hash, entry);
@@ -739,7 +840,7 @@ export class BftBlockProducer {
     // Our own candidates are pinned and exempt from the per-relayer cap.
     const perRelayerApplies =
       entry.relayer !== 'self' && relayerCount() > BftBlockProducer.MAX_STASH_PER_RELAYER;
-    if (!overCapacity() && !perRelayerApplies) return;
+    if (!overCapacity() && !perRelayerApplies) return true;
     const pinned = this.pinnedHashes();
     const headNumber = getLatestBlock(this.db)?.number ?? 0;
     if (perRelayerApplies) {
@@ -754,6 +855,7 @@ export class BftBlockProducer {
       if (!victim) break; // only pinned entries left; they are bounded by rounds at one height
       this.stash.delete(victim);
     }
+    return this.stash.has(payload.hash);
   }
 
   /**
@@ -795,6 +897,7 @@ export class BftBlockProducer {
     this.ownCandidates.clear();
     // Verdicts were against the old state; and keeping them would grow forever.
     this.dryRunCache.clear();
+    this.admissionVerdicts.clear();
     this.stateRootVerdicts.clear();
   }
 
@@ -825,22 +928,44 @@ export class BftBlockProducer {
    * redundantly: it only ever moves forward.
    */
   syncToChainHead(): void {
+    if (this.syncConflictHalted) return;
     const headNumber = getLatestBlock(this.db)?.number ?? 0;
     if (headNumber + 1 <= this.runtime.getCurrentHeight()) return;
+    const awaited = this.awaitingContent;
+    if (awaited && awaited.height <= headNumber) {
+      this.awaitingContent = null;
+      // Sync applied the height this node holds a commit certificate for. It
+      // must be the certified block: a different block there means two
+      // certified blocks at one height, or a sync peer that fed us a fork.
+      // Either way this node can no longer follow the chain it voted on, so
+      // stop, exactly as for a certified block that will not apply.
+      const applied = blockStore(this.db).findByNumber(awaited.height);
+      if (applied?.hash !== awaited.hash) {
+        const err = new Error(
+          `Catch-up sync applied block ${applied?.hash.slice(0, 12) ?? '?'}… at height ${awaited.height}, ` +
+            `but this node holds a commit certificate for ${awaited.hash.slice(0, 12)}… there.`,
+        );
+        logger.error('bft', `FATAL: ${err.message} Consensus is stopping.`);
+        this.syncConflictHalted = true;
+        this.runtime.stop();
+        this.onApplyFailed?.(awaited.height, awaited.hash, err);
+        return;
+      }
+    }
     this.pruneStash(headNumber);
-    if (this.awaitingContent && this.awaitingContent.height <= headNumber) this.awaitingContent = null;
-    this.runtime.advanceToHeight(headNumber + 1);
+    this.runtime.advanceToHeight(headNumber + 1, this.pauseLeftAfter(getLatestBlock(this.db)));
   }
 
   /**
    * The content of a block we already hold a commit certificate for has
    * arrived. Apply it with that certificate and resume consensus.
    */
-  private applyAwaitedContent(): void {
+  private applyAwaitedContent(): boolean {
     const awaited = this.awaitingContent;
-    if (!awaited) return;
+    if (!awaited) return false;
     const payload = this.stash.get(awaited.hash)?.payload;
-    if (!payload) return;
+    if (!payload) return false;
+    if (this.dropIfForgedCopy(awaited.height, awaited.hash, payload)) return false; // keep waiting
     try {
       this.applyCommittedBlock(awaited.height, awaited.hash, awaited.cert, payload);
     } catch (err) {
@@ -849,11 +974,48 @@ export class BftBlockProducer {
       this.awaitingContent = null;
       this.runtime.stop();
       this.onApplyFailed?.(awaited.height, awaited.hash, err);
-      return;
+      return false;
     }
     this.awaitingContent = null;
     logger.info('bft', `Applied late content for certified block ${awaited.height}; resuming consensus`);
-    this.runtime.advanceToHeight(awaited.height + 1);
+    this.runtime.advanceToHeight(awaited.height + 1, this.pauseLeftAfter(getLatestBlock(this.db)));
+    return true;
+  }
+
+  /**
+   * How much of the block-interval pause the validators that committed
+   * `head` (the block just applied) still have to run, judged from its
+   * timestamp. A node that learned the block late (catch-up sync, late content)
+   * waits only that long before the next round, so it lines up with them
+   * instead of trailing a block behind for good. Undefined: no interval.
+   */
+  private pauseLeftAfter(head: { timestamp: number } | null): number | undefined {
+    if (!this.blockIntervalMs || !head) return undefined;
+    return Math.max(0, this.blockIntervalMs - (Date.now() - head.timestamp * 1000));
+  }
+
+  /**
+   * The certificate proves a block's hash, not its transaction bodies, which
+   * the hash does not cover. A held copy whose bodies do not match their
+   * signatures is a forged copy, not a sign this node has drifted: drop it, so
+   * the block is awaited (gossip or catch-up sync brings the real one) instead
+   * of the node halting on it. True if the copy was dropped. Any other dry-run
+   * failure is left to the apply step, which fail-stops as before.
+   */
+  private dropIfForgedCopy(height: number, hash: string, payload: IncomingBlockPayload): boolean {
+    const rehearsal = this.dryRunTransactions(hash, payload);
+    if (rehearsal.valid) return false;
+    if (!/invalid (receiver countersignature|signature)|missing receiver countersignature/.test(rehearsal.error ?? '')) {
+      return false;
+    }
+    logger.warn(
+      'bft',
+      `Dropping a copy of certified block ${height} (${hash.slice(0, 12)}…) whose transactions ` +
+        `do not match their signatures: ${rehearsal.error}`,
+    );
+    this.stash.delete(hash);
+    this.dryRunCache.delete(hash);
+    return true;
   }
 
   /**
@@ -870,6 +1032,17 @@ export class BftBlockProducer {
    * can't see, voting NIL is strictly safer than voting blind.
    */
   private validateStashedBlock(blockHash: string): { valid: boolean; error?: string } {
+    const result = this.checkStashedBlock(blockHash);
+    if (!result.valid) {
+      // Remember the refusal on the copy: only a refused copy may be replaced
+      // by a different copy of the same hash (addToStash).
+      const entry = this.stash.get(blockHash);
+      if (entry) entry.failedValidation = true;
+    }
+    return result;
+  }
+
+  private checkStashedBlock(blockHash: string): { valid: boolean; error?: string } {
     const payload = this.stash.get(blockHash)?.payload;
     if (!payload) {
       return { valid: false, error: `no stashed content for blockHash ${blockHash.slice(0, 12)}…` };
@@ -913,6 +1086,7 @@ export class BftBlockProducer {
       const signers = snap && snap.length > 0 ? new SnapshotValidatorSet(snap) : this.validatorSet;
       const certCheck = verifyCommitCertificate(payload.parentCertificate, signers, {
         skipTimestampWindow: true,
+        chainDomain: this.chainDomain,
       });
       if (!certCheck.valid) {
         return { valid: false, error: `parent certificate does not verify: ${certCheck.error}` };
@@ -1278,7 +1452,7 @@ export class BftBlockProducer {
     };
 
     this.ownCandidates.add(hash);
-    this.addToStash(payload, 'self', true);
+    this.addToStash(payload, 'self', true, blockContentDigest(payload));
 
     // Broadcast block content BEFORE the proposal goes out, so peers
     // have the bytes ready by the time they need to replay on commit.
@@ -1308,6 +1482,10 @@ export class BftBlockProducer {
       const existing = blockStore(this.db).findByNumber(height);
       if (existing?.hash === hash) {
         this.pruneStash(head.number);
+        // Sync may have gone further than this height. The driver would only
+        // step to height+1 and run rounds for a block that already exists,
+        // so move it to the real next height (it then skips its own step).
+        if (head.number > height) this.runtime.advanceToHeight(head.number + 1);
         return;
       }
       throw new Error(
@@ -1316,7 +1494,10 @@ export class BftBlockProducer {
       );
     }
 
-    const payload = this.stash.get(hash)?.payload;
+    let payload = this.stash.get(hash)?.payload;
+    // An observer has no vote gate, so the copy it holds was never rehearsed:
+    // a forged one is dropped here and the block awaited like missing content.
+    if (payload && this.dropIfForgedCopy(height, hash, payload)) payload = undefined;
     if (!payload) {
       // We hold a commit certificate for a block whose CONTENT never reached
       // us (audit #23): possible once a quorum can form without this node
@@ -1375,6 +1556,32 @@ export class BftBlockProducer {
 
     const block = payloadToBlock(payload);
     const txs = payload.transactions ?? [];
+
+    // The parent certificate this block sealed replaces our own copy of it
+    // (see below), but only once it verifies against the validators recorded
+    // for the parent's height. The vote gate checks it before voting, but an
+    // observer, or a node applying a certified block whose content arrived
+    // late, commits without the vote gate, and overwriting a good certificate
+    // with a bad one would have this node serve the bad one to every node
+    // syncing from it.
+    let sealedParentCert: CommitCertificate | null = null;
+    if (payload.parentCertificate) {
+      const snap = blockStore(this.db).findValidatorSnapshot(height - 1);
+      const signers = snap && snap.length > 0 ? new SnapshotValidatorSet(snap) : this.validatorSet;
+      const check = verifyCommitCertificate(payload.parentCertificate, signers, {
+        skipTimestampWindow: true,
+        chainDomain: this.chainDomain,
+      });
+      if (check.valid && payload.parentCertificate.blockHash === head?.hash) {
+        sealedParentCert = payload.parentCertificate;
+      } else {
+        logger.warn(
+          'bft',
+          `Block ${height} seals a parent certificate that does not verify here (${check.error ?? 'wrong block'}); ` +
+            `keeping this node's own certificate for block ${height - 1}`,
+        );
+      }
+    }
 
     const validatorChanges: ValidatorChange[] = payload.validatorChanges ?? [];
     const vouchOperations: VouchOperation[] = payload.vouchOperations ?? [];
@@ -1436,8 +1643,8 @@ export class BftBlockProducer {
         // the one everybody agrees on, and the one a node syncing from us
         // checks against this block's hash: serving our own copy instead got
         // honest nodes banned for a "prevCommitCertHash mismatch".
-        if (payload.parentCertificate) {
-          store.saveCommitCertificate(height - 1, payload.parentCertificate);
+        if (sealedParentCert) {
+          store.saveCommitCertificate(height - 1, sealedParentCert);
         }
         // Snapshot the validator set BEFORE applying this block's
         // validator changes. cert(N) was signed by validators voting

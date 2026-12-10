@@ -37,6 +37,7 @@ import {
 } from '../src/core/consensus/validator-liveness.js';
 import { applyBlockOperations } from '../src/core/consensus/apply-operations.js';
 import { signVote } from '../src/core/consensus/votes.js';
+import { chainDomainFor } from '../src/core/consensus/chain-domain.js';
 import { VoteSet } from '../src/core/consensus/vote-aggregator.js';
 import {
   buildCommitCertificate,
@@ -353,13 +354,15 @@ describe('catch-up sync needs proof each block was finalized', () => {
   }
 
   function certFor(env: ReturnType<typeof setup>, b: IncomingBlockPayload): CommitCertificate {
-    const vs = new VoteSet('precommit', b.number, 0, env.set);
+    const chainDomain = chainDomainFor(env.db);
+    const vs = new VoteSet('precommit', b.number, 0, env.set, { chainDomain });
     vs.addVote(
       signVote({
         kind: 'precommit', height: b.number, round: 0, blockHash: b.hash,
         validatorAccountId: env.vals[0].accountId,
         validatorPublicKey: env.vals[0].identity.publicKey,
         validatorSecretKey: env.vals[0].identity.secretKey,
+        chainDomain,
       }),
     );
     return buildCommitCertificate(vs)!;

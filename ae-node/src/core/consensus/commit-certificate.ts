@@ -21,22 +21,24 @@
 //     the cert. This is the part a follower runs.
 //
 // Verification rules in order:
-//   1. blockHash is non-empty (NIL doesn't get a cert)
-//   2. precommits is non-empty
-//   3. Every precommit has kind === 'precommit'
-//   4. Every precommit's height/round/blockHash matches the cert's
-//   5. Every precommit's signature verifies (cryptographically)
-//   6. Every precommit's validatorAccountId is in the active set
-//   7. Every precommit's validatorPublicKey matches the validator's
+//   1. The certificate is well formed (certificateShapeProblem): exact
+//      fields, whole numbers, lower-case hex of the right lengths, 1 to
+//      MAX_CERT_PRECOMMITS precommits, every one of kind 'precommit'
+//   2. No more precommits than active validators
+//   3. Every precommit's height/round/blockHash matches the cert's
+//   4. No duplicate validators in the bundle (one vote per validator)
+//   5. Every precommit's validatorAccountId is in the active set
+//   6. Every precommit's validatorPublicKey matches the validator's
 //      registered nodePublicKey (no impersonation)
-//   8. No duplicate validators in the bundle (one vote per validator)
-//   9. Distinct-validator count >= validatorSet.quorumCount()
+//   7. Every precommit's signature verifies, for THIS chain (the chain
+//      domain: network id and genesis hash)
+//   8. Distinct-validator count >= validatorSet.quorumCount()
 //
 // Failure on any rule returns { valid: false, error: '...' } so callers
 // can log the specific reason instead of guessing.
 
 import type { Vote } from './votes.js';
-import { verifyVote } from './votes.js';
+import { verifyVote, voteShapeProblem, normalizeVote, DEFAULT_CHAIN_DOMAIN } from './votes.js';
 import type { IValidatorSet } from './IValidatorSet.js';
 import { VoteSet } from './vote-aggregator.js';
 import { sha256 } from '../crypto.js';
@@ -60,6 +62,12 @@ export interface VerifyCertOpts {
    * those votes are necessarily older than the window.
    */
   skipTimestampWindow?: boolean;
+  /**
+   * The chain the precommits must be signed for (chainDomainFor in
+   * chain-domain.ts). Defaults to DEFAULT_CHAIN_DOMAIN, which only code
+   * running consensus without a chain should rely on.
+   */
+  chainDomain?: string;
 }
 
 export interface CertVerifyResult {
@@ -67,6 +75,54 @@ export interface CertVerifyResult {
   error?: string;
   /** Distinct validators counted toward quorum (only when valid). */
   signers?: string[];
+}
+
+/** Most precommits a certificate may carry. Bounds the work one certificate can cost. */
+export const MAX_CERT_PRECOMMITS = 1024;
+
+const CERT_FIELDS: readonly string[] = ['height', 'round', 'blockHash', 'precommits'];
+const HEX64 = /^[0-9a-f]{64}$/;
+
+/**
+ * Why `cert` is not a well-formed commit certificate, or null. Shape only: no
+ * signatures, no validator set.
+ *
+ * Every certificate parsed from a peer goes through this (the seal check,
+ * verifyCommitCertificate, catch-up sync, gossip admission) before anything
+ * hashes or compares it. The exact fields and nothing else; whole numbers;
+ * a 64-character lower-case hex block hash; 1 to MAX_CERT_PRECOMMITS
+ * precommits, each a well-formed vote with only a vote's own fields
+ * (voteShapeProblem). With this in front of computeCertHash, two certificates
+ * that hash the same are the same certificate.
+ */
+export function certificateShapeProblem(cert: unknown): string | null {
+  if (cert === null || typeof cert !== 'object' || Array.isArray(cert)) return 'cert is not an object';
+  const o = cert as Record<string, unknown>;
+  for (const k of Object.keys(o)) {
+    if (!CERT_FIELDS.includes(k)) return `cert has unexpected field ${JSON.stringify(k.slice(0, 40))}`;
+  }
+  if (typeof o.height !== 'number' || !Number.isSafeInteger(o.height) || o.height < 1) {
+    return 'cert height must be a whole number of at least 1';
+  }
+  if (typeof o.round !== 'number' || !Number.isSafeInteger(o.round) || o.round < 0) {
+    return 'cert round must be a whole number';
+  }
+  if (typeof o.blockHash !== 'string' || !HEX64.test(o.blockHash)) {
+    return 'cert blockHash must be 64 lower-case hex characters';
+  }
+  if (!Array.isArray(o.precommits) || o.precommits.length === 0) {
+    return 'cert precommits must be a non-empty array';
+  }
+  if (o.precommits.length > MAX_CERT_PRECOMMITS) {
+    return `cert carries ${o.precommits.length} precommits, more than ${MAX_CERT_PRECOMMITS}`;
+  }
+  for (let i = 0; i < o.precommits.length; i++) {
+    const problem = voteShapeProblem(o.precommits[i]);
+    if (problem) return `precommit ${i}: ${problem}`;
+    const v = o.precommits[i] as Vote;
+    if (v.kind !== 'precommit') return `precommit ${i}: vote kind ${v.kind} is not 'precommit'`;
+  }
+  return null;
 }
 
 /**
@@ -82,7 +138,14 @@ export function buildCommitCertificate(voteSet: VoteSet): CommitCertificate | nu
 
   // Pull only the precommits that voted for the committed hash. Non-
   // matching votes (NIL, or precommits on a different hash) don't go in.
-  const matching = voteSet.allVotes().filter((v) => v.blockHash === blockHash);
+  // Each is copied down to a vote's own fields: a relay can add properties to
+  // a vote without breaking its signature, and a certificate carrying one
+  // would fail the shape check on every node it reaches.
+  const matching = voteSet
+    .allVotes()
+    .filter((v) => v.blockHash === blockHash)
+    .map(normalizeVote)
+    .sort((a, b) => compareStrings(a.validatorAccountId, b.validatorAccountId));
   if (matching.length === 0) return null;
 
   return {
@@ -93,53 +156,49 @@ export function buildCommitCertificate(voteSet: VoteSet): CommitCertificate | nu
   };
 }
 
+function compareStrings(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 /**
  * Deterministic hash of a CommitCertificate.
  *
- * Used by computeBlockHash (via the parent block's prevCommitCertHash field)
- * to fold the cert into chain history. Once promoted, an attacker cannot
- * swap the cert on a stored block without invalidating every descendant
- * block's hash.
+ * Used by computeBlockHash (via the next block's prevCommitCertHash field)
+ * to fold the cert into chain history. Once sealed, a cert cannot be swapped
+ * on a stored block without invalidating every descendant block's hash.
  *
- * Determinism rules:
- *   - Precommits are sorted by validatorAccountId before encoding, since
- *     different observers may receive votes in different orders.
- *   - Each precommit contributes "validatorAccountId:signature" to the
- *     payload. height/round/blockHash are not included per-vote because
- *     they're already pinned by the cert's own fields (and verified at
- *     ingestion).
- *   - Pipe-separated, single-line, ASCII-only — survives JSON round-trips.
+ * Canonical: the certificate must pass certificateShapeProblem (throws
+ * otherwise), then every field of the certificate and of every precommit is
+ * encoded as typed JSON, precommits in a fixed order (by validator, then by
+ * their encoding, since observers receive votes in different orders). The
+ * old encoding joined fields with ':' and '|' without type checks, so a copy
+ * with a precommit's round as the string "0", or its validator id wrapped as
+ * ["id"], hashed the same as the real certificate but failed verification:
+ * one junk copy relayed under a real block's hash could get every honest
+ * candidate refused or a bad certificate stored.
  *
  * The output is a 64-char hex SHA-256 digest, same shape as a block hash.
  */
 export function computeCertHash(cert: CommitCertificate): string {
-  const sorted = [...cert.precommits].sort((a, b) =>
-    a.validatorAccountId < b.validatorAccountId
-      ? -1
-      : a.validatorAccountId > b.validatorAccountId
-        ? 1
-        : 0,
-  );
-  // Every field of every vote, not just who signed. With only id:signature,
-  // a relayed copy could alter a vote's blockHash or public key without
-  // changing the hash: liveness would then count different signers on
-  // different nodes, and the altered (now invalid) certificate would be stored
-  // and served to syncing nodes, getting this honest node banned.
-  const voteString = sorted
-    .map((v) =>
-      [
+  const problem = certificateShapeProblem(cert);
+  if (problem) throw new Error(`malformed commit certificate: ${problem}`);
+  const votes = cert.precommits
+    .map((v) => ({
+      id: v.validatorAccountId,
+      enc: JSON.stringify([
         v.kind,
         v.height,
         v.round,
-        v.blockHash ?? 'nil',
+        v.blockHash,
         v.validatorAccountId,
         v.validatorPublicKey,
         v.timestamp,
         v.signature,
-      ].join(':'),
-    )
-    .join('|');
-  return sha256(`${cert.height}|${cert.round}|${cert.blockHash}|${voteString}`);
+      ]),
+    }))
+    .sort((a, b) => compareStrings(a.id, b.id) || compareStrings(a.enc, b.enc))
+    .map((v) => v.enc);
+  return sha256(`ae-commit-cert-v2\n${JSON.stringify([cert.height, cert.round, cert.blockHash])}\n${votes.join('\n')}`);
 }
 
 /**
@@ -151,31 +210,25 @@ export function verifyCommitCertificate(
   validatorSet: IValidatorSet,
   opts: VerifyCertOpts = {},
 ): CertVerifyResult {
-  // Shape checks
-  if (!cert || typeof cert !== 'object') {
-    return { valid: false, error: 'cert is not an object' };
-  }
-  if (typeof cert.blockHash !== 'string' || cert.blockHash.length === 0) {
-    return { valid: false, error: 'cert blockHash must be a non-empty string' };
-  }
-  if (typeof cert.height !== 'number' || cert.height < 0) {
-    return { valid: false, error: 'cert height must be a non-negative number' };
-  }
-  if (typeof cert.round !== 'number' || cert.round < 0) {
-    return { valid: false, error: 'cert round must be a non-negative number' };
-  }
-  if (!Array.isArray(cert.precommits) || cert.precommits.length === 0) {
-    return { valid: false, error: 'cert precommits must be a non-empty array' };
+  const shape = certificateShapeProblem(cert);
+  if (shape) return { valid: false, error: shape };
+
+  // More precommits than active validators can only mean duplicates or
+  // strangers, both of which fail below; refusing early bounds the work.
+  const activeCount = validatorSet.listActive().length;
+  if (cert.precommits.length > activeCount) {
+    return {
+      valid: false,
+      error: `cert carries ${cert.precommits.length} precommits but there are ${activeCount} active validators`,
+    };
   }
 
   const seenValidators = new Set<string>();
   const replayWindowSec = opts.replayWindowSec ?? 600;
   const nowSec = opts.nowSec ?? Math.floor(Date.now() / 1000);
+  const chainDomain = opts.chainDomain ?? DEFAULT_CHAIN_DOMAIN;
 
   for (const v of cert.precommits) {
-    if (v.kind !== 'precommit') {
-      return { valid: false, error: `vote kind ${v.kind} is not 'precommit'` };
-    }
     if (v.height !== cert.height) {
       return {
         valid: false,
@@ -192,6 +245,15 @@ export function verifyCommitCertificate(
       return {
         valid: false,
         error: `vote blockHash mismatch (precommit on different block or NIL)`,
+      };
+    }
+
+    // No duplicate validators (checked before the signature, so a padded
+    // certificate costs one signature check per distinct validator at most).
+    if (seenValidators.has(v.validatorAccountId)) {
+      return {
+        valid: false,
+        error: `duplicate precommit from validator ${v.validatorAccountId}`,
       };
     }
 
@@ -219,18 +281,10 @@ export function verifyCommitCertificate(
     // Cryptographic signature check
     const sigOpts: Parameters<typeof verifyVote>[1] = opts.skipTimestampWindow
       ? // Pass a window of effectively-infinity by setting nowSec = vote.timestamp
-        { replayWindowSec: 0, nowSec: v.timestamp, expectedPublicKey: validator.nodePublicKey }
-      : { replayWindowSec, nowSec, expectedPublicKey: validator.nodePublicKey };
+        { replayWindowSec: 0, nowSec: v.timestamp, expectedPublicKey: validator.nodePublicKey, chainDomain }
+      : { replayWindowSec, nowSec, expectedPublicKey: validator.nodePublicKey, chainDomain };
     if (!verifyVote(v, sigOpts)) {
       return { valid: false, error: `precommit signature/replay check failed for ${v.validatorAccountId}` };
-    }
-
-    // No duplicate validators
-    if (seenValidators.has(v.validatorAccountId)) {
-      return {
-        valid: false,
-        error: `duplicate precommit from validator ${v.validatorAccountId}`,
-      };
     }
     seenValidators.add(v.validatorAccountId);
   }

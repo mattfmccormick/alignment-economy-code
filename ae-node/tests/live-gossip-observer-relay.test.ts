@@ -10,8 +10,12 @@
 // The fix: the live path does not apply anything; a block applies only with a
 // finality proof (this node's own commit certificate on the live path, a
 // verified certificate on the sync path), so the relayer's identity is not
-// checked. Everything else still runs and still bans: a forged parent
-// certificate relayed by the same observer is still a ban.
+// checked. Everything else still runs.
+//
+// Hardening (December 2026, second review): the live path never bans at all.
+// A bad block is simply not relayed (peer.ts relays a block only when a
+// listener accepts it), so it stops at the first honest node, while a ban here
+// could cut honest validators off each other over one block they relayed.
 
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -29,6 +33,10 @@ import {
   certificateFor,
 } from './helpers/bft-chain.js';
 import { ManualClock, nextBlockOn, candidatePayload, proposalFrom, voteFrom } from './helpers/consensus-harness.js';
+import { chainDomainFor } from '../src/core/consensus/chain-domain.js';
+import { VoteSet } from '../src/core/consensus/vote-aggregator.js';
+import { signVote } from '../src/core/consensus/votes.js';
+import { buildCommitCertificate } from '../src/core/consensus/commit-certificate.js';
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -52,24 +60,57 @@ function observerNode() {
 }
 
 describe('Live gossip relayed by a non-validator', () => {
-  it('does not ban an observer for relaying a valid next block, and does not apply it', () => {
+  it('does not ban an observer for relaying a valid next block, relays it on, and does not apply it', () => {
     const { chain, pm, bans, relay } = observerNode();
     const block2 = nextBlockOn(chain.db);
-    pm.emit('block:received', block2, relay.id, relay.key);
+    let relayed = 0;
+    pm.emit('block:received', block2, relay.id, relay.key, () => relayed++);
     assert.deepEqual(bans, [], 'relaying an honest block is not misbehaviour');
+    assert.equal(relayed, 1, 'a valid next block is passed on');
     assert.equal(pm.isBanned(relay.key), false);
     assert.equal(getLatestBlock(chain.db)!.number, 1, 'gossip alone never applies a block');
   });
 
-  it('still bans the relayer of a block whose parent certificate was forged', () => {
+  it('relays a next block whose parent certificate was signed long ago (a slow round)', () => {
+    const { v, chain, pm, bans, relay } = observerNode();
+    // Block 1 was decided twenty minutes ago: its precommits are older than
+    // the ten-minute window a live vote must fall in. Signatures and quorum
+    // still prove it was finalized.
+    const then = Math.floor(Date.now() / 1000) - 1200;
+    const head = getLatestBlock(chain.db)!;
+    const dom = chainDomainFor(chain.db);
+    const vs = new VoteSet('precommit', 1, 0, chain.set, { chainDomain: dom, nowSec: () => then });
+    vs.addVote(
+      signVote({
+        kind: 'precommit',
+        height: 1,
+        round: 0,
+        blockHash: head.hash,
+        validatorAccountId: v.accountId,
+        validatorPublicKey: v.identity.publicKey,
+        validatorSecretKey: v.identity.secretKey,
+        now: then,
+        chainDomain: dom,
+      }),
+    );
+    blockStore(chain.db).saveCommitCertificate(1, buildCommitCertificate(vs)!);
+    const block2 = nextBlockOn(chain.db);
+    let relayed = 0;
+    pm.emit('block:received', block2, relay.id, relay.key, () => relayed++);
+    assert.equal(relayed, 1);
+    assert.deepEqual(bans, []);
+  });
+
+  it('neither bans nor relays a block whose parent certificate was forged', () => {
     const { chain, pm, bans, relay } = observerNode();
     // A certificate for block 1 signed by a key that was never a validator.
     const stranger = makeValidator('stranger');
     const forged = certificateFor(freshValidatorDb(stranger).set, stranger, 1, getLatestBlock(chain.db)!.hash);
     const bad = candidatePayload({ number: 2, previousHash: getLatestBlock(chain.db)!.hash, parentCertificate: forged });
-    pm.emit('block:received', bad, relay.id, relay.key);
-    assert.equal(bans.length, 1, 'a forged certificate is a ban whoever relays it');
-    assert.match(bans[0].reason ?? '', /parentCertificate verification failed/);
+    let relayed = 0;
+    pm.emit('block:received', bad, relay.id, relay.key, () => relayed++);
+    assert.deepEqual(bans, [], 'no ban on the live path: the relayer may be an honest node');
+    assert.equal(relayed, 0, 'the bad block stops here');
     assert.equal(getLatestBlock(chain.db)!.number, 1);
   });
 
@@ -92,11 +133,12 @@ describe('Live gossip relayed by a non-validator', () => {
     assert.deepEqual(bans, []);
     assert.ok(producer.hasStashed(block2.hash), 'stashed as a candidate');
 
-    pm.emit('proposal:received', proposalFrom(v, 2, 0, block2.hash));
-    pm.emit('prevote:received', voteFrom(v, 'prevote', 2, 0, block2.hash));
+    const dom = chainDomainFor(chain.db);
+    pm.emit('proposal:received', proposalFrom(v, 2, 0, block2.hash, dom));
+    pm.emit('prevote:received', voteFrom(v, 'prevote', 2, 0, block2.hash, dom));
     assert.equal(getLatestBlock(chain.db)!.number, 1, 'a proposal and a polka are not finality');
 
-    pm.emit('precommit:received', voteFrom(v, 'precommit', 2, 0, block2.hash));
+    pm.emit('precommit:received', voteFrom(v, 'precommit', 2, 0, block2.hash, dom));
     assert.equal(getLatestBlock(chain.db)!.number, 2, 'applied with the commit certificate');
     assert.equal(getLatestBlock(chain.db)!.hash, block2.hash);
     // The certificate it applied with is the one the validator signed.

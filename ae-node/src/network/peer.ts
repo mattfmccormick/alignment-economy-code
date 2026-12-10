@@ -5,6 +5,7 @@ import { createMessage, parseMessage, buildHandshake, verifyHandshake } from './
 import type { PeerInfo, Handshake, NetworkMessage } from './types.js';
 import type { NodeIdentity } from './node-identity.js';
 import { logger } from '../node/logger.js';
+import { blockContentDigest, contentDigest } from './content-digest.js';
 
 const HANDSHAKE_REPLAY_WINDOW_SEC = 300; // 5 minutes
 
@@ -40,26 +41,6 @@ export function peerUrl(host: string, port: number): string {
   return `ws://${needsBrackets ? `[${h}]` : h}:${port}`;
 }
 
-/**
- * Stable dedup key for a Proposal payload arriving over the wire.
- * (kind, height, round, proposer) uniquely identifies a proposer's slot.
- * Two proposals with the same key but different signed contents is
- * provable proposer-equivocation — slashable, but detected at the BFT
- * layer (RoundController), not here. peer.ts only needs the key for
- * gossip-loop suppression.
- */
-function proposalDedupKey(data: unknown): string {
-  const p = data as Partial<{
-    height: number;
-    round: number;
-    proposerAccountId: string;
-    blockHash: string;
-  }>;
-  // Include blockHash so two distinct proposals from the same proposer
-  // (the equivocation case) both reach BFT layer rather than being
-  // deduped here as a single entry.
-  return `proposal:${p.height ?? '?'}:${p.round ?? '?'}:${p.proposerAccountId ?? '?'}:${p.blockHash ?? '?'}`;
-}
 
 /**
  * Dedup key for a gossiped candidate block: its hash plus the consensus round
@@ -80,29 +61,65 @@ export function blockDedupKey(data: unknown): string | undefined {
   return d.hash;
 }
 
-/**
- * Dedup key for a Vote payload (prevote or precommit).
- * (kind, height, round, validator, blockHash) — including blockHash so
- * a double-voting validator's two distinct votes don't collapse into
- * one entry at the gossip layer.
- */
-function voteDedupKey(data: unknown): string {
-  const v = data as Partial<{
-    kind: string;
-    height: number;
-    round: number;
-    validatorAccountId: string;
-    blockHash: string | null;
-  }>;
-  return `${v.kind ?? '?'}:${v.height ?? '?'}:${v.round ?? '?'}:${v.validatorAccountId ?? '?'}:${v.blockHash ?? '<nil>'}`;
+
+/** Token bucket settings for one gossip message type: burst size and steady rate. */
+export interface GossipRate {
+  burst: number;
+  perSec: number;
 }
+
+/**
+ * How many messages of each type one peer may send us. Over the limit a
+ * message is dropped (never a ban: an honest node relaying a burst is not an
+ * attacker). Generous for consensus traffic, which scales with the validator
+ * count, tighter for operations nobody sends in bulk. Types not listed are not
+ * limited (the handshake has its own deadline and pending-connection cap).
+ */
+export const DEFAULT_GOSSIP_RATES: Readonly<Partial<Record<NetworkMessage['type'], GossipRate>>> = {
+  prevote: { burst: 4000, perSec: 1000 },
+  precommit: { burst: 4000, perSec: 1000 },
+  proposal: { burst: 400, perSec: 100 },
+  new_block: { burst: 128, perSec: 32 },
+  new_transaction: { burst: 1000, perSec: 200 },
+  new_account: { burst: 200, perSec: 20 },
+  new_vouch_op: { burst: 200, perSec: 20 },
+  new_miner_op: { burst: 200, perSec: 20 },
+  new_panel_op: { burst: 200, perSec: 20 },
+  new_tagging_op: { burst: 200, perSec: 20 },
+  new_court_op: { burst: 200, perSec: 20 },
+  new_param_change: { burst: 20, perSec: 2 },
+  new_evidence: { burst: 50, perSec: 5 },
+  get_blocks: { burst: 40, perSec: 4 },
+  blocks: { burst: 40, perSec: 4 },
+  get_peers: { burst: 10, perSec: 1 },
+  peers: { burst: 10, perSec: 1 },
+  ping: { burst: 20, perSec: 2 },
+};
+
+/** Optional knobs for PeerManager (tests mostly). */
+export interface PeerManagerOptions {
+  /** Override per-type gossip rate limits (merged over DEFAULT_GOSSIP_RATES). */
+  gossipRates?: Partial<Record<NetworkMessage['type'], GossipRate>>;
+}
+
+/**
+ * The relay callback handed to every gossip listener with the item. Calling it
+ * passes the item on to our other peers; only the first call does anything.
+ * A listener calls it once it has accepted the item (queued, stashed): a node
+ * that refuses something no longer spreads it.
+ *
+ * Every gossip event is emitted as (data, senderId, senderPublicKey, relay).
+ * senderId is the sender's own claim; senderPublicKey is the node key this
+ * connection authenticated in its handshake (isAuthenticatedSender), so it is
+ * what listeners key per-peer quotas and limits on.
+ */
+export type RelayFn = () => void;
 
 export class PeerManager extends EventEmitter {
   private peers = new Map<string, { info: PeerInfo; ws: WebSocket }>();
   // Dedup sets for gossip relay. Each entry remembers a message we've
   // already received + relayed once, so we don't loop the network.
   // LRU eviction at the cap keeps memory bounded over long uptime.
-  private seenBlocks = new Set<string>();
   private seenTx = new Set<string>();
   private seenAccounts = new Set<string>();
   private seenVouchOps = new Set<string>();
@@ -114,6 +131,19 @@ export class PeerManager extends EventEmitter {
   private seenEvidence = new Set<string>();
   private seenProposals = new Set<string>();
   private seenVotes = new Set<string>();
+  /**
+   * Candidate-block copies seen, per block hash: proposal round, then content
+   * digest. A copy is new if its (round, digest) is; the caps stop one hash
+   * from being replayed under endless round tags or endless copies.
+   */
+  private blockVariants = new Map<string, Map<string, Set<string>>>();
+  static readonly MAX_BLOCK_HASHES_TRACKED = 1000;
+  static readonly MAX_ROUNDS_PER_BLOCK = 16;
+  static readonly MAX_COPIES_PER_BLOCK_ROUND = 4;
+  /** Gossip token buckets, by `publicKey|type`. Only handshaken peers get one. */
+  private buckets = new Map<string, { tokens: number; at: number }>();
+  private readonly gossipRates: Partial<Record<NetworkMessage['type'], GossipRate>>;
+  private rateDropsLogged = 0;
   private maxPeers: number;
   private nodeId: string;
   private version: string;
@@ -155,8 +185,10 @@ export class PeerManager extends EventEmitter {
      */
     networkId: string = 'ae-test',
     maxPeers: number = 20,
+    options: PeerManagerOptions = {},
   ) {
     super();
+    this.gossipRates = { ...DEFAULT_GOSSIP_RATES, ...options.gossipRates };
     this.identity = identity;
     this.nodeId = nodeId;
     this.version = '0.1.0';
@@ -187,6 +219,19 @@ export class PeerManager extends EventEmitter {
     if (peer && peer.info.publicKey === publicKey && height > peer.info.blockHeight) {
       peer.info.blockHeight = height;
       peer.info.lastSeen = Math.floor(Date.now() / 1000);
+    }
+  }
+
+  /**
+   * Lower a peer's recorded height (recordPeerHeight only ever raises it).
+   * Catch-up sync calls this when a peer that claimed to be ahead had nothing
+   * to give: an empty or short reply, or none at all. Left in place, the claim
+   * would make sync pick the same peer forever while honest peers sat idle.
+   */
+  resetPeerHeight(senderId: string, publicKey: string, height: number): void {
+    const peer = this.peers.get(senderId);
+    if (peer && peer.info.publicKey === publicKey && height < peer.info.blockHeight) {
+      peer.info.blockHeight = Math.max(0, height);
     }
   }
 
@@ -387,6 +432,7 @@ export class PeerManager extends EventEmitter {
       ws.close(4002, 'banned');
       return;
     }
+    if (!this.withinRate(msg, ws)) return;
 
     switch (msg.type) {
       case 'handshake': {
@@ -448,106 +494,102 @@ export class PeerManager extends EventEmitter {
       }
       case 'new_block': {
         if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
-        const blockKey = blockDedupKey(msg.data);
-        if (blockKey === undefined) return; // no hash: nothing anyone could stash or apply
-        if (!this.markSeenAndAccept(this.seenBlocks, blockKey, 1000)) return;
+        // New if this (hash, round, content) is: a junk copy under a real
+        // block's hash and round no longer shadows the real copy.
+        if (!this.markBlockSeen(msg.data)) return;
         // The third arg (publicKey) lets validators bind producer identity to
-        // the cryptographic key, not just the spoofable senderId string.
-        this.emit('block:received', msg.data, msg.senderId, msg.publicKey);
-        // Gossip relay: re-wrap the payload in a fresh envelope (signed by
-        // us) and forward to peers other than the immediate sender. Inner
-        // signatures (block hash, parent cert) survive unchanged.
-        this.relayGossip('new_block', msg.data, msg.senderId);
+        // the cryptographic key, not just the spoofable senderId string. The
+        // fourth relays the block onward: called only by a listener that
+        // accepted it (BftBlockProducer stashing it, ChainSync finding it a
+        // valid next block). Relaying everything before anyone looked at it
+        // let one bad block cross the whole network, every node passing it on.
+        this.emit('block:received', msg.data, msg.senderId, msg.publicKey, this.relayOnce('new_block', msg));
         break;
       }
       case 'new_transaction': {
+        // Gossiped payments, deduped on content (the id is derived from the
+        // signature, so a junk body under a real id would otherwise block the
+        // real one) and relayed once the node has recorded it as pending.
         if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
-        const txId = (msg.data as { id: string }).id;
-        if (!this.markSeenAndAccept(this.seenTx, txId, 5000)) return;
-        this.emit('transaction:received', msg.data, msg.senderId);
-        this.relayGossip('new_transaction', msg.data, msg.senderId);
+        if (!this.markSeenAndAccept(this.seenTx, this.contentKey(msg.data), 5000)) return;
+        this.emit('transaction:received', msg.data, msg.senderId, msg.publicKey, this.relayOnce('new_transaction', msg));
         break;
       }
       case 'new_account': {
         // Signed account registrations gossip to every node's QUEUE, same as
         // the operation lanes: the account comes to exist when a block
-        // carrying it commits, never on receipt. Deduped by signature, like
-        // the ops, so a junk message naming an account id cannot block the
-        // real registration for that account from being relayed. The
-        // receiving handler checks the proof of work and the signature.
+        // carrying it commits, never on receipt. Deduped on the whole
+        // content: keyed on the signature string alone, a junk copy reusing a
+        // real registration's signature blocked the real one. Relayed only
+        // after the receiving handler checked the proof of work and the
+        // signature and queued it (the relay callback).
         if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
-        const key = String((msg.data as { signature?: unknown } | null)?.signature ?? '');
-        if (!key || !this.markSeenAndAccept(this.seenAccounts, key, 5000)) return;
-        this.emit('account:received', msg.data, msg.senderId);
-        this.relayGossip('new_account', msg.data, msg.senderId);
+        if (!this.markSeenAndAccept(this.seenAccounts, this.contentKey(msg.data), 5000)) return;
+        this.emit('account:received', msg.data, msg.senderId, msg.publicKey, this.relayOnce('new_account', msg));
         break;
       }
       case 'new_miner_op': {
+        // Same discipline as every operation lane: deduped on content,
+        // relayed only once the handler verified and queued it.
         if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
-        const op = msg.data as { accountId?: string; signature?: string };
-        const key = String(op?.signature ?? '');
-        if (!key || !this.markSeenAndAccept(this.seenMinerOps, key, 5000)) return;
-        this.emit('miner_op:received', msg.data, msg.senderId);
-        this.relayGossip('new_miner_op', msg.data, msg.senderId);
+        if (!this.markSeenAndAccept(this.seenMinerOps, this.contentKey(msg.data), 5000)) return;
+        this.emit('miner_op:received', msg.data, msg.senderId, msg.publicKey, this.relayOnce('new_miner_op', msg));
         break;
       }
       case 'new_court_op': {
         // Signed court operations go to every node's QUEUE and apply only at
-        // block commit. Unlike the other lanes, not relayed here: the node
-        // relays one only after checking it in full (relayCheckedGossip), so
-        // a peer cannot use this node to spread operations that cannot apply.
+        // block commit. Deduped on content and relayed only once the handler
+        // checked the op in full (court/admission.ts) and queued it, so a peer
+        // cannot use this node to spread operations that cannot apply.
         if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
-        const op = msg.data as { signature?: string };
-        const key = String(op?.signature ?? '');
-        if (!key || !this.markSeenAndAccept(this.seenCourtOps, key, 5000)) return;
-        this.emit('court_op:received', msg.data, msg.senderId);
+        if (!this.markSeenAndAccept(this.seenCourtOps, this.contentKey(msg.data), 5000)) return;
+        this.emit('court_op:received', msg.data, msg.senderId, msg.publicKey, this.relayOnce('new_court_op', msg));
         break;
       }
       case 'new_panel_op': {
         // Signed panel operations (create / score) gossip to every node's QUEUE,
         // same as vouch/miner ops: they apply deterministically at block commit,
-        // never on receipt. Authenticated + deduped by signature.
+        // never on receipt. Authenticated, deduped on content, relayed once
+        // the handler queued it.
         if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
-        const op = msg.data as { accountId?: string; signature?: string };
-        const key = String(op?.signature ?? '');
-        if (!key || !this.markSeenAndAccept(this.seenPanelOps, key, 5000)) return;
-        this.emit('panel_op:received', msg.data, msg.senderId);
-        this.relayGossip('new_panel_op', msg.data, msg.senderId);
+        if (!this.markSeenAndAccept(this.seenPanelOps, this.contentKey(msg.data), 5000)) return;
+        this.emit('panel_op:received', msg.data, msg.senderId, msg.publicKey, this.relayOnce('new_panel_op', msg));
         break;
       }
       case 'new_tagging_op': {
         // Signed tagging operations (product/space register, supportive/ambient
         // tag submit) gossip to every node's QUEUE, same discipline: applied at
-        // block commit, authenticated + deduped by signature.
+        // block commit, authenticated, deduped on content, relayed once the
+        // handler queued it.
         if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
-        const op = msg.data as { accountId?: string; signature?: string };
-        const key = String(op?.signature ?? '');
-        if (!key || !this.markSeenAndAccept(this.seenTaggingOps, key, 5000)) return;
-        this.emit('tagging_op:received', msg.data, msg.senderId);
-        this.relayGossip('new_tagging_op', msg.data, msg.senderId);
+        if (!this.markSeenAndAccept(this.seenTaggingOps, this.contentKey(msg.data), 5000)) return;
+        this.emit('tagging_op:received', msg.data, msg.senderId, msg.publicKey, this.relayOnce('new_tagging_op', msg));
         break;
       }
       case 'new_param_change': {
-        // An approved parameter change bundle. Deduped by proposal id; the
-        // node checks the approvals before queueing it (node.ts).
+        // An approved parameter change bundle. Deduped on content: keyed on
+        // the proposal id alone, a junk bundle naming a real proposal's id
+        // shadowed the real one, and it was relayed before anyone checked it.
+        // The node checks the approvals before queueing it (node.ts), and
+        // relays it only then.
         if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
         const change = msg.data as { proposalId?: unknown };
-        const key = typeof change?.proposalId === 'string' ? change.proposalId : '';
-        if (!key || !this.markSeenAndAccept(this.seenParamChanges, key, 1000)) return;
-        this.emit('param_change:received', msg.data, msg.senderId);
-        this.relayGossip('new_param_change', msg.data, msg.senderId);
+        if (typeof change?.proposalId !== 'string' || !change.proposalId) return;
+        if (!this.markSeenAndAccept(this.seenParamChanges, this.contentKey(msg.data), 1000)) return;
+        this.emit('param_change:received', msg.data, msg.senderId, msg.publicKey, this.relayOnce('new_param_change', msg));
         break;
       }
       case 'new_evidence': {
-        // Double-sign evidence. Deduped by the offense (validator and vote
-        // slot); the node verifies both votes before queueing it (node.ts).
+        // Double-sign evidence. Deduped on content: keyed on the offense slot
+        // alone, a forged pair for a validator's slot, relayed before anyone
+        // checked it, shadowed the real evidence for that slot. The node
+        // verifies both votes before queueing it (node.ts), and relays it
+        // only then.
         if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
         const first = (msg.data as { first?: Record<string, unknown> })?.first;
         if (!first || typeof first !== 'object') return;
-        const key = `${String(first.validatorAccountId)}|${String(first.kind)}|${String(first.height)}|${String(first.round)}`;
-        if (!this.markSeenAndAccept(this.seenEvidence, key, 1000)) return;
-        this.emit('evidence:received', msg.data, msg.senderId);
-        this.relayGossip('new_evidence', msg.data, msg.senderId);
+        if (!this.markSeenAndAccept(this.seenEvidence, this.contentKey(msg.data), 1000)) return;
+        this.emit('evidence:received', msg.data, msg.senderId, msg.publicKey, this.relayOnce('new_evidence', msg));
         break;
       }
       case 'new_vouch_op': {
@@ -555,12 +597,10 @@ export class PeerManager extends EventEmitter {
         // receipt - they apply deterministically at block commit) so the next
         // proposer, whoever it is, includes them, instead of waiting for the
         // submitting node's own turn. Authenticated + deduped like the others.
+        // Deduped on content, relayed once the handler verified and queued it.
         if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
-        const op = msg.data as { voucherId?: string; signature?: string };
-        const key = String(op?.signature ?? '');
-        if (!key || !this.markSeenAndAccept(this.seenVouchOps, key, 5000)) return;
-        this.emit('vouch_op:received', msg.data, msg.senderId);
-        this.relayGossip('new_vouch_op', msg.data, msg.senderId);
+        if (!this.markSeenAndAccept(this.seenVouchOps, this.contentKey(msg.data), 5000)) return;
+        this.emit('vouch_op:received', msg.data, msg.senderId, msg.publicKey, this.relayOnce('new_vouch_op', msg));
         break;
       }
       case 'get_blocks': {
@@ -579,25 +619,32 @@ export class PeerManager extends EventEmitter {
         if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
         // The proposal payload is itself an inner-signed Proposal object;
         // BFT-layer code (RoundController) re-verifies the inner signature.
-        // peer.ts only authenticates the gossip-layer sender.
-        const propId = proposalDedupKey(msg.data);
-        if (!this.markSeenAndAccept(this.seenProposals, propId, 1000)) return;
+        // peer.ts only authenticates the gossip-layer sender. Deduped on the
+        // whole content, signature included: keyed on (height, round,
+        // proposer, block hash) alone, a forged copy sent ahead of the real
+        // proposal (the proposer is known in advance) was relayed everywhere
+        // and made every node drop the real one.
+        if (!this.markSeenAndAccept(this.seenProposals, this.contentKey(msg.data), 1000)) return;
         this.emit('proposal:received', msg.data, msg.senderId, msg.publicKey);
         this.relayGossip('proposal', msg.data, msg.senderId);
         break;
       }
       case 'prevote': {
+        // Deduped on the whole content, signature included. Keyed on (kind,
+        // height, round, validator, block hash) alone, a peer could send a
+        // junk vote for every validator under the slot of the proposal it had
+        // just seen (or NIL votes for rounds ahead) and every node dropped the
+        // real votes when they came: no quorum, ever. A double-signer's two
+        // votes still both get through (they differ).
         if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
-        const id = voteDedupKey(msg.data);
-        if (!this.markSeenAndAccept(this.seenVotes, id, 5000)) return;
+        if (!this.markSeenAndAccept(this.seenVotes, this.contentKey(msg.data), 5000)) return;
         this.emit('prevote:received', msg.data, msg.senderId, msg.publicKey);
         this.relayGossip('prevote', msg.data, msg.senderId);
         break;
       }
       case 'precommit': {
         if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
-        const id = voteDedupKey(msg.data);
-        if (!this.markSeenAndAccept(this.seenVotes, id, 5000)) return;
+        if (!this.markSeenAndAccept(this.seenVotes, this.contentKey(msg.data), 5000)) return;
         this.emit('precommit:received', msg.data, msg.senderId, msg.publicKey);
         this.relayGossip('precommit', msg.data, msg.senderId);
         break;
@@ -781,6 +828,8 @@ export class PeerManager extends EventEmitter {
   }
 
   broadcast(type: NetworkMessage['type'], data: unknown, excludeId?: string): void {
+    // Remember what we send, so a peer relaying it back is not news to us.
+    this.markOwnGossip(type, data);
     const msg = createMessage(type, data, this.nodeId, this.identity);
     for (const [id, peer] of this.peers) {
       if (id === excludeId) continue;
@@ -810,6 +859,137 @@ export class PeerManager extends EventEmitter {
     return true;
   }
 
+  /** Content key for gossip de-duplication: a digest of the whole payload. */
+  private contentKey(data: unknown): string | undefined {
+    try {
+      return contentDigest(data);
+    } catch {
+      return undefined; // unserializable: the handler will refuse it anyway
+    }
+  }
+
+  /**
+   * Record a candidate-block copy. True if this (hash, round, content) is new
+   * and within the caps (MAX_ROUNDS_PER_BLOCK round tags per hash,
+   * MAX_COPIES_PER_BLOCK_ROUND copies per round tag).
+   */
+  private markBlockSeen(data: unknown): boolean {
+    const roundKey = blockDedupKey(data);
+    if (roundKey === undefined) return false; // no hash: nothing anyone could stash or apply
+    let digest: string;
+    try {
+      digest = blockContentDigest(data);
+    } catch {
+      return false;
+    }
+    const hash = (data as { hash: string }).hash;
+    let rounds = this.blockVariants.get(hash);
+    if (!rounds) {
+      rounds = new Map();
+      this.blockVariants.set(hash, rounds);
+      if (this.blockVariants.size > PeerManager.MAX_BLOCK_HASHES_TRACKED) {
+        const oldest = this.blockVariants.keys().next().value;
+        if (oldest !== undefined) this.blockVariants.delete(oldest);
+      }
+    }
+    let copies = rounds.get(roundKey);
+    if (!copies) {
+      if (rounds.size >= PeerManager.MAX_ROUNDS_PER_BLOCK) return false;
+      copies = new Set();
+      rounds.set(roundKey, copies);
+    }
+    if (copies.has(digest) || copies.size >= PeerManager.MAX_COPIES_PER_BLOCK_ROUND) return false;
+    copies.add(digest);
+    return true;
+  }
+
+  /** Mark gossip this node originates as seen (see broadcast). */
+  private markOwnGossip(type: NetworkMessage['type'], data: unknown): void {
+    switch (type) {
+      case 'new_block':
+        this.markBlockSeen(data);
+        return;
+      case 'new_transaction':
+        this.markSeenAndAccept(this.seenTx, this.contentKey(data), 5000);
+        return;
+      case 'new_account':
+        this.markSeenAndAccept(this.seenAccounts, this.contentKey(data), 5000);
+        return;
+      case 'new_miner_op':
+        this.markSeenAndAccept(this.seenMinerOps, this.contentKey(data), 5000);
+        return;
+      case 'new_panel_op':
+        this.markSeenAndAccept(this.seenPanelOps, this.contentKey(data), 5000);
+        return;
+      case 'new_tagging_op':
+        this.markSeenAndAccept(this.seenTaggingOps, this.contentKey(data), 5000);
+        return;
+      case 'new_court_op':
+        this.markSeenAndAccept(this.seenCourtOps, this.contentKey(data), 5000);
+        return;
+      case 'new_vouch_op':
+        this.markSeenAndAccept(this.seenVouchOps, this.contentKey(data), 5000);
+        return;
+      case 'new_param_change':
+        this.markSeenAndAccept(this.seenParamChanges, this.contentKey(data), 1000);
+        return;
+      case 'new_evidence':
+        this.markSeenAndAccept(this.seenEvidence, this.contentKey(data), 1000);
+        return;
+      case 'proposal':
+        this.markSeenAndAccept(this.seenProposals, this.contentKey(data), 1000);
+        return;
+      case 'prevote':
+      case 'precommit':
+        this.markSeenAndAccept(this.seenVotes, this.contentKey(data), 5000);
+        return;
+      default:
+        return;
+    }
+  }
+
+  /** A relay callback for `msg` that acts on its first call only. */
+  private relayOnce(type: NetworkMessage['type'], msg: NetworkMessage): RelayFn {
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      this.relayGossip(type, msg.data, msg.senderId);
+    };
+  }
+
+  /**
+   * Take one token from the sender's bucket for this message type. False (drop
+   * the message) when the bucket is empty. Only handshaken senders on their
+   * own socket get a bucket, so strangers cannot grow the table; their
+   * messages are refused by the per-type authentication check anyway.
+   */
+  private withinRate(msg: NetworkMessage, ws: WebSocket): boolean {
+    const rate = this.gossipRates[msg.type];
+    if (!rate) return true;
+    if (!this.isAuthenticatedSender(msg.publicKey, ws)) return true;
+    const key = `${msg.publicKey}|${msg.type}`;
+    const now = Date.now();
+    let b = this.buckets.get(key);
+    if (!b) {
+      if (this.buckets.size >= 10_000) this.buckets.clear();
+      b = { tokens: rate.burst, at: now };
+      this.buckets.set(key, b);
+    } else {
+      b.tokens = Math.min(rate.burst, b.tokens + ((now - b.at) / 1000) * rate.perSec);
+      b.at = now;
+    }
+    if (b.tokens < 1) {
+      if (this.rateDropsLogged < 20) {
+        this.rateDropsLogged++;
+        logger.warn('p2p', `dropping ${msg.type} from ${msg.senderId.slice(0, 10)}…: over its rate limit`);
+      }
+      return false;
+    }
+    b.tokens -= 1;
+    return true;
+  }
+
   /**
    * Re-broadcast an incoming gossip payload to every peer EXCEPT the
    * one that just sent it. The new envelope is signed under our own
@@ -827,11 +1007,6 @@ export class PeerManager extends EventEmitter {
     senderId: string,
   ): void {
     this.broadcast(type, data, senderId);
-  }
-
-  /** Relay gossip the node has checked in full (court operations), to every peer but the sender. */
-  relayCheckedGossip(type: NetworkMessage['type'], data: unknown, senderId: string): void {
-    this.relayGossip(type, data, senderId);
   }
 
   sendTo(nodeId: string, type: NetworkMessage['type'], data: unknown): void {

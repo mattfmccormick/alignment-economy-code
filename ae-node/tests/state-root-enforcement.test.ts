@@ -26,6 +26,7 @@ import {
   type StateTableDigests,
 } from '../src/core/state-root.js';
 import { applySyncedBlock } from '../src/node/sync-apply.js';
+import { chainDomainFor } from '../src/core/consensus/chain-domain.js';
 import { makeValidator, freshValidatorDb, type TestValidator } from './helpers/bft-chain.js';
 import { ManualClock, BusPeer, addValidator, candidatePayload, proposalFrom, voteFrom } from './helpers/consensus-harness.js';
 
@@ -82,7 +83,9 @@ function network(count: number) {
   });
   producers.push(producer);
   producer.start();
-  return { db, set, vs, proposer, local, others, peer, producer, failures };
+  // Votes and proposals are signed for this chain (network id / genesis hash).
+  const dom = chainDomainFor(db);
+  return { db, set, vs, proposer, local, others, peer, producer, failures, dom };
 }
 
 const gate = (p: BftBlockProducer, hash: string) =>
@@ -90,7 +93,7 @@ const gate = (p: BftBlockProducer, hash: string) =>
 
 describe('state root on the vote gate', () => {
   it('votes NIL when the proposer\'s miners table differs from this node\'s, naming the table', () => {
-    const { db, proposer, peer, producer } = network(2);
+    const { db, proposer, peer, producer, dom } = network(2);
     const drifted = block1(db, digestsWithExtraMiner(db, proposer.accountId));
     peer.deliverBlock(drifted, proposer.accountId, proposer.identity.publicKey);
     assert.ok(producer.hasStashed(drifted.hash), 'the block is well formed, so it is stashed');
@@ -100,16 +103,16 @@ describe('state root on the vote gate', () => {
     assert.match(verdict.error ?? '', /State fingerprint mismatch at height 1/);
     assert.match(verdict.error ?? '', /"miners"/);
 
-    peer.deliverProposal(proposalFrom(proposer, 1, 0, drifted.hash));
+    peer.deliverProposal(proposalFrom(proposer, 1, 0, drifted.hash, dom));
     assert.equal(peer.votesBroadcast('prevote').at(-1)?.blockHash, null, 'NIL, not a vote for the block');
   });
 
   it('votes for the same block built on the state this node holds', () => {
-    const { db, proposer, peer, producer } = network(2);
+    const { db, proposer, peer, producer, dom } = network(2);
     const honest = block1(db, { root: computeStateRoot(db), tables: computeStateTableDigests(db) });
     peer.deliverBlock(honest, proposer.accountId, proposer.identity.publicKey);
     assert.equal(gate(producer, honest.hash).valid, true);
-    peer.deliverProposal(proposalFrom(proposer, 1, 0, honest.hash));
+    peer.deliverProposal(proposalFrom(proposer, 1, 0, honest.hash, dom));
     assert.equal(peer.votesBroadcast('prevote').at(-1)?.blockHash, honest.hash);
   });
 
@@ -126,13 +129,13 @@ describe('state root on the vote gate', () => {
 describe('state root on the commit path', () => {
   it('stops this node when the network commits a block built on state it does not hold', () => {
     // Four validators: three precommits are a quorum without this node.
-    const { db, others, proposer, peer, producer, failures } = network(4);
+    const { db, others, proposer, peer, producer, failures, dom } = network(4);
     const rootBefore = computeStateRoot(db);
     const drifted = block1(db, digestsWithExtraMiner(db, proposer.accountId));
     peer.deliverBlock(drifted, proposer.accountId, proposer.identity.publicKey);
-    peer.deliverProposal(proposalFrom(proposer, 1, 0, drifted.hash));
-    for (const v of others) peer.deliverVote(voteFrom(v, 'prevote', 1, 0, drifted.hash));
-    for (const v of others) peer.deliverVote(voteFrom(v, 'precommit', 1, 0, drifted.hash));
+    peer.deliverProposal(proposalFrom(proposer, 1, 0, drifted.hash, dom));
+    for (const v of others) peer.deliverVote(voteFrom(v, 'prevote', 1, 0, drifted.hash, dom));
+    for (const v of others) peer.deliverVote(voteFrom(v, 'precommit', 1, 0, drifted.hash, dom));
 
     assert.equal(failures.length, 1, 'the commit failed instead of applying');
     const err = failures[0];
