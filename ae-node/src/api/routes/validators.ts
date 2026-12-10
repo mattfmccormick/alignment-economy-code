@@ -35,6 +35,7 @@ import {
   type ValidatorChangeDeregister,
 } from '../../core/consensus/validator-change.js';
 import { getAccount } from '../../core/account.js';
+import { listUnbonding, unbondingReleaseHeight } from '../../core/consensus/unbonding.js';
 import { PRECISION } from '../../core/constants.js';
 
 // An account under court challenge has its savings frozen. Registering as a
@@ -393,9 +394,18 @@ export function validatorRoutes(db: DatabaseSync, opts: ValidatorRouteOptions = 
         });
         return;
       }
+      // Stake still locked after leaving the set (deregistered, offline, or
+      // what was left after a slash): it comes back to earned at
+      // releasesAtHeight, unless double-sign evidence slashes it first.
+      const unbonding = listUnbonding(db, v.accountId).map((u) => ({
+        amount: u.amount.toString(),
+        startedHeight: u.startedHeight,
+        releasesAtHeight: unbondingReleaseHeight(db, u.startedHeight),
+        reason: u.reason,
+      }));
       res.json({
         success: true,
-        data: serialize(v),
+        data: { ...serialize(v), unbonding },
         meta: { timestamp: Math.floor(Date.now() / 1000) },
       });
     } catch (e) {

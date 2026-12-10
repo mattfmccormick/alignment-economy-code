@@ -27,24 +27,66 @@ The founder runs the ceremony, distributes keystores privately to invitees, and 
 ## Network settings
 
 A network's settings (panel size, jury size, fee splits, slashing and so on)
-are part of its genesis file, so every node starts with the same values and
-the spec hash covers them. A handful of people should add `--small-network`
-to `genesis:init` (a verification panel of 1, a jury of 1), or set any single
-setting with `--param key=value`. A genesis file may start a setting below
-its normal floor; the floor only limits later changes.
+are written into its genesis file, every one of them, so every node runs the
+values in the file and the spec hash covers all of them. A node never fills a
+gap from its own built-in defaults, so two nodes built from different versions
+can't quietly run different rules. A genesis file made by an older version
+(one that listed only the settings it changed) is refused with a message
+saying so: make a new one. That means a fresh network and fresh databases.
 
-To change a setting later, validators holding more than two thirds of the
-stake each sign the same change, and anyone submits the bundle to a node:
+A handful of people should add `--small-network` to `genesis:init` (a
+verification panel of 1, a jury of 1), or set any single setting with
+`--param key=value`. A genesis file may start a few settings below their
+normal floor (a panel of 1, for example); the floor only limits later changes.
+Every setting has limits, and a value outside them is refused when the file is
+made.
+
+To change a setting later, more than two thirds of the validators, also
+holding more than two thirds of the stake, each sign the same change. Both
+counts matter: stake alone would let one rich account decide. The first
+validator starts the change, pointing at a running node so the approval
+records the setting's current value and the current block height:
 
 ```
-npm run param:approve -- --keystore <keystore> --genesis genesis.json --key mining.panel_size --value 5 --out a1.json
-# each other validator: same command plus --proposal-id <id printed above>
+npm run param:approve -- --keystore <keystore> --genesis genesis.json --key mining.panel_size --value 5 --node http://127.0.0.1:3000 --out a1.json
+# each other validator signs exactly the same change:
+npm run param:approve -- --keystore <their keystore> --genesis genesis.json --from a1.json --out a2.json
 npm run param:bundle -- --submit http://127.0.0.1:3000 a1.json a2.json a3.json
 ```
 
-The change rides the next block and applies on every node. Current values and
-the change history are at `GET /api/v1/governance/params`. (The white paper's
-citizen referendum is not built yet; for now validators decide.)
+An approval only works on the network (and the exact genesis file) it was
+signed for, only while the setting still has the value it had when the
+approval was signed, and only until its expiry block (about a week by
+default, at most about 30 days). So an old approval can't be dug up later to
+undo a newer decision. If a bundle sits too long, collect fresh approvals.
+
+The change rides the next block and applies on every node. Only validators in
+the set that signed that block count, so someone who joins as a validator in
+the same block can't vote on it. Current values, the change history, and the
+network id, genesis hash and block height an approval needs are at
+`GET /api/v1/governance/params`. (The white paper's citizen referendum is not
+built yet; for now validators decide.)
+
+## Validators
+
+- **Verified humans only.** An account needs a percent-human score of at least
+  `consensus.validator_min_percent_human` (90 by default) to become a
+  validator. Founding validators in a genesis file start at 100. This does not
+  stop one person with several verified accounts from running several
+  validators; nothing on the chain ties two accounts to one person yet.
+- **Leaving doesn't return your stake right away.** When a validator leaves
+  (on its own, or because it was offline for a day and 500 blocks), its stake
+  stays locked for `consensus.evidence_max_age_blocks` blocks (17,280 by
+  default, about two days at 10 seconds a block), then comes back by itself.
+  That's how long proof of double-signing can still arrive, so a validator
+  can't cheat and then leave to keep its stake. `GET
+  /api/v1/validators/<account id>` shows what's still locked and the block it
+  comes back at.
+- **Double-signing is punished once.** Signing two conflicting votes costs
+  `consensus.double_sign_slash_percent` of the stake (100% by default), goes to
+  the fee pool, and removes and jails the validator. If a network lowers that
+  share, what's left stays locked for the evidence window but isn't slashed
+  again for more conflicting votes from the same seat.
 
 ## What you need
 

@@ -4,7 +4,23 @@
 //   Constitutional — fixed, defines what the AE is, not governable
 //   Bounded        — governance sets value inside hardcoded floor/ceiling
 //   Algorithmic    — set by formula, no vote
-//   Open           — freely governable, low blast radius
+//   Open           — governable, low blast radius
+//
+// "Open" used to mean "any value at all". That let one approved change break a
+// lane for good: a negative verification deadline made every new panel expire
+// the moment it was created, and setting the verification policy to {} made
+// every vouch throw and skip forever. So every governable param now has a
+// range or a shape check, open ones included, and the code that reads a
+// number clamps it into range (params.ts getNumberParam), so no stored value
+// can make a lane throw.
+//
+// Two ranges per number:
+//   low / high              what a live, on-chain change may set;
+//   genesisLow / genesisHigh what a genesis file may start at (defaults to
+//                            low / high). Wider on purpose for a few params, so
+//                            a tiny test network can start with a panel of 1 or
+//                            a short evidence window. Readers clamp to this
+//                            wider range: every stored value is inside it.
 
 import { DEFAULT_PARAMS } from './defaults.js';
 
@@ -12,8 +28,18 @@ export type ParamClass = 'constitutional' | 'bounded' | 'algorithmic' | 'open';
 
 export interface ParamSpec {
   class: ParamClass;
+  /** Lowest value a live on-chain change may set. */
   low?: number;
+  /** Highest value a live on-chain change may set. */
   high?: number;
+  /** Lowest value a genesis file may start at; defaults to `low`. */
+  genesisLow?: number;
+  /** Highest value a genesis file may start at; defaults to `high`. */
+  genesisHigh?: number;
+  /** The value must be a whole number. */
+  integer?: boolean;
+  /** 'policy': the whole verification policy object, checked by verificationPolicyProblem. Default 'number'. */
+  kind?: 'number' | 'policy';
   description: string;
 }
 
@@ -21,37 +47,37 @@ export const PARAM_GOVERNANCE: Record<string, ParamSpec> = {
 
   // ── Verification Evidence Weights (Open: miner judgment) ──────────
 
-  'verification.tier_a.gov_id':                   { class: 'open', description: 'Gov ID evidence weight' },
-  'verification.tier_a.photo_match':              { class: 'open', description: 'Photo match evidence weight' },
-  'verification.tier_a.voice_print':              { class: 'open', description: 'Voice print evidence weight' },
-  'verification.tier_a.captcha':                  { class: 'open', description: 'Captcha evidence weight' },
-  'verification.tier_a.in_person_tx':             { class: 'open', description: 'In-person tx evidence weight' },
-  'verification.tier_a.in_person_tx_max_per_window': { class: 'open', description: 'Max in-person tx credits per window' },
-  'verification.tier_a.in_person_tx_window_days': { class: 'open', description: 'In-person tx credit window (days)' },
-  'verification.tier_a.tier_a_max':               { class: 'open', description: 'Max score from Tier A evidence' },
+  'verification.tier_a.gov_id':                   { class: 'open', low: 0, high: 100, description: 'Gov ID evidence weight' },
+  'verification.tier_a.photo_match':              { class: 'open', low: 0, high: 100, description: 'Photo match evidence weight' },
+  'verification.tier_a.voice_print':              { class: 'open', low: 0, high: 100, description: 'Voice print evidence weight' },
+  'verification.tier_a.captcha':                  { class: 'open', low: 0, high: 100, description: 'Captcha evidence weight' },
+  'verification.tier_a.in_person_tx':             { class: 'open', low: 0, high: 100, description: 'In-person tx evidence weight' },
+  'verification.tier_a.in_person_tx_max_per_window': { class: 'open', low: 0, high: 100, description: 'Max in-person tx credits per window' },
+  'verification.tier_a.in_person_tx_window_days': { class: 'open', low: 1, high: 365, integer: true, description: 'In-person tx credit window (days)' },
+  'verification.tier_a.tier_a_max':               { class: 'open', low: 0, high: 100, description: 'Max score from Tier A evidence' },
 
-  'verification.tier_b.biometric_1':              { class: 'open', description: 'Primary biometric evidence weight' },
-  'verification.tier_b.biometric_2':              { class: 'open', description: 'Secondary biometric evidence weight' },
-  'verification.tier_b.biometric_3':              { class: 'open', description: 'Tertiary biometric evidence weight' },
-  'verification.tier_b.tier_b_max':               { class: 'open', description: 'Max score from Tier B evidence' },
+  'verification.tier_b.biometric_1':              { class: 'open', low: 0, high: 100, description: 'Primary biometric evidence weight' },
+  'verification.tier_b.biometric_2':              { class: 'open', low: 0, high: 100, description: 'Secondary biometric evidence weight' },
+  'verification.tier_b.biometric_3':              { class: 'open', low: 0, high: 100, description: 'Tertiary biometric evidence weight' },
+  'verification.tier_b.tier_b_max':               { class: 'open', low: 0, high: 100, description: 'Max score from Tier B evidence' },
 
-  'verification_policy':                           { class: 'open', description: 'Full verification policy object (evidence types, weights, thresholds)' },
-  'verification.tier_c.vouch_value':              { class: 'open', description: 'Score value per vouch' },
-  'verification.tier_c.vouch_min_stake_percent':  { class: 'open', description: 'Minimum vouch stake percentage' },
+  'verification_policy':                           { class: 'open', kind: 'policy', description: 'Full verification policy object (evidence types, weights, thresholds)' },
+  'verification.tier_c.vouch_value':              { class: 'open', low: 0, high: 100, description: 'Score value per vouch' },
+  'verification.tier_c.vouch_min_stake_percent':  { class: 'open', low: 1, high: 100, description: 'Minimum vouch stake percentage' },
   'verification.tier_c.tier_c_max':               { class: 'constitutional', description: 'Max score from vouching (null = unlimited, guaranteeing vouch-only path to 100%)' },
 
   'verification.total_max':                       { class: 'constitutional', description: 'Maximum percent-human score (100%)' },
 
   // ── Accounts (Bounded: what spam costs, how big a block gets) ────
 
-  'accounts.registration_pow_bits':        { class: 'bounded', low: 8, high: 28, description: 'Proof-of-work zero bits a new account registration needs' },
-  'accounts.max_registrations_per_block':  { class: 'bounded', low: 1, high: 200, description: 'Most account registrations one block may carry' },
+  'accounts.registration_pow_bits':        { class: 'bounded', low: 8, high: 28, genesisLow: 0, integer: true, description: 'Proof-of-work zero bits a new account registration needs' },
+  'accounts.max_registrations_per_block':  { class: 'bounded', low: 1, high: 200, genesisHigh: 1000, integer: true, description: 'Most account registrations one block may carry' },
 
   // ── Score Decay (Bounded per WP v2 Appendix A) ───────────────────
 
   'decay.monthly_decay_percent':   { class: 'bounded', low: 2, high: 25, description: 'Monthly score decay (%)' },
   'decay.in_person_offset_per_tx': { class: 'bounded', low: 1, high: 10, description: 'Human-tag score credit per tx (%)' },
-  'decay.max_offset_per_window':   { class: 'open', description: 'Max decay offset per window' },
+  'decay.max_offset_per_window':   { class: 'open', low: 0, high: 100, description: 'Max decay offset per window' },
 
   // ── Mining Fee Split (Bounded per WP v2 Appendix A) ──────────────
 
@@ -61,28 +87,28 @@ export const PARAM_GOVERNANCE: Record<string, ParamSpec> = {
   'mining.tier2_baseline_share':      { class: 'bounded', low: 0.30, high: 0.60, description: 'Tier 2 baseline share of Tier 2 pool' },
   'mining.tier2_accuracy_threshold':  { class: 'bounded', low: 0.60, high: 0.95, description: 'Tier 2 accuracy threshold' },
   'mining.tier2_jury_attendance_required': { class: 'constitutional', description: '100% jury attendance required for Tier 2' },
-  'mining.min_miners_for_jury':       { class: 'open', description: 'Minimum miners to seat a jury' },
-  'mining.bootstrap_miner_count':     { class: 'open', description: 'Miners a new network may seat before the percentHuman floor applies' },
-  'mining.panel_size':                { class: 'bounded', low: 3, high: 7, description: 'Verification panel size (odd, median rule)' },
-  'mining.verification_deadline_hours': { class: 'open', description: 'Hours to complete assigned verification' },
+  'mining.min_miners_for_jury':       { class: 'open', low: 1, high: 1000, integer: true, description: 'Minimum miners to seat a jury' },
+  'mining.bootstrap_miner_count':     { class: 'open', low: 0, high: 100, integer: true, description: 'Miners a new network may seat before the percentHuman floor applies' },
+  'mining.panel_size':                { class: 'bounded', low: 3, high: 7, genesisLow: 1, genesisHigh: 15, integer: true, description: 'Verification panel size (odd, median rule)' },
+  'mining.verification_deadline_hours': { class: 'open', low: 1, high: 8760, integer: true, description: 'Hours to complete assigned verification' },
 
   // ── Court (Bounded per WP v2 Appendix A) ─────────────────────────
 
-  'court.arbitration_response_days':       { class: 'bounded', low: 3, high: 30, description: 'Arbitration response window (days)' },
-  'court.court_voting_days':               { class: 'bounded', low: 3, high: 30, description: 'Court voting window (days)' },
-  'court.jury_size':                       { class: 'bounded', low: 7, high: 25, description: 'Jury size (odd)' },
+  'court.arbitration_response_days':       { class: 'bounded', low: 3, high: 30, integer: true, description: 'Arbitration response window (days)' },
+  'court.court_voting_days':               { class: 'bounded', low: 3, high: 30, integer: true, description: 'Court voting window (days)' },
+  'court.jury_size':                       { class: 'bounded', low: 7, high: 25, genesisLow: 1, integer: true, description: 'Jury size (odd)' },
   'court.juror_stake_percent':             { class: 'bounded', low: 1, high: 15, description: 'Juror stake (% of earned)' },
   'court.juror_min_percent_human':         { class: 'bounded', low: 50, high: 100, description: 'Minimum percent-human score to sit on a jury' },
-  'court.no_show_suspension_days':         { class: 'bounded', low: 0, high: 365, description: 'Days a juror who never voted sits out of jury draws' },
+  'court.no_show_suspension_days':         { class: 'bounded', low: 0, high: 365, integer: true, description: 'Days a juror who never voted sits out of jury draws' },
   'court.min_challenge_stake_points':      { class: 'bounded', low: 0, high: 14400, description: 'Minimum challenge stake (points), whatever percentage is chosen' },
-  'court.refile_cooldown_days':            { class: 'bounded', low: 0, high: 365, description: 'Days before a challenger who withdrew may refile against the same defendant' },
-  'court.jury_wait_days':                  { class: 'bounded', low: 1, high: 30, description: 'Days a case waits for a jury before neutral dismissal' },
+  'court.refile_cooldown_days':            { class: 'bounded', low: 0, high: 365, integer: true, description: 'Days before a challenger who withdrew may refile against the same defendant' },
+  'court.jury_wait_days':                  { class: 'bounded', low: 1, high: 30, integer: true, description: 'Days a case waits for a jury before neutral dismissal' },
   'court.bounty_percent':                  { class: 'bounded', low: 5, high: 35, description: 'Fraud bounty (% of condemned balance)' },
   'court.burn_percent':                    { class: 'bounded', low: 65, high: 95, description: 'Burn (% of condemned balance, 100 - bounty)' },
-  'court.protection_window_days':          { class: 'bounded', low: 30, high: 365, description: 'Post-case protection window (days)' },
-  'court.max_appeals':                     { class: 'bounded', low: 0, high: 2, description: 'Maximum appeals allowed' },
-  'court.appeal_window_days':              { class: 'open', description: 'Appeal filing window (days)' },
-  'court.evidence_deadline_days':          { class: 'open', description: 'Evidence submission deadline (days)' },
+  'court.protection_window_days':          { class: 'bounded', low: 30, high: 365, integer: true, description: 'Post-case protection window (days)' },
+  'court.max_appeals':                     { class: 'bounded', low: 0, high: 2, integer: true, description: 'Maximum appeals allowed' },
+  'court.appeal_window_days':              { class: 'open', low: 1, high: 90, integer: true, description: 'Appeal filing window (days)' },
+  'court.evidence_deadline_days':          { class: 'open', low: 1, high: 90, integer: true, description: 'Evidence submission deadline (days)' },
   'court.forfeited_challenger_def_share':  { class: 'bounded', low: 0.25, high: 0.75, description: 'Defendant share of forfeited challenger stake' },
   'court.duplicate_penalty_multiplier':    { class: 'bounded', low: 1, high: 4, description: 'Duplicate-account penalty multiplier (x overlap days x 1,440)' },
 
@@ -93,20 +119,47 @@ export const PARAM_GOVERNANCE: Record<string, ParamSpec> = {
 
   // ── Consensus punishment (Bounded) ────────────────────────────────
 
-  'consensus.double_sign_slash_percent':   { class: 'bounded', low: 5, high: 100, description: 'Share of locked stake slashed for double-signing (%)' },
-  'consensus.jail_blocks':                 { class: 'bounded', low: 360, high: 3_153_600, description: 'Blocks a removed validator waits before it may register again' },
-  'consensus.evidence_max_age_blocks':     { class: 'bounded', low: 100, high: 518_400, description: 'Oldest double-sign evidence (in blocks) a block may carry' },
+  'consensus.double_sign_slash_percent':   { class: 'bounded', low: 5, high: 100, genesisLow: 0, description: 'Share of locked stake slashed for double-signing (%)' },
+  'consensus.jail_blocks':                 { class: 'bounded', low: 360, high: 3_153_600, genesisLow: 0, integer: true, description: 'Blocks a removed validator waits before it may register again' },
+  'consensus.evidence_max_age_blocks':     { class: 'bounded', low: 100, high: 518_400, genesisLow: 1, integer: true, description: 'Oldest double-sign evidence (in blocks) a block may carry; also how long a departed validator\'s stake stays locked' },
+  'consensus.validator_min_percent_human': { class: 'bounded', low: 50, high: 100, genesisLow: 0, description: 'Minimum percent-human score to register as a validator' },
 
   // ── Blockchain & Infrastructure ───────────────────────────────────
 
-  'blockchain.history_window_years':       { class: 'bounded', low: 3, high: 15, description: 'Rolling history window for pruning (years)' },
+  'blockchain.history_window_years':       { class: 'bounded', low: 3, high: 15, integer: true, description: 'Rolling history window for pruning (years)' },
 
   // ── Network (Open: operational tuning) ────────────────────────────
 
   'network.day_length_seconds':            { class: 'constitutional', description: 'Day length (86,400 seconds, not governable)' },
-  'network.block_interval_seconds':        { class: 'open', description: 'Target block interval' },
-  'network.max_peers':                     { class: 'open', description: 'Maximum peer connections' },
+  'network.block_interval_seconds':        { class: 'open', low: 1, high: 600, integer: true, description: 'Target block interval' },
+  'network.max_peers':                     { class: 'open', low: 1, high: 1000, integer: true, description: 'Maximum peer connections' },
 };
+
+/** Every registered param key, sorted. */
+export function registeredParamKeys(): string[] {
+  return Object.keys(PARAM_GOVERNANCE).sort();
+}
+
+/** The range readers clamp a number param to (the genesis range, which contains the live range). */
+export function paramHardRange(key: string): { low: number; high: number; integer: boolean } | null {
+  const spec = PARAM_GOVERNANCE[key];
+  if (!spec || (spec.kind ?? 'number') !== 'number' || spec.low === undefined || spec.high === undefined) return null;
+  return {
+    low: spec.genesisLow ?? spec.low,
+    high: spec.genesisHigh ?? spec.high,
+    integer: spec.integer === true,
+  };
+}
+
+function numberProblem(key: string, value: unknown, low: number, high: number, integer: boolean): string | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return `Parameter '${key}' must be a number, got ${typeof value === 'number' ? String(value) : value === null ? 'null' : typeof value}`;
+  }
+  if (integer && !Number.isInteger(value)) return `Parameter '${key}' must be a whole number, got ${value}`;
+  if (value < low) return `Parameter '${key}' value ${value} is below the minimum bound ${low}`;
+  if (value > high) return `Parameter '${key}' value ${value} is above the maximum bound ${high}`;
+  return null;
+}
 
 export function validateParamChange(key: string, value: unknown): void {
   const spec = PARAM_GOVERNANCE[key];
@@ -126,23 +179,132 @@ export function validateParamChange(key: string, value: unknown): void {
     );
   }
 
-  if (spec.class === 'bounded') {
-    if (typeof value !== 'number' || !Number.isFinite(value)) {
-      throw new Error(
-        `Bounded parameter '${key}' must be a number, got ${typeof value === 'number' ? String(value) : typeof value}`,
-      );
-    }
-    if (spec.low !== undefined && value < spec.low) {
-      throw new Error(
-        `Parameter '${key}' value ${value} is below the minimum bound ${spec.low}`
-      );
-    }
-    if (spec.high !== undefined && value > spec.high) {
-      throw new Error(
-        `Parameter '${key}' value ${value} is above the maximum bound ${spec.high}`
-      );
+  if (spec.kind === 'policy') {
+    const problem = verificationPolicyProblem(value);
+    if (problem) throw new Error(`Parameter '${key}' is not a valid verification policy: ${problem}`);
+    return;
+  }
+
+  // Every governable number has a range (a test checks the table); one
+  // without would be a mistake in this file, so refuse rather than allow
+  // anything.
+  if (spec.low === undefined || spec.high === undefined) {
+    throw new Error(`Parameter '${key}' has no range defined and cannot be changed`);
+  }
+  const problem = numberProblem(key, value, spec.low, spec.high, spec.integer === true);
+  if (problem) throw new Error(problem);
+}
+
+// ── Verification policy shape ──────────────────────────────────────────
+//
+// The policy is one object, so a range is not enough: it needs a shape. Every
+// field the code reads is checked here, so a policy that passes can never make
+// scoring, vouching or decay throw. Constitutional parts of it are pinned: the
+// total cap is 100 and vouching has no tier cap (the vouch-only path to 100%),
+// matching verification.total_max and verification.tier_c.tier_c_max.
+
+const EVIDENCE_TYPE_FIELDS = new Set([
+  'id',
+  'name',
+  'tier',
+  'scoreValue',
+  'maxPerAccount',
+  'maxScorePerWindow',
+  'windowDays',
+  'minStakePercent',
+  'requires',
+  'description',
+]);
+const EVIDENCE_ID_RE = /^[a-z0-9_]{1,40}$/;
+const MAX_EVIDENCE_TYPES = 64;
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === 'object' && !Array.isArray(v);
+}
+
+function inRange(v: unknown, low: number, high: number, integer = false): boolean {
+  return typeof v === 'number' && Number.isFinite(v) && v >= low && v <= high && (!integer || Number.isInteger(v));
+}
+
+/** Why `value` is not a usable verification policy, or null. */
+export function verificationPolicyProblem(value: unknown): string | null {
+  if (!isPlainObject(value)) return 'must be an object';
+  for (const k of Object.keys(value)) {
+    if (!['version', 'evidenceTypes', 'tierCaps', 'totalCap', 'decay'].includes(k)) {
+      return `unexpected field ${JSON.stringify(k.slice(0, 40))}`;
     }
   }
+  if (!inRange(value.version, 1, 1_000_000, true)) return 'version must be a whole number from 1 to 1,000,000';
+
+  const types = value.evidenceTypes;
+  if (!Array.isArray(types) || types.length === 0 || types.length > MAX_EVIDENCE_TYPES) {
+    return `evidenceTypes must be a list of 1 to ${MAX_EVIDENCE_TYPES} evidence types`;
+  }
+  const ids = new Set<string>();
+  for (let i = 0; i < types.length; i++) {
+    const t = types[i] as unknown;
+    const at = `evidenceTypes[${i}]`;
+    if (!isPlainObject(t)) return `${at} must be an object`;
+    for (const k of Object.keys(t)) {
+      if (!EVIDENCE_TYPE_FIELDS.has(k)) return `${at} has unexpected field ${JSON.stringify(k.slice(0, 40))}`;
+    }
+    if (typeof t.id !== 'string' || !EVIDENCE_ID_RE.test(t.id)) return `${at}.id must be 1-40 characters of a-z, 0-9 and "_"`;
+    if (ids.has(t.id)) return `${at}.id "${t.id}" appears twice`;
+    ids.add(t.id);
+    if (typeof t.name !== 'string' || t.name.length === 0 || t.name.length > 100) return `${at}.name must be 1-100 characters`;
+    if (t.tier !== 'A' && t.tier !== 'B' && t.tier !== 'C') return `${at}.tier must be "A", "B" or "C"`;
+    if (!inRange(t.scoreValue, 0, 100)) return `${at}.scoreValue must be a number from 0 to 100`;
+    if (t.maxPerAccount !== null && !inRange(t.maxPerAccount, 1, 1000, true)) {
+      return `${at}.maxPerAccount must be null or a whole number from 1 to 1,000`;
+    }
+    if (t.maxScorePerWindow !== undefined && !inRange(t.maxScorePerWindow, 0, 100)) {
+      return `${at}.maxScorePerWindow must be a number from 0 to 100`;
+    }
+    if (t.windowDays !== undefined && !inRange(t.windowDays, 1, 3650, true)) {
+      return `${at}.windowDays must be a whole number from 1 to 3,650`;
+    }
+    if (t.minStakePercent !== undefined && !inRange(t.minStakePercent, 1, 100)) {
+      return `${at}.minStakePercent must be a number from 1 to 100`;
+    }
+    if (t.requires !== undefined && (typeof t.requires !== 'string' || !EVIDENCE_ID_RE.test(t.requires))) {
+      return `${at}.requires must name another evidence type`;
+    }
+    if (typeof t.description !== 'string' || t.description.length > 500) return `${at}.description must be text of at most 500 characters`;
+  }
+  for (let i = 0; i < types.length; i++) {
+    const req = (types[i] as Record<string, unknown>).requires;
+    const id = (types[i] as Record<string, unknown>).id;
+    if (req !== undefined && (req === id || !ids.has(req as string))) {
+      return `evidenceTypes[${i}].requires must name another evidence type in this policy`;
+    }
+  }
+  const vouch = (types as Array<Record<string, unknown>>).find((t) => t.id === 'vouch');
+  if (!vouch || vouch.tier !== 'C' || vouch.minStakePercent === undefined) {
+    return 'the policy must keep a "vouch" evidence type in tier C with a minStakePercent (the vouch-only path to 100%)';
+  }
+
+  const caps = value.tierCaps;
+  if (!isPlainObject(caps)) return 'tierCaps must be an object with A, B and C';
+  for (const k of Object.keys(caps)) {
+    if (k !== 'A' && k !== 'B' && k !== 'C') return `tierCaps has unexpected field ${JSON.stringify(k.slice(0, 40))}`;
+  }
+  if (!inRange(caps.A, 0, 100)) return 'tierCaps.A must be a number from 0 to 100';
+  if (!inRange(caps.B, 0, 100)) return 'tierCaps.B must be a number from 0 to 100';
+  if (caps.C !== null) return 'tierCaps.C must be null: vouching has no cap (constitutional, see verification.tier_c.tier_c_max)';
+  if (value.totalCap !== 100) return 'totalCap must be 100 (constitutional, see verification.total_max)';
+
+  const decay = value.decay;
+  if (!isPlainObject(decay)) return 'decay must be an object';
+  for (const k of Object.keys(decay)) {
+    if (!['monthlyRate', 'humanTagCredit', 'maxOffsetPerWindow', 'windowDays'].includes(k)) {
+      return `decay has unexpected field ${JSON.stringify(k.slice(0, 40))}`;
+    }
+  }
+  if (!inRange(decay.monthlyRate, 0, 100)) return 'decay.monthlyRate must be a number from 0 to 100';
+  if (!inRange(decay.humanTagCredit, 0, 100)) return 'decay.humanTagCredit must be a number from 0 to 100';
+  if (!inRange(decay.maxOffsetPerWindow, 0, 100)) return 'decay.maxOffsetPerWindow must be a number from 0 to 100';
+  if (!inRange(decay.windowDays, 1, 3650, true)) return 'decay.windowDays must be a whole number from 1 to 3,650';
+  return null;
 }
 
 // ── Value shape (genesis and on-chain changes) ─────────────────────────
@@ -184,10 +346,6 @@ export function canonicalParamJson(value: unknown): string {
   }
 }
 
-// The verification policy has no entry in DEFAULT_PARAMS (its default lives in
-// verification/policy.ts), so its expected type is spelled out here.
-const EXPECTED_TYPE_OVERRIDES: Record<string, 'object'> = { verification_policy: 'object' };
-
 /**
  * Why `value` cannot be stored under `key`, or null. Does not check the
  * governance class or bounds (see validateParamChange / genesisParamProblem).
@@ -206,10 +364,10 @@ export function paramValueProblem(key: string, value: unknown): string | null {
     return `value for '${key}' is ${json.length} bytes of JSON; the limit is ${MAX_PARAM_VALUE_BYTES}`;
   }
   const def = DEFAULT_PARAMS[key];
-  const expected = EXPECTED_TYPE_OVERRIDES[key] ?? (def === undefined || def === null ? null : typeof def);
+  const expected = def === undefined || def === null ? null : typeof def;
   if (expected === null) return null;
   if (expected === 'object') {
-    if (value === null || typeof value !== 'object' || Array.isArray(value) !== Array.isArray(def ?? {})) {
+    if (value === null || typeof value !== 'object' || Array.isArray(value) !== Array.isArray(def)) {
       return `value for '${key}' must be ${Array.isArray(def) ? 'an array' : 'an object'}`;
     }
     return null;
@@ -221,19 +379,42 @@ export function paramValueProblem(key: string, value: unknown): string | null {
 /**
  * Why `key` cannot be set to `value` in a genesis file, or null.
  *
- * Same as an on-chain change except the bounds: a bounded param must be a
- * number but may sit outside its governance range. The bounds limit what a
- * live network can vote itself into; a brand-new test network may need to
- * start outside them (a panel of 1 on a one-person network), and every
- * operator sees the value in the genesis file they agree to run.
+ * A genesis file lists EVERY registered param (genesis-config.ts), so:
+ *   - a constitutional or algorithmic param must carry exactly this build's
+ *     value. It is in the file so the genesis hash pins it: two builds that
+ *     disagree on it can never share a genesis.
+ *   - a governable number must sit inside its genesis range (genesisLow /
+ *     genesisHigh, wider than the live-change range for a few params: a
+ *     brand-new test network may need a panel of 1, and every operator sees
+ *     the value in the file they agree to run).
+ *   - the verification policy must pass its shape check.
  */
 export function genesisParamProblem(key: string, value: unknown): string | null {
   const spec = PARAM_GOVERNANCE[key];
   if (!spec) return `'${key}' is not a registered protocol parameter`;
-  if (spec.class === 'constitutional') return `'${key}' is constitutional and cannot be set`;
-  if (spec.class === 'algorithmic') return `'${key}' is algorithmic (set by formula) and cannot be set`;
-  if (spec.class === 'bounded' && (typeof value !== 'number' || !Number.isFinite(value))) {
-    return `'${key}' is bounded and must be a finite number`;
+  if (spec.class === 'constitutional' || spec.class === 'algorithmic') {
+    let same = false;
+    try {
+      same = canonicalParamJson(value) === canonicalParamJson(DEFAULT_PARAMS[key] ?? null);
+    } catch {
+      same = false;
+    }
+    if (!same) {
+      return (
+        `'${key}' is ${spec.class} and cannot be set; it must be ${canonicalParamJson(DEFAULT_PARAMS[key] ?? null)} ` +
+        '(the value this version of the node runs)'
+      );
+    }
+    return null;
   }
+  if (spec.kind === 'policy') {
+    const problem = verificationPolicyProblem(value);
+    if (problem) return `'${key}' is not a valid verification policy: ${problem}`;
+    return paramValueProblem(key, value);
+  }
+  const range = paramHardRange(key);
+  if (!range) return `'${key}' has no range defined`;
+  const problem = numberProblem(key, value, range.low, range.high, range.integer);
+  if (problem) return problem;
   return paramValueProblem(key, value);
 }

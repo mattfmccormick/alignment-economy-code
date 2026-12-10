@@ -71,7 +71,18 @@ function readSoloNetwork(dir: string): SoloNetwork {
   }
   const keystorePath = join(keysDir, keystores[0]);
   const keystore = JSON.parse(readFileSync(keystorePath, 'utf8')) as { accountId?: unknown };
-  const spec = loadGenesisSpec(genesisPath);
+  let spec;
+  try {
+    spec = loadGenesisSpec(genesisPath);
+  } catch (err) {
+    // Most likely a genesis file made by an older version (it listed only
+    // the settings that differ from the defaults; a genesis file now carries
+    // every setting).
+    throw new Error(
+      `The private network in ${dir} cannot be loaded: ${err instanceof Error ? err.message : String(err)} ` +
+        'Stop the node, delete that folder and its database, and start again to make a new one.',
+    );
+  }
   const accountId = String(keystore.accountId ?? '');
   const validators = spec.accounts.filter((a) => a.validator);
   if (validators.length !== 1 || deriveAccountId(validators[0].publicKey) !== accountId) {
