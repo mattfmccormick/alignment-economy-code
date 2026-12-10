@@ -1,8 +1,8 @@
-// Request authentication v2 (ae-request-v2) and API exposure.
+// Request authentication (ae-request-v3, v2 plus the genesis hash) and API exposure.
 //
 // Every auth-gated route verifies an ML-DSA-65 signature over
 //
-//   ae-request-v2 \n networkId \n METHOD \n path \n accountId \n timestamp \n nonce \n sha256(canonical payload)
+//   ae-request-v3 \n networkId \n genesisHash \n METHOD \n path \n accountId \n timestamp \n nonce \n sha256(canonical payload)
 //
 // (src/core/request-signing.ts). Under v1 the signature covered only the
 // payload and timestamp, so a signature captured from one route could be
@@ -26,6 +26,7 @@ import { createApp, startServer } from '../src/api/server.js';
 import { setupWebSocket } from '../src/api/websocket.js';
 import { createAccount } from '../src/core/account.js';
 import { generateKeyPair, signPayload, signTransactionPayload } from '../src/core/crypto.js';
+import { chainDomain } from '../src/core/chain-domain.js';
 import { setNetworkId } from '../src/core/network-id.js';
 import { requestSigningString, canonicalJson } from '../src/core/request-signing.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
@@ -85,7 +86,7 @@ function call(
   });
 }
 
-describe('ae-request-v2: what a signature is bound to', () => {
+describe('ae-request-v3: what a signature is bound to', () => {
   beforeEach(() => resetRateLimits());
 
   it('the signing string matches the vector pinned in the apps and the SDK', () => {
@@ -97,6 +98,7 @@ describe('ae-request-v2: what a signature is bound to', () => {
     assert.equal(
       requestSigningString({
         networkId: 'ae-local',
+        genesisHash: 'f'.repeat(64),
         method: 'post',
         path: '/api/v1/contacts?x=1',
         accountId: 'a'.repeat(40),
@@ -104,7 +106,7 @@ describe('ae-request-v2: what a signature is bound to', () => {
         nonce: '0'.repeat(32),
         payload,
       }),
-      'ae-request-v2\nae-local\nPOST\n/api/v1/contacts?x=1\n' + 'a'.repeat(40) + '\n1700000000\n' + '0'.repeat(32) +
+      'ae-request-v3\nae-local\n' + 'f'.repeat(64) + '\nPOST\n/api/v1/contacts?x=1\n' + 'a'.repeat(40) + '\n1700000000\n' + '0'.repeat(32) +
         '\nd3617964674fe7c3c47bdb6e8f5d840201a5a2e0876b052752afd064d5f533ae',
     );
   });
@@ -250,8 +252,8 @@ describe('ae-request-v2: what a signature is bound to', () => {
       isInPerson: false, recipientIsHuman: false, memo: '',
     };
     const r = await call(createApp(db), 'POST', '/api/v1/contacts', {
-      // A real payment signature (ae-tx-v2, this network), offered as a login.
-      body: { accountId: alice.accountId, timestamp, nonce: freshNonce(), signature: signTransactionPayload(txPayload, timestamp, alice.privateKey, 'ae-local'), payload: txPayload },
+      // A real payment signature (ae-tx-v3, this chain), offered as a login.
+      body: { accountId: alice.accountId, timestamp, nonce: freshNonce(), signature: signTransactionPayload(txPayload, timestamp, alice.privateKey, chainDomain(db)), payload: txPayload },
     });
     assert.equal(r.status, 401);
     assert.equal(r.data.error.code, 'AUTH_INVALID');

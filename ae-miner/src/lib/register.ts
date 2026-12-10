@@ -71,7 +71,7 @@ export async function submitMinerRegistration(accountId: string, privateKey: str
   try {
     const ts = Math.floor(Date.now() / 1000);
     const op = signMinerRegister(accountId, ts, privateKey, await getChainDomain());
-    // api.registerMiner wraps the op in a signed request (ae-request-v2).
+    // api.registerMiner wraps the op in a signed request (ae-request-v3).
     const res = await api.registerMiner({ accountId, privateKey }, { op });
     if (!res.success) {
       return { ok: false, message: explainRegisterFailure(res.error?.code, res.error?.message) };

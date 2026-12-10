@@ -46,6 +46,7 @@ import { selectProposer } from '../src/core/consensus/proposer-selection.js';
 import { BftBlockProducer } from '../src/core/consensus/BftBlockProducer.js';
 import { PeerManager } from '../src/network/peer.js';
 import { PRECISION } from '../src/core/constants.js';
+import { chainDomain } from '../src/core/chain-domain.js';
 
 function freshDb(): DatabaseSync {
   const db = new DatabaseSync(':memory:');
@@ -254,7 +255,7 @@ describe('Phase 31: BFT block production with a real transaction', () => {
       recipientIsHuman: false,
       memo: '',
     };
-    const txSig = signTransactionPayload(payload, txTimestamp, senderKeys.privateKey);
+    const txSig = signTransactionPayload(payload, txTimestamp, senderKeys.privateKey, chainDomain(dbs[proposerIndex]));
     const proposerDb = dbs[proposerIndex];
     const result = processTransaction(proposerDb, {
       from: senderId,

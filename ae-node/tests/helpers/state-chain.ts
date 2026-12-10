@@ -7,12 +7,14 @@ import { DatabaseSync } from 'node:sqlite';
 
 import { initializeSchema } from '../../src/db/schema.js';
 import { applyGenesisSpec, validateGenesisSpec, type GenesisSpec } from '../../src/node/genesis-config.js';
+import type { ContinuationTrust } from '../../src/node/continuation.js';
 import { buildGenesisSet, type ValidatorKeystore } from '../../src/node/genesis-init.js';
 import { SMALL_NETWORK_PARAMS } from '../../src/node/solo-network.js';
 import { bindNetworkId } from '../../src/core/network-id.js';
 import { computeBlockHash, computeMerkleRoot, getBlock, getLatestBlock } from '../../src/core/block.js';
 import { getParam } from '../../src/config/params.js';
 import { generateKeyPair, deriveAccountId, signTransactionPayload } from '../../src/core/crypto.js';
+import { NO_GENESIS_HASH } from '../../src/core/chain-domain.js';
 import { processTransaction } from '../../src/core/transaction.js';
 import { runTransaction } from '../../src/db/connection.js';
 import { PRECISION } from '../../src/core/constants.js';
@@ -71,12 +73,15 @@ export function stateChainNetwork(opts: {
   return { spec: validateGenesisSpec(raw), keystores: set.keystores, alice };
 }
 
-/** A fresh in-memory node database started from `spec`. */
-export function openStateChainNode(spec: GenesisSpec): DatabaseSync {
+/**
+ * A fresh in-memory node database started from `spec`. A continuation spec
+ * needs `continuation`: the stopped chain's database, or { trustFile: true }.
+ */
+export function openStateChainNode(spec: GenesisSpec, opts: { continuation?: ContinuationTrust } = {}): DatabaseSync {
   const db = new DatabaseSync(':memory:');
   db.exec('PRAGMA foreign_keys = ON');
   initializeSchema(db);
-  applyGenesisSpec(db, spec);
+  applyGenesisSpec(db, spec, opts);
   bindNetworkId(db, spec.networkId);
   return db;
 }
@@ -189,7 +194,8 @@ export function signedPayment(
     recipientIsHuman: false,
     memo: 'state chain',
   };
-  const signature = signTransactionPayload(payload, timestamp, from.privateKey, networkId);
+  const genesisHash = getBlock(onState, 0)?.hash ?? NO_GENESIS_HASH;
+  const signature = signTransactionPayload(payload, timestamp, from.privateKey, { networkId, genesisHash });
   // Priced inside a transaction that is then rolled back, so `onState` is unchanged.
   const rollback = new Error('price only');
   let wire: WireTransaction | null = null;

@@ -66,8 +66,8 @@ function payloadJsonSchema(payload: z.ZodType): Record<string, unknown> {
 }
 
 const REQUEST_SIGNATURE_DOC =
-  'ML-DSA-65 signature, hex, over the ae-request-v2 signing string: eight lines joined by a newline, ' +
-  'namely ae-request-v2, the networkId from GET /api/v1/status, the HTTP method, the request path from ' +
+  'ML-DSA-65 signature, hex, over the ae-request-v3 signing string: nine lines joined by a newline, ' +
+  'namely ae-request-v3, the networkId and the genesisHash from GET /api/v1/status, the HTTP method, the request path from ' +
   '/api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex ' +
   'of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts.';
 
@@ -173,10 +173,10 @@ export function buildOpenApiSpec(): Record<string, unknown> {
       title: 'Alignment Economy Node API',
       version: '0.1.0',
       description:
-        'The Alignment Economy protocol node API. Authenticated requests are signed (ae-request-v2): ' +
+        'The Alignment Economy protocol node API. Authenticated requests are signed (ae-request-v3): ' +
         'a write sends a { accountId, timestamp, nonce, signature, payload } body, a read sends the same ' +
         'fields as X-AE-Account, X-AE-Timestamp, X-AE-Nonce and X-AE-Signature headers. The signature ' +
-        'covers the network id, method, path, account, timestamp, nonce and payload, and each nonce works ' +
+        'covers the network id, genesis hash, method, path, account, timestamp, nonce and payload, and each nonce works ' +
         'once. Amounts are base-unit integer strings (10^8 per point).',
     },
     servers: [{ url: 'https://alignmenteconomy.org' }, { url: 'http://localhost:3000' }],

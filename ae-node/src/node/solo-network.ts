@@ -27,6 +27,7 @@ import { buildGenesisSet, writeGenesisSet } from './genesis-init.js';
 import { loadGenesisSpec } from './genesis-config.js';
 import { deriveAccountId } from '../core/crypto.js';
 import type { AENodeConfig } from './config.js';
+import { FileSignerStateStore } from '../core/consensus/signer-state.js';
 
 export interface SoloNetwork {
   /** Folder holding genesis.json and keys/. */
@@ -190,6 +191,17 @@ export function applySoloNetworkDefaults(config: AENodeConfig): SoloNetwork | nu
     }
   }
   const solo = ensureSoloNetwork(dir);
+  // The private chain's database is gone (deleted to start over) but its
+  // network folder is not: the validator's signing record next to the key
+  // still says it signed up to the old height, and a one-validator chain
+  // restarted from block 0 would never sign again (runner.ts refuses to start
+  // on that). Nobody else ever held this chain, so the record protects
+  // nothing now: forget it with the database.
+  if (config.dbPath !== ':memory:' && !existsSync(config.dbPath)) {
+    for (const f of FileSignerStateStore.filesFor(`${solo.keystorePath}.last-signed`)) {
+      if (existsSync(f)) rmSync(f, { force: true });
+    }
+  }
   config.genesisConfigPath = solo.genesisPath;
   config.nodeKeyPath = solo.keystorePath;
   config.bftLocalAccountId = solo.accountId;

@@ -8,7 +8,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DatabaseSync } from 'node:sqlite';
 import { PRECISION } from '../src/core/constants.js';
-import { getNetworkId } from '../src/core/network-id.js';
+import { chainDomain } from '../src/core/chain-domain.js';
 import { signTransactionPayload } from '../src/core/crypto.js';
 import {
   acceptPendingTransaction,
@@ -73,7 +73,7 @@ function payment(net: CourtNetwork, db: DatabaseSync, from: string, to: string, 
     recipientIsHuman: false,
     memo: '',
   };
-  const signature = signTransactionPayload(payload, ts, a.privateKey, getNetworkId(db));
+  const signature = signTransactionPayload(payload, ts, a.privateKey, chainDomain(db));
   const d = deriveSpendValue(amount, 'earned', 'individual', 100);
   return { ...payload, id: deriveTxId(signature), amount, fee: d.fee, netAmount: d.netAmount, signature, receiverSignature: null, timestamp: ts };
 }

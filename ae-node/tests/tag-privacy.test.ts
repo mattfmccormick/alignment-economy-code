@@ -175,14 +175,14 @@ describe('per-account tag history is owner-only', () => {
     const base = await startApp(db);
 
     const sPath = `/api/v1/tags/supportive/${alice.id}/${DAY}`;
-    const s = await fetch(base + sPath, { headers: signedHeaders(sPath, alice.id, alice.privateKey) });
+    const s = await fetch(base + sPath, { headers: signedHeaders(sPath, alice.id, alice.privateKey, { db }) });
     assert.equal(s.status, 200);
     const sBody = (await s.json()) as any;
     assert.equal(sBody.tags.length, 1);
     assert.equal(sBody.tags[0].productId, productId);
 
     const aPath = `/api/v1/tags/ambient/${alice.id}/${DAY}`;
-    const a = await fetch(base + aPath, { headers: signedHeaders(aPath, alice.id, alice.privateKey) });
+    const a = await fetch(base + aPath, { headers: signedHeaders(aPath, alice.id, alice.privateKey, { db }) });
     assert.equal(a.status, 200);
     const aBody = (await a.json()) as any;
     assert.equal(aBody.tags[0].spaceId, spaceId);
@@ -196,7 +196,7 @@ describe('per-account tag history is owner-only', () => {
 
     for (const kind of ['supportive', 'ambient']) {
       const path = `/api/v1/tags/${kind}/${alice.id}/${DAY}`;
-      const asBob = await fetch(base + path, { headers: signedHeaders(path, bob.id, bob.privateKey) });
+      const asBob = await fetch(base + path, { headers: signedHeaders(path, bob.id, bob.privateKey, { db }) });
       assert.equal(asBob.status, 403, `${kind}: another account must be refused`);
       const anon = await fetch(base + path);
       assert.equal(anon.status, 401, `${kind}: unsigned must be refused`);

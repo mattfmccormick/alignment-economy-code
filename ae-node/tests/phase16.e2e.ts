@@ -43,6 +43,7 @@ import { generateNodeIdentity } from '../src/network/node-identity.js';
 import { payloadToBlock } from '../src/network/block-validator.js';
 import { blockStore } from '../src/core/block.js';
 import { SqliteTransactionStore } from '../src/core/stores/SqliteTransactionStore.js';
+import { chainDomain } from '../src/core/chain-domain.js';
 
 function freshDb(): DatabaseSync {
   const db = new DatabaseSync(':memory:');
@@ -112,7 +113,7 @@ function submitTx(
     recipientIsHuman: false,
     memo: '',
   };
-  const signature = signTransactionPayload(payload, timestamp, sender.privateKey);
+  const signature = signTransactionPayload(payload, timestamp, sender.privateKey, chainDomain(db));
   const result = processTransaction(db, {
     from: sender.account.id,
     to: receiver.account.id,

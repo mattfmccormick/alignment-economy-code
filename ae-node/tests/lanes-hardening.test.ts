@@ -396,7 +396,7 @@ describe('evidence storage (finding 3)', () => {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(
-          signedBody('POST', path, who.id, who.priv, { mimeType: 'image/jpeg', data: Buffer.from(jpeg()).toString('base64') }),
+          signedBody('POST', path, who.id, who.priv, { mimeType: 'image/jpeg', data: Buffer.from(jpeg()).toString('base64') }, { db }),
         ),
       });
       return { status: res.status, body: (await res.json()) as { error?: { code: string } } };

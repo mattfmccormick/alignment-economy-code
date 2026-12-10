@@ -150,23 +150,10 @@ async function getAccount(apiPort, accountId) {
   }
 }
 
-// The node's network id, read once per node from GET /status. Request and
-// payment signatures both name it, so a signature for one network is useless
-// on another.
-const networkIds = new Map();
-async function networkIdFor(apiPort) {
-  if (!networkIds.has(apiPort)) {
-    const r = await fetchJson(`http://127.0.0.1:${apiPort}/api/v1/status`);
-    const id = r.networkId ?? r.data?.networkId;
-    if (typeof id !== 'string' || id.length === 0) throw new Error(`node on port ${apiPort} reported no networkId`);
-    networkIds.set(apiPort, id);
-  }
-  return networkIds.get(apiPort);
-}
-
 // The chain a node is on: its network id and genesis block hash, from GET
-// /status. Every operation that rides a block is signed over both, so an op
-// signed for one chain is useless on another (ae-node core/chain-domain.ts).
+// /status. Requests, payments and every operation that rides a block are
+// signed over both, so a signature for one chain is useless on another
+// (ae-node core/chain-domain.ts).
 const chainDomains = new Map();
 async function chainDomainFor(apiPort) {
   if (!chainDomains.has(apiPort)) {
@@ -181,17 +168,17 @@ async function chainDomainFor(apiPort) {
   return chainDomains.get(apiPort);
 }
 
-// POST to an auth-gated route with an ae-request-v2 signature: network id,
-// method, path, account, time, a single-use nonce and the payload. Uses the
+// POST to an auth-gated route with an ae-request-v3 signature: network id,
+// genesis hash, method, path, account, time, a single-use nonce and the payload. Uses the
 // node's own compiled signer so the bytes match exactly what the node verifies.
 async function signedPost(apiPort, path, ks, payload) {
   const signingUrl = pathToFileURL(join(aeNodeRoot, 'dist', 'core', 'request-signing.js')).href;
   const { signRequest } = await import(signingUrl);
-  const networkId = await networkIdFor(apiPort);
+  const domain = await chainDomainFor(apiPort);
   const timestamp = Math.floor(Date.now() / 1000);
   const nonce = randomBytes(16).toString('hex');
   const signature = signRequest(
-    { networkId, method: 'POST', path, accountId: ks.accountId, timestamp, nonce, payload },
+    { ...domain, method: 'POST', path, accountId: ks.accountId, timestamp, nonce, payload },
     ks.account.privateKey,
   );
   return fetch(`http://127.0.0.1:${apiPort}${path}`, {
@@ -202,16 +189,16 @@ async function signedPost(apiPort, path, ks, payload) {
   });
 }
 
-// A signed GET (ae-request-v2 in X-AE-* headers, payload {}), for reads that
+// A signed GET (ae-request-v3 in X-AE-* headers, payload {}), for reads that
 // are owner-only, such as a person's own tag list.
 async function signedGetJson(apiPort, path, ks) {
   const signingUrl = pathToFileURL(join(aeNodeRoot, 'dist', 'core', 'request-signing.js')).href;
   const { signRequest } = await import(signingUrl);
-  const networkId = await networkIdFor(apiPort);
+  const domain = await chainDomainFor(apiPort);
   const timestamp = Math.floor(Date.now() / 1000);
   const nonce = randomBytes(16).toString('hex');
   const signature = signRequest(
-    { networkId, method: 'GET', path, accountId: ks.accountId, timestamp, nonce, payload: {} },
+    { ...domain, method: 'GET', path, accountId: ks.accountId, timestamp, nonce, payload: {} },
     ks.account.privateKey,
   );
   const res = await fetch(`http://127.0.0.1:${apiPort}${path}`, {
@@ -230,15 +217,15 @@ async function signedGetJson(apiPort, path, ks) {
 // Sign and submit an earned-point transfer between two genesis validators, so
 // the convergence checks below run on state that transactions actually moved -
 // not just the static genesis + mint state. Uses the node's own compiled
-// payment signer (ae-tx-v2: tag, network id, payload JSON, timestamp) so the
-// bytes match exactly what the node verifies.
+// payment signer (ae-tx-v3: tag, network id, genesis hash, payload JSON,
+// timestamp) so the bytes match exactly what the node verifies.
 async function submitValidatorTransfer(apiPort, fromKs, toKs, amountBaseUnits) {
   const cryptoUrl = pathToFileURL(join(aeNodeRoot, 'dist', 'core', 'crypto.js')).href;
   const { signTransactionPayload } = await import(cryptoUrl);
   if (typeof signTransactionPayload !== 'function') {
-    throw new Error('ae-node/dist has no signTransactionPayload: rebuild ae-node from a commit with ae-tx-v2 payment signatures');
+    throw new Error('ae-node/dist has no signTransactionPayload: rebuild ae-node from a commit with ae-tx-v3 payment signatures');
   }
-  const networkId = await networkIdFor(apiPort);
+  const domain = await chainDomainFor(apiPort);
   const timestamp = Math.floor(Date.now() / 1000);
   // The SIGNED payload is the 7-key internal form (includes from); the WIRE
   // payload drops from (it is the top-level accountId). Mirror Send.tsx.
@@ -251,7 +238,7 @@ async function submitValidatorTransfer(apiPort, fromKs, toKs, amountBaseUnits) {
     recipientIsHuman: false,
     memo: '',
   };
-  const signature = signTransactionPayload(internal, timestamp, fromKs.account.privateKey, networkId);
+  const signature = signTransactionPayload(internal, timestamp, fromKs.account.privateKey, domain);
   const res = await fetch(`http://127.0.0.1:${apiPort}/api/v1/transactions`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

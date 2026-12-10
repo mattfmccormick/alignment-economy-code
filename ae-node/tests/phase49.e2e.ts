@@ -33,6 +33,7 @@ import http from 'http';
 import { AENodeRunner } from '../src/node/runner.js';
 import { buildGenesisSet, writeGenesisSet } from '../src/node/genesis-init.js';
 import { signTransactionPayload } from '../src/core/crypto.js';
+import { chainDomain } from '../src/core/chain-domain.js';
 import { getLatestBlock } from '../src/core/block.js';
 import { getAccount } from '../src/core/account.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
@@ -205,8 +206,8 @@ describe('Phase 49: Spec-driven two-runner bootstrap', () => {
       memo: '',
     };
     // The genesis spec above puts these runners on the 'ae-test' network; a
-    // payment signature has to name the network it is for.
-    const signature = signTransactionPayload(internalPayload, txTimestamp, ksA.account.privateKey, 'ae-test');
+    // payment signature has to name the chain it is for (network id and genesis hash).
+    const signature = signTransactionPayload(internalPayload, txTimestamp, ksA.account.privateKey, chainDomain(runnerA.getDb()));
     const apiBody = {
       accountId: ksA.accountId,
       timestamp: txTimestamp,

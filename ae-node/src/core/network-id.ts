@@ -154,4 +154,13 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
 // used closes as 'refused' and leaves percentHuman alone. A panel_create from
 // an account that withdrew a review in the last hour (block time) is skipped.
 // Slash records log as 'slash_to_fee_pool' instead of 'court_burn'.
-export const CHAIN_RULES_VERSION = '2026-12-09.9';
+// 2026-12-09.10 (recovery review): payments (ae-tx-v3) and validator intents
+// carried in blocks sign the genesis block hash as well as the network id (new
+// signed bytes), and so do signed API requests and subscribes. Every signature
+// and public key is accepted only as lower-case hex of exactly its length
+// (core/hex.ts), so a block carrying a respelled copy is refused. Protocol
+// params are stored as canonical JSON (object keys sorted), which changes the
+// stored text, and so the state root, of object-valued params such as the
+// verification policy. A continuation genesis starts with an empty list of
+// punished double-signs (applied_evidence).
+export const CHAIN_RULES_VERSION = '2026-12-09.10';

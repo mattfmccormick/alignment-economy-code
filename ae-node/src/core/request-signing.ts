@@ -1,4 +1,4 @@
-// Signed API requests, version 2 ("ae-request-v2").
+// Signed API requests, version 3 ("ae-request-v3").
 //
 // WHY THIS EXISTS
 //
@@ -8,19 +8,23 @@
 // accepted the same payload, on any network, as many times as the attacker
 // liked within the 5-minute window.
 //
-// Version 2 signs a canonical string that names everything the signature
-// authorizes. A signature now covers exactly one request: one network, one
-// HTTP method, one path (with its query string), one account, one moment, one
-// random nonce, and one payload. The node remembers nonces it has accepted, so
-// the same signed request cannot be replayed either.
+// Version 2 signed a canonical string that names everything the signature
+// authorizes: one network, one HTTP method, one path (with its query string),
+// one account, one moment, one random nonce, and one payload. The node
+// remembers nonces it has accepted, so the same signed request cannot be
+// replayed either. Version 3 (December 2026) adds the genesis block hash, so a
+// request is bound to one chain, not just a network id two chains can share (a
+// chain restarted from a stopped one, every developer's "ae-local").
 //
 // THE SIGNED STRING
 //
-// Eight lines joined with a single "\n" (no trailing newline), UTF-8 encoded,
+// Nine lines joined with a single "\n" (no trailing newline), UTF-8 encoded,
 // then signed with the account's ML-DSA-65 key:
 //
-//   ae-request-v2
+//   ae-request-v3
 //   <networkId>          from GET /api/v1/status, for example "ae-local"
+//   <genesisHash>        from GET /api/v1/status (block 0's hash; "no-genesis"
+//                        on a database without one, see core/chain-domain.ts)
 //   <METHOD>             upper case, for example "POST"
 //   <path>               as sent on the wire, starting at /api/v1, including
 //                        any query string, for example "/api/v1/contacts/ab12"
@@ -29,8 +33,8 @@
 //   <nonce>              32 to 128 lower-case hex characters, fresh per request
 //   <payloadHash>        sha256 hex of canonicalJson(payload)
 //
-// No field can contain a newline (the network id, method, account id,
-// timestamp, nonce and hash are restricted character sets, and a raw newline
+// No field can contain a newline (the network id, genesis hash, method,
+// account id, timestamp, nonce and hash are restricted character sets, and a raw newline
 // cannot appear in an HTTP request path), so the lines cannot be shifted to
 // make one request's bytes read as another's.
 //
@@ -47,10 +51,10 @@
 
 import { sign, verify, sha256 } from './crypto.js';
 
-export const REQUEST_SIGNATURE_PREFIX = 'ae-request-v2';
+export const REQUEST_SIGNATURE_PREFIX = 'ae-request-v3';
 
 /** Tag for the WebSocket subscribe handshake. Different from requests on purpose. */
-export const SUBSCRIBE_SIGNATURE_PREFIX = 'ae-ws-subscribe-v2';
+export const SUBSCRIBE_SIGNATURE_PREFIX = 'ae-ws-subscribe-v3';
 
 /**
  * How far a signed timestamp may be from the node's clock, either way.
@@ -97,6 +101,8 @@ export function canonicalJson(value: unknown): string {
 
 export interface RequestSigningInput {
   networkId: string;
+  /** Block 0's hash (GET /api/v1/status genesisHash). */
+  genesisHash: string;
   method: string;
   /** Path as sent on the wire, from /api/v1 on, query string included. */
   path: string;
@@ -107,11 +113,12 @@ export interface RequestSigningInput {
   payload: unknown;
 }
 
-/** The exact string a v2 request signature covers. See the header comment. */
+/** The exact string a v3 request signature covers. See the header comment. */
 export function requestSigningString(input: RequestSigningInput): string {
   return [
     REQUEST_SIGNATURE_PREFIX,
     input.networkId,
+    input.genesisHash,
     input.method.toUpperCase(),
     input.path,
     input.accountId,
@@ -121,7 +128,7 @@ export function requestSigningString(input: RequestSigningInput): string {
   ].join('\n');
 }
 
-/** Sign a v2 request. Clients do this; ae-node itself only verifies. */
+/** Sign a v3 request. Clients do this; ae-node itself only verifies. */
 export function signRequest(input: RequestSigningInput, privateKeyHex: string): string {
   return sign(new TextEncoder().encode(requestSigningString(input)), privateKeyHex);
 }
@@ -134,7 +141,7 @@ export function verifyRequestSignature(
   // Refuse anything that could smuggle a line break into the signed string.
   // The verifier builds the string from what the request claims, so a field
   // carrying "\n" could otherwise be crafted to line up with another layout.
-  for (const field of [input.networkId, input.method, input.path, input.accountId, input.nonce]) {
+  for (const field of [input.networkId, input.genesisHash, input.method, input.path, input.accountId, input.nonce]) {
     if (typeof field !== 'string' || field.includes('\n') || field.includes('\r')) return false;
   }
   if (!Number.isSafeInteger(input.timestamp)) return false;
@@ -143,6 +150,8 @@ export function verifyRequestSignature(
 
 export interface SubscribeSigningInput {
   networkId: string;
+  /** Block 0's hash (GET /api/v1/status genesisHash). */
+  genesisHash: string;
   accountId: string;
   role: string;
   timestamp: number;
@@ -152,7 +161,7 @@ export interface SubscribeSigningInput {
 /**
  * The exact string a WebSocket subscribe signature covers:
  *
- *   ae-ws-subscribe-v2\n<networkId>\n<accountId>\n<role>\n<timestamp>\n<nonce>
+ *   ae-ws-subscribe-v3\n<networkId>\n<genesisHash>\n<accountId>\n<role>\n<timestamp>\n<nonce>
  *
  * Its own tag, so a subscribe signature can never be used as an HTTP request
  * signature or the other way round.
@@ -161,6 +170,7 @@ export function subscribeSigningString(input: SubscribeSigningInput): string {
   return [
     SUBSCRIBE_SIGNATURE_PREFIX,
     input.networkId,
+    input.genesisHash,
     input.accountId,
     input.role,
     String(input.timestamp),
@@ -178,7 +188,7 @@ export function verifySubscribeSignature(
   signatureHex: string,
   publicKeyHex: string,
 ): boolean {
-  for (const field of [input.networkId, input.accountId, input.role, input.nonce]) {
+  for (const field of [input.networkId, input.genesisHash, input.accountId, input.role, input.nonce]) {
     if (typeof field !== 'string' || field.includes('\n') || field.includes('\r')) return false;
   }
   if (!Number.isSafeInteger(input.timestamp)) return false;

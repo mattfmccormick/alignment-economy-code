@@ -1,4 +1,4 @@
-import { api, getNetworkId, resetNetworkId } from './api';
+import { api, getChainDomain, resetNetworkId } from './api';
 import { signTransaction } from './crypto';
 import type { RecurringTransferData } from './types';
 
@@ -93,14 +93,14 @@ export async function runDueRecurringTransfers(
         },
         accountId,
         timestamp: ts,
-        signature: signTransaction(internalPayload, ts, privateKey, await getNetworkId()),
+        signature: signTransaction(internalPayload, ts, privateKey, await getChainDomain()),
       });
 
       if (send.success) {
         result.executed += 1;
       } else {
-        // A bad signature can mean the node switched networks since the id was
-        // cached. Forget it so the next run signs with a fresh one.
+        // A bad signature can mean the node switched chains since the network id
+        // and genesis hash were cached. Forget them so the next run signs fresh.
         if (send.error?.code === 'INVALID_SIGNATURE') resetNetworkId();
         result.failed.push({ id: t.id, reason: send.error?.message ?? 'send rejected' });
       }

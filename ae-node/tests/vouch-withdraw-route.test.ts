@@ -75,7 +75,7 @@ function makeAccount(db: DatabaseSync, percentHuman = 100) {
   return { accountId: r.account.id, publicKey: kp.publicKey, privateKey: kp.privateKey };
 }
 
-// ae-request-v2 signs the method and path too, so request() builds the
+// ae-request-v3 signs the method and path too, so request() builds the
 // envelope once it knows them.
 function envelope(accountId: string, privateKey: string, vouchId: string) {
   return (method: string, path: string) => signedBody(method, path, accountId, privateKey, { vouchId });

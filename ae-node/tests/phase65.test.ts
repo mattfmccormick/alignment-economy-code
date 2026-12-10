@@ -8,8 +8,8 @@
 //
 // The handshake (server side: ../src/api/websocket.ts):
 //   - Client sends { type:'subscribe', accountId, role, timestamp, nonce, signature }
-//   - Server rebuilds the signed bytes (ae-ws-subscribe-v2: tag, network id,
-//     accountId, role, timestamp, nonce; see src/core/request-signing.ts),
+//   - Server rebuilds the signed bytes (ae-ws-subscribe-v3: tag, network id,
+//     genesis hash, accountId, role, timestamp, nonce; see src/core/request-signing.ts),
 //     looks up the account's publicKey, and verifies the sig.
 //   - Timestamp must be within a 5-minute window, and each nonce works once,
 //     so a captured handshake cannot be replayed.

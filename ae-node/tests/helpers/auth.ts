@@ -1,20 +1,32 @@
-// Shared builders for v2 signed requests (ae-request-v2) in tests.
+// Shared builders for signed requests (ae-request-v3) in tests.
 //
-// Every auth-gated route verifies a signature over the network id, method,
-// path, account, timestamp, nonce and payload (src/core/request-signing.ts).
+// Every auth-gated route verifies a signature over the network id, genesis
+// hash, method, path, account, timestamp, nonce and payload
+// (src/core/request-signing.ts).
 // Tests used to hand-build `{ accountId, timestamp, signature, payload }`
 // envelopes in a dozen files; they now call these so the format lives in one
 // place.
 
 import { randomBytes } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
 import { signRequest, signSubscribe } from '../../src/core/request-signing.js';
 import { DEFAULT_NETWORK_ID } from '../../src/core/network-id.js';
+import { NO_GENESIS_HASH, chainDomain, type ChainDomain } from '../../src/core/chain-domain.js';
 
 export interface SignOptions {
   /** Defaults to 'ae-local', what an untagged test database reports. */
   networkId?: string;
+  /** Defaults to 'no-genesis', what a database without a block 0 reports. */
+  genesisHash?: string;
+  /** Sign for this database's chain (its network id and genesis hash). Wins over the two above. */
+  db?: DatabaseSync;
   timestamp?: number;
   nonce?: string;
+}
+
+function domainOf(opts: SignOptions): ChainDomain {
+  if (opts.db) return chainDomain(opts.db);
+  return { networkId: opts.networkId ?? DEFAULT_NETWORK_ID, genesisHash: opts.genesisHash ?? NO_GENESIS_HASH };
 }
 
 export function freshNonce(): string {
@@ -36,7 +48,7 @@ export function signedBody(
   const timestamp = opts.timestamp ?? Math.floor(Date.now() / 1000);
   const nonce = opts.nonce ?? freshNonce();
   const signature = signRequest(
-    { networkId: opts.networkId ?? DEFAULT_NETWORK_ID, method, path, accountId, timestamp, nonce, payload },
+    { ...domainOf(opts), method, path, accountId, timestamp, nonce, payload },
     privateKey,
   );
   return { accountId, timestamp, nonce, signature, payload };
@@ -52,7 +64,7 @@ export function signedHeaders(
   const timestamp = opts.timestamp ?? Math.floor(Date.now() / 1000);
   const nonce = opts.nonce ?? freshNonce();
   const signature = signRequest(
-    { networkId: opts.networkId ?? DEFAULT_NETWORK_ID, method: 'GET', path, accountId, timestamp, nonce, payload: {} },
+    { ...domainOf(opts), method: 'GET', path, accountId, timestamp, nonce, payload: {} },
     privateKey,
   );
   return {
@@ -63,7 +75,7 @@ export function signedHeaders(
   };
 }
 
-/** A signed WebSocket subscribe message (ae-ws-subscribe-v2). */
+/** A signed WebSocket subscribe message (ae-ws-subscribe-v3). */
 export function signedSubscribe(
   accountId: string,
   privateKey: string,
@@ -73,7 +85,7 @@ export function signedSubscribe(
   const timestamp = opts.timestamp ?? Math.floor(Date.now() / 1000);
   const nonce = opts.nonce ?? freshNonce();
   const signature = signSubscribe(
-    { networkId: opts.networkId ?? DEFAULT_NETWORK_ID, accountId, role, timestamp, nonce },
+    { ...domainOf(opts), accountId, role, timestamp, nonce },
     privateKey,
   );
   return { type: 'subscribe', accountId, role, timestamp, nonce, signature };

@@ -101,9 +101,10 @@ async function fetchJson<T>(
   return { success: true, data: json } as T;
 }
 
-// --- Signed requests (ae-request-v2) ---
+// --- Signed requests (ae-request-v3) ---
 //
-// Every auth-gated route needs a signature over the network id, the method,
+// Every auth-gated route needs a signature over the network id, the genesis
+// hash, the method,
 // the path, the account, the time, a single-use nonce and the payload (see
 // request-signing.ts). Pages hand the wallet and the payload to an api.*
 // method; signedRequest builds and signs the envelope.
@@ -224,11 +225,11 @@ function signedPathFor(path: string): string {
   return u.pathname + u.search;
 }
 
-function sendSigned<T>(method: string, path: string, signer: Signer, payload: object, networkId: string): Promise<T> {
+function sendSigned<T>(method: string, path: string, signer: Signer, payload: object, domain: ChainDomain): Promise<T> {
   const timestamp = Math.floor(Date.now() / 1000);
   const nonce = randomNonce();
   const signature = signRequest(
-    { networkId, method, path: signedPathFor(path), accountId: signer.accountId, timestamp, nonce, payload },
+    { ...domain, method, path: signedPathFor(path), accountId: signer.accountId, timestamp, nonce, payload },
     signer.privateKey,
   );
   if (method === 'GET') {
@@ -244,18 +245,18 @@ function sendSigned<T>(method: string, path: string, signer: Signer, payload: ob
 
 /**
  * Sign and send one request. If the node rejects the signature, check whether
- * its network id changed (the desktop app can switch from solo to a real
- * network) and, if so, sign once more with the new id.
+ * its chain changed (the desktop app can switch from solo to a real network)
+ * and, if so, sign once more for the new chain.
  */
 export async function signedRequest<T>(method: string, path: string, signer: Signer, payload: object = {}): Promise<T> {
-  const networkId = await getNetworkId();
+  const domain = await getChainDomain();
   try {
-    return await sendSigned<T>(method, path, signer, payload, networkId);
+    return await sendSigned<T>(method, path, signer, payload, domain);
   } catch (err) {
     if (!(err instanceof ApiError) || err.code !== 'AUTH_INVALID') throw err;
     resetNetworkId();
-    const fresh = await getNetworkId().catch(() => networkId);
-    if (fresh === networkId) throw err;
+    const fresh = await getChainDomain().catch(() => domain);
+    if (fresh.networkId === domain.networkId && fresh.genesisHash === domain.genesisHash) throw err;
     return sendSigned<T>(method, path, signer, payload, fresh);
   }
 }
@@ -587,9 +588,9 @@ export async function fetchEvidenceFile(
   }
   const base = hostUrl.href.replace(/\/+$/, '');
   const maxBytes = opts.maxBytes ?? EVIDENCE_MAX_FILE_BYTES;
-  let networkId: string;
+  let domain: ChainDomain;
   try {
-    networkId = await getNetworkId();
+    domain = await getChainDomain();
   } catch {
     return { ok: false, reason: 'error', message: 'Could not reach your own node to sign the request.' };
   }
@@ -597,7 +598,7 @@ export async function fetchEvidenceFile(
   const timestamp = Math.floor(Date.now() / 1000);
   const nonce = randomNonce();
   const signature = signRequest(
-    { networkId, method: 'GET', path: signedPathFor(path), accountId: signer.accountId, timestamp, nonce, payload: {} },
+    { ...domain, method: 'GET', path: signedPathFor(path), accountId: signer.accountId, timestamp, nonce, payload: {} },
     signer.privateKey,
   );
   // A slow or endless answer must not hang the review: give up after a while.

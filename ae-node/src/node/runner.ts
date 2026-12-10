@@ -1,9 +1,16 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, existsSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { initializeSchema } from '../db/schema.js';
 import { getLatestBlock, getBlock } from '../core/block.js';
-import { loadGenesisSpec, applyGenesisSpec, genesisSpecHash, genesisBlockHash } from './genesis-config.js';
+import type { Block } from '../core/types.js';
+import {
+  loadGenesisSpec,
+  applyGenesisSpec,
+  genesisSpecHash,
+  genesisBlockHash,
+  type GenesisSpec,
+} from './genesis-config.js';
 import { resumeCycle, getCycleState, isInterruptedCyclePhase } from '../core/day-cycle.js';
 import { startServer } from '../api/server.js';
 import { bindNetworkId, readStoredNetworkId } from '../core/network-id.js';
@@ -14,7 +21,7 @@ import { runTransaction } from '../db/connection.js';
 import { SqliteValidatorSet } from '../core/consensus/SqliteValidatorSet.js';
 import { BftBlockProducer } from '../core/consensus/BftBlockProducer.js';
 import { chainDomainFor } from '../core/consensus/chain-domain.js';
-import { FileSignerStateStore, SignerGuard } from '../core/consensus/signer-state.js';
+import { FileSignerStateStore, SignerGuard, signerRecordAheadOfChain } from '../core/consensus/signer-state.js';
 import {
   drainValidatorChanges,
   removeAppliedValidatorChanges,
@@ -78,6 +85,8 @@ export class AENodeRunner {
   private nodeIdentity!: NodeIdentity;
   /** Where the node key lives; the validator's signing record sits next to it. */
   private nodeKeyPath = '';
+  /** The double-sign guard for this validator's key (undefined on an observer). */
+  private signerGuard: SignerGuard | undefined;
   private apiServer: ReturnType<typeof startServer> | null = null;
   /** Validator-set view, constructed once in startP2P. */
   private bftValidatorSet: IValidatorSet | null = null;
@@ -141,6 +150,11 @@ export class AENodeRunner {
 
     // 2. Load (or generate on first boot) the long-lived P2P node identity
     this.loadNodeIdentity();
+
+    // 2b. What this validator key last signed. Read before anything listens,
+    // so a record this node can never get past stops it here with a plain
+    // message (openSignerGuard).
+    this.signerGuard = this.openSignerGuard();
 
     // 3. Resume any interrupted cycle
     this.resumeIfNeeded();
@@ -207,14 +221,14 @@ export class AENodeRunner {
       if (this.config.genesisConfigPath) {
         const spec = loadGenesisSpec(this.config.genesisConfigPath);
         this.networkId = spec.networkId;
-        const genesis = applyGenesisSpec(this.db, spec);
+        const { genesis, trusted } = this.applyGenesis(spec);
         logger.info(
           'db',
           `Applied genesis spec from ${this.config.genesisConfigPath}: ` +
             `network=${spec.networkId}, ` +
             (spec.continuation
               ? `continuing ${spec.continuation.previous.networkId} from block ${spec.continuation.previous.height} ` +
-                `(state verified), ${spec.continuation.validators.length} validators, `
+                `(${trusted}), ${spec.continuation.validators.length} validators, `
               : `${spec.accounts.length} accounts, ` +
                 `${spec.accounts.filter((a) => a.validator).length} validators, `) +
             `genesisHash=${genesis.hash.slice(0, 16)}…, ` +
@@ -251,6 +265,19 @@ export class AENodeRunner {
       const block0 = getBlock(this.db, 0);
       if (block0) {
         const expectedHash = genesisBlockHash(spec);
+        if (block0.hash !== expectedHash && spec.continuation &&
+          readStoredNetworkId(this.db) === spec.continuation.previous.networkId) {
+          // The operator pointed dbPath at the stopped chain's database. The
+          // generic advice below (delete it) would destroy the trust anchor and
+          // the old chain's history.
+          throw new Error(
+            `The database at ${this.config.dbPath} is the stopped chain's own database ` +
+              `(network "${spec.continuation.previous.networkId}"), but ${this.config.genesisConfigPath} starts a ` +
+              `new chain from it. Keep that database: set dbPath to a NEW file (for example ` +
+              `./data/${spec.networkId}.db) and previousChainDbPath to ${this.config.dbPath}, then start again. ` +
+              'Nothing was changed.',
+          );
+        }
         if (block0.hash !== expectedHash) {
           throw new Error(
             `Genesis mismatch: this database was created under a different genesis than ` +
@@ -285,6 +312,52 @@ export class AENodeRunner {
     logger.info('db', `Database initialized at block ${latest.number}`);
   }
 
+  /**
+   * Apply the genesis spec to the empty database. A continuation genesis is
+   * first checked against this operator's own database of the stopped chain
+   * (previousChainDbPath, opened read-only), unless the node explicitly trusts
+   * the file (trustContinuationFile). Returns how the continuation was trusted,
+   * for the log.
+   */
+  private applyGenesis(spec: GenesisSpec): { genesis: Block; trusted: string } {
+    if (!spec.continuation) return { genesis: applyGenesisSpec(this.db, spec), trusted: '' };
+    const oldPath = this.config.previousChainDbPath;
+    if (oldPath) {
+      if (!existsSync(oldPath)) {
+        throw new Error(
+          `previousChainDbPath is ${oldPath}, but there is no file there. It must name your database of the ` +
+            `stopped chain (${spec.continuation.previous.networkId}), the file the node used before.`,
+        );
+      }
+      if (resolve(oldPath) === resolve(this.config.dbPath)) {
+        throw new Error('previousChainDbPath and dbPath name the same file. The new chain needs a new database file.');
+      }
+      const old = new DatabaseSync(oldPath, { readOnly: true });
+      try {
+        const genesis = applyGenesisSpec(this.db, spec, {
+          continuation: { previousChainDb: old, previousChainDbPath: oldPath },
+        });
+        return { genesis, trusted: `state verified against ${oldPath}` };
+      } finally {
+        old.close();
+      }
+    }
+    if (this.config.trustContinuationFile) {
+      logger.warn(
+        'db',
+        'Starting from a continuation genesis WITHOUT checking it against a database of the stopped chain ' +
+          '(trustContinuationFile). This is right only for a node that never ran the old chain; make sure your ' +
+          'spec hash matches the other operators\'.',
+      );
+      return {
+        genesis: applyGenesisSpec(this.db, spec, { continuation: { trustFile: true } }),
+        trusted: 'file trusted, not checked against a database of the stopped chain',
+      };
+    }
+    // applyGenesisSpec refuses with the plain message naming both settings.
+    return { genesis: applyGenesisSpec(this.db, spec), trusted: '' };
+  }
+
   private loadNodeIdentity(): void {
     const keyPath =
       this.config.nodeKeyPath ?? join(dirname(this.config.dbPath), 'node-key.json');
@@ -294,6 +367,39 @@ export class AENodeRunner {
       'p2p',
       `Node identity loaded. publicKey=${this.nodeIdentity.publicKey.slice(0, 16)}…`,
     );
+  }
+
+  /**
+   * The double-sign guard over this validator's signing record, kept next to
+   * the key (not in the chain database: wiping the database to resync must not
+   * forget it). It stops a restarted validator signing a second, different
+   * vote for a round it already voted in, which is slashed. The file names
+   * must not end in .json: tools scan key folders for *.json key files.
+   *
+   * A record ahead of this database (it was deleted or replaced, the record
+   * kept) stops a one-validator chain for good, so that refuses to start; on a
+   * network the node syncs past it and signs again (signerRecordAheadOfChain).
+   */
+  private openSignerGuard(): SignerGuard | undefined {
+    const localAccountId = this.config.bftLocalAccountId;
+    if (!localAccountId) return undefined;
+    const recordPath = `${this.nodeKeyPath}.last-signed`;
+    const guard = new SignerGuard(
+      new FileSignerStateStore(recordPath, {
+        chainDomain: chainDomainFor(this.db),
+        publicKey: this.nodeIdentity.publicKey,
+      }),
+    );
+    const active = new SqliteValidatorSet(this.db).listActive();
+    const ahead = signerRecordAheadOfChain({
+      lastHeight: guard.lastSignedHeight(),
+      headHeight: getLatestBlock(this.db)?.number ?? 0,
+      onlyValidator: active.length === 1 && active[0].accountId === localAccountId,
+      recordFiles: FileSignerStateStore.filesFor(recordPath),
+    });
+    if (ahead?.refuse) throw new Error(ahead.message);
+    if (ahead) logger.warn('bft', ahead.message);
+    return guard;
   }
 
   private resumeIfNeeded(): void {
@@ -485,19 +591,7 @@ export class AENodeRunner {
 
     const state = getCycleState(this.db);
     const chainDomain = chainDomainFor(this.db);
-    // What this validator key last signed, kept next to the key (not in the
-    // chain database: wiping the database to resync must not forget it). It
-    // stops a restarted validator signing a second, different vote for a round
-    // it already voted in, which is slashed. The file name must not end in
-    // .json: tools scan key folders for *.json key files.
-    const signerGuard = localAccountId
-      ? new SignerGuard(
-          new FileSignerStateStore(`${this.nodeKeyPath}.last-signed`, {
-            chainDomain,
-            publicKey: this.nodeIdentity.publicKey,
-          }),
-        )
-      : undefined;
+    const signerGuard = this.signerGuard;
     this.bftBlockProducer = new BftBlockProducer({
       db: this.db,
       peerManager: this.p2pNode.peerManager,

@@ -88,6 +88,25 @@ export interface AENodeConfig {
   genesisConfigPath?: string;
 
   /**
+   * Only for a genesis file that continues a stopped chain
+   * (docs/recover-a-stopped-chain.md): this operator's own database of the
+   * stopped chain. On first start the node checks the file against it and
+   * refuses to start unless the file continues exactly that chain (same
+   * network, newest block, block hash, state and validators, minus the ones
+   * dropped). Opened read-only, never changed. Env AE_PREVIOUS_CHAIN_DB_PATH.
+   */
+  previousChainDbPath?: string;
+
+  /**
+   * Only for a genesis file that continues a stopped chain, on a node that has
+   * no database of that chain (it never ran it, or lost it): start from the
+   * file without checking it against one, trusting it like any genesis file.
+   * Compare the spec hash with the other operators first. Env
+   * AE_TRUST_CONTINUATION_FILE=1.
+   */
+  trustContinuationFile?: boolean;
+
+  /**
    * The accountId this node validates as. Must match a row in the validators
    * table whose node_public_key equals the local node-identity public key, or
    * an account that will register as a validator later. Unset means an
@@ -268,6 +287,11 @@ export function loadConfig(configPath?: string): AENodeConfig {
     evidenceDbPath: process.env.AE_EVIDENCE_DB_PATH ?? fileConfig.evidenceDbPath,
     evidenceQuotaMb: positiveNumber(process.env.AE_EVIDENCE_QUOTA_MB) ?? positiveNumber(fileConfig.evidenceQuotaMb),
     genesisConfigPath,
+    previousChainDbPath: process.env.AE_PREVIOUS_CHAIN_DB_PATH ?? fileConfig.previousChainDbPath,
+    trustContinuationFile:
+      process.env.AE_TRUST_CONTINUATION_FILE !== undefined
+        ? ['1', 'true', 'yes'].includes(process.env.AE_TRUST_CONTINUATION_FILE.trim().toLowerCase())
+        : fileConfig.trustContinuationFile === true,
     bftLocalAccountId: process.env.AE_BFT_LOCAL_ACCOUNT_ID ?? fileConfig.bftLocalAccountId,
     bftStartupDelayMs: process.env.AE_BFT_STARTUP_DELAY_MS
       ? parseInt(process.env.AE_BFT_STARTUP_DELAY_MS, 10)

@@ -16,6 +16,7 @@ import {
 const VECTOR_PAYLOAD = { b: 1, a: { d: [1, 'x', null], c: 'é' }, skip: undefined };
 const VECTOR_INPUT = {
   networkId: 'ae-local',
+  genesisHash: 'f'.repeat(64),
   method: 'post',
   path: '/api/v1/contacts?x=1',
   accountId: 'a'.repeat(40),
@@ -24,14 +25,16 @@ const VECTOR_INPUT = {
   payload: VECTOR_PAYLOAD,
 };
 
-describe('ae-request-v2 signing string', () => {
+describe('ae-request-v3 signing string', () => {
   it('canonical JSON sorts keys and drops undefined', () => {
     expect(canonicalJson(VECTOR_PAYLOAD)).toBe('{"a":{"c":"é","d":[1,"x",null]},"b":1}');
   });
 
   it('matches the byte-for-byte format ae-node verifies', () => {
     expect(requestSigningString(VECTOR_INPUT)).toBe(
-      'ae-request-v2\nae-local\nPOST\n/api/v1/contacts?x=1\n' +
+      'ae-request-v3\nae-local\n' +
+        'f'.repeat(64) +
+        '\nPOST\n/api/v1/contacts?x=1\n' +
         'a'.repeat(40) +
         '\n1700000000\n' +
         '0'.repeat(32) +
@@ -43,12 +46,13 @@ describe('ae-request-v2 signing string', () => {
     expect(
       subscribeSigningString({
         networkId: 'ae-local',
+        genesisHash: 'f'.repeat(64),
         accountId: 'a'.repeat(40),
         role: 'participant',
         timestamp: 1700000000,
         nonce: '0'.repeat(32),
       }),
-    ).toBe('ae-ws-subscribe-v2\nae-local\n' + 'a'.repeat(40) + '\nparticipant\n1700000000\n' + '0'.repeat(32));
+    ).toBe('ae-ws-subscribe-v3\nae-local\n' + 'f'.repeat(64) + '\n' + 'a'.repeat(40) + '\nparticipant\n1700000000\n' + '0'.repeat(32));
   });
 
   it('a request signature verifies over that string and nothing else', () => {
@@ -59,6 +63,9 @@ describe('ae-request-v2 signing string', () => {
     // Same request on a different path: must not verify.
     const otherPath = requestSigningString({ ...VECTOR_INPUT, path: '/api/v1/recurring' });
     expect(ml_dsa65.verify(hexToBytes(sig), enc(otherPath), hexToBytes(kp.publicKey))).toBe(false);
+    // Same request on another chain that shares the network id: must not verify.
+    const otherChain = requestSigningString({ ...VECTOR_INPUT, genesisHash: 'e'.repeat(64) });
+    expect(ml_dsa65.verify(hexToBytes(sig), enc(otherChain), hexToBytes(kp.publicKey))).toBe(false);
   });
 
   it('nonces are fresh 32-character hex strings', () => {

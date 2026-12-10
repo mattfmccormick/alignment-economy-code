@@ -330,7 +330,10 @@ export function createApp(db: DatabaseSync, opts: CreateAppOptions = {}) {
     '/api/v1',
     healthRoutes(db, opts.nodeIdentity, opts.getPeerCount, (t) => desktopTokenMatches(desktopPolicy, t)),
   );
-  app.use('/api/v1/admin', adminRoutes(db));
+  app.use(
+    '/api/v1/admin',
+    adminRoutes(db, { localAccountId: opts.nodeIdentity?.accountId ?? null, getPeerCount: opts.getPeerCount }),
+  );
   app.use('/api/v1/contacts', contactRoutes(db));
   app.use('/api/v1/miners', minerRoutes(db, opts.vouchOpBroadcaster, opts.minerOpBroadcaster));
   app.use('/api/v1/recurring', recurringRoutes(db));
