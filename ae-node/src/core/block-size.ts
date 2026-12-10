@@ -21,6 +21,10 @@
 //                                     certificate (a sync reply carries all
 //                                     three) fits with room for thousands of
 //                                     validators.
+//
+// A candidate block (new_block) has its own, lower cap,
+// MAX_NEW_BLOCK_MESSAGE_BYTES (9 MiB): besides the block it carries only the
+// parent certificate.
 
 /** Largest WebSocket message any node sends or accepts, on inbound and outbound sockets alike. */
 export const MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
@@ -30,6 +34,25 @@ export const MAX_BLOCK_BYTES = 8 * 1024 * 1024;
 
 /** What a proposer fills a block to (BftBlockProducer). Below MAX_BLOCK_BYTES on purpose. */
 export const BLOCK_BUILD_BUDGET_BYTES = 6 * 1024 * 1024;
+
+/**
+ * Largest candidate-block message (new_block) a node accepts or passes on:
+ * the block's content (MAX_BLOCK_BYTES) plus 1 MiB for what rides outside it.
+ * That is the parent certificate (at most MAX_CERT_PRECOMMITS precommits,
+ * about 530 KB at the limit with the longest account ids), the per-table
+ * state digests (a few KB), the round tag and the message envelope;
+ * tests/block-gossip-padding.test.ts measures the worst case. A candidate
+ * carries nothing else: the parent validator snapshot and the block's own
+ * certificate are for catch-up sync, and gossip strips them
+ * (withoutUnreadBlockFields below).
+ *
+ * Before this cap a candidate could be as large as MAX_MESSAGE_BYTES, and the
+ * fields outside MAX_BLOCK_BYTES were not checked, so anyone could pad a real
+ * block (same hash, valid contents) to 16 MiB. The padded copy had a
+ * different content digest; a node that saw it first kept it (first copy
+ * wins) and passed the padded copy on.
+ */
+export const MAX_NEW_BLOCK_MESSAGE_BYTES = MAX_BLOCK_BYTES + 1024 * 1024;
 
 /**
  * Fields a gossiped or synced block carries that are proofs about other
@@ -46,6 +69,38 @@ const NOT_BLOCK_CONTENT = new Set([
   'proposalRound',
   'parentStateTables',
 ]);
+
+// How each of those is kept from padding a gossiped copy of a real block: the
+// parent certificate must be the one sealed into the hash
+// (checkParentCertificateSeal); the per-table digests must hash to the
+// parentStateRoot the hash commits to (checkBlockContentIntegrity); the other
+// three are dropped from gossip (withoutUnreadBlockFields); and the whole
+// message is capped (MAX_NEW_BLOCK_MESSAGE_BYTES).
+
+/**
+ * A gossiped candidate block without the fields no receiver reads on the
+ * live path: the parent validator snapshot (never trusted: the parent
+ * certificate is checked against this node's own snapshot) and the block's
+ * own commit certificate (catch-up sync only). A round tag that is not a
+ * whole number is dropped too (blockDedupKey ignores one anyway). These
+ * fields ride outside the block hash and outside MAX_BLOCK_BYTES and nothing
+ * checked them, so anyone could pad a real block with them; the padded copy
+ * had its own content digest and was kept and passed on by every node that
+ * saw it first. peer.ts applies this before it digests, hands on or relays a
+ * candidate. Returns `data` itself when there is nothing to drop.
+ */
+export function withoutUnreadBlockFields(data: unknown): unknown {
+  if (data === null || typeof data !== 'object' || Array.isArray(data)) return data;
+  const d = data as Record<string, unknown>;
+  const r = d.proposalRound;
+  const badRound = r !== undefined && !(typeof r === 'number' && Number.isSafeInteger(r) && r >= 0);
+  if (d.parentValidatorSnapshot === undefined && d.commitCertificate === undefined && !badRound) return data;
+  const copy: Record<string, unknown> = { ...d };
+  delete copy.parentValidatorSnapshot;
+  delete copy.commitCertificate;
+  if (badRound) delete copy.proposalRound;
+  return copy;
+}
 
 const replacer = (_k: string, v: unknown): unknown => (typeof v === 'bigint' ? v.toString() : v);
 

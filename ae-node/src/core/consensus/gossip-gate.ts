@@ -38,7 +38,13 @@ import {
   voteShapeProblem,
   type Vote,
 } from './votes.js';
-import { canonicalProposalBytes, verifyProposal, type Proposal } from './proposal.js';
+import {
+  canonicalProposalBytes,
+  normalizeProposal,
+  proposalShapeProblem,
+  verifyProposal,
+  type Proposal,
+} from './proposal.js';
 import { selectProposer } from './proposer-selection.js';
 
 export type ConsensusGossipType = 'proposal' | 'prevote' | 'precommit';
@@ -114,8 +120,14 @@ export class ConsensusGossipGate {
     return type === 'proposal' ? this.checkProposal(data) : this.checkVote(type, data);
   }
 
+  // Both checks start with the full strict shape check (exact types, exact
+  // lower-case hex, no unknown fields) and work only on the normalized copy
+  // after it, so the signature cache key is built from validated fields alone.
+  // A looser check let a proposal with blockHash ["<hash>"] build the same
+  // signed bytes as the real one (the bytes join fields with '|'), fail
+  // verification, and cache "invalid" under the real proposal's key.
   private checkVote(type: 'prevote' | 'precommit', data: unknown): ConsensusGossipVerdict {
-    const shape = voteShapeProblem(data, { allowExtraFields: true });
+    const shape = voteShapeProblem(data);
     if (shape) return refuse(true, shape);
     const vote = normalizeVote(data as Vote);
     if (vote.kind !== type) return refuse(true, `a ${vote.kind} sent as a ${type}`);
@@ -125,41 +137,18 @@ export class ConsensusGossipGate {
       return refuse(false, `${vote.validatorAccountId.slice(0, 16)} is not a validator this node knows at height ${vote.height}`);
     }
     const sigKey = `${canonicalVoteBytes(vote, this.chainDomain)}|${vote.signature}`;
-    if (!this.signatureVerifies(sigKey, () => verifyVote(vote, { nowSec: vote.timestamp, chainDomain: this.chainDomain }))) {
-      return refuse(true, 'signature does not verify');
-    }
+    const sig = this.signatureVerdict(sigKey, () => verifyVote(vote, { nowSec: vote.timestamp, chainDomain: this.chainDomain }));
+    // A strike only for a verdict reached on this message: one remembered from
+    // an earlier copy says nothing new about this sender.
+    if (!sig.ok) return refuse(!sig.cached, 'signature does not verify');
     if (!this.fresh(vote.timestamp)) return refuse(false, 'outside the replay window by this node\'s clock');
     return { ok: true, message: vote, signer: vote.validatorPublicKey };
   }
 
   private checkProposal(data: unknown): ConsensusGossipVerdict {
-    const p = data as Proposal;
-    // verifyProposal checks the shape first; with nowSec at the proposal's own
-    // timestamp the window passes, so a false here is shape or signature.
-    if (!p || typeof p !== 'object' || Array.isArray(p)) return refuse(true, 'proposal is not an object');
-    const proposal: Proposal = {
-      height: p.height,
-      round: p.round,
-      blockHash: p.blockHash,
-      proposerAccountId: p.proposerAccountId,
-      proposerPublicKey: p.proposerPublicKey,
-      timestamp: p.timestamp,
-      signature: p.signature,
-    };
-    if (
-      typeof proposal.height !== 'number' ||
-      !Number.isSafeInteger(proposal.height) ||
-      proposal.height < 1 ||
-      typeof proposal.round !== 'number' ||
-      !Number.isSafeInteger(proposal.round) ||
-      proposal.round < 0 ||
-      typeof proposal.proposerAccountId !== 'string' ||
-      typeof proposal.proposerPublicKey !== 'string' ||
-      typeof proposal.timestamp !== 'number' ||
-      typeof proposal.signature !== 'string'
-    ) {
-      return refuse(true, 'malformed proposal');
-    }
+    const shape = proposalShapeProblem(data);
+    if (shape) return refuse(true, shape);
+    const proposal = normalizeProposal(data as Proposal);
     // A proposal for a decided height is of no use to anyone: its block is
     // settled, and what a lagging peer needs from it is the precommits.
     const h = this.config.currentHeight();
@@ -170,13 +159,10 @@ export class ConsensusGossipGate {
       return refuse(false, `${proposal.proposerAccountId.slice(0, 16)} is not a validator this node knows at height ${proposal.height}`);
     }
     const sigKey = `${canonicalProposalBytes(proposal, this.chainDomain)}|${proposal.signature}`;
-    if (
-      !this.signatureVerifies(sigKey, () =>
-        verifyProposal(proposal, { nowSec: proposal.timestamp, chainDomain: this.chainDomain }),
-      )
-    ) {
-      return refuse(true, 'malformed proposal or signature does not verify');
-    }
+    const sig = this.signatureVerdict(sigKey, () =>
+      verifyProposal(proposal, { nowSec: proposal.timestamp, chainDomain: this.chainDomain }),
+    );
+    if (!sig.ok) return refuse(!sig.cached, 'signature does not verify');
     if (!this.fresh(proposal.timestamp)) return refuse(false, 'outside the replay window by this node\'s clock');
     // At the height being decided the seed (the parent's hash) is known and
     // so is the validator set, so only the selected proposer's proposal is
@@ -217,16 +203,17 @@ export class ConsensusGossipGate {
     return false;
   }
 
-  private signatureVerifies(key: string, verify: () => boolean): boolean {
+  /** Does the signature verify, and was that answer remembered from an earlier copy? */
+  private signatureVerdict(key: string, verify: () => boolean): { ok: boolean; cached: boolean } {
     const cached = this.sigVerdicts.get(key);
-    if (cached !== undefined) return cached;
+    if (cached !== undefined) return { ok: cached, cached: true };
     const ok = verify();
     if (this.sigVerdicts.size >= ConsensusGossipGate.MAX_SIG_VERDICTS) {
       const oldest = this.sigVerdicts.keys().next().value;
       if (oldest !== undefined) this.sigVerdicts.delete(oldest);
     }
     this.sigVerdicts.set(key, ok);
-    return ok;
+    return { ok, cached: false };
   }
 
   private fresh(timestamp: number): boolean {

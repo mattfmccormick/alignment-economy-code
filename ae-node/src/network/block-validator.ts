@@ -37,6 +37,7 @@
 //     (quorum precommits), checked in step 8 and by catch-up sync.
 
 import { blockContentBytes, MAX_BLOCK_BYTES } from '../core/block-size.js';
+import { stateRootFromTableDigests } from '../core/state-root.js';
 import { DatabaseSync } from 'node:sqlite';
 import type { Block } from '../core/types.js';
 import { getLatestBlock, computeBlockHash, computeMerkleRoot, blockStore } from '../core/block.js';
@@ -177,9 +178,10 @@ export interface IncomingBlockPayload {
   /**
    * The per-table digests behind parentStateRoot (core/state-root.ts
    * computeStateTableDigests). NOT in the block hash: a receiver uses them only
-   * after checking they hash to parentStateRoot, and only to name the first
-   * table that differs from its own state. Not persisted, so sync replies lack
-   * them.
+   * to name the first table that differs from its own state. Not persisted, so
+   * sync replies lack them. When present they must hash to parentStateRoot
+   * exactly (checkBlockContentIntegrity refuses the block otherwise), so a
+   * copy cannot be padded through them.
    */
   parentStateTables?: Record<string, string>;
   /**
@@ -217,7 +219,9 @@ export interface IncomingBlockPayload {
    * parentCertificate was signed). Informational only and never trusted:
    * validateIncomingBlock verifies the parentCertificate against the
    * receiver's OWN snapshot for that height, because a sender-supplied set
-   * would let a dishonest peer certify a chain with keys it invented.
+   * would let a dishonest peer certify a chain with keys it invented. Sync
+   * replies still carry it; candidate blocks do not, and gossip strips it
+   * (core/block-size.ts withoutUnreadBlockFields).
    */
   parentValidatorSnapshot?: ValidatorInfo[];
   /**
@@ -833,6 +837,15 @@ export function checkBlockContentIntegrity(
   // one malicious proposer could stop the chain.
   const shape = checkOperationListShapes(payload);
   if (!shape.valid) return shape;
+  // The per-table digests ride outside the hash and outside MAX_BLOCK_BYTES.
+  // Unchecked, they could hold anything (a padded copy of a real block had a
+  // different content digest, and the first copy a node saw won). Now they
+  // must be exactly the digests behind the parentStateRoot the hash commits
+  // to, so there is one valid value, or be left out.
+  const tables = (payload as unknown as Record<string, unknown>).parentStateTables;
+  if (tables !== undefined && stateRootFromTableDigests(tables) !== (payload.parentStateRoot ?? null)) {
+    return { valid: false, error: 'parentStateTables are not the per-table digests behind parentStateRoot' };
+  }
   try {
     return checkBlockContentIntegrityInner(payload, opts);
   } catch (err) {
