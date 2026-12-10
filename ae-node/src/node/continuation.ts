@@ -178,13 +178,13 @@ export function validateContinuation(raw: unknown, newNetworkId: string): Contin
     // Lower-case only (core/hex.ts), as at validator registration: votes are
     // matched to a seat by its key text, so a seat spelled in upper case could
     // never vote on the new chain. Such a seat can only be dropped from the list.
-    if (canonicalHexToBytes(x.nodePublicKey, 32) === null) {
+    if (typeof x.nodePublicKey !== 'string' || canonicalHexToBytes(x.nodePublicKey, 32) === null) {
       throw new Error(
         `continuation.validators[${i}].nodePublicKey must be 64 lower-case hex characters ` +
           '(a validator whose key is spelled otherwise could never vote; drop it from the list)',
       );
     }
-    if (canonicalHexToBytes(x.vrfPublicKey, 32) === null) {
+    if (typeof x.vrfPublicKey !== 'string' || canonicalHexToBytes(x.vrfPublicKey, 32) === null) {
       throw new Error(
         `continuation.validators[${i}].vrfPublicKey must be 64 lower-case hex characters ` +
           '(a validator whose key is spelled otherwise could never vote; drop it from the list)',
