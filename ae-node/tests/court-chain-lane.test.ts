@@ -5,7 +5,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { initializeSchema } from '../src/db/schema.js';
+import { initializeSchema, SCHEMA_VERSION } from '../src/db/schema.js';
 import {
   chainBinding,
   courtOperationShapeProblem,
@@ -212,7 +212,7 @@ describe('court op lane', () => {
     assert.ok(cols('court_arguments').includes('seq'));
     assert.equal(cols('court_jury').length, 0);
     assert.ok(cols('pending_court_operations').includes('signature'));
-    assert.equal((db.prepare('SELECT version FROM schema_version').get() as { version: number }).version, 30);
+    assert.equal((db.prepare('SELECT version FROM schema_version').get() as { version: number }).version, SCHEMA_VERSION);
   });
 
   it('lists every court consensus table in one constant', () => {

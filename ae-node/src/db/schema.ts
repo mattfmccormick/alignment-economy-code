@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 
-export const SCHEMA_VERSION = 30;
+export const SCHEMA_VERSION = 31;
 
 // Evidence files an applicant uploads for a verification panel do NOT live in
 // this database (schema v28). They sit in a separate evidence database next to
@@ -164,12 +164,22 @@ export const COURT_TABLES = `
     recorded_at INTEGER NOT NULL,
     PRIMARY KEY (case_id, round, juror_account_id)
   );
+  -- This node's queue (schema v31 shape). source: 'local' (this node's API) or
+  -- 'peer:<key>' (gossip, by the sender's authenticated key), for per-source
+  -- shares. op_key: hash of the operation's canonical fields, one row per
+  -- operation however its signature is written. op_timestamp: when it was
+  -- signed (staleness is judged on this, not on created_at). op_bytes: its
+  -- wire size, for the block lane's byte budget.
   CREATE TABLE IF NOT EXISTS pending_court_operations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     account_id TEXT NOT NULL,
     signature TEXT NOT NULL UNIQUE,
     op_json TEXT NOT NULL,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    source TEXT NOT NULL DEFAULT 'local',
+    op_key TEXT NOT NULL UNIQUE,
+    op_timestamp INTEGER NOT NULL,
+    op_bytes INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS idx_court_cases_defendant ON court_cases(defendant_id, status);
   CREATE INDEX IF NOT EXISTS idx_court_cases_status ON court_cases(status);
@@ -179,6 +189,8 @@ export const COURT_TABLES = `
   CREATE INDEX IF NOT EXISTS idx_court_held_account ON court_held_stakes(account_id);
   CREATE INDEX IF NOT EXISTS idx_court_duty_account ON court_juror_duty(juror_account_id, recorded_at);
   CREATE INDEX IF NOT EXISTS idx_pending_court_ops_created ON pending_court_operations(created_at);
+  CREATE INDEX IF NOT EXISTS idx_pending_court_ops_source ON pending_court_operations(source, id);
+  CREATE INDEX IF NOT EXISTS idx_pending_court_ops_signed ON pending_court_operations(op_timestamp);
 `;
 
 const TABLES = `
@@ -1396,5 +1408,13 @@ function runMigrations(db: DatabaseSync, from: number, _to: number): void {
     if (!blockCols.some((c) => c.name === 'court_operations')) {
       db.exec('ALTER TABLE blocks ADD COLUMN court_operations TEXT');
     }
+  }
+  if (from < 31) {
+    // Court fixes (wave 4). The node-local court queue gains its source, a
+    // content key, the signing time and the wire size; its rows are only
+    // waiting operations, so it is rebuilt empty (senders resend what never
+    // landed). New court consensus tables come from COURT_TABLES.
+    db.exec('DROP TABLE IF EXISTS pending_court_operations');
+    db.exec(COURT_TABLES);
   }
 }
