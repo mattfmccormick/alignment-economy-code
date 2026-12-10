@@ -55,6 +55,7 @@ import { PRECISION } from '../src/core/constants.js';
 import { signVote } from '../src/core/consensus/votes.js';
 import { VoteSet } from '../src/core/consensus/vote-aggregator.js';
 import { buildCommitCertificate } from '../src/core/consensus/commit-certificate.js';
+import { chainDomainFor } from '../src/core/consensus/chain-domain.js';
 
 function freshDb(): DatabaseSync {
   const db = new DatabaseSync(':memory:');
@@ -174,7 +175,9 @@ describe('Phase 38: BFT catch-up sync', () => {
     // A syncing node only accepts a block that comes with proof it was
     // finalized: a commit certificate it can check against its own validator
     // set. On a real chain onCommit stores it; here the one validator signs.
-    const precommits = new VoteSet('precommit', 1, 0, source.set);
+    // Votes sign over this chain's domain (network id + genesis hash).
+    const chainDomain = chainDomainFor(source.db);
+    const precommits = new VoteSet('precommit', 1, 0, source.set, { chainDomain });
     precommits.addVote(
       signVote({
         kind: 'precommit',
@@ -184,6 +187,7 @@ describe('Phase 38: BFT catch-up sync', () => {
         validatorAccountId: validatorAccountId,
         validatorPublicKey: validatorIdentity.publicKey,
         validatorSecretKey: validatorIdentity.secretKey,
+        chainDomain,
       }),
     );
     const cert1 = buildCommitCertificate(precommits);
