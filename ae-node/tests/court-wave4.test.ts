@@ -27,7 +27,10 @@ import { ARGUMENT_RETENTION_DAYS, getCourtCase, MAX_TEXT_CHARS_PER_PARTY, valida
 import { courtArgumentContentHash } from '../src/court/argument-hash.js';
 import { eligibleJurors, jurySeed, MAX_JURY_DRAWS_PER_BLOCK } from '../src/court/jury.js';
 import { PRECISION } from '../src/core/constants.js';
-import { fileCase, seatJury, vote } from './helpers/court-case.js';
+import { commitOp, fileCase, jurorNames, seatJury, vote } from './helpers/court-case.js';
+import { openNode } from './helpers/lane-chain.js';
+import { validateGenesisSpec } from '../src/node/genesis-config.js';
+import { buildContinuationSpec, formatContinuationSpec } from '../src/node/continuation.js';
 import { registerMiner } from '../src/mining/registration.js';
 import { checkBlockContentIntegrity } from '../src/network/block-validator.js';
 import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
@@ -529,6 +532,49 @@ describe('11. a frozen challenger cannot pay anyone out of their stakes', () => 
     assert.equal(caseRow(nodes[0], caseB).final_verdict, 'innocent');
     assert.equal(balances(nodes[0], bob).earned, bobBefore + amount);
     assert.equal(nodes[0].prepare('SELECT COUNT(*) AS n FROM court_deferred_payouts').get()!.n, 0);
+    assert.deepEqual(courtState(nodes[1]), courtState(nodes[0]));
+  });
+});
+
+describe('6. open cases carry across a continuation genesis', () => {
+  it('converts heights, gives a waiting case a fresh seed, and gives a voting jury its stakes back and a fresh round', () => {
+    const net = makeCourtNetwork({ jurors: 9, extra: ['carol'] });
+    const old = openCourtNode(net);
+    // Case A: its jury has sealed its votes (revealing) when the chain stops.
+    const caseA = openOn(net, [old], 'alice', 'bob');
+    const jury = seatJury(net, [old], caseA);
+    const stakesBack = new Map(jury.map((n) => [n, balances(old, net.actor(n).accountId)]));
+    const lockedBefore = new Map(jury.map((n) => [n, stakesBack.get(n)!.locked - BigInt((old.prepare('SELECT stake FROM court_jurors WHERE case_id = ? AND juror_account_id = ?').get(caseA, net.actor(n).accountId) as { stake: string }).stake)]));
+    commitCourt([old], { court: jury.map((n) => commitOp(net, old, n, caseA, 1, 'human')) });
+    assert.equal(caseRow(old, caseA).status, 'revealing');
+    // Case B: moved to trial in the last block, its seed block not yet made.
+    const caseB = openOn(net, [old], 'alice', 'carol');
+    commitCourt([old], { court: [net.sign(old, 'carol', { type: 'court_demand_trial', caseId: caseB })] });
+    const head = getLatestBlock(old)!;
+    assert.equal(caseRow(old, caseB).jury_seed_height, head.number + 2);
+    const filedA = caseRow(old, caseA).filed_height as number;
+
+    const spec = validateGenesisSpec(
+      JSON.parse(formatContinuationSpec(buildContinuationSpec(old, { height: head.number, networkId: 'ae-test-court-next', genesisTimestamp: head.timestamp + 100 }))),
+    );
+    const nodes = [openNode(spec), openNode(spec)];
+    for (const db of nodes) {
+      assert.equal(caseRow(db, caseA).status, 'jury_pending');
+      assert.equal(caseRow(db, caseA).jury_seed_height, 2);
+      assert.equal(caseRow(db, caseA).filed_height, filedA - head.number);
+      assert.equal(caseRow(db, caseB).jury_seed_height, 2);
+      assert.equal(db.prepare('SELECT COUNT(*) AS n FROM court_votes WHERE case_id = ?').get(caseA)!.n, 0);
+      assert.equal(db.prepare('SELECT COUNT(*) AS n FROM court_jurors WHERE case_id = ?').get(caseA)!.n, 0);
+      for (const n of jury) assert.equal(balances(db, net.actor(n).accountId).locked, lockedBefore.get(n)!, `${n}: stake back in full`);
+    }
+    assert.deepEqual(courtState(nodes[1]), courtState(nodes[0]));
+    // The new chain draws new juries for both, and their votes can be revealed.
+    advanceBlocks(nodes, 4);
+    for (const id of [caseA, caseB]) assert.equal(caseRow(nodes[0], id).status, 'voting');
+    const newJury = jurorNames(net, nodes[0], caseA, 1);
+    vote(net, nodes, caseA, Object.fromEntries(newJury.map((n) => [n, 'human' as const])));
+    assert.equal(caseRow(nodes[0], caseA).status, 'verdict_pending');
+    assert.equal(caseRow(nodes[0], caseA).first_verdict, 'innocent');
     assert.deepEqual(courtState(nodes[1]), courtState(nodes[0]));
   });
 });

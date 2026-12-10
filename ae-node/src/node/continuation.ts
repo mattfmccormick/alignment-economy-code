@@ -24,9 +24,10 @@
 // every genesis file it also lists the full settings map (protocolParams),
 // which must equal the carried protocol_params rows. What is not: block
 // and transaction history, and node-local data (contacts, pending queues,
-// uploaded evidence files). A carried open case keeps its old-chain heights
-// (filed_height, jury_seed_height); the new chain counts from 0 again, so a
-// case waiting on a jury seed waits until the new chain reaches that height.
+// uploaded evidence files). Open court cases are adapted to the new chain
+// after the import (court/continuation.ts: heights converted, fresh jury
+// seeds, and sealed votes that could never be revealed replaced by a new
+// jury round).
 //
 // The new network id is required, not optional: payments and requests are
 // signed for one network id, and the old chain's transaction history is not
@@ -38,6 +39,7 @@
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { deriveAccountId } from '../core/crypto.js';
+import { carryCourtIntoContinuation } from '../court/continuation.js';
 import { getLatestBlock } from '../core/block.js';
 import { readStoredNetworkId } from '../core/network-id.js';
 import { SqliteValidatorSet } from '../core/consensus/SqliteValidatorSet.js';
@@ -562,6 +564,9 @@ export function importContinuationState(db: DatabaseSync, c: ContinuationSpec, g
   );
   db.exec('DELETE FROM validator_jail WHERE jailed_until_height <= 0');
   db.prepare('UPDATE validator_unbonding SET started_height = started_height - ?').run(c.previous.height);
+
+  // 6. Open court cases onto the new chain.
+  carryCourtIntoContinuation(db, c.previous.height, genesisTimestamp);
 }
 
 // ── File format ─────────────────────────────────────────────────────────
