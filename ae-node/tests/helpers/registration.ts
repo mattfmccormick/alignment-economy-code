@@ -13,7 +13,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { setParam } from '../../src/config/params.js';
 import { generateKeyPair, type KeyPair } from '../../src/core/crypto.js';
-import { getNetworkId } from '../../src/core/network-id.js';
+import { chainDomain, type ChainDomain } from '../../src/core/chain-domain.js';
 import { getLatestBlock } from '../../src/core/block.js';
 import { runTransaction } from '../../src/db/connection.js';
 import {
@@ -33,14 +33,18 @@ export function lowerRegistrationPow(db: DatabaseSync, bits: number = TEST_POW_B
   setParam(db, REGISTRATION_POW_BITS_PARAM, bits);
 }
 
-/** A complete, valid registration for `kp` on this database's network. */
+/**
+ * A complete, valid registration for `kp` on this database's chain. Pass
+ * networkId (or a whole domain) to sign one for another chain instead.
+ */
 export function testRegistration(
   db: DatabaseSync,
   kp: KeyPair = generateKeyPair(),
-  opts: { type?: AccountType; powBits?: number; networkId?: string } = {},
+  opts: { type?: AccountType; powBits?: number; networkId?: string; domain?: ChainDomain } = {},
 ): AccountRegistration {
+  const own = chainDomain(db);
   return signAccountRegistration({
-    networkId: opts.networkId ?? getNetworkId(db),
+    domain: opts.domain ?? { ...own, networkId: opts.networkId ?? own.networkId },
     publicKey: kp.publicKey,
     privateKey: kp.privateKey,
     type: opts.type,

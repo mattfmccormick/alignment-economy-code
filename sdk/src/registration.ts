@@ -4,29 +4,35 @@
 // A node no longer creates an account the moment it is asked. The account
 // rides a block, and to get there the registration carries two proofs:
 //
-//   Signature by the account's own ML-DSA-65 key over four lines joined with
+//   Signature by the account's own ML-DSA-65 key over five lines joined with
 //   "\n" (no trailing newline):
-//     ae-account-register-v1
+//     ae-account-register-v2
 //     <networkId>        from GET /api/v1/status
+//     <genesisHash>      from GET /api/v1/status (the chain's block 0 hash)
 //     <accountId>        first 20 bytes of sha256(publicKey), hex
 //     <type>             individual | company | government | ai_bot
 //
-//   Proof of work: sha256 of
-//     "ae-account-pow-v1\n<networkId>\n<publicKey>\n<nonce>"
-//   (publicKey lowercase hex, nonce a base-10 integer) must start with
-//   `powBits` zero bits. GET /status reports the number as
-//   accountRegistration.powBits (protocol default 20, about a million tries).
+//   Proof of work over that signature: sha256 of
+//     "ae-account-pow-v2\n<networkId>\n<publicKey>\n<sigHash>\n<nonce>"
+//   (publicKey lowercase hex, sigHash the sha256 of the signature's raw bytes
+//   as lowercase hex, nonce a base-10 integer) must start with `powBits` zero
+//   bits. Sign first, then search. GET /status reports the number as
+//   accountRegistration.powBits: the protocol base (default 20, about a million
+//   tries), plus a bit more in an hour when many accounts join.
 //
 // POST /accounts then answers { accountId, pending: true }; the account exists
-// once a block carries it (AlignmentEconomyClient.waitForAccount).
+// once a block carries it (AlignmentEconomyClient.waitForAccount). If a busy
+// hour raises the difficulty before it lands, the node drops it from its queue;
+// send a fresh registration made with the new number.
 
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, deriveAccountId, hexToBytes } from './crypto.js';
 import type { AccountType } from './types.js';
+import type { ChainDomain } from './signing.js';
 
-export const ACCOUNT_REGISTRATION_SIGNATURE_PREFIX = 'ae-account-register-v1';
-export const ACCOUNT_REGISTRATION_POW_PREFIX = 'ae-account-pow-v1';
+export const ACCOUNT_REGISTRATION_SIGNATURE_PREFIX = 'ae-account-register-v2';
+export const ACCOUNT_REGISTRATION_POW_PREFIX = 'ae-account-pow-v2';
 /** The protocol default difficulty, used when a node does not report one. */
 export const DEFAULT_REGISTRATION_POW_BITS = 20;
 
@@ -46,8 +52,20 @@ export interface RegistrationProgress {
   percent: number;
 }
 
-export function accountRegistrationSigningString(input: { networkId: string; accountId: string; type: AccountType }): string {
-  return [ACCOUNT_REGISTRATION_SIGNATURE_PREFIX, input.networkId, input.accountId, input.type].join('\n');
+export function accountRegistrationSigningString(input: {
+  networkId: string;
+  genesisHash: string;
+  accountId: string;
+  type: AccountType;
+}): string {
+  return [ACCOUNT_REGISTRATION_SIGNATURE_PREFIX, input.networkId, input.genesisHash, input.accountId, input.type].join(
+    '\n',
+  );
+}
+
+/** sha256 (lowercase hex) of a hex signature's raw bytes: how the proof of work names the signature. */
+export function registrationSignatureHash(signatureHex: string): string {
+  return bytesToHex(sha256(hexToBytes(signatureHex)));
 }
 
 /** Leading zero bits of a digest, most significant bit of the first byte first. */
@@ -63,10 +81,13 @@ export function leadingZeroBits(digest: Uint8Array): number {
   return bits;
 }
 
-/** The zero bits `nonce` earns for this key on this network. */
-export function registrationPowZeroBits(networkId: string, publicKey: string, nonce: number): number {
-  const text = `${ACCOUNT_REGISTRATION_POW_PREFIX}\n${networkId}\n${publicKey.toLowerCase()}\n${nonce}`;
-  return leadingZeroBits(sha256(new TextEncoder().encode(text)));
+function powPrefix(networkId: string, publicKey: string, signatureHex: string): string {
+  return `${ACCOUNT_REGISTRATION_POW_PREFIX}\n${networkId}\n${publicKey.toLowerCase()}\n${registrationSignatureHash(signatureHex)}\n`;
+}
+
+/** The zero bits `nonce` earns for this key and signature on this network. */
+export function registrationPowZeroBits(networkId: string, publicKey: string, signatureHex: string, nonce: number): number {
+  return leadingZeroBits(sha256(new TextEncoder().encode(powPrefix(networkId, publicKey, signatureHex) + String(nonce))));
 }
 
 const yieldToEventLoop = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
@@ -79,12 +100,13 @@ const yieldToEventLoop = (): Promise<void> => new Promise((resolve) => setTimeou
 export async function findRegistrationNonce(
   networkId: string,
   publicKey: string,
+  signatureHex: string,
   bits: number,
   opts: { onProgress?: (p: RegistrationProgress) => void; signal?: AbortSignal; sliceMs?: number } = {},
 ): Promise<number> {
   const encoder = new TextEncoder();
   // Hash the fixed prefix once; each try only adds the nonce digits.
-  const base = sha256.create().update(encoder.encode(`${ACCOUNT_REGISTRATION_POW_PREFIX}\n${networkId}\n${publicKey.toLowerCase()}\n`));
+  const base = sha256.create().update(encoder.encode(powPrefix(networkId, publicKey, signatureHex)));
   const work = sha256.create();
   const digest = new Uint8Array(32);
   const expected = 2 ** bits;
@@ -106,9 +128,10 @@ export async function findRegistrationNonce(
   }
 }
 
-/** Sign a registration with the account's own key and do its proof of work. */
+/** Sign a registration with the account's own key, then do the proof of work over that signature. */
 export async function signAccountRegistration(args: {
-  networkId: string;
+  /** The chain to join: networkId and genesisHash from GET /status. */
+  domain: ChainDomain;
   publicKey: string;
   privateKey: string;
   type?: AccountType;
@@ -119,9 +142,16 @@ export async function signAccountRegistration(args: {
   const publicKey = args.publicKey.toLowerCase();
   const type = args.type ?? 'individual';
   const accountId = deriveAccountId(publicKey);
-  const message = new TextEncoder().encode(accountRegistrationSigningString({ networkId: args.networkId, accountId, type }));
+  const message = new TextEncoder().encode(
+    accountRegistrationSigningString({
+      networkId: args.domain.networkId,
+      genesisHash: args.domain.genesisHash,
+      accountId,
+      type,
+    }),
+  );
   const signature = bytesToHex(ml_dsa65.sign(message, hexToBytes(args.privateKey)));
-  const nonce = await findRegistrationNonce(args.networkId, publicKey, args.powBits, {
+  const nonce = await findRegistrationNonce(args.domain.networkId, publicKey, signature, args.powBits, {
     onProgress: args.onProgress,
     signal: args.signal,
   });

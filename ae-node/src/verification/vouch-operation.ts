@@ -30,6 +30,7 @@
 
 import { DatabaseSync } from 'node:sqlite';
 import { sha256, sign, verify } from '../core/crypto.js';
+import { chainDomain, chainOpSigningBytes, derivedIdSeed, type ChainDomain } from '../core/chain-domain.js';
 import { createVouch, withdrawVouch } from './vouching.js';
 import { verificationStore } from './panel.js';
 import { getPolicy } from './policy.js';
@@ -65,7 +66,9 @@ export type VouchOperation = VouchOpCreate | VouchOpWithdraw;
  * Stable, fixed-order fingerprint of one operation. None of the values can
  * contain a pipe (hex ids, an integer, a decimal), so no escaping is needed.
  * The 'vouch_create' / 'vouch_withdraw' tag keeps the two shapes from ever
- * producing the same bytes.
+ * producing the same bytes. The signature covers them behind the chain prefix
+ * (core/chain-domain.ts: network id and genesis hash), so a vouch signed for
+ * one chain is not valid on another.
  */
 function canonicalBytesFor(op: VouchOperation): string {
   if (op.type === 'vouch_create') {
@@ -75,19 +78,23 @@ function canonicalBytesFor(op: VouchOperation): string {
 }
 
 /**
- * The deterministic vouch id for a create operation: a hash of the voucher's
- * signature. Every node derives the same id from the same signed bytes, so the
- * vouches table stays identical and a later withdrawal can name the vouch.
+ * The deterministic vouch id for a create operation: a hash of the chain and
+ * the voucher's signature. Every node derives the same id from the same signed
+ * bytes, so the vouches table stays identical and a later withdrawal can name
+ * the vouch.
  */
-export function deriveVouchId(createOp: VouchOpCreate): string {
-  return sha256(`vouch.id.v1\n${createOp.signature}`).slice(0, 40);
+export function deriveVouchId(createOp: VouchOpCreate, domain: ChainDomain): string {
+  return sha256(derivedIdSeed(domain, 'vouch.id.v2', createOp.signature)).slice(0, 40);
 }
 
 export type SignVouchCreateInput = Omit<VouchOpCreate, 'type' | 'signature'> & {
   voucherPrivateKey: string;
+  /** The chain this vouch is for: chainDomain(db), or networkId + genesisHash from /status. */
+  domain: ChainDomain;
 };
 export type SignVouchWithdrawInput = Omit<VouchOpWithdraw, 'type' | 'signature'> & {
   voucherPrivateKey: string;
+  domain: ChainDomain;
 };
 
 export function signVouchCreate(input: SignVouchCreateInput): VouchOpCreate {
@@ -98,7 +105,7 @@ export function signVouchCreate(input: SignVouchCreateInput): VouchOpCreate {
     stakePercent: input.stakePercent,
     timestamp: input.timestamp,
   };
-  const bytes = new TextEncoder().encode(canonicalBytesFor(unsigned as VouchOperation));
+  const bytes = chainOpSigningBytes(input.domain, canonicalBytesFor(unsigned as VouchOperation));
   return { ...unsigned, signature: sign(bytes, input.voucherPrivateKey) };
 }
 
@@ -109,16 +116,17 @@ export function signVouchWithdraw(input: SignVouchWithdrawInput): VouchOpWithdra
     vouchId: input.vouchId,
     timestamp: input.timestamp,
   };
-  const bytes = new TextEncoder().encode(canonicalBytesFor(unsigned as VouchOperation));
+  const bytes = chainOpSigningBytes(input.domain, canonicalBytesFor(unsigned as VouchOperation));
   return { ...unsigned, signature: sign(bytes, input.voucherPrivateKey) };
 }
 
 /**
- * Verify an operation's signature against the voucher's account public key.
- * Pure; does not touch the DB. Returns false on any structural problem instead
- * of throwing, so a block-validation loop can drop the bad ones.
+ * Verify an operation's signature against the voucher's account public key,
+ * for the chain `domain` names. Pure; does not touch the DB. Returns false on
+ * any structural problem instead of throwing, so a block-validation loop can
+ * drop the bad ones.
  */
-export function verifyVouchOperation(op: VouchOperation, voucherPublicKey: string): boolean {
+export function verifyVouchOperation(op: VouchOperation, voucherPublicKey: string, domain: ChainDomain): boolean {
   try {
     if (op.type !== 'vouch_create' && op.type !== 'vouch_withdraw') return false;
     if (typeof op.voucherId !== 'string' || op.voucherId.length === 0) return false;
@@ -130,8 +138,7 @@ export function verifyVouchOperation(op: VouchOperation, voucherPublicKey: strin
     } else if (typeof op.vouchId !== 'string' || op.vouchId.length === 0) {
       return false;
     }
-    const bytes = new TextEncoder().encode(canonicalBytesFor(op));
-    return verify(bytes, op.signature, voucherPublicKey);
+    return verify(chainOpSigningBytes(domain, canonicalBytesFor(op)), op.signature, voucherPublicKey);
   } catch {
     return false;
   }
@@ -178,7 +185,7 @@ export function applyVouchOperation(
 ): void {
   const verif = verificationStore(db);
   if (op.type === 'vouch_create') {
-    const id = deriveVouchId(op);
+    const id = deriveVouchId(op, chainDomain(db));
     // Already applied? (re-delivery / re-replay)
     if (verif.findActiveVouchById(id)) return;
     if (validateVouchOperationApplicable(db, op) !== null) return;
@@ -218,7 +225,7 @@ export function validateVouchOperationApplicable(db: DatabaseSync, op: VouchOper
     if (stake === 0n) return 'stake rounds to zero';
     if (stake > voucher.earnedBalance) return 'insufficient earned balance for the stake';
     // A withdrawn vouch keeps its row, so its derived id is taken for good.
-    if (db.prepare('SELECT 1 FROM vouches WHERE id = ?').get(deriveVouchId(op))) return 'vouch already exists';
+    if (db.prepare('SELECT 1 FROM vouches WHERE id = ?').get(deriveVouchId(op, chainDomain(db)))) return 'vouch already exists';
   } else {
     const vouch = verificationStore(db).findActiveVouchById(op.vouchId);
     if (!vouch) return `active vouch not found: ${op.vouchId}`;

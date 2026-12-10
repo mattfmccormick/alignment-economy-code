@@ -4,8 +4,9 @@
 // request. Only the sha256 of each file and the node's address ride the chain,
 // inside the signed panel_create. Miners fetch the bytes from that node with a
 // signed request, and the node hands them out only to the applicant or an
-// active miner while the panel is open. The files are deleted when the panel
-// completes, expires or is withdrawn.
+// active miner while the panel is open. The files are deleted when the block
+// that closes the panel (complete, expired or withdrawn) applies, and they live
+// in the node's evidence database, never the consensus database.
 
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -32,11 +33,16 @@ import {
   verifyPanelOperation,
 } from '../src/verification/panel-operation.js';
 import { verificationStore } from '../src/verification/panel.js';
-import { sniffMediaType } from '../src/verification/evidence-files.js';
+import { attachDraftsToPanel, evidenceStoreFor, sniffMediaType } from '../src/verification/evidence-files.js';
 import { isValidEvidenceHostUrl, normalizeApiPublicUrl } from '../src/verification/evidence-host.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
 import { PRECISION } from '../src/core/constants.js';
 import { signedBody, signedHeaders } from './helpers/auth.js';
+import { chainDomain } from '../src/core/chain-domain.js';
+
+// What chainDomain() reads on a fresh test database (no genesis block), for
+// signing and hashing that never touches one.
+const PURE_DOMAIN = { networkId: 'ae-local', genesisHash: 'no-genesis' };
 
 // ── Fixtures ──────────────────────────────────────────────────────────────
 
@@ -107,9 +113,16 @@ async function signedGet(base: string, path: string, who: Person) {
   return fetch(base + path, { headers: signedHeaders(path, who.id, who.privateKey) });
 }
 
+/** The chain the node at `base` signs under, read from /status the way the wallet does. */
+async function domainOf(base: string) {
+  const st = (await (await fetch(base + '/api/v1/status')).json()) as any;
+  return { networkId: st.networkId as string, genesisHash: st.genesisHash as string };
+}
+
 /** Sign and submit a panel_create committing to `hashes`, hosted at `host`. */
 async function requestPanel(base: string, who: Person, hashes: string[], host: string) {
-  const op = signPanelCreate({
+  const domain = await domainOf(base);
+  const op = signPanelCreate({ domain,
     accountId: who.id,
     timestamp: nowSec(),
     accountPrivateKey: who.privateKey,
@@ -117,19 +130,24 @@ async function requestPanel(base: string, who: Person, hashes: string[], host: s
     evidenceHost: host,
   });
   const r = await post(base, '/api/v1/verification/panels', who, { op });
-  return { ...r, op, panelId: derivePanelId(op) };
+  return { ...r, op, panelId: derivePanelId(op, domain) };
 }
 
 let height = 1;
 /** Commit whatever panel ops this node has queued in one block at `ts`. */
 function commitBlock(db: DatabaseSync, ts: number): void {
-  const ops = drainPanelOperations(db);
+  const ops = drainPanelOperations(db, undefined, ts);
   applyBlockOperations(db, { panelOperations: ops }, ts, ++height);
   removeAppliedPanelOperations(db, ops);
 }
 
+/** Rows in this node's evidence database (never the consensus database). */
 function evidenceRowCount(db: DatabaseSync, where = '1=1', ...args: string[]): number {
-  return (db.prepare(`SELECT COUNT(*) AS c FROM evidence_files WHERE ${where}`).get(...args) as { c: number }).c;
+  return (
+    evidenceStoreFor(db).db.prepare(`SELECT COUNT(*) AS c FROM evidence_files WHERE ${where}`).get(...args) as {
+      c: number;
+    }
+  ).c;
 }
 
 beforeEach(() => {
@@ -287,12 +305,31 @@ describe('evidence upload', () => {
 
 // ── Panel request, review access, retention ───────────────────────────────
 
-/** Alice uploads one photo and requests a panel; the block commits it. */
+/**
+ * Alice uploads one photo and requests a panel; the block at `ts` commits it.
+ * A panel op is good for a day, so one opened in the past is signed at that
+ * time and goes straight into the block (the API would call it stale).
+ */
 async function openPanelWithEvidence(db: DatabaseSync, base: string, alice: Person, ts = nowSec()) {
   const bytes = jpeg();
   const up = await upload(base, alice, 'image/jpeg', bytes);
   assert.equal(up.status, 200, JSON.stringify(up.body));
   const hash = up.body.data.file.hash as string;
+  if (Math.abs(ts - nowSec()) > 300) {
+    const op = signPanelCreate({
+      domain: chainDomain(db),
+      accountId: alice.id,
+      timestamp: ts,
+      accountPrivateKey: alice.privateKey,
+      evidenceHashes: [hash],
+      evidenceHost: up.body.data.host,
+    });
+    const panelId = derivePanelId(op, chainDomain(db));
+    attachDraftsToPanel(evidenceStoreFor(db), alice.id, [hash], panelId, ts, ts);
+    applyBlockOperations(db, { panelOperations: [op] }, ts, ++height);
+    assert.ok(verificationStore(db).findPanelById(panelId), 'the past review opened');
+    return { bytes, hash, panelId };
+  }
   const req = await requestPanel(base, alice, [hash], up.body.data.host);
   assert.equal(req.status, 200, JSON.stringify(req.body));
   assert.equal(req.body.data.panelId, req.panelId);
@@ -428,7 +465,7 @@ describe('panel evidence: retention', () => {
     assert.equal(evidenceRowCount(db, 'panel_id = ?', panelId), 1);
 
     // One active miner, so the panel's target is one score.
-    const score = signPanelScore({ accountId: reviewer.id, panelId, score: 90, timestamp: t0 + 10, accountPrivateKey: reviewer.privateKey });
+    const score = signPanelScore({ domain: chainDomain(db), accountId: reviewer.id, panelId, score: 90, timestamp: t0 + 10, accountPrivateKey: reviewer.privateKey });
     applyBlockOperations(db, { panelOperations: [score] }, t0 + 20, ++height);
 
     assert.equal(verificationStore(db).findPanelById(panelId)!.status, 'complete');
@@ -450,7 +487,7 @@ describe('panel evidence: retention', () => {
 
     // A miner's score in the first block past the deadline is skipped, and the
     // sweep in that same block closes the panel.
-    const late = signPanelScore({ accountId: reviewer.id, panelId, score: 90, timestamp: deadline + 5, accountPrivateKey: reviewer.privateKey });
+    const late = signPanelScore({ domain: chainDomain(db), accountId: reviewer.id, panelId, score: 90, timestamp: deadline + 5, accountPrivateKey: reviewer.privateKey });
     applyBlockOperations(db, { panelOperations: [late] }, deadline + 10, ++height);
     const panel = verificationStore(db).findPanelById(panelId)!;
     assert.equal(panel.status, 'expired');
@@ -462,7 +499,7 @@ describe('panel evidence: retention', () => {
     assert.equal(((await res.json()) as any).error.code, 'PANEL_CLOSED');
   });
 
-  it('the owner withdraws: files are deleted at once and the panel closes on chain', async () => {
+  it('the owner withdraws: the panel closes on chain, and only then are the files deleted', async () => {
     const db = freshDb();
     const base = await startApp(db);
     const alice = person(db);
@@ -470,14 +507,20 @@ describe('panel evidence: retention', () => {
     const t0 = nowSec();
     const { hash, panelId } = await openPanelWithEvidence(db, base, alice, t0);
 
-    const op = signPanelWithdraw({ accountId: alice.id, panelId, timestamp: nowSec(), accountPrivateKey: alice.privateKey });
+    const op = signPanelWithdraw({ domain: chainDomain(db), accountId: alice.id, panelId, timestamp: nowSec(), accountPrivateKey: alice.privateKey });
     const r = await post(base, `/api/v1/verification/panels/${panelId}/withdraw`, alice, { op });
     assert.equal(r.status, 200, JSON.stringify(r.body));
-    assert.equal(r.body.data.deletedFiles, 1);
-    assert.equal(evidenceRowCount(db, 'account_id = ?', alice.id), 0, 'deleted before the block commits');
+    assert.equal(r.body.data.filesToDelete, 1);
+    // Until the withdrawal is on chain the panel is still open, and miners may
+    // still be reviewing it: the files stay (they used to go right here).
+    assert.equal(evidenceRowCount(db, 'account_id = ?', alice.id), 1, 'kept until the block commits');
+    const stillOpen = await signedGet(base, `/api/v1/evidence/panels/${panelId}/files/${hash}`, reviewer);
+    assert.equal(stillOpen.status, 200, 'a miner can still open them while the panel is open on chain');
+    await stillOpen.arrayBuffer();
 
     commitBlock(db, t0 + 30);
     assert.equal(verificationStore(db).findPanelById(panelId)!.status, 'withdrawn');
+    assert.equal(evidenceRowCount(db, 'account_id = ?', alice.id), 0, 'deleted when the withdrawal applied');
     const res = await signedGet(base, `/api/v1/evidence/panels/${panelId}/files/${hash}`, reviewer);
     assert.equal(res.status, 410);
 
@@ -492,7 +535,7 @@ describe('panel evidence: retention', () => {
     const alice = person(db);
     const mallory = person(db);
     const { panelId } = await openPanelWithEvidence(db, base, alice);
-    const op = signPanelWithdraw({ accountId: mallory.id, panelId, timestamp: nowSec(), accountPrivateKey: mallory.privateKey });
+    const op = signPanelWithdraw({ domain: chainDomain(db), accountId: mallory.id, panelId, timestamp: nowSec(), accountPrivateKey: mallory.privateKey });
     const r = await post(base, `/api/v1/verification/panels/${panelId}/withdraw`, mallory, { op });
     assert.equal(r.status, 400);
     assert.equal(evidenceRowCount(db, 'panel_id = ?', panelId), 1);
@@ -535,21 +578,21 @@ describe('panel lane: evidence commitment shape', () => {
   const base = { accountId: 'acct-1', timestamp: 1_700_000_000, accountPrivateKey: kp.privateKey };
 
   it('accepts a signed create with sorted hashes and a plain host', () => {
-    const op = signPanelCreate({ ...base, evidenceHashes: [H2, H1], evidenceHost: 'https://node.example.org/ae' });
+    const op = signPanelCreate({ domain: PURE_DOMAIN, ...base, evidenceHashes: [H2, H1], evidenceHost: 'https://node.example.org/ae' });
     assert.deepEqual(op.evidenceHashes, [H1, H2], 'signer sorts');
     assert.equal(panelOperationShapeProblem(op), null);
-    assert.equal(verifyPanelOperation(op, kp.publicKey), true);
+    assert.equal(verifyPanelOperation(op, kp.publicKey, PURE_DOMAIN), true);
     // A call-only request (no files) is still allowed.
-    const bare = signPanelCreate(base);
+    const bare = signPanelCreate({ domain: PURE_DOMAIN, ...base });
     assert.equal(panelOperationShapeProblem(bare), null);
-    assert.equal(verifyPanelOperation(bare, kp.publicKey), true);
+    assert.equal(verifyPanelOperation(bare, kp.publicKey, PURE_DOMAIN), true);
   });
 
   it('refuses unsigned extra fields, bad hosts, unsorted or duplicate hashes', () => {
-    const op = signPanelCreate({ ...base, evidenceHashes: [H1], evidenceHost: 'https://node.example.org' });
+    const op = signPanelCreate({ domain: PURE_DOMAIN, ...base, evidenceHashes: [H1], evidenceHost: 'https://node.example.org' });
     const junk = { ...op, note: 'parked on chain' };
     assert.match(panelOperationShapeProblem(junk)!, /unexpected field/);
-    assert.equal(verifyPanelOperation(junk as any, kp.publicKey), false);
+    assert.equal(verifyPanelOperation(junk as any, kp.publicKey, PURE_DOMAIN), false);
 
     for (const host of [
       'javascript:alert(1)',
@@ -572,11 +615,11 @@ describe('panel lane: evidence commitment shape', () => {
   it('apply skips a malformed op without touching state', () => {
     const db = freshDb();
     const alice = person(db);
-    const op = signPanelCreate({ accountId: alice.id, timestamp: 1_700_000_000, accountPrivateKey: alice.privateKey });
+    const op = signPanelCreate({ domain: chainDomain(db), accountId: alice.id, timestamp: 1_700_000_000, accountPrivateKey: alice.privateKey });
     applyPanelOperation(db, { ...op, extra: 1 } as any, 1_700_000_000);
-    assert.equal(verificationStore(db).findPanelById(derivePanelId(op)), null);
+    assert.equal(verificationStore(db).findPanelById(derivePanelId(op, chainDomain(db))), null);
     applyPanelOperation(db, op, 1_700_000_000);
-    assert.ok(verificationStore(db).findPanelById(derivePanelId(op)));
+    assert.ok(verificationStore(db).findPanelById(derivePanelId(op, chainDomain(db))));
   });
 
   it('host URL rules are pure and match the config normalizer', () => {

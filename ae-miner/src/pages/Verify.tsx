@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback } from 'react';
-import { api, type CallMessage, type PanelAssignment, type PanelDetail } from '../lib/api';
+import { api, getChainDomain, type CallMessage, type PanelAssignment, type PanelDetail } from '../lib/api';
 import { loadMinerWallet } from '../lib/keys';
 import { signPanelScore } from '../lib/crypto';
 import { wsClient } from '../lib/websocket';
@@ -136,6 +136,7 @@ export default function Verify() {
         proposedScore,
         timestamp,
         wallet.privateKey,
+        await getChainDomain(),
       );
       const res = await api.submitPanelScore(selectedPanelId, wallet, { op });
       if (res.success) {

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { fetchEvidenceFile, type EvidenceFetchResult, type Signer } from '../lib/api';
+import { safeEvidenceHost } from '../lib/evidence-host';
 
 /**
  * The applicant's photos and video, fetched from the node holding them and
@@ -50,8 +51,10 @@ export function EvidenceViewer({
   const [files, setFiles] = useState<Record<string, FileState>>({});
   const key = `${panelId}|${host ?? ''}|${hashes.join(',')}`;
 
+  const hostUrl = safeEvidenceHost(host);
+
   useEffect(() => {
-    if (!host || !signer || hashes.length === 0) return;
+    if (!host || !hostUrl || !signer || hashes.length === 0) return;
     let active = true;
     const urls: string[] = [];
     // A file with no entry yet shows as loading; each fills in as it lands.
@@ -94,11 +97,25 @@ export function EvidenceViewer({
     );
   }
 
+  if (!hostUrl) {
+    return (
+      <div className="p-3 bg-red/10 border border-red/30 rounded-lg text-sm text-white">
+        The applicant named an address for their files that is not a plain web address
+        {host ? <span className="font-mono break-all"> ({host})</span> : null}, so this app will not open it. Judge from
+        the call and the vouches, or leave this request for another miner.
+      </div>
+    );
+  }
+
   const states = hashes.map((h) => files[h] ?? ({ status: 'loading' } as FileState));
   const unreachable = states.some((s) => s.status === 'failed' && s.reason === 'unreachable');
 
   return (
     <div className="space-y-3">
+      <p className="text-xs text-muted">
+        Files come from <span className="font-mono text-white break-all">{hostUrl.host}</span>, the computer the
+        applicant named. Each is checked against its fingerprint before it is shown.
+      </p>
       {unreachable && (
         <div className="p-3 bg-gold/10 border border-gold/30 rounded-lg text-sm text-white">
           Could not reach the computer holding these files{host ? ` (${host})` : ''}. You cannot review them until it is

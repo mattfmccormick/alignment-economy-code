@@ -57,6 +57,7 @@ import { generateNodeIdentity } from '../src/network/node-identity.js';
 import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js';
 import { logger } from '../src/node/logger.js';
 import type { ValidatorKeystore } from '../src/node/genesis-init.js';
+import { chainDomain, type ChainDomain } from '../src/core/chain-domain.js';
 import { makeNetwork, openNode, commitOnAll, doubleVote, GENESIS_TS } from './helpers/lane-chain.js';
 
 const governable = registeredParamKeys().filter((k) => {
@@ -236,22 +237,6 @@ function buildWalkFixture() {
   const day = getCycleState(openNode(baseSpec)).currentDay;
 
   const t = (block: number) => GENESIS_TS + block * 10;
-  const product = signProductRegister({
-    accountId: tagger.id,
-    name: 'Chair',
-    category: 'furniture',
-    timestamp: t(1),
-    accountPrivateKey: tagger.privateKey,
-  });
-  const space = signSpaceRegister({
-    accountId: tagger.id,
-    name: 'Park',
-    spaceType: 'park',
-    collectionRate: 5,
-    timestamp: t(1),
-    accountPrivateKey: tagger.privateKey,
-  });
-  const panel = signPanelCreate({ accountId: applicant.id, timestamp: t(2), accountPrivateKey: applicant.privateKey });
   const candidateNode = generateNodeIdentity().publicKey;
   const candidateVrf = Ed25519VrfProvider.generateKeyPair().publicKey;
 
@@ -266,37 +251,69 @@ function buildWalkFixture() {
         accountPrivateKey: candidate.privateKey,
       }),
     ],
-    minerOperations: miners.map((m) => signMinerRegister({ accountId: m.id, timestamp: t(1), accountPrivateKey: m.privateKey })),
-    vouchOperations: [
-      signVouchCreate({ voucherId: voucher.id, vouchedId: applicant.id, stakePercent: 10, timestamp: t(1), voucherPrivateKey: voucher.privateKey }),
-    ],
-    taggingOperations: [product, space],
   };
   const block2 = {
     evidence: [doubleVote(validator, 1)],
-    panelOperations: [panel],
-    taggingOperations: [
-      signSupportiveSubmit({
-        accountId: tagger.id,
-        day,
-        tags: [{ productId: deriveProductId(product), minutesUsed: 600 }],
-        timestamp: t(2),
-        accountPrivateKey: tagger.privateKey,
-      }),
-      signAmbientSubmit({
-        accountId: tagger.id,
-        day,
-        tags: [{ spaceId: deriveSpaceId(space), minutesOccupied: 600 }],
-        timestamp: t(2),
-        accountPrivateKey: tagger.privateKey,
-      }),
-    ],
     parentCertificate: certSignedBy(1, [validator]),
   };
-  const block3Panel = miners.map((m) =>
-    signPanelScore({ accountId: m.id, panelId: derivePanelId(panel), score: 80, timestamp: t(3), accountPrivateKey: m.privateKey }),
-  );
-  return { net, validator, candidate, baseSpec, block1, block2, block3Panel, t };
+
+  // Vouch, miner, panel and tag ops are signed over the chain they are for
+  // (network id and genesis hash). Each walked value changes the genesis file,
+  // and so the genesis hash, so these are signed afresh for each chain.
+  const opsFor = (domain: ChainDomain) => {
+    const product = signProductRegister({
+      domain,
+      accountId: tagger.id,
+      name: 'Chair',
+      category: 'furniture',
+      timestamp: t(1),
+      accountPrivateKey: tagger.privateKey,
+    });
+    const space = signSpaceRegister({
+      domain,
+      accountId: tagger.id,
+      name: 'Park',
+      spaceType: 'park',
+      collectionRate: 5,
+      timestamp: t(1),
+      accountPrivateKey: tagger.privateKey,
+    });
+    const panel = signPanelCreate({ domain, accountId: applicant.id, timestamp: t(2), accountPrivateKey: applicant.privateKey });
+    return {
+      block1: {
+        minerOperations: miners.map((m) => signMinerRegister({ domain, accountId: m.id, timestamp: t(1), accountPrivateKey: m.privateKey })),
+        vouchOperations: [
+          signVouchCreate({ domain, voucherId: voucher.id, vouchedId: applicant.id, stakePercent: 10, timestamp: t(1), voucherPrivateKey: voucher.privateKey }),
+        ],
+        taggingOperations: [product, space],
+      },
+      block2: {
+        panelOperations: [panel],
+        taggingOperations: [
+          signSupportiveSubmit({
+            domain,
+            accountId: tagger.id,
+            day,
+            tags: [{ productId: deriveProductId(product, domain), minutesUsed: 600 }],
+            timestamp: t(2),
+            accountPrivateKey: tagger.privateKey,
+          }),
+          signAmbientSubmit({
+            domain,
+            accountId: tagger.id,
+            day,
+            tags: [{ spaceId: deriveSpaceId(space, domain), minutesOccupied: 600 }],
+            timestamp: t(2),
+            accountPrivateKey: tagger.privateKey,
+          }),
+        ],
+      },
+      block3Panel: miners.map((m) =>
+        signPanelScore({ domain, accountId: m.id, panelId: derivePanelId(panel, domain), score: 80, timestamp: t(3), accountPrivateKey: m.privateKey }),
+      ),
+    };
+  };
+  return { net, validator, candidate, baseSpec, block1, block2, opsFor, t };
 }
 
 type Fixture = ReturnType<typeof buildWalkFixture>;
@@ -337,12 +354,13 @@ function walk(fx: Fixture, key: string, value: unknown): WalkResult {
         .reduce((s, r) => s + BigInt(r.earned_balance) + BigInt(r.locked_balance), 0n) +
       BigInt((db.prepare('SELECT current_balance FROM fee_pool WHERE id = 1').get() as { current_balance: string }).current_balance);
     const before = sum();
-    commitOnAll([db], fx.block1, { dayCycle: true });
-    commitOnAll([db], fx.block2, { dayCycle: true });
+    const ops = fx.opsFor(chainDomain(db));
+    commitOnAll([db], { ...fx.block1, ...ops.block1 }, { dayCycle: true });
+    commitOnAll([db], { ...fx.block2, ...ops.block2 }, { dayCycle: true });
     commitOnAll(
       [db],
       {
-        panelOperations: fx.block3Panel,
+        panelOperations: ops.block3Panel,
         paramChanges: [candidateParamChange(fx, spec, getParam(db, 'network.max_peers'))],
         parentCertificate: certSignedBy(2, [fx.validator]),
       },

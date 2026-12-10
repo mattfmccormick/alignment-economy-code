@@ -31,6 +31,11 @@ import {
   verifyPanelOperation, validatePanelOperationApplicable,
 } from '../src/verification/panel-operation.js';
 import { PRECISION } from '../src/core/constants.js';
+import { chainDomain } from '../src/core/chain-domain.js';
+
+// What chainDomain() reads on a fresh test database (no genesis block), for
+// signing and hashing that never touches one.
+const PURE_DOMAIN = { networkId: 'ae-local', genesisHash: 'no-genesis' };
 
 function freshDb(): DatabaseSync {
   const db = new DatabaseSync(':memory:');
@@ -54,15 +59,15 @@ const BLOCK_TS = 1_700_000_000;
 
 /** Apply a signed panel_create the way a committed block does; returns the panel id. */
 function openPanel(db: DatabaseSync, applicant: ReturnType<typeof createAccount>): string {
-  const op = signPanelCreate({
+  const op = signPanelCreate({ domain: chainDomain(db),
     accountId: applicant.account.id, timestamp: BLOCK_TS, accountPrivateKey: applicant.privateKey,
   });
   applyPanelOperation(db, op, BLOCK_TS);
-  return derivePanelId(op);
+  return derivePanelId(op, chainDomain(db));
 }
 
 function scoreOp(m: ReturnType<typeof miner>, panelId: string, score: number) {
-  return signPanelScore({
+  return signPanelScore({ domain: PURE_DOMAIN,
     accountId: m.accountId, panelId, score, timestamp: BLOCK_TS + 1, accountPrivateKey: m.privateKey,
   });
 }
@@ -124,7 +129,7 @@ describe('verification panels: scores are whole, and final', () => {
     const fractional = scoreOp(m, panelId, 87.5);
     // Refused at block validation (signature check) and by the proposer's
     // applicability check, so it never reaches a committed block.
-    assert.equal(verifyPanelOperation(fractional, m.publicKey), false);
+    assert.equal(verifyPanelOperation(fractional, m.publicKey, chainDomain(db)), false);
     assert.equal(validatePanelOperationApplicable(db, fractional), 'score must be a whole number 0-100');
 
     // The real damage was downstream: BigInt() on a non-integer throws, so the

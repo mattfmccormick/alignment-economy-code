@@ -26,6 +26,7 @@
 
 import { DatabaseSync } from 'node:sqlite';
 import { sha256, sign, verify } from '../core/crypto.js';
+import { chainDomain, chainOpSigningBytes, derivedIdSeed, type ChainDomain } from '../core/chain-domain.js';
 import { registerMiner, deactivateMiner, getMinerByAccount, checkMinerRegistration } from './registration.js';
 import { getAccount } from '../core/account.js';
 import { signedOpSequenceProblem, recordSignedOp } from '../core/consensus/signed-op-sequence.js';
@@ -48,19 +49,27 @@ export interface MinerOpDeregister {
 
 export type MinerOperation = MinerOpRegister | MinerOpDeregister;
 
+// Signed behind the chain prefix (core/chain-domain.ts: network id and genesis
+// hash), so a miner sign-up made for one chain is not valid on another.
 function canonicalBytesFor(op: MinerOperation): string {
   return `${op.type}|${op.accountId}|${op.timestamp}`;
 }
 
 /**
- * Deterministic miner id for a register op: a hash of the signature, so every
- * node stores the miner under the same id.
+ * Deterministic miner id for a register op: a hash of the chain and the
+ * signature, so every node stores the miner under the same id.
  */
-export function deriveMinerId(op: MinerOpRegister): string {
-  return sha256(`miner.id.v1\n${op.signature}`).slice(0, 40);
+export function deriveMinerId(op: MinerOpRegister, domain: ChainDomain): string {
+  return sha256(derivedIdSeed(domain, 'miner.id.v2', op.signature)).slice(0, 40);
 }
 
-export type SignMinerRegisterInput = { accountId: string; timestamp: number; accountPrivateKey: string };
+export type SignMinerRegisterInput = {
+  accountId: string;
+  timestamp: number;
+  accountPrivateKey: string;
+  /** The chain this op is for: chainDomain(db), or networkId + genesisHash from /status. */
+  domain: ChainDomain;
+};
 export type SignMinerDeregisterInput = SignMinerRegisterInput;
 
 export function signMinerRegister(input: SignMinerRegisterInput): MinerOpRegister {
@@ -69,7 +78,7 @@ export function signMinerRegister(input: SignMinerRegisterInput): MinerOpRegiste
     accountId: input.accountId,
     timestamp: input.timestamp,
   };
-  const bytes = new TextEncoder().encode(canonicalBytesFor(unsigned as MinerOperation));
+  const bytes = chainOpSigningBytes(input.domain, canonicalBytesFor(unsigned as MinerOperation));
   return { ...unsigned, signature: sign(bytes, input.accountPrivateKey) };
 }
 
@@ -79,18 +88,17 @@ export function signMinerDeregister(input: SignMinerDeregisterInput): MinerOpDer
     accountId: input.accountId,
     timestamp: input.timestamp,
   };
-  const bytes = new TextEncoder().encode(canonicalBytesFor(unsigned as MinerOperation));
+  const bytes = chainOpSigningBytes(input.domain, canonicalBytesFor(unsigned as MinerOperation));
   return { ...unsigned, signature: sign(bytes, input.accountPrivateKey) };
 }
 
-export function verifyMinerOperation(op: MinerOperation, accountPublicKey: string): boolean {
+export function verifyMinerOperation(op: MinerOperation, accountPublicKey: string, domain: ChainDomain): boolean {
   try {
     if (op.type !== 'miner_register' && op.type !== 'miner_deregister') return false;
     if (typeof op.accountId !== 'string' || op.accountId.length === 0) return false;
     if (typeof op.timestamp !== 'number' || !Number.isFinite(op.timestamp)) return false;
     if (typeof op.signature !== 'string') return false;
-    const bytes = new TextEncoder().encode(canonicalBytesFor(op));
-    return verify(bytes, op.signature, accountPublicKey);
+    return verify(chainOpSigningBytes(domain, canonicalBytesFor(op)), op.signature, accountPublicKey);
   } catch {
     return false;
   }
@@ -126,7 +134,7 @@ export function applyMinerOperation(
     // so a sign-up that cannot apply is dropped identically on every node
     // instead of rolling back the block and halting the chain.
     if (checkMinerRegistration(db, op.accountId) !== null) return;
-    registerMiner(db, op.accountId, { id: deriveMinerId(op), now: blockTimestampSec });
+    registerMiner(db, op.accountId, { id: deriveMinerId(op, chainDomain(db)), now: blockTimestampSec });
   } else {
     const miner = getMinerByAccount(db, op.accountId);
     if (!miner) return; // nothing to deregister

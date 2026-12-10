@@ -154,6 +154,17 @@ export class SqliteVerificationStore implements IVerificationStore {
         "UPDATE verification_panels SET status = 'complete', completed_at = ?, median_score = ? WHERE id = ?",
       )
       .run(completedAt, medianScore, panelId);
+    // The files of a panel that verified someone are spent: index their
+    // hashes so the duplicate-file check is one lookup, not a scan of every
+    // panel. Written in the same apply step on every node.
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO used_evidence_hashes (hash, panel_id, account_id)
+         SELECT j.value, p.id, p.account_id
+           FROM verification_panels p, json_each(p.evidence_hashes) j
+          WHERE p.id = ? AND p.evidence_hashes IS NOT NULL AND p.median_score > 0`,
+      )
+      .run(panelId);
   }
 
   withdrawPanel(panelId: string, closedAt: number): void {
@@ -165,22 +176,31 @@ export class SqliteVerificationStore implements IVerificationStore {
       .run(closedAt, panelId);
   }
 
-  expireOverduePanels(nowSec: number): number {
-    const r = this.db
-      .prepare(
-        `UPDATE verification_panels SET status = 'expired', completed_at = ?
-          WHERE status IN ('pending', 'in_progress') AND deadline IS NOT NULL AND deadline < ?`,
-      )
-      .run(nowSec, nowSec);
-    return Number(r.changes);
+  expireOverduePanels(nowSec: number): string[] {
+    // Open panels only (idx_panels_status), never a scan of every panel.
+    const ids = (
+      this.db
+        .prepare(
+          `SELECT id FROM verification_panels
+            WHERE status IN ('pending', 'in_progress') AND deadline IS NOT NULL AND deadline < ?
+            ORDER BY id`,
+        )
+        .all(nowSec) as Array<{ id: string }>
+    ).map((r) => r.id);
+    if (ids.length === 0) return ids;
+    const close = this.db.prepare(
+      `UPDATE verification_panels SET status = 'expired', completed_at = ?
+        WHERE id = ? AND status IN ('pending', 'in_progress')`,
+    );
+    for (const id of ids) close.run(nowSec, id);
+    return ids;
   }
 
   findPanelAccountsByEvidenceHash(evidenceHash: string, excludeAccountId: string): string[] {
     const rows = this.db
       .prepare(
-        `SELECT DISTINCT p.account_id AS account_id
-           FROM verification_panels p, json_each(p.evidence_hashes) j
-          WHERE p.evidence_hashes IS NOT NULL AND j.value = ? AND p.account_id != ?`,
+        `SELECT DISTINCT account_id FROM used_evidence_hashes
+          WHERE hash = ? AND account_id != ? ORDER BY account_id`,
       )
       .all(evidenceHash, excludeAccountId) as Array<{ account_id: string }>;
     return rows.map((r) => r.account_id);

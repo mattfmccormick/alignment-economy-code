@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
-import { newMnemonic, isValidMnemonic, mnemonicToKeypair, signMinerRegister, hexToBytes } from './crypto';
+import { newMnemonic, isValidMnemonic, mnemonicToKeypair, signMinerRegister, signPanelScore, hexToBytes } from './crypto';
 
 const PHRASE = 'legal winner thank year wave sausage worth useful legal winner thank yellow';
 
@@ -32,11 +32,25 @@ describe('mnemonic validation', () => {
 });
 
 describe('signMinerRegister', () => {
-  it('signs the canonical miner_register bytes the node verifies', () => {
+  const DOMAIN = { networkId: 'ae-test', genesisHash: 'f'.repeat(64) };
+  const onChain = (canonical: string, d = DOMAIN) => `ae-chain-op-v1\n${d.networkId}\n${d.genesisHash}\n${canonical}`;
+
+  it('signs the canonical miner_register bytes behind the chain prefix the node verifies', () => {
     const { publicKey, privateKey } = mnemonicToKeypair(PHRASE);
-    const op = signMinerRegister('acct-1', 1_700_000_000, privateKey);
+    const op = signMinerRegister('acct-1', 1_700_000_000, privateKey, DOMAIN);
     expect(op.signature).toMatch(/^[0-9a-f]+$/);
-    const bytes = new TextEncoder().encode('miner_register|acct-1|1700000000');
+    const bytes = new TextEncoder().encode(onChain('miner_register|acct-1|1700000000'));
     expect(ml_dsa65.verify(hexToBytes(op.signature), bytes, hexToBytes(publicKey))).toBe(true);
+  });
+
+  it('a signature for one chain does not verify on another with the same network id', () => {
+    const { publicKey, privateKey } = mnemonicToKeypair(PHRASE);
+    const op = signPanelScore('acct-1', 'p'.repeat(40), 80, 1_700_000_000, privateKey, DOMAIN);
+    const canonical = `panel_score|acct-1|${'p'.repeat(40)}|80|1700000000`;
+    const check = (text: string) =>
+      ml_dsa65.verify(hexToBytes(op.signature), new TextEncoder().encode(text), hexToBytes(publicKey));
+    expect(check(onChain(canonical))).toBe(true);
+    expect(check(canonical)).toBe(false);
+    expect(check(onChain(canonical, { networkId: 'ae-test', genesisHash: 'e'.repeat(64) }))).toBe(false);
   });
 });

@@ -69,7 +69,11 @@ export interface IVerificationStore {
   /** Idempotent transition: only flip pending → in_progress if currently pending. */
   setPanelInProgressIfPending(panelId: string): void;
 
-  /** Mark a panel complete with the median miner score. */
+  /**
+   * Mark a panel complete with the median miner score. A panel that completes
+   * above zero also records its evidence hashes as used (see
+   * findPanelAccountsByEvidenceHash).
+   */
   completePanel(panelId: string, completedAt: number, medianScore: number): void;
 
   /** Close an open panel the applicant withdrew. No-op when it is not open. */
@@ -78,13 +82,16 @@ export interface IVerificationStore {
   /**
    * Mark every open panel whose deadline is before `nowSec` as expired.
    * `nowSec` is a block timestamp, so every node closes the same panels.
-   * Returns how many were closed.
+   * Returns the ids it closed, in id order.
    */
-  expireOverduePanels(nowSec: number): number;
+  expireOverduePanels(nowSec: number): string[];
 
   /**
-   * Accounts other than `excludeAccountId` whose panel committed to this
-   * evidence hash. Backs the duplicate-file check at panel creation.
+   * Accounts other than `excludeAccountId` whose COMPLETED panel, with a score
+   * above zero, committed to this evidence hash. Backs the duplicate-file
+   * check: a file that already verified one person cannot verify another.
+   * Open, withdrawn, expired and zero-score panels do not count, so nobody can
+   * squat a stranger's files by naming their hashes in a request of their own.
    */
   findPanelAccountsByEvidenceHash(evidenceHash: string, excludeAccountId: string): string[];
 

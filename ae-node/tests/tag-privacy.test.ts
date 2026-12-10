@@ -34,6 +34,11 @@ import {
 import { publicBlockEvent } from '../src/api/public-block.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
 import { signedHeaders } from './helpers/auth.js';
+import { chainDomain } from '../src/core/chain-domain.js';
+
+// What chainDomain() reads on a fresh test database (no genesis block), for
+// signing and hashing that never touches one.
+const PURE_DOMAIN = { networkId: 'ae-local', genesisHash: 'no-genesis' };
 
 const TS = 1_700_000_000;
 const DAY = 1;
@@ -62,19 +67,19 @@ function freshDb(): DatabaseSync {
  */
 function seedTaggedBlock(db: DatabaseSync) {
   const alice = person(db);
-  const product = signProductRegister({
+  const product = signProductRegister({ domain: chainDomain(db),
     accountId: alice.id, name: 'Walking boots', category: 'clothing', timestamp: TS, accountPrivateKey: alice.privateKey,
   });
-  const space = signSpaceRegister({
+  const space = signSpaceRegister({ domain: chainDomain(db),
     accountId: alice.id, name: 'Riverside clinic', spaceType: 'room', collectionRate: 0, timestamp: TS + 1,
     accountPrivateKey: alice.privateKey,
   } as Parameters<typeof signSpaceRegister>[0]);
-  const productId = deriveProductId(product);
-  const spaceId = deriveSpaceId(space);
-  const supportive = signSupportiveSubmit({
+  const productId = deriveProductId(product, chainDomain(db));
+  const spaceId = deriveSpaceId(space, chainDomain(db));
+  const supportive = signSupportiveSubmit({ domain: chainDomain(db),
     accountId: alice.id, day: DAY, tags: [{ productId, minutesUsed: 480 }], timestamp: TS + 2, accountPrivateKey: alice.privateKey,
   });
-  const ambient = signAmbientSubmit({
+  const ambient = signAmbientSubmit({ domain: chainDomain(db),
     accountId: alice.id, day: DAY, tags: [{ spaceId, minutesOccupied: 95 }], timestamp: TS + 3, accountPrivateKey: alice.privateKey,
   });
   const taggingOperations: TaggingOperation[] = [product, space, supportive, ambient];
@@ -201,31 +206,31 @@ describe('per-account tag history is owner-only', () => {
 
 describe('tagging lane carries only what the flows need', () => {
   const kp = generateKeyPair();
-  const op = signAmbientSubmit({
+  const op = signAmbientSubmit({ domain: PURE_DOMAIN,
     accountId: 'acct-1', day: DAY, tags: [{ spaceId: 'space-1', minutesOccupied: 30 }], timestamp: TS, accountPrivateKey: kp.privateKey,
   });
 
   it('a signed op with only the defined fields passes', () => {
     assert.equal(taggingOperationShapeProblem(op), null);
-    assert.equal(verifyTaggingOperation(op, kp.publicKey), true);
+    assert.equal(verifyTaggingOperation(op, kp.publicKey, PURE_DOMAIN), true);
   });
 
   it('refuses unsigned extras on the op or on an entry (notes, device info, client clocks)', () => {
     const withNote = { ...op, note: 'at the clinic for my appointment' };
     assert.match(taggingOperationShapeProblem(withNote)!, /unexpected field "note"/);
-    assert.equal(verifyTaggingOperation(withNote as any, kp.publicKey), false);
+    assert.equal(verifyTaggingOperation(withNote as any, kp.publicKey, PURE_DOMAIN), false);
 
     const withDevice = { ...op, tags: [{ ...op.tags[0], device: 'phone-gps', recordedAt: TS }] };
     assert.match(taggingOperationShapeProblem(withDevice)!, /unexpected tag field/);
-    assert.equal(verifyTaggingOperation(withDevice as any, kp.publicKey), false);
+    assert.equal(verifyTaggingOperation(withDevice as any, kp.publicKey, PURE_DOMAIN), false);
   });
 
   it('signers drop extra entry fields a caller passes in', () => {
-    const signed = signSupportiveSubmit({
+    const signed = signSupportiveSubmit({ domain: PURE_DOMAIN,
       accountId: 'acct-1', day: DAY, timestamp: TS, accountPrivateKey: kp.privateKey,
       tags: [{ productId: 'p-1', minutesUsed: 10, label: 'my boots' } as any],
     });
     assert.deepEqual(signed.tags, [{ productId: 'p-1', minutesUsed: 10 }]);
-    assert.equal(verifyTaggingOperation(signed, kp.publicKey), true);
+    assert.equal(verifyTaggingOperation(signed, kp.publicKey, PURE_DOMAIN), true);
   });
 });

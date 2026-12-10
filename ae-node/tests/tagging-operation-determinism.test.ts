@@ -33,6 +33,11 @@ import {
   deriveSpaceId,
   type TaggingOperation,
 } from '../src/tagging/tagging-operation.js';
+import { chainDomain } from '../src/core/chain-domain.js';
+
+// What chainDomain() reads on a fresh test database (no genesis block), for
+// signing and hashing that never touches one.
+const PURE_DOMAIN = { networkId: 'ae-local', genesisHash: 'no-genesis' };
 
 interface Party {
   id: string;
@@ -58,12 +63,12 @@ describe('tagging operation determinism across nodes', () => {
     const alice = party();
     const a = node(alice);
     const b = node(alice);
-    const op = signProductRegister({
+    const op = signProductRegister({ domain: PURE_DOMAIN,
       accountId: alice.id, name: 'Oak Chair', category: 'furniture', timestamp: TS, accountPrivateKey: alice.priv,
     });
     applyTaggingOperation(a, op, TS);
     applyTaggingOperation(b, op, TS);
-    const id = deriveProductId(op);
+    const id = deriveProductId(op, PURE_DOMAIN);
     assert.equal(getProduct(a, id)!.name, 'Oak Chair');
     assert.deepEqual(getProduct(a, id), getProduct(b, id));
     a.close();
@@ -72,19 +77,19 @@ describe('tagging operation determinism across nodes', () => {
 
   it('canonical bytes survive a name containing a pipe and quotes (the JSON-encoding guarantee)', () => {
     const alice = party();
-    const op = signProductRegister({
+    const op = signProductRegister({ domain: PURE_DOMAIN,
       accountId: alice.id, name: 'A|B "x"', category: 'c', timestamp: TS, accountPrivateKey: alice.priv,
     });
     // The signed bytes are a JSON positional array — the pipe is inside a JSON
     // string, not a delimiter — so verify succeeds and there is no ambiguity.
-    assert.equal(verifyTaggingOperation(op, alice.pub), true);
+    assert.equal(verifyTaggingOperation(op, alice.pub, PURE_DOMAIN), true);
     assert.ok(canonicalBytesFor(op).includes('A|B \\"x\\"'));
   });
 
   it('a re-delivered product_register is a no-op; two products stay distinct', () => {
     const alice = party();
     const db = node(alice);
-    const op = signProductRegister({
+    const op = signProductRegister({ domain: chainDomain(db),
       accountId: alice.id, name: 'Chair', category: 'furniture', timestamp: TS, accountPrivateKey: alice.priv,
     });
     applyTaggingOperation(db, op, TS);
@@ -99,14 +104,14 @@ describe('tagging operation determinism across nodes', () => {
     const a = node(alice);
     const b = node(alice);
     // A product must be committed before a tag can reference it.
-    const prod = signProductRegister({
+    const prod = signProductRegister({ domain: PURE_DOMAIN,
       accountId: alice.id, name: 'Laptop', category: 'electronics', timestamp: TS, accountPrivateKey: alice.priv,
     });
     applyTaggingOperation(a, prod, TS);
     applyTaggingOperation(b, prod, TS);
-    const productId = deriveProductId(prod);
+    const productId = deriveProductId(prod, PURE_DOMAIN);
 
-    const submit = signSupportiveSubmit({
+    const submit = signSupportiveSubmit({ domain: PURE_DOMAIN,
       accountId: alice.id, day: 1,
       tags: [{ productId, minutesUsed: 120 }],
       timestamp: TS + 1, accountPrivateKey: alice.priv,
@@ -126,15 +131,15 @@ describe('tagging operation determinism across nodes', () => {
   it('a second supportive submit for the same day replaces the first (last-writer-wins)', () => {
     const alice = party();
     const db = node(alice);
-    const prod = signProductRegister({
+    const prod = signProductRegister({ domain: chainDomain(db),
       accountId: alice.id, name: 'Desk', category: 'furniture', timestamp: TS, accountPrivateKey: alice.priv,
     });
     applyTaggingOperation(db, prod, TS);
-    const productId = deriveProductId(prod);
-    const first = signSupportiveSubmit({
+    const productId = deriveProductId(prod, chainDomain(db));
+    const first = signSupportiveSubmit({ domain: chainDomain(db),
       accountId: alice.id, day: 1, tags: [{ productId, minutesUsed: 60 }], timestamp: TS + 1, accountPrivateKey: alice.priv,
     });
-    const second = signSupportiveSubmit({
+    const second = signSupportiveSubmit({ domain: chainDomain(db),
       accountId: alice.id, day: 1, tags: [{ productId, minutesUsed: 200 }], timestamp: TS + 2, accountPrivateKey: alice.priv,
     });
     applyTaggingOperation(db, first, TS + 1);
@@ -156,11 +161,11 @@ describe('tagging operation determinism across nodes', () => {
   it('the operations hash is order-independent and the signature verifies against the signer only', () => {
     const alice = party();
     const bob = party();
-    const opA = signProductRegister({ accountId: alice.id, name: 'A', category: 'x', timestamp: TS, accountPrivateKey: alice.priv });
-    const opB = signSpaceRegister({ accountId: bob.id, name: 'Park', spaceType: 'park', collectionRate: 0, timestamp: TS, accountPrivateKey: bob.priv });
+    const opA = signProductRegister({ domain: PURE_DOMAIN, accountId: alice.id, name: 'A', category: 'x', timestamp: TS, accountPrivateKey: alice.priv });
+    const opB = signSpaceRegister({ domain: PURE_DOMAIN, accountId: bob.id, name: 'Park', spaceType: 'park', collectionRate: 0, timestamp: TS, accountPrivateKey: bob.priv });
     assert.equal(computeTaggingOperationsHash([opA, opB]), computeTaggingOperationsHash([opB, opA]));
-    assert.equal(verifyTaggingOperation(opA, alice.pub), true);
-    assert.equal(verifyTaggingOperation(opA, bob.pub), false);
+    assert.equal(verifyTaggingOperation(opA, alice.pub, PURE_DOMAIN), true);
+    assert.equal(verifyTaggingOperation(opA, bob.pub, PURE_DOMAIN), false);
   });
 
   it('validateTaggingOperationApplicable rejects the bad cases', () => {
@@ -168,7 +173,7 @@ describe('tagging operation determinism across nodes', () => {
     const db = node(alice);
     // over the 1440-minute cap, referencing a product that does not exist yet
     const badProduct = 'deadbeef'.repeat(5);
-    const overCap = signSupportiveSubmit({
+    const overCap = signSupportiveSubmit({ domain: chainDomain(db),
       accountId: alice.id, day: 1,
       tags: [{ productId: badProduct, minutesUsed: 2000 }],
       timestamp: TS, accountPrivateKey: alice.priv,
@@ -176,18 +181,18 @@ describe('tagging operation determinism across nodes', () => {
     // product-not-found fires before the cap in the loop, but either is a non-null rejection
     assert.notEqual(validateTaggingOperationApplicable(db, overCap), null);
 
-    const badSpaceType = signSpaceRegister({
+    const badSpaceType = signSpaceRegister({ domain: chainDomain(db),
       accountId: alice.id, name: 'X', spaceType: 'galaxy' as never, collectionRate: 0, timestamp: TS, accountPrivateKey: alice.priv,
     });
     assert.notEqual(validateTaggingOperationApplicable(db, badSpaceType), null);
 
-    const badRate = signSpaceRegister({
+    const badRate = signSpaceRegister({ domain: chainDomain(db),
       accountId: alice.id, name: 'X', spaceType: 'room', collectionRate: 250, timestamp: TS, accountPrivateKey: alice.priv,
     });
     assert.notEqual(validateTaggingOperationApplicable(db, badRate), null);
 
     // a valid product_register passes
-    const good = signProductRegister({ accountId: alice.id, name: 'Chair', category: 'furniture', timestamp: TS, accountPrivateKey: alice.priv });
+    const good = signProductRegister({ domain: chainDomain(db), accountId: alice.id, name: 'Chair', category: 'furniture', timestamp: TS, accountPrivateKey: alice.priv });
     assert.equal(validateTaggingOperationApplicable(db, good), null);
     db.close();
   });
@@ -197,11 +202,11 @@ describe('tagging operation determinism across nodes', () => {
   it('a validly-signed over-cap submit is SKIPPED at apply, never thrown (chain would halt)', () => {
     const alice = party();
     const db = node(alice);
-    const prod = signProductRegister({ accountId: alice.id, name: 'P', category: 'c', timestamp: TS, accountPrivateKey: alice.priv });
+    const prod = signProductRegister({ domain: chainDomain(db), accountId: alice.id, name: 'P', category: 'c', timestamp: TS, accountPrivateKey: alice.priv });
     applyTaggingOperation(db, prod, TS);
-    const productId = deriveProductId(prod);
+    const productId = deriveProductId(prod, chainDomain(db));
     // total 1600 > 1440 cap — submitSupportiveTags THROWS on this; apply must skip.
-    const overCap = signSupportiveSubmit({
+    const overCap = signSupportiveSubmit({ domain: chainDomain(db),
       accountId: alice.id, day: 1,
       tags: [{ productId, minutesUsed: 1000 }, { productId, minutesUsed: 600 }],
       timestamp: TS + 1, accountPrivateKey: alice.priv,
@@ -214,15 +219,15 @@ describe('tagging operation determinism across nodes', () => {
   it('non-positive / non-integer minutes and out-of-range collectionRate are skipped, not thrown', () => {
     const alice = party();
     const db = node(alice);
-    const prod = signProductRegister({ accountId: alice.id, name: 'P', category: 'c', timestamp: TS, accountPrivateKey: alice.priv });
+    const prod = signProductRegister({ domain: chainDomain(db), accountId: alice.id, name: 'P', category: 'c', timestamp: TS, accountPrivateKey: alice.priv });
     applyTaggingOperation(db, prod, TS);
-    const productId = deriveProductId(prod);
-    const zero = signSupportiveSubmit({ accountId: alice.id, day: 1, tags: [{ productId, minutesUsed: 0 }], timestamp: TS + 1, accountPrivateKey: alice.priv });
+    const productId = deriveProductId(prod, chainDomain(db));
+    const zero = signSupportiveSubmit({ domain: chainDomain(db), accountId: alice.id, day: 1, tags: [{ productId, minutesUsed: 0 }], timestamp: TS + 1, accountPrivateKey: alice.priv });
     assert.doesNotThrow(() => applyTaggingOperation(db, zero, TS + 1));
     assert.equal(getSupportiveTags(db, alice.id, 1).length, 0);
-    const badRate = signSpaceRegister({ accountId: alice.id, name: 'X', spaceType: 'room', collectionRate: 250, timestamp: TS, accountPrivateKey: alice.priv });
+    const badRate = signSpaceRegister({ domain: chainDomain(db), accountId: alice.id, name: 'X', spaceType: 'room', collectionRate: 250, timestamp: TS, accountPrivateKey: alice.priv });
     assert.doesNotThrow(() => applyTaggingOperation(db, badRate, TS));
-    assert.equal(getSpace(db, deriveSpaceId(badRate)), null); // skipped, not registered
+    assert.equal(getSpace(db, deriveSpaceId(badRate, chainDomain(db))), null); // skipped, not registered
     db.close();
   });
 
@@ -233,12 +238,12 @@ describe('tagging operation determinism across nodes', () => {
     const a = node(alice);
     const b = node(alice);
     const ghostManufacturer = 'cafebabe'.repeat(5); // no such account on either node
-    const op = signProductRegister({
+    const op = signProductRegister({ domain: PURE_DOMAIN,
       accountId: alice.id, name: 'Widget', category: 'c', manufacturerId: ghostManufacturer, timestamp: TS, accountPrivateKey: alice.priv,
     });
     applyTaggingOperation(a, op, TS);
     applyTaggingOperation(b, op, TS);
-    const id = deriveProductId(op);
+    const id = deriveProductId(op, PURE_DOMAIN);
     assert.equal(getProduct(a, id)!.manufacturerId, ghostManufacturer); // stored verbatim
     assert.deepEqual(getProduct(a, id), getProduct(b, id)); // identical on both nodes
     a.close();
@@ -252,11 +257,11 @@ describe('tagging operation determinism across nodes', () => {
     const alice = party();
     const a = node(alice);
     const b = node(alice);
-    const prod = signProductRegister({ accountId: alice.id, name: 'P', category: 'c', timestamp: TS, accountPrivateKey: alice.priv });
+    const prod = signProductRegister({ domain: PURE_DOMAIN, accountId: alice.id, name: 'P', category: 'c', timestamp: TS, accountPrivateKey: alice.priv });
     for (const db of [a, b]) applyTaggingOperation(db, prod, TS);
-    const productId = deriveProductId(prod);
-    const s1 = signSupportiveSubmit({ accountId: alice.id, day: 1, tags: [{ productId, minutesUsed: 60 }], timestamp: TS + 1, accountPrivateKey: alice.priv });
-    const s2 = signSupportiveSubmit({ accountId: alice.id, day: 1, tags: [{ productId, minutesUsed: 200 }], timestamp: TS + 2, accountPrivateKey: alice.priv });
+    const productId = deriveProductId(prod, PURE_DOMAIN);
+    const s1 = signSupportiveSubmit({ domain: PURE_DOMAIN, accountId: alice.id, day: 1, tags: [{ productId, minutesUsed: 60 }], timestamp: TS + 1, accountPrivateKey: alice.priv });
+    const s2 = signSupportiveSubmit({ domain: PURE_DOMAIN, accountId: alice.id, day: 1, tags: [{ productId, minutesUsed: 200 }], timestamp: TS + 2, accountPrivateKey: alice.priv });
     // Node A receives [s1, s2]; node B receives the reverse [s2, s1].
     for (const op of orderTaggingOperationsForApply([s1, s2])) applyTaggingOperation(a, op, TS + 3);
     for (const op of orderTaggingOperationsForApply([s2, s1])) applyTaggingOperation(b, op, TS + 3);
@@ -272,18 +277,18 @@ describe('tagging operation determinism across nodes', () => {
     const alice = party();
     const a = node(alice);
     const b = node(alice);
-    const parent = signSpaceRegister({
+    const parent = signSpaceRegister({ domain: PURE_DOMAIN,
       accountId: alice.id, name: 'Building', spaceType: 'building', collectionRate: 10, timestamp: TS, accountPrivateKey: alice.priv,
     });
     applyTaggingOperation(a, parent, TS);
     applyTaggingOperation(b, parent, TS);
-    const parentId = deriveSpaceId(parent);
-    const child = signSpaceRegister({
+    const parentId = deriveSpaceId(parent, PURE_DOMAIN);
+    const child = signSpaceRegister({ domain: PURE_DOMAIN,
       accountId: alice.id, name: 'Room 1', spaceType: 'room', parentId, collectionRate: 0, timestamp: TS + 1, accountPrivateKey: alice.priv,
     });
     applyTaggingOperation(a, child, TS + 1);
     applyTaggingOperation(b, child, TS + 1);
-    const childId = deriveSpaceId(child);
+    const childId = deriveSpaceId(child, PURE_DOMAIN);
     assert.equal(getSpace(a, childId)!.parentId, parentId);
     assert.deepEqual(getSpace(a, childId), getSpace(b, childId));
     a.close();

@@ -126,8 +126,9 @@ describe('a fresh node syncs accounts registered on chain', () => {
     const { powBits } = status.data.accountRegistration;
     assert.equal(powBits, 20, 'the production default');
     const alice = generateKeyPair();
+    assert.match(status.data.genesisHash, /^[0-9a-f]{64}$/, 'the chain the registration is signed for');
     const reg = signAccountRegistration({
-      networkId: status.data.networkId,
+      domain: { networkId: status.data.networkId, genesisHash: status.data.genesisHash },
       publicKey: alice.publicKey,
       privateKey: alice.privateKey,
       powBits,

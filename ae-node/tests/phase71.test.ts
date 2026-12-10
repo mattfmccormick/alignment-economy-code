@@ -32,6 +32,7 @@ import { createAccount } from '../src/core/account.js';
 import { generateKeyPair } from '../src/core/crypto.js';
 import { signedBody } from './helpers/auth.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
+import { chainDomain } from '../src/core/chain-domain.js';
 
 function freshDb(): DatabaseSync {
   const db = new DatabaseSync(':memory:');
@@ -125,7 +126,7 @@ describe('Phase 71: auth-hardening regression', () => {
       const vouchee = makeAccount(db);
       const someoneElse = makeAccount(db);
       const ts = Math.floor(Date.now() / 1000);
-      const op = signVouchCreate({
+      const op = signVouchCreate({ domain: chainDomain(db),
         voucherId: someoneElse.accountId,
         vouchedId: vouchee.accountId,
         stakePercent: 10,
