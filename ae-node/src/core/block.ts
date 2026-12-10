@@ -13,7 +13,7 @@ import type { IBlockStore } from './stores/IBlockStore.js';
 import { SqliteTransactionStore } from './stores/SqliteTransactionStore.js';
 import type { ITransactionStore } from './stores/ITransactionStore.js';
 import { commitBlockSideEffects } from '../mining/rewards.js';
-import { getParam } from '../config/params.js';
+import { getNumberParam } from '../config/params.js';
 import { runTransaction } from '../db/connection.js';
 import { recordStateRoot } from './state-root.js';
 
@@ -262,7 +262,7 @@ export interface PruneResult {
 }
 
 export function pruneChain(db: DatabaseSync, nowSeconds?: number): PruneResult {
-  const windowYears = getParam<number>(db, 'blockchain.history_window_years');
+  const windowYears = getNumberParam(db, 'blockchain.history_window_years');
   const now = nowSeconds ?? Math.floor(Date.now() / 1000);
   const cutoffTimestamp = now - Math.round(windowYears * 365.25 * 86400);
 

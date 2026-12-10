@@ -40,6 +40,7 @@ import {
   loadGenesisSpec,
   applyGenesisSpec,
   genesisSpecHash,
+  fullGenesisParams,
   type GenesisSpec,
 } from '../src/node/genesis-config.js';
 import { generateKeyPair, deriveAccountId } from '../src/core/crypto.js';
@@ -98,7 +99,7 @@ function buildSpec(n: number, genesisTimestamp = 1714838400): {
     });
   }
   return {
-    spec: { version: 2, networkId: 'ae-test', genesisTimestamp, genesisDay: 0, accounts },
+    spec: { version: 2, networkId: 'ae-test', genesisTimestamp, genesisDay: 0, accounts, protocolParams: fullGenesisParams() },
     identities,
   };
 }
