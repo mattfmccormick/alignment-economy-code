@@ -10,13 +10,25 @@ npm run dev -- --config=./node-config.json
 That replaces the twelve-environment-variable line that setup used to require.
 That line was the single biggest source of setup failures: it is PowerShell-only
 syntax, it embeds the keystore filename and a peer's IP address, and both of
-those differ per machine and change over time.
+those differ per machine and change over time. Every setting, its environment
+variable and its default is in [Every setting](#every-setting) below.
+
+> **Run at least 4 validators.** A block needs `floor(2n/3) + 1` validators
+> (by count, not by stake). With 2 or 3 that is all of them, so one machine
+> going down stops the chain, and a stopped chain cannot remove the dead
+> validator (removal needs blocks). Four is the first size that survives one
+> machine going down. See "How many validators you actually need" below.
+
+> **Every chain needs a fresh database and a new genesis after a chain-rules
+> change.** A node refuses to start on a database whose blocks were built
+> under older rules (`CHAIN_RULES_VERSION` in `ae-node/src/core/network-id.ts`,
+> currently `2026-12-09.12`).
 
 ---
 
 ## First time on a machine
 
-**1. Prerequisites** — Node.js 22+ and Git.
+**1. Prerequisites**: Node.js 22+ and Git.
 
 ```powershell
 node --version; git --version
@@ -53,10 +65,10 @@ Copy-Item ..\docs\node-config.example.json .\node-config.json
 notepad .\node-config.json
 ```
 
-- `nodeKeyPath` — path to YOUR keystore
-- `bftLocalAccountId` and `nodeId` — your account id (the keystore filename
+- `nodeKeyPath`: path to YOUR keystore
+- `bftLocalAccountId` and `nodeId`: your account id (the keystore filename
   without `.json`)
-- `seedNodes` — the IP and port of a node already on the network. Leave `[]` if
+- `seedNodes`: the IP and port of a node already on the network. Leave `[]` if
   you are the first.
 - `apiHost`: already `"0.0.0.0"` in the example, because other operators
   call a validator's API (registration, snapshot checks). See "Who can reach
@@ -68,7 +80,7 @@ notepad .\node-config.json
 npm run dev -- --config=./node-config.json
 ```
 
-Wait for `Node fully started`. Leave the window alone — that window *is* the
+Wait for `Node fully started`. Leave the window alone: that window *is* the
 node.
 
 ---
@@ -124,7 +136,7 @@ Administrator PowerShell. Once per machine.
 
 **4. Seed IPs still correct.** LAN addresses change when you move network or the
 router reassigns them. Nothing logs "the address you were told to dial no longer
-exists" — the node just never peers.
+exists"; the node just never peers.
 
 ```powershell
 ipconfig | Select-String 'IPv4'
@@ -213,19 +225,68 @@ the files. A one-validator test network uses the local address instead. The
 value must be a plain `http` or `https` address with no `/api/v1`, query
 or `#`, and is checked at startup.
 
+The files live in a database of their own next to the node's database
+(`data/ae-node-evidence.db` for `data/ae-node.db`; move it with
+`evidenceDbPath` / `AE_EVIDENCE_DB_PATH`). It is never part of consensus: not
+in a block, not in the state root, not in peer sync, not in a snapshot. A full
+evidence disk refuses uploads with a plain message and never stops the node
+applying blocks. The node stores at most `evidenceQuotaMb` megabytes (default
+2,048); each account holds at most 10 drafts and 20 MB, drafts nobody turned
+into a review are deleted after two hours, and uploads from one internet
+address share a cap. Back it up or not as you like: losing it only closes the
+reviews whose files were on it.
+
 What this does and does not protect: the node hands a file only to the person
-who uploaded it, or to an active miner while the review is open, and deletes
-it when the review finishes, is withdrawn, or runs out of time. It is access
-control on this one node, not end-to-end encryption: whoever runs the node can
-read the files. If the node is offline, miners cannot review the request and
-it closes at its deadline. Snapshot exports (`npm run snapshot`) leave the
-files out.
+who uploaded it, or to a miner the chain allows to score the review while it is
+open, and deletes it when the review finishes, is withdrawn, or runs out of
+time. It is access control on this one node, not end-to-end encryption:
+whoever runs the node can read the files. If the node is offline, miners cannot
+review the request and it closes at its deadline. Snapshot exports
+(`npm run snapshot`) leave the files out.
+
+---
+
+## The signing record
+
+A validator keeps a record of the last consensus message it signed, next to
+its keystore: `<keystore>.last-signed` and a second copy,
+`<keystore>.last-signed.b`. Before every proposal and vote the node checks the
+record and writes the new slot to both files (flushed to disk) before the
+message leaves the machine. That is what stops a validator that crashed and
+restarted from signing a second, different vote in a round it already voted
+in. Two different votes for the same round is double-signing, and it costs the
+validator's whole stake (`consensus.double_sign_slash_percent`, 100), moved to
+the fee pool.
+
+The record belongs to the key, not to the database, and it is never part of
+consensus. It is bound to the chain (network id and genesis hash) and to the
+key, so a record for another chain is ignored.
+
+- **Back it up with the keystore,** and restore both together.
+- **Never copy the keystore and its record to a second machine and run both.**
+  Two machines with one key will double-sign sooner or later, and the record
+  cannot help: each machine only sees its own copy.
+- **After you delete or reset the database, leave the record alone.** On a
+  network the node follows the chain, syncs past the height in the record, and
+  then signs again; until then it logs that signing is paused.
+- **A one-validator chain you reset on purpose** refuses to start while the
+  record says it signed higher than the new database reaches (no one else can
+  make those blocks). `npm run dev:solo -- --reset` deletes the dev chain's
+  record with its database. On any other one-validator chain, stop the node
+  and delete both record files, as the error message says.
+- **If the record cannot be read** (torn, edited, wrong format), the node
+  stops rather than sign without it. Starting without it is only safe if this
+  node has not voted in the last few minutes of the chain: stop it, wait until
+  the chain has moved on by a block, delete both files, start again.
+
+The file names do not end in `.json` on purpose: tools scan key folders for
+`*.json` key files.
 
 ---
 
 ## When something is actually wrong
 
-**`EADDRINUSE`** — an old node is still running.
+**`EADDRINUSE`**: an old node is still running.
 
 ```powershell
 Get-Process node -ErrorAction SilentlyContinue | Stop-Process -Force
@@ -234,7 +295,7 @@ Get-Process node -ErrorAction SilentlyContinue | Stop-Process -Force
 Careful: that kills every Node process on the machine, including the wallet and
 miner dev servers.
 
-**`Genesis mismatch`** — the database was built under a different
+**`Genesis mismatch`**: the database was built under a different
 `genesis.json`. They are a matched pair. Delete the database and restart; it
 re-syncs.
 
@@ -242,13 +303,17 @@ re-syncs.
 Remove-Item .\data\ae-node.db* -Force
 ```
 
-**`reason=banned`** — a peer rejected one of your blocks and banned you. The ban
+Leave the signing record next to the keystore alone when you do this (see
+[The signing record](#the-signing-record)): on a network the node syncs back
+up past it and signs again.
+
+**`reason=banned`**: a peer rejected one of your blocks and banned you. The ban
 is in memory only, so restarting the *banning* node clears it. Almost always
 caused by check 1 above.
 
-**Block height not moving** — BFT needs validators holding more than two thirds
-of the stake. With two or three equal validators that means all of them; with
-four, any three. Check the other machines are actually up. If a validator is
+**Block height not moving**: a block needs `floor(2n/3) + 1` of the `n`
+active validators, counted by head, not by stake. With two or three validators
+that means all of them; with four, any three. Check the other machines are actually up. If a validator is
 gone for good and the rest cannot reach that, the chain will not restart on its
 own: see [Recover a stopped chain](recover-a-stopped-chain.md).
 
@@ -280,12 +345,12 @@ from that height.
 **On a machine that is already on the network:**
 
 ```powershell
-cd $HOMEalignment-economy-codeae-node
+cd $HOME\alignment-economy-code\ae-node
 node scripts/snapshot.mjs export
 ```
 
 Safe while the node is running. It prints the file path, its height, and its
-state root. Send the file across (USB, LAN share, whatever — it is not secret,
+state root. Send the file across (USB, LAN share, whatever; it is not secret,
 it is public chain state).
 
 **On the joining machine, verify BEFORE importing:**
@@ -296,7 +361,7 @@ node scripts/snapshot.mjs verify <file> --peer http://<a-node>:3000
 
 Two different checks happen here, and the difference matters:
 
-- Without `--peer`, all it proves is that the file is internally consistent —
+- Without `--peer`, all it proves is that the file is internally consistent:
   not truncated, not a torn copy. Anyone who can hand you a file can hand you a
   consistent fake.
 - With `--peer`, it asks that node for the state root it recorded at the
@@ -349,8 +414,8 @@ node. Use snapshot sync above rather than waiting out a full replay.
 **1. Generate an identity** on the new machine:
 
 ```powershell
-cd $HOMEalignment-economy-codeae-node
-npm run validator:setup -- --network-id <network> --output $HOMEae-validator
+cd $HOME\alignment-economy-code\ae-node
+npm run validator:setup -- --network-id <network> --output $HOME\ae-validator
 ```
 
 This writes a keystore and a config. Copy `genesis.json` in beside them, then
@@ -363,24 +428,22 @@ expire nightly and cannot be staked.
 **3. Register on-chain:**
 
 ```powershell
-npm run validator:register -- --keystore $HOMEae-validatorkeystore.json --node http://<existing-validator>:3000 --stake <points>
+npm run validator:register -- --keystore $HOME\ae-validator\keystore.json --node http://<existing-validator>:3000 --stake <points>
 ```
 
 **`--node` must be a node that is ALREADY an active validator, and it is
 usually not your own.** A validator change is not gossiped like a transaction:
 it goes into a local queue on the node that received it, and that queue is
-drained in exactly one place — when *that* node proposes a block. A candidate
+drained in exactly one place: when *that* node proposes a block. A candidate
 node is not in the set yet, so it never proposes, so the change would sit in its
 queue forever. The POST returns 200 and nothing anywhere reports an error. The
 CLI checks the target's `/status` and refuses rather than let that happen.
 
 If you are scripting this by hand rather than using the CLI, POST to
-`/api/v1/validators/propose-register`, **not** `/api/v1/validators/register`.
-The names differ by one word and the behaviour differs completely: the second
-one applies the change to that single node's database and never puts it on the
-chain, which silently diverges that node's validator set from everyone else's
-and halts the chain. The CLI shipped pointing at the wrong one on September 3
-and was fixed the same day.
+`/api/v1/validators/propose-register`. The old direct
+`/api/v1/validators/register` and `/deregister` routes answer
+`410 USE_PROPOSE_ROUTE` on every node: a validator change only counts when
+it rides a block.
 
 Confirm it landed:
 
@@ -401,18 +464,75 @@ are up and agreeing. Work it out:
 | 4 | 3 | 1 |
 | 5 | 4 | 1 |
 
-So **three validators does not tolerate a failure** — quorum is 3 of 3, and any
+So **three validators does not tolerate a failure**: quorum is 3 of 3, and any
 one machine stopping halts the chain, exactly like two. **Four is the first size
 that survives one machine going down.** Three is still worth running for the
 extra proposer, but do not treat it as redundancy: it is not.
 
 **A validator whose machine dies for good.** With four or more validators the
 rest keep making blocks, and once the missing one has signed nothing for long
-enough it is taken out of the set automatically, with no penalty; its stake
-comes back once the double-sign evidence window has passed
-(`core/consensus/validator-liveness.ts`). With two or three, blocks stop, so
+enough (24 hours and about 20 of its proposing turns) it is taken out of the
+set automatically, never below 3 active (`core/consensus/validator-liveness.ts`).
+Nothing is slashed for being offline. It may not register again for
+`consensus.jail_blocks` blocks (8,640 by default, a day at 10-second blocks),
+and its stake stays locked for `consensus.evidence_max_age_blocks` (17,280,
+two days) in case double-sign evidence still lands, then returns to its earned
+balance (`core/consensus/jail.ts`, `core/consensus/unbonding.ts`). With two or three, blocks stop, so
 that removal can never happen: the chain has to be restarted from its last
 state with the missing validator dropped. See
 [Recover a stopped chain](recover-a-stopped-chain.md). Either way, keep each
 validator's keystore backed up so a dead machine can be rebuilt rather than
 abandoned.
+
+---
+
+## Every setting
+
+A setting can come from three places. An environment variable wins over the
+config file, and the config file wins over the default. Name the config file
+with `--config=<path>` or `AE_CONFIG_FILE`. The source of truth is
+`ae-node/src/node/config.ts`; the example file is
+[`node-config.example.json`](node-config.example.json).
+
+**Node settings** (config file key, or environment variable):
+
+| Config key | Environment variable | Default | What it does |
+|---|---|---|---|
+| (the file itself) | `AE_CONFIG_FILE` | none | Path to the config file, when `--config=` is not given. |
+| `genesisConfigPath` | `AE_GENESIS_CONFIG_PATH` | none | The network's `genesis.json`. Unset: the node creates (first start) and runs its own private one-validator chain in `data/solo/`. |
+| `dbPath` | `AE_DB_PATH` | `./data/ae-node.db` (`./data/solo/ae-node.db` with no genesis file) | The chain database. |
+| `nodeKeyPath` | `AE_NODE_KEY_PATH` | `node-key.json` next to the database | This node's keystore (node identity key; a validator's keystore). The signing record sits next to it. |
+| `bftLocalAccountId` | `AE_BFT_LOCAL_ACCOUNT_ID` | none | The account this node validates as. Unset: an observer that follows and serves the chain and never votes. |
+| `nodeId` | `AE_NODE_ID` | the account id, else random | Name on the P2P network. |
+| `apiPort` | `AE_API_PORT` | `3000` | HTTP API port. |
+| `apiHost` | `AE_API_HOST` | `127.0.0.1` | Interface the API listens on. `0.0.0.0` opens it to other machines. |
+| `p2pPort` | `AE_P2P_PORT` | `9000` | Peer-to-peer port. |
+| `p2pHost` | `AE_P2P_HOST` | `0.0.0.0` | Interface the P2P port listens on. |
+| `seedNodes` | `AE_SEED_NODES` (`host:port,host:port`) | none | Peers to dial at start. |
+| `maxPeers` | `AE_MAX_PEERS` | `20` | Most peer connections. |
+| `corsOrigins` | `AE_CORS_ORIGINS` (comma-separated; replaces the default) | the wallet, miner and explorer dev servers on ports 5173, 5174, 5175 | Browser pages allowed to call the API. `*` allows every origin. |
+| `apiPublicUrl` | `AE_API_PUBLIC_URL` | none | The address other computers reach this API at, in front of `/api/v1`. Required on a multi-validator network before the node takes verification files. Checked at startup. |
+| `apiPublicPathPrefix` | `AE_API_PUBLIC_PATH_PREFIX` | none | The path a reverse proxy serves the API under, for example `/ae`. Checked at startup. |
+| `trustProxy` | `AE_TRUST_PROXY` | none (trust no forwarding header) | Behind a reverse proxy: `true`, a hop count, `loopback`, or proxy addresses. Without it every client shares the proxy's address for rate limits and evidence quotas. |
+| `evidenceDbPath` | `AE_EVIDENCE_DB_PATH` | `<database name>-evidence.db` next to the database | Where verification photos and video live. Never part of consensus. |
+| `evidenceQuotaMb` | `AE_EVIDENCE_QUOTA_MB` | `2048` | Most megabytes of verification files stored. |
+| `blockIntervalMs` | `AE_BLOCK_INTERVAL_MS` | `10000` | Minimum gap between blocks. Every validator on a network must use the same value. |
+| `bftStartupDelayMs` | `AE_BFT_STARTUP_DELAY_MS` | `3000` | Wait after startup before the first round, so peers can connect. |
+| `previousChainDbPath` | `AE_PREVIOUS_CHAIN_DB_PATH` | none | Only for a genesis that continues a stopped chain: your database of that chain, checked read-only on first start. See [Recover a stopped chain](recover-a-stopped-chain.md). |
+| `trustContinuationFile` | `AE_TRUST_CONTINUATION_FILE` (`1`, `true` or `yes`) | off | Only for a continuation genesis on a node that never had the stopped chain: start from the file without checking it. |
+| `logLevel` | `AE_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. |
+
+**Environment only:**
+
+| Variable | Default | What it does |
+|---|---|---|
+| `AE_ADMIN_SECRET` | unset (admin routes answer `403 ADMIN_DISABLED`) | Turns on `POST /api/v1/admin/*` behind an `X-Admin-Secret` header. `advance-day` works only on a private chain where this node is the one validator and nobody is connected. Use a long random value. |
+| `AE_FOUNDER_ROUTES_REMOTE` | unset | Set to `1` to let other machines call the founder routes (`/founder/validator-keys`, `/founder/generate-genesis`). Unset, only this computer can, with no proxy in between. |
+| `AE_VALIDATOR_KEY_DIR` | `validator-keys` next to the database | Where `POST /founder/validator-keys` writes the key files it makes. It returns only public keys. |
+| `AE_DESKTOP_ORIGIN_TOKEN` | set by the desktop apps | A per-launch token the desktop wallet and miner hand the node they start, so their own window (origin `null` / `file://`) is let in and no web page is. Do not set it yourself. |
+| `AE_SEED_DATA_DIR` | `./data` | Only for `npm run seed:test`: the folder it seeds. |
+| `AE_CONSENSUS_MODE`, `AE_EXECUTION_MODE` | unset | Retired. Any value other than `bft` / `commit` stops the node with a message; the single-authority and receipt modes were removed in December 2026. |
+
+The custody service (`platform-server`) has its own `AE_PLATFORM_*` settings:
+see [Deploy the platform server](deploy-platform-server.md). The apps read
+`VITE_*` settings at build time (`README.md`, "Configuration").
