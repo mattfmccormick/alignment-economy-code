@@ -119,6 +119,9 @@ export const DEFAULT_PARAMS: Record<string, unknown> = {
   'court.bounty_percent': 20,
   'court.burn_percent': 80,
   'court.protection_window_days': 180,
+  // Found human: protected for protection_window_days from the challenger who
+  // lost, and for this many days from everyone else.
+  'court.protection_window_others_days': 30,
   'court.max_appeals': 1,
   'court.appeal_window_days': 7,
   'court.evidence_deadline_days': 7,

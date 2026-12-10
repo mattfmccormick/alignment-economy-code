@@ -164,6 +164,24 @@ export const COURT_TABLES = `
     recorded_at INTEGER NOT NULL,
     PRIMARY KEY (case_id, round, juror_account_id)
   );
+  -- Who had an active vouch either way with a party at the filing block
+  -- (schema v31). The jury pool leaves them out; vouches made or pulled later
+  -- change nothing. Deleted when the case closes.
+  CREATE TABLE IF NOT EXISTS court_case_conflicts (
+    case_id TEXT NOT NULL,
+    account_id TEXT NOT NULL,
+    PRIMARY KEY (case_id, account_id)
+  );
+  -- The eligible pool of a case's jury round, fixed in the block that moves the
+  -- case to trial, before the seed is known (schema v31). The draw reads only
+  -- this; it is deleted once the draw has run.
+  CREATE TABLE IF NOT EXISTS court_jury_pool (
+    case_id TEXT NOT NULL,
+    round INTEGER NOT NULL,
+    juror_account_id TEXT NOT NULL,
+    miner_id TEXT NOT NULL,
+    PRIMARY KEY (case_id, round, juror_account_id)
+  );
   -- This node's queue (schema v31 shape). source: 'local' (this node's API) or
   -- 'peer:<key>' (gossip, by the sender's authenticated key), for per-source
   -- shares. op_key: hash of the operation's canonical fields, one row per

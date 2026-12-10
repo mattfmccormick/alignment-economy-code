@@ -75,7 +75,7 @@ export function applyAppeal(db: DatabaseSync, op: CourtOpAppeal, now: number, he
     op.stakePercent,
     c.id,
   );
-  moveToJury(db, c.id, height);
+  moveToJury(db, c.id, height, now);
 }
 
 // ─── Round end ─────────────────────────────────────────────────────────────
@@ -259,11 +259,23 @@ export function settleCase(db: DatabaseSync, c: CourtCaseRow, final: 'guilty' | 
   ledger.check(c.id);
 }
 
-/** Dismiss a case with every stake returned (a first jury could not be seated). */
+/**
+ * Dismiss a case whose first jury could not be seated. Not free for the
+ * challenger: like a withdrawal, the minimum stake goes to the defendant for
+ * the freeze, the rest comes back, and the same challenger may not refile
+ * against the same defendant for court.refile_cooldown_days (case-apply.ts).
+ * Otherwise anyone could freeze an account again and again on a network too
+ * small to seat a jury. Jurors' and vouchers' stakes come back.
+ */
 export function dismissCase(db: DatabaseSync, c: CourtCaseRow, reason: string, now: number, height: number): void {
   const ledger = new Ledger(db);
   ledger.touch(c.challengerId);
-  unlockStake(db, c.challengerId, c.challengerStake + c.appealStake, `court:${c.id}:dismissed`, now);
+  ledger.touch(c.defendantId);
+  const stakes = c.challengerStake + c.appealStake;
+  const floor = challengeFloor(db);
+  const fee = takeLocked(db, c.challengerId, floor < stakes ? floor : stakes);
+  creditEarned(db, c.defendantId, fee, 'court_compensation', `court:${c.id}:dismissal-fee`, now);
+  unlockStake(db, c.challengerId, stakes - fee, `court:${c.id}:dismissed`, now);
   for (const round of [1, 2]) {
     for (const j of seatedJurors(db, c.id, round)) {
       ledger.touch(j.jurorAccountId);

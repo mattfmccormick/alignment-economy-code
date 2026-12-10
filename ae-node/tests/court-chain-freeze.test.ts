@@ -194,23 +194,30 @@ describe('court freeze: one rule, every lane', () => {
     assert.throws(() => claimInheritance(db, net.actor('bob').accountId, 1, []), /frozen by court case/);
   });
 
-  it('a freeze cannot last forever: with nobody to judge, the case is dismissed and every stake returned', () => {
-    const net = makeCourtNetwork({ jurors: 0 });
+  it('a freeze cannot last forever: with nobody left to judge, the case is dismissed (the challenger pays the minimum stake)', () => {
+    const net = makeCourtNetwork({ jurors: 3 });
     const nodes = [openCourtNode(net), openCourtNode(net)];
     const alice = net.actor('alice').accountId;
+    const bob = net.actor('bob').accountId;
     const aliceBefore = balances(nodes[0], alice);
+    const bobBefore = balances(nodes[0], bob);
     const caseId = openCase(net, nodes);
     assert.notDeepEqual(balances(nodes[0], alice), aliceBefore);
+    // The three possible jurors stop mining before the case reaches a jury.
+    for (const db of nodes) db.exec("UPDATE miners SET is_active = 0 WHERE id LIKE 'miner-juror-%'");
     commitCourt(nodes, { advance: 120 }); // response window closes
     assert.equal(caseRow(nodes[0], caseId).status, 'jury_pending');
-    advanceBlocks(nodes, 3);
+    advanceBlocks(nodes, 4);
     for (const db of nodes) {
       const row = caseRow(db, caseId);
       assert.equal(row.status, 'dismissed');
       assert.match(String(row.outcome_reason), /too few eligible jurors/);
-      assert.equal(isFrozen(db, net.actor('bob').accountId), false);
+      assert.equal(isFrozen(db, bob), false);
     }
-    assert.deepEqual(balances(nodes[0], alice), aliceBefore);
+    const fee = pts(100); // court.min_challenge_stake_points in the test genesis
+    assert.equal(balances(nodes[0], alice).earned, aliceBefore.earned - fee);
+    assert.equal(balances(nodes[0], alice).locked, aliceBefore.locked);
+    assert.equal(balances(nodes[0], bob).earned, bobBefore.earned + fee);
     assert.deepEqual(courtState(nodes[1]), courtState(nodes[0]));
   });
 });
@@ -256,7 +263,7 @@ describe('filing and arbitration', () => {
     assert.equal(balances(nodes[0], bob).earned - bobBefore.earned, pts(100));
     // Refile cooldown (30 days by default).
     const again = file(net, nodes[0]);
-    assert.match(String(validateCourtOperationApplicable(nodes[0], again, again.timestamp)), /withdrew a case against this account recently/);
+    assert.match(String(validateCourtOperationApplicable(nodes[0], again, again.timestamp)), /ended without a verdict recently/);
     assert.deepEqual(courtState(nodes[1]), courtState(nodes[0]));
   });
 

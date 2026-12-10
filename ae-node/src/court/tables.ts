@@ -111,5 +111,17 @@ export const COURT_CONSENSUS_TABLES: readonly StateTableSpec[] = [
       'Jury attendance and accuracy, read by the day-boundary tier evaluation. Written only by court settlement, ' +
       'with ids derived from the case, round and miner, and called_at the seating block timestamp.',
   },
+  {
+    table: 'court_case_conflicts',
+    columns: ['case_id', 'account_id'],
+    orderBy: ['case_id', 'account_id'],
+    why: 'Who had an active vouch with a party at the filing block; the jury pool leaves them out (schema v31).',
+  },
+  {
+    table: 'court_jury_pool',
+    columns: ['case_id', 'round', 'juror_account_id', 'miner_id'],
+    orderBy: ['case_id', 'round', 'juror_account_id'],
+    why: 'The pool a jury round is drawn from, fixed before the seed is known (schema v31).',
+  },
 ];
 

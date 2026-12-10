@@ -39,6 +39,7 @@ import { frozenProblem, openCaseAgainst } from './freeze.js';
 import { challengeFloor, creditEarned, lockStake, stakeFor, takeLocked, unlockStake } from './stakes.js';
 import { applyVoteCommit, applyVoteReveal, voteCommitProblem, voteRevealProblem } from './votes.js';
 import { applyAppeal, appealProblem } from './settlement.js';
+import { MIN_JURY, prospectivePoolSize, recordCaseConflicts, snapshotJuryPool } from './jury.js';
 
 /** Blocks between the one that moves a case to trial and the one whose hash seeds its jury. */
 export const JURY_SEED_DELAY = 2;
@@ -246,7 +247,7 @@ export function releaseHeldStakes(db: DatabaseSync, caseId: string, now: number)
   db.prepare('DELETE FROM court_held_stakes WHERE case_id = ?').run(caseId);
 }
 
-/** Close a case for good. */
+/** Close a case for good. Its working rows (filing-time conflicts, any pool snapshot) go with it. */
 export function closeCase(
   db: DatabaseSync,
   caseId: string,
@@ -259,11 +260,18 @@ export function closeCase(
   db.prepare(
     'UPDATE court_cases SET status = ?, outcome = ?, outcome_reason = ?, closed_at = ?, closed_height = ? WHERE id = ?',
   ).run(status, outcome, reason, now, height, caseId);
+  db.prepare('DELETE FROM court_case_conflicts WHERE case_id = ?').run(caseId);
+  db.prepare('DELETE FROM court_jury_pool WHERE case_id = ?').run(caseId);
 }
 
-/** Move a case to trial: the jury is drawn from a block that does not exist yet. */
-export function moveToJury(db: DatabaseSync, caseId: string, height: number): void {
+/**
+ * Move a case to trial: the jury is drawn from a block that does not exist
+ * yet, out of the pool fixed here, in this block (court/jury.ts).
+ */
+export function moveToJury(db: DatabaseSync, caseId: string, height: number, now: number): void {
   db.prepare("UPDATE court_cases SET status = 'jury_pending', jury_seed_height = ? WHERE id = ?").run(height + JURY_SEED_DELAY, caseId);
+  const c = getCourtCase(db, caseId)!;
+  snapshotJuryPool(db, c, c.round, now);
 }
 
 // ─── Filing ────────────────────────────────────────────────────────────────
@@ -285,27 +293,54 @@ function fileProblem(db: DatabaseSync, op: CourtOpFile, now: number): string | n
   if (defendant.type !== 'individual') return 'only individual accounts can be challenged';
   if (op.caseType === 'duplicate_account') {
     if (op.counterpartId === op.accountId || op.counterpartId === op.defendantId) return 'the other account must be a third account';
-    if (!getAccount(db, op.counterpartId)) return 'the other account does not exist';
+    // The earlier account of the same person: a real, open individual account
+    // that joined before the defendant. Without this rule the challenger could
+    // name any well-connected account as the counterpart and empty the jury
+    // pool through its vouches.
+    const counterpart = getAccount(db, op.counterpartId);
+    if (!counterpart) return 'the other account does not exist';
+    if (!counterpart.isActive || counterpart.type !== 'individual') return 'the other account must be an open individual account';
+    if (!(counterpart.createdAt < defendant.createdAt)) return 'the other account must have joined before the defendant';
   }
   if (openCaseAgainst(db, op.defendantId)) return 'this account already has an open case against it';
-  const protectedUntil = db
-    .prepare(
-      "SELECT MAX(closed_at) AS t FROM court_cases WHERE defendant_id = ? AND status = 'settled' AND final_verdict = 'innocent'",
-    )
-    .get(op.defendantId) as { t: number | null };
-  if (protectedUntil.t !== null && now < protectedUntil.t + daysToSec(db, 'court.protection_window_days')) {
+  // Found human: protected from the same challenger for
+  // court.protection_window_days, and from everyone else for the shorter
+  // court.protection_window_others_days, so a friendly miner cannot buy a
+  // long immunity with a weak case, and a real problem can still be raised.
+  const innocent = (challenger: string | null) =>
+    (
+      db
+        .prepare(
+          "SELECT MAX(closed_at) AS t FROM court_cases WHERE defendant_id = ? AND status = 'settled' AND final_verdict = 'innocent'" +
+            (challenger === null ? '' : ' AND challenger_id = ?'),
+        )
+        .get(...(challenger === null ? [op.defendantId] : [op.defendantId, challenger])) as { t: number | null }
+    ).t;
+  const bySameChallenger = innocent(op.accountId);
+  if (bySameChallenger !== null && now < bySameChallenger + daysToSec(db, 'court.protection_window_days')) {
+    return 'you challenged this account before and it was found human; it is protected from your challenges for now';
+  }
+  const byAnyone = innocent(null);
+  if (byAnyone !== null && now < byAnyone + daysToSec(db, 'court.protection_window_others_days')) {
     return 'this account was found human recently and is protected from new challenges';
   }
-  const withdrew = db
-    .prepare("SELECT MAX(closed_at) AS t FROM court_cases WHERE challenger_id = ? AND defendant_id = ? AND status = 'withdrawn'")
+  // A withdrawal or a dismissal starts the same cooldown: the same challenger
+  // cannot freeze the same account again right away.
+  const ended = db
+    .prepare("SELECT MAX(closed_at) AS t FROM court_cases WHERE challenger_id = ? AND defendant_id = ? AND status IN ('withdrawn', 'dismissed')")
     .get(op.accountId, op.defendantId) as { t: number | null };
-  if (withdrew.t !== null && now < withdrew.t + daysToSec(db, 'court.refile_cooldown_days')) {
-    return 'you withdrew a case against this account recently; wait before filing again';
+  if (ended.t !== null && now < ended.t + daysToSec(db, 'court.refile_cooldown_days')) {
+    return 'your last case against this account ended without a verdict recently; wait before filing again';
   }
   const binding = chainBinding(db);
   if (db.prepare('SELECT 1 FROM court_cases WHERE id = ?').get(deriveCaseId(op, binding))) return 'this filing was already applied';
   if (stakeFor(challenger.earnedBalance, op.stakePercent, challengeFloor(db)) === null) {
     return 'not enough earned points for the stake (the minimum stake applies whatever percentage is chosen)';
+  }
+  // A case nobody could hear is only a free freeze. Refuse it now rather than
+  // dismiss it a week later.
+  if (prospectivePoolSize(db, op.accountId, op.defendantId, op.counterpartId === '' ? null : op.counterpartId, now) < MIN_JURY) {
+    return `fewer than ${MIN_JURY} miners could sit on a jury for this case right now, so it cannot be filed`;
   }
   return null;
 }
@@ -335,6 +370,7 @@ function applyFile(db: DatabaseSync, op: CourtOpFile, now: number, height: numbe
   party.run(caseId, 'challenger', op.accountId);
   party.run(caseId, 'defendant', op.defendantId);
   if (op.counterpartId !== '') party.run(caseId, 'counterpart', op.counterpartId);
+  recordCaseConflicts(db, caseId, [op.accountId, op.defendantId, ...(op.counterpartId !== '' ? [op.counterpartId] : [])]);
   lockStake(db, op.accountId, stake, `court:${caseId}:challenger-stake`, now);
   if (op.text.trim() !== '' || op.attachments.length > 0) {
     insertArgument(db, deriveArgumentId(op, binding), caseId, op.accountId, 'challenger', op.text, op.attachments, [], now, height);
@@ -406,9 +442,9 @@ function demandTrialProblem(db: DatabaseSync, op: CourtOpDemandTrial): string | 
   return null;
 }
 
-function applyDemandTrial(db: DatabaseSync, op: CourtOpDemandTrial, height: number): void {
+function applyDemandTrial(db: DatabaseSync, op: CourtOpDemandTrial, now: number, height: number): void {
   db.prepare('UPDATE court_cases SET trial_demanded = 1 WHERE id = ?').run(op.caseId);
-  moveToJury(db, op.caseId, height);
+  moveToJury(db, op.caseId, height, now);
 }
 
 // ─── Dispatch ──────────────────────────────────────────────────────────────
@@ -459,7 +495,7 @@ export function applyCourtOperation(db: DatabaseSync, op: CourtOperation, blockT
       applyWithdraw(db, op, blockTimestampSec, height);
       break;
     case 'court_demand_trial':
-      applyDemandTrial(db, op, height);
+      applyDemandTrial(db, op, blockTimestampSec, height);
       break;
     case 'court_vote_commit':
       applyVoteCommit(db, op, blockTimestampSec);

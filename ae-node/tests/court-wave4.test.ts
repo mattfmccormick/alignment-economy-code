@@ -18,9 +18,26 @@ import {
   type CourtOpFile,
 } from '../src/court/court-operation.js';
 import { selectCourtOperationsForBlock } from '../src/court/admission.js';
+import { chainBinding, deriveCaseId } from '../src/court/court-operation.js';
+import { getCourtCase, validateCourtOperationApplicable } from '../src/court/case-apply.js';
+import { eligibleJurors, jurySeed, MAX_JURY_DRAWS_PER_BLOCK } from '../src/court/jury.js';
+import { PRECISION } from '../src/core/constants.js';
+import { fileCase, seatJury, vote } from './helpers/court-case.js';
+import { registerMiner } from '../src/mining/registration.js';
 import { getLatestBlock } from '../src/core/block.js';
 import { computeStateRoot } from '../src/core/state-root.js';
-import { makeCourtNetwork, openCourtNode, buildCourtPayload, applyCourtPayload, commitCourt, type CourtNetwork } from './helpers/court-chain.js';
+import {
+  makeCourtNetwork,
+  openCourtNode,
+  buildCourtPayload,
+  applyCourtPayload,
+  commitCourt,
+  advanceBlocks,
+  balances,
+  caseRow,
+  courtState,
+  type CourtNetwork,
+} from './helpers/court-chain.js';
 
 function fileWithFiles(net: CourtNetwork, db: DatabaseSync): CourtOpFile {
   return net.sign(db, 'alice', {
@@ -126,5 +143,186 @@ describe('2. the court queue cannot be blocked at its head', () => {
     assert.equal(enqueueCourtOperation(db, op, now), true);
     assert.equal(enqueueCourtOperation(db, { ...op, signature: op.signature + '00' }, now), false);
     assert.equal(courtOpContentKey(op), courtOpContentKey({ ...op, signature: 'ab' }));
+  });
+});
+
+// ── helpers for 3 to 13 ──────────────────────────────────────────────────────
+
+function fileOp(net: CourtNetwork, db: DatabaseSync, by: string, against: string, extra: Partial<CourtOpFile> = {}): CourtOpFile {
+  return net.sign(db, by, {
+    type: 'court_file', defendantId: net.actor(against).accountId, caseType: 'not_human', counterpartId: '', stakePercent: 1, text: '', attachments: [],
+    ...extra,
+  } as never) as CourtOpFile;
+}
+
+function openOn(net: CourtNetwork, nodes: DatabaseSync[], by = 'alice', against = 'bob'): string {
+  const op = fileOp(net, nodes[0], by, against);
+  commitCourt(nodes, { court: [op] });
+  return deriveCaseId(op, chainBinding(nodes[0]));
+}
+
+let vouchSeq = 0;
+function vouchRow(nodes: DatabaseSync[], net: CourtNetwork, voucher: string, vouched: string, active = true): string {
+  const id = `vouch-test-${++vouchSeq}`;
+  for (const db of nodes) {
+    db.prepare('INSERT INTO vouches (id, voucher_id, vouched_id, stake_amount, staked_percentage, is_active, created_at, withdrawn_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
+      id, net.actor(voucher).accountId, net.actor(vouched).accountId, '0', 1, active ? 1 : 0, getLatestBlock(db)!.timestamp, active ? null : getLatestBlock(db)!.timestamp,
+    );
+  }
+  return id;
+}
+
+const ids = (net: CourtNetwork, names: string[]) => names.map((n) => net.actor(n).accountId);
+const poolIds = (db: DatabaseSync, caseId: string) =>
+  eligibleJurors(db, getCourtCase(db, caseId)!, getLatestBlock(db)!.timestamp).map((j) => j.accountId);
+
+describe('3. a freeze is never free', () => {
+  it('a case nobody could hear cannot be filed', () => {
+    const small = makeCourtNetwork({ jurors: 2 });
+    const db = openCourtNode(small);
+    const op = fileOp(small, db, 'alice', 'bob');
+    assert.match(String(validateCourtOperationApplicable(db, op, op.timestamp)), /fewer than 3 miners could sit on a jury/);
+    const enough = makeCourtNetwork({ jurors: 3 });
+    const db2 = openCourtNode(enough);
+    const op2 = fileOp(enough, db2, 'alice', 'bob');
+    assert.equal(validateCourtOperationApplicable(db2, op2, op2.timestamp), null);
+  });
+
+  it('a dismissal costs the challenger the minimum stake and blocks refiling for the cooldown', () => {
+    const net = makeCourtNetwork({ jurors: 3 });
+    const nodes = [openCourtNode(net), openCourtNode(net)];
+    const alice = net.actor('alice').accountId;
+    const bob = net.actor('bob').accountId;
+    const before = { alice: balances(nodes[0], alice), bob: balances(nodes[0], bob) };
+    const caseId = openOn(net, nodes);
+    for (const db of nodes) db.exec("UPDATE miners SET is_active = 0 WHERE id LIKE 'miner-juror-%'");
+    commitCourt(nodes, { advance: 120 });
+    advanceBlocks(nodes, 4);
+    assert.equal(caseRow(nodes[0], caseId).status, 'dismissed');
+    const fee = 100n * PRECISION;
+    assert.equal(balances(nodes[0], alice).earned, before.alice.earned - fee);
+    assert.equal(balances(nodes[0], bob).earned, before.bob.earned + fee);
+    for (const db of nodes) db.exec("UPDATE miners SET is_active = 1 WHERE id LIKE 'miner-juror-%'");
+    const again = fileOp(net, nodes[0], 'alice', 'bob');
+    assert.match(String(validateCourtOperationApplicable(nodes[0], again, again.timestamp)), /ended without a verdict recently/);
+    assert.deepEqual(courtState(nodes[1]), courtState(nodes[0]));
+  });
+});
+
+describe('4. the parties cannot choose who is left off the jury', () => {
+  it('only vouches active at the filing block leave someone out', () => {
+    const net = makeCourtNetwork({ jurors: 6 });
+    const nodes = [openCourtNode(net)];
+    vouchRow(nodes, net, 'juror-1', 'bob'); // active at filing: out
+    vouchRow(nodes, net, 'juror-2', 'alice', false); // pulled before filing: in
+    const caseId = openOn(net, nodes);
+    vouchRow(nodes, net, 'juror-3', 'bob'); // made after filing: in
+    for (const db of nodes) db.prepare('UPDATE vouches SET is_active = 0 WHERE voucher_id = ?').run(net.actor('juror-1').accountId); // pulled after filing: still out
+    const pool = poolIds(nodes[0], caseId);
+    assert.ok(!pool.includes(net.actor('juror-1').accountId));
+    for (const id of ids(net, ['juror-2', 'juror-3', 'juror-4'])) assert.ok(pool.includes(id));
+  });
+
+  it('the other account of a duplicate case must be an open account that joined before the defendant', () => {
+    const net = makeCourtNetwork({ jurors: 6, extra: ['carol'] });
+    const db = openCourtNode(net);
+    const dup = fileOp(net, db, 'alice', 'bob', { caseType: 'duplicate_account', counterpartId: net.actor('carol').accountId });
+    // Joined at the same time as bob: refused.
+    assert.match(String(validateCourtOperationApplicable(db, dup, dup.timestamp)), /joined before the defendant/);
+    db.prepare('UPDATE accounts SET created_at = created_at - 100 WHERE id = ?').run(net.actor('carol').accountId);
+    assert.equal(validateCourtOperationApplicable(db, dup, dup.timestamp), null);
+    db.prepare('UPDATE accounts SET is_active = 0 WHERE id = ?').run(net.actor('carol').accountId);
+    assert.match(String(validateCourtOperationApplicable(db, dup, dup.timestamp)), /open individual account/);
+  });
+});
+
+describe('5. the jury cannot be shaped after the seed is known', () => {
+  it('the pool is fixed when the case moves to trial: a vouch made afterwards removes nobody', () => {
+    const net = makeCourtNetwork({ jurors: 3 });
+    const nodes = [openCourtNode(net), openCourtNode(net)];
+    const caseId = openOn(net, nodes);
+    commitCourt(nodes, { court: [net.sign(nodes[0], 'bob', { type: 'court_demand_trial', caseId })] });
+    // Between the move and the draw, juror-1 vouches for bob.
+    vouchRow(nodes, net, 'juror-1', 'bob');
+    advanceBlocks(nodes, 4);
+    const row = caseRow(nodes[0], caseId);
+    assert.equal(row.status, 'voting', 'drawn from the snapshot, not dismissed');
+    const seated = (nodes[0].prepare('SELECT juror_account_id FROM court_jurors WHERE case_id = ?').all(caseId) as Array<{ juror_account_id: string }>).map((r) => r.juror_account_id);
+    assert.ok(seated.includes(net.actor('juror-1').accountId));
+    assert.deepEqual(courtState(nodes[1]), courtState(nodes[0]));
+  });
+
+  it('the pool is fixed when the case moves to trial: miners who sign up afterwards are not drawn', () => {
+    const late = Array.from({ length: 18 }, (_, i) => `late-${i + 1}`);
+    const net = makeCourtNetwork({ jurors: 3, extra: late });
+    const nodes = [openCourtNode(net), openCourtNode(net)];
+    const caseId = openOn(net, nodes);
+    commitCourt(nodes, { court: [net.sign(nodes[0], 'bob', { type: 'court_demand_trial', caseId })] });
+    // 18 more miners sign up after the move: with them the pool would be 21
+    // (a jury of 7), and any of them could be drawn.
+    for (const db of nodes) for (const n of late) registerMiner(db, net.actor(n).accountId, { id: `miner-${n}`, now: getLatestBlock(db)!.timestamp });
+    advanceBlocks(nodes, 4);
+    assert.equal(caseRow(nodes[0], caseId).status, 'voting');
+    const seated = (nodes[0].prepare('SELECT juror_account_id FROM court_jurors WHERE case_id = ? ORDER BY juror_account_id').all(caseId) as Array<{ juror_account_id: string }>).map((r) => r.juror_account_id);
+    assert.deepEqual(seated, ids(net, ['juror-1', 'juror-2', 'juror-3']).sort());
+    assert.deepEqual(courtState(nodes[1]), courtState(nodes[0]));
+  });
+
+  it('the seed is not the seed block alone: it also takes the sealed certificate of that block', () => {
+    const net = makeCourtNetwork({ jurors: 6 });
+    const a = openCourtNode(net);
+    const b = openCourtNode(net);
+    const caseId = openOn(net, [a, b]);
+    commitCourt([a, b], { court: [net.sign(a, 'bob', { type: 'court_demand_trial', caseId })] });
+    advanceBlocks([a, b], 3); // up to seed + 1: same blocks on both copies
+    const seedHeight = caseRow(a, caseId).jury_seed_height as number;
+    // The two copies differ only in the certificate sealed after the seed block.
+    a.prepare('UPDATE blocks SET prev_commit_cert_hash = ? WHERE number = ?').run('11'.repeat(32), seedHeight + 1);
+    b.prepare('UPDATE blocks SET prev_commit_cert_hash = ? WHERE number = ?').run('22'.repeat(32), seedHeight + 1);
+    assert.notEqual(jurySeed(a, getCourtCase(a, caseId)!, 1), jurySeed(b, getCourtCase(b, caseId)!, 1));
+  });
+});
+
+describe('9. jury draws are capped per block', () => {
+  it(`at most ${MAX_JURY_DRAWS_PER_BLOCK} juries are drawn in one block; the rest follow in the next`, () => {
+    const defendants = Array.from({ length: MAX_JURY_DRAWS_PER_BLOCK + 2 }, (_, i) => `defendant-${i + 1}`);
+    const net = makeCourtNetwork({ jurors: 6, extra: defendants });
+    const nodes = [openCourtNode(net)];
+    const files = defendants.map((d) => fileOp(net, nodes[0], 'alice', d));
+    commitCourt(nodes, { court: files });
+    const caseIds = files.map((f) => deriveCaseId(f, chainBinding(nodes[0])));
+    commitCourt(nodes, { court: defendants.map((d, i) => net.sign(nodes[0], d, { type: 'court_demand_trial', caseId: caseIds[i] })) });
+    const seated = () => caseIds.filter((id) => caseRow(nodes[0], id).status === 'voting').length;
+    advanceBlocks(nodes, 3);
+    assert.equal(seated(), 0);
+    commitCourt(nodes);
+    assert.equal(seated(), MAX_JURY_DRAWS_PER_BLOCK);
+    commitCourt(nodes);
+    assert.equal(seated(), defendants.length);
+  });
+});
+
+describe('13. protection after an innocent verdict', () => {
+  it('protects from the same challenger for the full window, and from everyone else for the shorter one', () => {
+    const net = makeCourtNetwork({
+      jurors: 6,
+      protocolParams: { 'court.protection_window_days': 30, 'court.protection_window_others_days': 1 },
+    });
+    const nodes = [openCourtNode(net)];
+    const caseId = fileCase(net, nodes);
+    const jury = seatJury(net, nodes, caseId);
+    vote(net, nodes, caseId, Object.fromEntries(jury.map((n) => [n, 'human' as const])));
+    commitCourt(nodes, { advance: 120 });
+    assert.equal(caseRow(nodes[0], caseId).final_verdict, 'innocent');
+    const other = net.miners.find((n) => n !== 'alice' && !jury.includes(n))!;
+    const check = (by: string) => {
+      const op = fileOp(net, nodes[0], by, 'bob');
+      return validateCourtOperationApplicable(nodes[0], op, op.timestamp);
+    };
+    assert.match(String(check('alice')), /protected from your challenges/);
+    assert.match(String(check(other)), /found human recently/);
+    commitCourt(nodes, { advance: 86_400 + 600 });
+    assert.match(String(check('alice')), /protected from your challenges/);
+    assert.equal(check(other), null);
   });
 });

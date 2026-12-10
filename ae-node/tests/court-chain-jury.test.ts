@@ -68,14 +68,20 @@ describe('jury draw', () => {
     commitCourt(nodes); // moveHeight + 1
     commitCourt(nodes); // the seed block
     assert.equal(caseRow(nodes[0], caseId).status, 'jury_pending', 'not drawn in the seed block itself');
-    const pool = eligibleJurors(nodes[0], getCourtCase(nodes[0], caseId)!, getLatestBlock(nodes[0])!.timestamp);
-    commitCourt(nodes); // first block after the seed: draw
+    // The pool was fixed when the case moved, before the seed block existed.
+    const pool = (nodes[0].prepare('SELECT juror_account_id FROM court_jury_pool WHERE case_id = ? ORDER BY juror_account_id').all(caseId) as Array<{ juror_account_id: string }>).map((r) => ({ accountId: r.juror_account_id }));
+    assert.deepEqual(pool.map((j) => j.accountId), eligibleJurors(nodes[0], getCourtCase(nodes[0], caseId)!, getLatestBlock(nodes[0])!.timestamp).map((j) => j.accountId));
+    commitCourt(nodes); // seals the seed block's certificate
+    assert.equal(caseRow(nodes[0], caseId).status, 'jury_pending', 'not drawn in the block that seals the seed');
+    commitCourt(nodes); // draw
     const seated = jurors(nodes[0], caseId);
     assert.equal(seated.length, 3);
-    // Exactly the draw the seed block's hash dictates.
+    // Exactly the draw the seed block and the block after it dictate (these
+    // test chains seal no certificates, so the next block's hash stands in).
     const seed = jurySeed(nodes[0], getCourtCase(nodes[0], caseId)!, 1)!;
-    const seedBlockHash = (nodes[0].prepare('SELECT hash FROM blocks WHERE number = ?').get(seedHeight) as { hash: string }).hash;
-    assert.equal(seed, sha256(`ae.court.jury.v1|${caseId}|1|${seedBlockHash}`));
+    const hashAt = (h: number) => (nodes[0].prepare('SELECT hash FROM blocks WHERE number = ?').get(h) as { hash: string }).hash;
+    assert.equal(seed, sha256(`ae.court.jury.v2|${caseId}|1|${hashAt(seedHeight)}|next:${hashAt(seedHeight + 1)}`));
+    assert.equal(nodes[0].prepare('SELECT COUNT(*) AS n FROM court_jury_pool WHERE case_id = ?').get(caseId)!.n, 0, 'the snapshot goes once drawn');
     const expected = pool
       .map((j) => ({ id: j.accountId, s: sha256(`${seed}|${j.accountId}`) }))
       .sort((a, b) => (a.s < b.s ? -1 : 1))
@@ -110,6 +116,8 @@ describe('jury draw', () => {
     commitCourt([b], { advance: 11 });
     commitCourt([a]);
     commitCourt([b]);
+    commitCourt([a]);
+    commitCourt([b]);
     assert.equal(jurors(a, caseId).length, 3);
     assert.equal(jurors(b, caseId).length, 3);
     // The draws are each a pure function of their own seed block (checked
@@ -125,6 +133,7 @@ describe('jury draw', () => {
     const caseId = openCase(net, nodes);
     demandTrial(net, nodes, caseId);
     const before = new Map(net.miners.map((n) => [net.actor(n).accountId, balances(nodes[0], net.actor(n).accountId)]));
+    commitCourt(nodes);
     commitCourt(nodes);
     commitCourt(nodes);
     commitCourt(nodes);
