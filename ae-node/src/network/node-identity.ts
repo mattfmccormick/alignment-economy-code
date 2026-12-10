@@ -12,6 +12,7 @@
 import { mkdirSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { ed25519 } from '@noble/curves/ed25519.js';
+import { verifyEd25519 } from '../core/ed25519-strict.js';
 import { canonicalHexToBytes } from '../core/hex.js';
 
 export interface NodeIdentity {
@@ -90,7 +91,7 @@ export function verifyNodeMessage(
     const sig = canonicalHexToBytes(signatureHex, 64);
     if (!pk || !sig) return false;
     const msg = new TextEncoder().encode(payload);
-    return ed25519.verify(sig, msg, pk);
+    return verifyEd25519(sig, msg, pk);
   } catch {
     return false;
   }

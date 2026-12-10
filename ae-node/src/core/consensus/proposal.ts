@@ -26,6 +26,7 @@
 // came from the validator who was supposed to propose for this height.
 
 import { ed25519 } from '@noble/curves/ed25519.js';
+import { verifyEd25519 } from '../ed25519-strict.js';
 import { DEFAULT_CHAIN_DOMAIN } from './votes.js';
 
 /** A signed BFT block proposal. */
@@ -234,7 +235,7 @@ export function verifyProposal(proposal: Proposal, opts: VerifyProposalOpts = {}
     if (sig.length !== 64) return false;
 
     const payload = canonicalProposalBytes(proposal, opts.chainDomain ?? DEFAULT_CHAIN_DOMAIN);
-    return ed25519.verify(sig, new TextEncoder().encode(payload), pk);
+    return verifyEd25519(sig, new TextEncoder().encode(payload), pk);
   } catch {
     return false;
   }
