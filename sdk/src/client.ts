@@ -64,8 +64,35 @@ export class AlignmentEconomyClient {
     this.fetchImpl = opts.fetch ?? globalThis.fetch.bind(globalThis);
   }
 
+  // The node's network id and chain, from GET /status, cached as promises so
+  // concurrent first calls share one read (a failed read is not cached).
+  //
+  // When the cache is dropped (December 2026): a node can be restarted on a
+  // fresh chain under the same network id (a new genesis block). The cache
+  // used to live as long as the client, so every signed call after such a
+  // relaunch failed until the caller knew to call resetNetworkId(). Now it is
+  // dropped once it is CHAIN_CACHE_MS old, when the node refuses a signature,
+  // and when any /status answer names another network or genesis block, the
+  // same rules the wallet and the miner app follow.
   private networkIdPromise: Promise<string> | null = null;
+  private networkIdAt = 0;
+  private cachedNetworkId: string | null = null;
   private chainDomainPromise: Promise<ChainDomain> | null = null;
+  private chainDomainAt = 0;
+  private cachedDomain: ChainDomain | null = null;
+
+  /** A /status answer that names another network or genesis block than the cached ones drops the cache. */
+  private watchStatus(data: unknown): void {
+    const d = data as { networkId?: unknown; genesisHash?: unknown } | null;
+    const networkId = typeof d?.networkId === 'string' ? d.networkId : null;
+    const genesisHash = typeof d?.genesisHash === 'string' ? d.genesisHash : null;
+    const idMoved = networkId !== null && this.cachedNetworkId !== null && networkId !== this.cachedNetworkId;
+    const chainMoved =
+      this.cachedDomain !== null &&
+      ((networkId !== null && networkId !== this.cachedDomain.networkId) ||
+        (genesisHash !== null && genesisHash !== this.cachedDomain.genesisHash));
+    if (idMoved || chainMoved) this.resetNetworkId();
+  }
 
   private async request<T>(method: string, path: string, body?: unknown, extraHeaders?: Record<string, string>): Promise<T> {
     const init: RequestInit = {
@@ -103,33 +130,40 @@ export class AlignmentEconomyClient {
           err as Record<string, unknown> | undefined,
         );
       }
+      if (method === 'GET' && path === '/status') this.watchStatus(wrapped.data);
       return wrapped.data;
     }
     if (!res.ok) {
       throw new SDKError(`HTTP ${res.status}`, 'HTTP_ERROR', res.status);
     }
+    if (method === 'GET' && path === '/status') this.watchStatus(parsed);
     return parsed as T;
   }
 
   // ─── Signing plumbing ───────────────────────────────────────────────
 
   /**
-   * The node's network id (GET /status), cached after the first read. Every
-   * request signature and payment signature includes it, so a signature made
-   * for one network is useless on another. A failed read is not cached.
+   * The node's network id (GET /status), cached for up to CHAIN_CACHE_MS
+   * (see the note on the cache above). Every request signature and payment
+   * signature includes it, so a signature made for one network is useless on
+   * another. A failed read is not cached.
    */
   async getNetworkId(): Promise<string> {
+    if (this.networkIdPromise && Date.now() - this.networkIdAt > CHAIN_CACHE_MS) this.networkIdPromise = null;
     if (!this.networkIdPromise) {
-      this.networkIdPromise = this.request<{ networkId?: string }>('GET', '/status').then(
+      this.networkIdAt = Date.now();
+      const p: Promise<string> = this.request<{ networkId?: string }>('GET', '/status').then(
         (status) => {
           if (typeof status.networkId !== 'string' || status.networkId.length === 0) {
             throw new SDKError('Node did not report a network id on /status', 'NETWORK_ID_UNAVAILABLE', 0);
           }
+          if (this.networkIdPromise === p) this.cachedNetworkId = status.networkId;
           return status.networkId;
         },
       );
-      this.networkIdPromise.catch(() => {
-        this.networkIdPromise = null;
+      this.networkIdPromise = p;
+      p.catch(() => {
+        if (this.networkIdPromise === p) this.networkIdPromise = null;
       });
     }
     return this.networkIdPromise;
@@ -139,16 +173,21 @@ export class AlignmentEconomyClient {
   resetNetworkId(): void {
     this.networkIdPromise = null;
     this.chainDomainPromise = null;
+    this.cachedNetworkId = null;
+    this.cachedDomain = null;
   }
 
   /**
    * The chain this node is on: its network id and genesis block hash (GET
-   * /status), cached after the first read. Every operation that rides a block
-   * (vouches included) and every account registration is signed over both.
+   * /status), cached for up to CHAIN_CACHE_MS (see the note on the cache
+   * above). Every operation that rides a block (vouches included) and every
+   * account registration is signed over both.
    */
   async getChainDomain(): Promise<ChainDomain> {
+    if (this.chainDomainPromise && Date.now() - this.chainDomainAt > CHAIN_CACHE_MS) this.chainDomainPromise = null;
     if (!this.chainDomainPromise) {
-      this.chainDomainPromise = this.request<{ networkId?: string; genesisHash?: string }>('GET', '/status').then(
+      this.chainDomainAt = Date.now();
+      const p: Promise<ChainDomain> = this.request<{ networkId?: string; genesisHash?: string }>('GET', '/status').then(
         (status) => {
           if (typeof status.networkId !== 'string' || status.networkId.length === 0) {
             throw new SDKError('Node did not report a network id on /status', 'NETWORK_ID_UNAVAILABLE', 0);
@@ -156,11 +195,14 @@ export class AlignmentEconomyClient {
           if (typeof status.genesisHash !== 'string' || status.genesisHash.length === 0) {
             throw new SDKError('Node did not report a genesis hash on /status', 'GENESIS_HASH_UNAVAILABLE', 0);
           }
-          return { networkId: status.networkId, genesisHash: status.genesisHash };
+          const domain = { networkId: status.networkId, genesisHash: status.genesisHash };
+          if (this.chainDomainPromise === p) this.cachedDomain = domain;
+          return domain;
         },
       );
-      this.chainDomainPromise.catch(() => {
-        this.chainDomainPromise = null;
+      this.chainDomainPromise = p;
+      p.catch(() => {
+        if (this.chainDomainPromise === p) this.chainDomainPromise = null;
       });
     }
     return this.chainDomainPromise;
@@ -564,6 +606,9 @@ export interface CreateAccountResult {
   alreadyRegistered?: boolean;
   account?: Account;
 }
+
+/** How long the client trusts its cached network id and chain before reading /status again (as the wallet does). */
+export const CHAIN_CACHE_MS = 60_000;
 
 /** The codes a node answers with when a signature does not verify. */
 const SIGNATURE_REFUSED_CODES = new Set(['AUTH_INVALID', 'INVALID_SIGNATURE', 'INVALID_OP_SIGNATURE', 'INVALID_COUNTERSIGNATURE']);

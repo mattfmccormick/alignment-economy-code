@@ -263,7 +263,8 @@ describe('a solo chain started over from block 0', () => {
     deleteDatabase(dbPath);
 
     // Pointed at the network by hand (as an operator's config file would),
-    // so nothing cleans the record up.
+    // so nothing cleans the record up. The config says the chain is private
+    // (signer-record-advice.test.ts covers one that does not).
     const byHand = soloConfig(dbPath);
     Object.assign(byHand, {
       genesisConfigPath: solo.genesisPath,
@@ -271,6 +272,7 @@ describe('a solo chain started over from block 0', () => {
       bftLocalAccountId: solo.accountId,
       nodeId: solo.accountId,
       seedNodes: [],
+      soloNetwork: true,
     });
     const runner = new AENodeRunner(byHand);
     try {

@@ -85,6 +85,27 @@ describe('changeMeta / amountSign', () => {
     expect(unknown.label).toBe('brand_new_type');
   });
 
+  it('labels every change type the node writes (ae-node src/core/types.ts ChangeType)', () => {
+    const nodeChangeTypes = [
+      'tx_send', 'tx_receive', 'fee', 'mint', 'rebase', 'burn_expire', 'burn_unverified',
+      'vouch_lock', 'vouch_unlock', 'vouch_burn', 'bounty', 'court_burn', 'slash_to_fee_pool',
+      'court_compensation', 'jury_reward', 'fee_distribution',
+    ];
+    // An unknown type falls back to showing its raw name as the label.
+    const unlabelled = nodeChangeTypes.filter((t) => changeMeta(t).label === t);
+    expect(unlabelled).toEqual([]);
+  });
+
+  it('counts court payouts to the miner as income', () => {
+    // The on-chain court pays a juror who matched the final verdict as
+    // jury_reward, and a defendant or other party paid from a stake as
+    // court_compensation (ae-node src/court/stakes.ts creditEarned).
+    expect(isIncome('jury_reward')).toBe(true);
+    expect(isIncome('court_compensation')).toBe(true);
+    expect(changeMeta('jury_reward').direction).toBe('in');
+    expect(changeMeta('court_compensation').direction).toBe('in');
+  });
+
   it('signs amounts by direction', () => {
     expect(amountSign('in')).toBe('+');
     expect(amountSign('out')).toBe('-');

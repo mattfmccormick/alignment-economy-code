@@ -1646,29 +1646,17 @@ export class BftBlockProducer {
       vrf,
     );
 
-    // Session 53 fix: include parentCertificate + parentValidatorSnapshot
-    // in the gossip payload. ChainSync's BFT-mode block:received listener
-    // calls validateIncomingBlock with bftValidatorSet set, which REQUIRES
-    // every block N >= 2 to ship a valid parentCertificate. Without
+    // Session 53 fix: include parentCertificate in the gossip payload.
+    // Every block N >= 2 must ship a valid parentCertificate. Without
     // shipping it, every gossiped block at height >= 2 fails validation
     // and the producer gets banned. (Phase 59 surfaced this — phase 49
-    // didn't because that test ends after block 1.)
+    // didn't because that test ends after block 1.) The cert is pulled from
+    // local storage where the previous block's commit wrote it.
     //
-    // The cert + snapshot are pulled from local storage where the
-    // previous block's commit (this validator's onCommit, or a sync-
-    // received block) wrote them.
-    const parentSnapshotRaw = latest && latest.number >= 1
-      ? blockStore(this.db).findValidatorSnapshot(latest.number)
-      : null;
-    // bigint → string for JSON serialization. The receiver's
-    // validateIncomingBlock parses the string back to bigint via
-    // SnapshotValidatorSet.
-    const parentSnapshot = parentSnapshotRaw
-      ? parentSnapshotRaw.map((v) => ({
-          ...v,
-          stake: v.stake.toString() as unknown as bigint,
-        }))
-      : null;
+    // The parent validator snapshot used to ride along too. No receiver reads
+    // it (the certificate is checked against the receiver's own snapshot),
+    // gossip strips it (core/block-size.ts withoutUnreadBlockFields), and it
+    // grew with the validator set, so it is no longer sent.
 
     const payload: IncomingBlockPayload = {
       number: height,
@@ -1694,7 +1682,6 @@ export class BftBlockProducer {
       ...(paramChanges.length > 0 ? { paramChanges } : {}),
       ...(courtOperations.length > 0 ? { courtOperations } : {}),
       ...(parentCert ? { parentCertificate: parentCert } : {}),
-      ...(parentSnapshot ? { parentValidatorSnapshot: parentSnapshot } : {}),
       ...(vrf ? { proposerId: vrf.proposerId, vrfProof: vrf.vrfProof } : {}),
     };
 

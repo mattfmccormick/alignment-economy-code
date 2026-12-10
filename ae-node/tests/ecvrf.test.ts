@@ -103,6 +103,17 @@ describe('ECVRF refuses bad proofs', () => {
     assert.equal(ecvrfProofToHash(bad), null);
   });
 
+  it('a point spelled with y at or above the field prime (strict RFC 8032 decoding, as core/ed25519-strict.ts)', () => {
+    // The identity point (y = 1) spelled canonically, and as y = p + 1.
+    const canonical = new Uint8Array(32);
+    canonical[0] = 1;
+    const respelled = hexToBytes('eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f');
+    const proofWith = (gamma: Uint8Array) => new Uint8Array([...gamma, ...new Uint8Array(48)]);
+    assert.ok(ecvrfProofToHash(proofWith(canonical)), 'the canonical spelling decodes');
+    assert.equal(ecvrfProofToHash(proofWith(respelled)), null, 'the second spelling does not');
+    assert.equal(ecvrfVerify(respelled, alpha, pi), null);
+  });
+
   it('a public key that is not a point, or has small order', () => {
     // y = 2 is not on the curve.
     const notAPoint = new Uint8Array(32);

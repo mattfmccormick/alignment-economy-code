@@ -12,11 +12,10 @@
 //   AE_PLATFORM_SESSION_SECRET        random 32-byte hex used to sign
 //                                     session tokens. Same lifecycle.
 
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { x25519 } from '@noble/curves/ed25519.js';
-import { mkdirSync } from 'node:fs';
 
 export interface PlatformConfig {
   port: number;
@@ -53,9 +52,13 @@ function ensureDevSecret(name: string, lengthBytes: number): string {
   const fresh = randomBytes(lengthBytes).toString('hex');
   try {
     mkdirSync(dirname(path), { recursive: true });
-    const fs = require('node:fs');
-    fs.writeFileSync(path, fresh, { mode: 0o600 });
-  } catch { /* non-fatal in dev */ }
+    // An ES module has no require(): this used to call require('node:fs'),
+    // which threw, the catch below swallowed it, and the secret was never
+    // saved. Every restart then made a new recovery key and session secret.
+    writeFileSync(path, fresh, { mode: 0o600 });
+  } catch (err) {
+    console.warn(`[config] could not save ${name} to ${path}: ${err instanceof Error ? err.message : String(err)}`);
+  }
   console.warn(`[config] DEV ONLY: generated ${name} at ${path}. Set the env var in production.`);
   return fresh;
 }

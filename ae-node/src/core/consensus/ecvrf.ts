@@ -13,7 +13,10 @@
 // Keys are ordinary Ed25519 keys (RFC 8032 key generation): a validator's
 // registered vrfPublicKey is the public key of the 32-byte secret in its key
 // file. Public keys are checked with ECVRF_validate_key (no small-order keys),
-// which is what makes the output unique even for a key built to cheat.
+// which is what makes the output unique even for a key built to cheat. Points
+// (the key and Gamma) decode under the strict RFC 8032 rules the node's
+// Ed25519 signatures use (core/ed25519-strict.ts): a y coordinate at or above
+// the field prime is refused, so a proof has one accepted spelling.
 
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { sha512 } from '@noble/hashes/sha2.js';

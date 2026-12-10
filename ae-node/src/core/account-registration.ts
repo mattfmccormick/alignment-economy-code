@@ -86,7 +86,10 @@
 // for an account already waiting (the wallet makes one after a drop, or when
 // one sits too long) takes the old one's place when it comes from this node's
 // own API, and is passed on to peers when it comes by gossip, so it reaches
-// nodes that never got the first. The queue is this node's own business: the
+// nodes that never got the first (at most one per account in
+// REGISTRATION_RELAY_WINDOW_SEC, decided before any proof-of-work or signature
+// work, so a stream of fresh registrations for one account costs the network
+// nothing). The queue is this node's own business: the
 // lifetime runs on this node's clock and never touches chain state.
 //
 // What a registration does NOT carry: a balance, a percentHuman, a join day or
@@ -135,6 +138,13 @@ export const MAX_PENDING_ACCOUNT_REGISTRATIONS = 10_000;
 export const ACCOUNT_REGISTRATION_QUEUE_LIFETIME_SEC = 3600;
 /** The re-check sends a waiting registration to peers again once it has been quiet this long. */
 export const REGISTRATION_REGOSSIP_EVERY_SEC = 60;
+/**
+ * A gossiped fresh registration for an account this node already holds (and
+ * still counts) is passed on at most once in this long, and only once the
+ * account's last registration here is this old. Shorter than the wallet's
+ * one-minute wait before it makes a fresh one, so a real one always passes.
+ */
+export const REGISTRATION_RELAY_WINDOW_SEC = 45;
 /** Most registrations one re-check sends again (this node's own users' first). */
 export const REGISTRATION_REGOSSIP_PER_CHECK = 50;
 /** Most queued registrations that came from any one peer. */
@@ -572,6 +582,32 @@ function rememberRejected(key: string): void {
   }
 }
 
+// When this node last passed on a fresh registration for each account it
+// holds one for (this node's clock, in memory, per database). Bounded above
+// the queue's own size; oldest forgotten first. After a restart the first
+// fresh one per account may pass at once, which is still one per account.
+const RELAY_MEMORY = MAX_PENDING_ACCOUNT_REGISTRATIONS * 2;
+const lastRelayAt = new WeakMap<DatabaseSync, Map<string, number>>();
+
+function relayedRecently(db: DatabaseSync, accountId: string, nowSec: number): boolean {
+  const at = lastRelayAt.get(db)?.get(accountId);
+  return at !== undefined && nowSec - at < REGISTRATION_RELAY_WINDOW_SEC;
+}
+
+function rememberRelay(db: DatabaseSync, accountId: string, nowSec: number): void {
+  let m = lastRelayAt.get(db);
+  if (!m) {
+    m = new Map();
+    lastRelayAt.set(db, m);
+  }
+  m.delete(accountId);
+  m.set(accountId, nowSec);
+  if (m.size > RELAY_MEMORY) {
+    const oldest = m.keys().next().value;
+    if (oldest !== undefined) m.delete(oldest);
+  }
+}
+
 /**
  * Accept a registration from the API or from gossip: validate it and queue it
  * for the next block this node proposes. Never writes an account row.
@@ -586,8 +622,12 @@ function rememberRejected(key: string): void {
  * checked in full, then takes the old one's place when it came from this
  * node's own API (the hour starts again, and it is the one sent from now on),
  * or is passed on ('relayed') when it came by gossip, so it reaches nodes that
- * never got the first. A waiting one that expired or no longer meets the
- * difficulty is always replaced.
+ * never got the first. Gossip passes on at most one such registration per
+ * account per REGISTRATION_RELAY_WINDOW_SEC, and only once ours has waited
+ * that long; any other is 'already_queued', decided before any proof-of-work
+ * or signature check. A waiting one that expired or no longer meets the
+ * difficulty is always replaced (a peer's replacement counts against that
+ * peer's share, checked first).
  */
 export function submitAccountRegistration(
   db: DatabaseSync,
@@ -618,6 +658,28 @@ export function submitAccountRegistration(
       sameOne = false;
     }
     if (heldStillGood && sameOne) return 'already_queued';
+    if (source !== 'local') {
+      if (heldStillGood) {
+        // A different, fresh one from gossip while ours still counts. Passed
+        // on at most once per account per REGISTRATION_RELAY_WINDOW_SEC, and
+        // only once ours has waited that long (the wallet makes a fresh one
+        // after a minute), decided here before any proof-of-work or
+        // signature work. Before, every one was checked in full and relayed
+        // network-wide with no cap: an attacker queued an account once, then
+        // streamed new valid registrations for it (their own key, so they can
+        // sign as many as they like), and every node paid an ML-DSA check
+        // for each and passed it on. We hold one already, so nothing is lost.
+        if (nowSec - Number(held.created_at) < REGISTRATION_RELAY_WINDOW_SEC || relayedRecently(db, r.accountId, nowSec)) {
+          return 'already_queued';
+        }
+      } else if (held.source !== 'local' && held.source !== source) {
+        // Replacing a stale one moves the entry into this peer's share, so the
+        // share is checked first, as for a new entry.
+        if (countPendingFromSource(db, source) >= MAX_PENDING_REGISTRATIONS_PER_PEER) {
+          throw new UnavailableError(`this peer already has ${MAX_PENDING_REGISTRATIONS_PER_PEER} registrations waiting here`, 'REGISTRATION_QUEUE_FULL');
+        }
+      }
+    }
   } else {
     const queued = countPendingAccountRegistrations(db);
     if (queued >= MAX_PENDING_ACCOUNT_REGISTRATIONS) {
@@ -650,7 +712,10 @@ export function submitAccountRegistration(
     // A gossiped fresh one while ours still stands: pass it on, keep ours (so
     // two good registrations for one account never take turns replacing each
     // other across the network).
-    if (heldStillGood && source !== 'local') return 'relayed';
+    if (heldStillGood && source !== 'local') {
+      rememberRelay(db, r.accountId, nowSec);
+      return 'relayed';
+    }
     db.prepare(
       `UPDATE pending_account_registrations
           SET registration_json = ?, created_at = ?, source = ?, pow_bits = ?, gossiped_at = ?

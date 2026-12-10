@@ -17,6 +17,8 @@ const CHANGE_META: Record<string, ChangeMeta> = {
   tx_receive: { label: 'Payment received', direction: 'in', color: 'text-teal' },
   fee_distribution: { label: 'Fee pool / mining reward', direction: 'in', color: 'text-gold' },
   bounty: { label: 'Court bounty', direction: 'in', color: 'text-gold' },
+  jury_reward: { label: 'Jury reward', direction: 'in', color: 'text-gold' },
+  court_compensation: { label: 'Court compensation', direction: 'in', color: 'text-gold' },
   vouch_unlock: { label: 'Vouch stake returned', direction: 'in', color: 'text-teal' },
   mint: { label: 'Daily allocation', direction: 'in', color: 'text-muted' },
   tx_send: { label: 'Payment sent', direction: 'out', color: 'text-muted' },
@@ -43,10 +45,10 @@ export function amountSign(direction: ChangeMeta['direction']): string {
 }
 
 // Earned income the miner actually accrues: direct payments, court bounties,
-// and fee-pool / mining distributions. (Daily mint and returned vouch stakes
+// jury rewards, court compensation, and fee-pool / mining distributions. (Daily mint and returned vouch stakes
 // are balance increases but not "income" in the earnings sense, so they stay
 // out of the Income view and live only in the full Audit log.)
-export const INCOME_TYPES = ['tx_receive', 'bounty', 'fee_distribution'] as const;
+export const INCOME_TYPES = ['tx_receive', 'bounty', 'jury_reward', 'court_compensation', 'fee_distribution'] as const;
 
 export function isIncome(changeType: string): boolean {
   return (INCOME_TYPES as readonly string[]).includes(changeType);

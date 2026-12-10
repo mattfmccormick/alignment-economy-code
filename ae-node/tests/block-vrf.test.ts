@@ -8,7 +8,9 @@
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { hexToBytes, bytesToHex } from '@noble/hashes/utils.js';
-import { blockStore, createBlock, getLatestBlock } from '../src/core/block.js';
+import { blockStore, createBlock, getBlock, getLatestBlock } from '../src/core/block.js';
+import { blockContentBytes, withoutUnreadBlockFields } from '../src/core/block-size.js';
+import { syncBlockEntry } from '../src/network/sync.js';
 import {
   blockSeed,
   blockVrfAlpha,
@@ -21,10 +23,10 @@ import { selectProposer } from '../src/core/consensus/proposer-selection.js';
 import { computeCertHash } from '../src/core/consensus/commit-certificate.js';
 import { BFTConsensus } from '../src/core/consensus/BFTConsensus.js';
 import { BftBlockProducer } from '../src/core/consensus/BftBlockProducer.js';
-import { checkBlockContentIntegrity, validateIncomingBlock, type IncomingBlockPayload } from '../src/network/block-validator.js';
+import { checkBlockContentIntegrity, payloadToBlock, validateIncomingBlock, type IncomingBlockPayload } from '../src/network/block-validator.js';
 import { generateNodeIdentity } from '../src/network/node-identity.js';
 import { computeStateRoot } from '../src/core/state-root.js';
-import { makeValidator, freshValidatorDb, type TestValidator } from './helpers/bft-chain.js';
+import { makeValidator, freshValidatorDb, appendCertifiedBlock, type TestValidator } from './helpers/bft-chain.js';
 import {
   BusPeer,
   ManualClock,
@@ -229,6 +231,57 @@ describe('catch-up sync', () => {
       validateIncomingBlock(db, consensus, p, v.accountId, v.identity.publicKey, { bftValidatorSet: set, skipBlockTimestampWindow: true });
     assert.match(String(check(bare).error), /carries no proposer VRF proof/);
     assert.equal(check(proveTestBlock(db, block1(db))).valid, true);
+  });
+});
+
+describe('the proof travels with the block', () => {
+  it('a gossiped copy (unread fields stripped) still carries it, and the vote gate takes it', () => {
+    const env = twoValidators();
+    const honest = proveTestBlock(env.db, block1(env.db));
+    // As peer.ts receives it: JSON over the wire, padded with fields gossip strips.
+    const wire = JSON.parse(JSON.stringify({ ...honest, parentValidatorSnapshot: [], commitCertificate: { height: 1 } }));
+    const gossiped = withoutUnreadBlockFields(wire) as IncomingBlockPayload;
+    assert.equal(gossiped.proposerId, honest.proposerId);
+    assert.equal(gossiped.vrfProof, honest.vrfProof);
+    assert.equal(checkBlockContentIntegrity(gossiped).valid, true);
+    const { peer } = producerFor(env);
+    peer.deliverBlock(gossiped, env.remote.accountId, env.remote.identity.publicKey);
+    peer.deliverProposal(proposalFrom(env.remote, 1, 0, gossiped.hash, chainDomainFor(env.db)));
+    assert.equal(peer.votesBroadcast('prevote').at(-1)?.blockHash, honest.hash);
+  });
+
+  it('a synced copy (sync reply entry, as the continuation file carries block H) carries it and validates', () => {
+    const v = makeValidator('validator-1');
+    const source = freshValidatorDb(v);
+    const follower = freshValidatorDb(v, source.db);
+    const consensus = new BFTConsensus({ validatorSet: follower.set, localAccountId: 'follower', localNodePublicKey: generateNodeIdentity().publicKey });
+    const check = (p: IncomingBlockPayload) =>
+      validateIncomingBlock(follower.db, consensus, p, 'any-peer', '', {
+        bftValidatorSet: follower.set,
+        skipProducerCheck: true,
+        skipBlockTimestampWindow: true,
+        skipCertTimestampWindow: true,
+      });
+    for (let h = 1; h <= 2; h++) {
+      appendCertifiedBlock(source, v);
+      const entry = JSON.parse(JSON.stringify(syncBlockEntry(source.db, getBlock(source.db, h)!))) as IncomingBlockPayload;
+      assert.equal(entry.proposerId, v.accountId, `block ${h} names its proposer on the wire`);
+      assert.equal(entry.vrfProof, getBlock(source.db, h)!.vrfProof);
+      assert.equal(check(entry).valid, true, check(entry).error);
+      assert.match(String(check({ ...entry, vrfProof: undefined, proposerId: undefined }).error), /hash mismatch|carries no proposer VRF proof/i);
+      // Stored as sync stores it (its state effects are not the point here).
+      blockStore(follower.db).insert(payloadToBlock(entry), false);
+      blockStore(follower.db).saveCommitCertificate(h, entry.commitCertificate!);
+      blockStore(follower.db).saveValidatorSnapshot(h, follower.set.listAll());
+    }
+    assert.equal(blockSeed(getBlock(follower.db, 2)!), blockSeed(getBlock(source.db, 2)!), 'the follower stores the same seed');
+  });
+
+  it('counts toward the block size limit', () => {
+    const { db } = twoValidators();
+    const honest = proveTestBlock(db, block1(db));
+    const bare = { ...honest, proposerId: undefined, vrfProof: undefined };
+    assert.ok(blockContentBytes(honest) - blockContentBytes(bare) >= 160 + honest.proposerId!.length);
   });
 });
 

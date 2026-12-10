@@ -31,7 +31,7 @@
 //                isInPerson: false, recipientIsHuman: false, memo: '' },
 //   });
 
-export { AlignmentEconomyClient, SDKError, signTransaction } from './client.js';
+export { AlignmentEconomyClient, SDKError, signTransaction, CHAIN_CACHE_MS } from './client.js';
 export type { ClientOptions, CreateAccountResult } from './client.js';
 
 export {

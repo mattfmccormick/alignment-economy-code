@@ -51,7 +51,11 @@ export function readStoredNetworkId(db: DatabaseSync): string | null {
  *     payment signatures named their network, and its history was built under
  *     older consensus rules (block hashes, validator rules) that this version
  *     would replay differently. The only fix is a fresh database (and, for a
- *     multi-computer network, a fresh genesis).
+ *     multi-computer network, a fresh genesis); or
+ *   - it holds only block 0, but an older version set it up (it stamped
+ *     older rules, or a network id with no rules). That version wrote the
+ *     genesis state its own way, and the first block would split it from the
+ *     network. Fix: a fresh database from the same genesis file.
  * Refusing at boot, with a plain message, beats a node that starts and then
  * fails on the first old block it has to check.
  */
@@ -78,6 +82,24 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
           'this version would replay them differently. This chain cannot be synced or continued. ' +
           'Stop the node, delete the database file (and its -wal/-shm files) and start fresh. ' +
           'For a multi-computer network, every node needs a fresh database and a new genesis.',
+      );
+    }
+    // Only block 0, but set up by an older version: one that booted on it
+    // stamped its own rules (or, before rules were stamped, the network id).
+    // Its genesis state was written by that version's code (before December
+    // 2026, object-valued settings were stored as uncanonical JSON), so its
+    // state fingerprint would differ from every up-to-date node's at block 1
+    // and it would split from them. Stamping it as current hid that. A genesis
+    // this version has just written has neither stamp yet.
+    const genesisOnly = db.prepare('SELECT 1 AS x FROM blocks WHERE number = 0').get();
+    if (genesisOnly && (storedRules !== undefined || stored !== null)) {
+      throw new Error(
+        `This database was set up by an older version of the node (chain rules ${storedRules ?? 'unrecorded'}; ` +
+          `this version uses ${CHAIN_RULES_VERSION}). Its starting state was written the old way, so its first ` +
+          'block would not match the rest of the network. It has no blocks yet, so nothing is lost: stop the node, ' +
+          'delete the database file (and its -wal/-shm files) and start again from your network\'s genesis file. ' +
+          'Every node of the network needs this version; if this version refuses the genesis file, the network ' +
+          'needs a fresh genesis.',
       );
     }
     db.prepare(
@@ -182,7 +204,19 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
 // 2026-12-09.12: blocks have a size limit. Validators vote NIL on a block over
 // MAX_BLOCK_BYTES (core/block-size.ts), so every block fits in one message on
 // every socket; proposers fill blocks to a smaller budget, lane by lane.
-// 2026-12-09.13 (court, third pass): every block after genesis names its
+// 2026-12-09.14 (wave 5 leftovers; .13 is the court re-fix): Ed25519 votes,
+// proposals, certificates, VRF proofs and node messages verify under strict
+// RFC 8032 rules (core/ed25519-strict.ts: no non-canonical encodings, no
+// small-order keys), where @noble's default (ZIP-215) accepted some forgeries
+// for a crafted key. A block whose parentStateTables are not exactly the
+// per-table digests behind its parentStateRoot is refused. A gossiped proposal
+// or vote with a field of the wrong type, upper-case hex, or a field nobody
+// signs is refused before its signature is checked, and verifyProposal refuses
+// a malformed proposal outright. Validator registration (API,
+// on-chain lane, genesis) and a continuation's validator list take only
+// lower-case hex keys.
+// 2026-12-09.15 (court, third pass; planned as .13, numbered after .14 so the
+// newest is the highest): every block after genesis names its
 // proposer and carries its ECVRF proof (RFC 9381, edwards25519-SHA512-TAI) over
 // the parent's seed, both folded into the block hash (schema v33 columns
 // blocks.proposer_id and vrf_proof). Validators vote NIL on a block without a
@@ -200,4 +234,4 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
 // and the others still make a quorum (court_validator_removals), and cannot
 // deregister first. Pool ops are capped at 20 a block, trial moves at 10;
 // post lengths are stored (court_arguments.text_chars).
-export const CHAIN_RULES_VERSION = '2026-12-09.13';
+export const CHAIN_RULES_VERSION = '2026-12-09.15';

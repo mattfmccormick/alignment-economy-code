@@ -6,7 +6,7 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { AlignmentEconomyClient, SDKError, generateKeyPair, deriveAccountId } from '../src/index.js';
+import { AlignmentEconomyClient, SDKError, generateKeyPair, deriveAccountId, CHAIN_CACHE_MS } from '../src/index.js';
 
 const GENESIS_A = 'a'.repeat(64);
 const GENESIS_B = 'b'.repeat(64);
@@ -114,6 +114,33 @@ describe('the cached chain follows the node', () => {
       () => client.signedRequest('POST', '/miners/vouches', { accountId: deriveAccountId(kp.publicKey), privateKey: kp.privateKey }, { op: {} }),
       (err: unknown) => err instanceof SDKError && err.code === 'INVALID_OP_SIGNATURE',
     );
+    assert.equal((await client.getChainDomain()).genesisHash, GENESIS_B);
+  });
+
+  it('the cached chain is read again once it is a minute old, so signed calls follow a relaunch', async (t) => {
+    let genesis = GENESIS_A;
+    const { client, statusReads } = fakeNode(() => notFound({ pending: false }), { genesis: () => genesis });
+    let now = 1_000_000;
+    t.mock.method(Date, 'now', () => now);
+    assert.equal((await client.getChainDomain()).genesisHash, GENESIS_A);
+    assert.equal(await client.getNetworkId(), 'ae-test');
+    const reads = statusReads.length;
+    genesis = GENESIS_B; // relaunched on a fresh chain, same network id
+    now += CHAIN_CACHE_MS - 1;
+    assert.equal((await client.getChainDomain()).genesisHash, GENESIS_A, 'still cached within the minute');
+    assert.equal(statusReads.length, reads);
+    now += 2;
+    assert.equal((await client.getChainDomain()).genesisHash, GENESIS_B, 'read again after a minute');
+    await client.getNetworkId();
+    assert.ok(statusReads.length > reads);
+  });
+
+  it('a /status answer naming another genesis block drops the cached chain at once', async () => {
+    let genesis = GENESIS_A;
+    const { client } = fakeNode(() => notFound({ pending: false }), { genesis: () => genesis });
+    assert.equal((await client.getChainDomain()).genesisHash, GENESIS_A);
+    genesis = GENESIS_B;
+    await client.getStatus();
     assert.equal((await client.getChainDomain()).genesisHash, GENESIS_B);
   });
 });

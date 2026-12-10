@@ -2,8 +2,10 @@
 /**
  * Restart a stopped chain: write a continuation genesis from a surviving node.
  *
- * A chain stops for good when validators holding more than a third of the
- * stake are gone. This tool takes the state a surviving node holds at its
+ * A chain stops for good when too many of its validators are gone to sign a
+ * block: every block needs precommits from more than two thirds of them, counted by
+ * heads, not by stake (IValidatorSet.quorumCount). This tool takes the state
+ * a surviving node holds at its
  * newest block and writes a genesis file for a NEW network that starts from
  * exactly that state. See docs/recover-a-stopped-chain.md.
  *

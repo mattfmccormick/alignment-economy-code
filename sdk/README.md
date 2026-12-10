@@ -1,8 +1,10 @@
 # @alignmenteconomy/sdk
 
-TypeScript SDK for the [Alignment Economy](https://github.com/mattfmccormick/alignment-economy-code). Wraps the `ae-node` HTTP API and gives you typed access to accounts, transactions, network state, and the founder/genesis ceremony, plus client-side crypto so private keys never leave the user's device.
+TypeScript SDK for the [Alignment Economy](https://github.com/mattfmccormick/alignment-economy-code). Wraps the `ae-node` HTTP API and gives you typed access to accounts, payments, blocks, the on-chain court, miners and vouches, products and spaces, the founder/genesis ceremony, and the email-and-password custody service, plus client-side crypto so private keys never leave the user's device.
 
-> Status: v0.1.0. Stable API surface, but the underlying protocol is still on a private testnet.
+> Status: v0.6.0. The protocol runs on private test networks only, and each
+> release of the node can change what it signs (see Changes below). Build the
+> SDK from the same commit as the nodes you talk to.
 
 ## Install
 
@@ -66,31 +68,51 @@ const submitted = await client.submitTransaction({
 console.log('committed', submitted.transaction.id);
 ```
 
-## What's included (v0.1)
+## What's included (v0.6)
 
-- `AlignmentEconomyClient` — typed wrapper around the public `/api/v1/*` endpoints
-  - `getHealth`, `createAccount` / `waitForAccount` / `submitAccountRegistration`, `getAccount`, `getTransactions`
-  - `submitTransaction`
-  - `getNetworkStatus`, `getBlocks`
-  - `createValidatorKeys`, `generateGenesis` (founder ceremony, public keys only)
+- `AlignmentEconomyClient`, a typed wrapper around the public `/api/v1/*` endpoints
+  - Node: `getHealth`, `getStatus`, `getNetworkId`, `getChainDomain` (network id plus genesis hash, cached)
+  - Accounts: `createAccount` / `waitForAccount` / `registerAccount` / `submitAccountRegistration`, `getAccount`
+  - Payments: `submitTransaction`, `getTransactions`, `getTransaction`
+  - Chain: `getNetworkStatus`, `getBlocks`, `getBlock`
+  - Court (reads): `getCases`, `getCase` (posts, juries, held stakes, juror results), `getJuryDuty`, `getMyCases`
+  - Miners and vouches: `getMinerStatus`, `getVouches`, `submitVouch` (a signed `vouch_create` operation)
+  - Tags (reads): `getProducts`, `getSpaces`, `getCurrentDay`
+  - Founder ceremony: `createValidatorKeys`, `generateGenesis` (public keys only)
+  - `signedRequest(method, path, { accountId, privateKey }, payload)` for any authenticated route the client has no helper for
+- `PlatformClient` for the email-and-password custody service (`platform-server`): `signup`, `signin`, `signout`, `me`, `recoverStart` / `recoverVerify` / `recoverComplete`, `getRecoveryPublicKey`
 - Crypto primitives (re-exported from `@noble/post-quantum` + `@scure/bip39`):
   - `generateKeyPair`, `deriveAccountId`
   - `signRequest` / `requestSigningString` (ae-request-v3, for authenticated API calls; `client.signedRequest` does this for you)
   - `signSubscribe` (ae-ws-subscribe-v3, for the WebSocket subscribe handshake)
   - `signTransactionPayload` / `verifyTransactionPayload` (ae-tx-v3 payments)
-  - `signAccountRegistration` / `findRegistrationNonce` (new-account signature and proof of work)
+  - `signAccountRegistration` / `findRegistrationNonce` (ae-account-register-v2 signature and ae-account-pow-v2 proof of work)
+  - `chainOpSigningString` / `canonicalJson` (ae-chain-op-v1, the prefix every chain operation signs under: vouches, miner sign-ups, verification reviews, tags, court actions, validator changes) and `signVouchCreate`
   - `signPayload`, `verifyPayload` (old untagged format; not accepted for payments or API requests)
   - `newMnemonic`, `isValidMnemonic`, `mnemonicToKeypair`
   - `hexToBytes`, `bytesToHex`
 - A `signTransaction` convenience that builds the canonical signing payload
 - Full TypeScript types for `Account`, `Transaction`, `Block`, `NetworkStatus`, etc.
 
-## What's NOT in v0.1 yet
+## What's not in the SDK yet
 
-- WebSocket subscription helpers (the wallet does this directly via `ws` for now)
-- In-person transactions — submitted txs work, but the receiver-countersignature handshake is up to the caller
-- Court / verification / mining / vouching / tag endpoints (coming in v0.2)
-- Browser-bundle build (today the SDK targets Node 20+; the wallet uses its own bundler)
+- Court actions. The court runs on chain: filing, arguing, sealed votes, reveals
+  and appeals are signed court operations posted to `POST /court/operations`
+  (or the matching per-case route).
+  The SDK reads cases but has no helper that builds those operations; the
+  wallet and miner app build them in `src/lib/court-ops.ts`, and
+  `signedRequest` plus `chainOpSigningString` cover the rest.
+- Helpers for miner sign-up, verification reviews (requests, evidence uploads,
+  scores), vouch withdrawal, tag submissions, validator registration and
+  setting changes. The routes exist (`docs/openapi.json`); call them with
+  `signedRequest`. Validator registration and setting changes have their own
+  command-line tools in `ae-node` (`validator:register`, `param:approve`,
+  `param:bundle`).
+- WebSocket subscription helpers. `signSubscribe` builds the handshake; the
+  connection is up to you.
+- In-person payments. Submitting works, but getting the receiver's
+  countersignature is up to the caller.
+- A browser bundle. The SDK targets Node 20+; the wallet uses its own bundler.
 
 ## Signatures
 
@@ -130,6 +152,13 @@ builds either one.
 ### 0.6.0
 
 Breaking for anything that signs by hand.
+
+- Account registrations sign ae-account-register-v2, which adds the genesis
+  hash after the network id, and the proof of work (ae-account-pow-v2) covers
+  the signature's hash.
+- Court reads match the on-chain court: `getCase` returns the case, its
+  posts, every round's jury, held voucher stakes and juror results;
+  `getJuryDuty` lists seats with whether the vote is sealed and revealed.
 
 - Requests, WebSocket subscribes and payments now name the chain, not just the
   network: ae-request-v3, ae-ws-subscribe-v3 and ae-tx-v3 add the genesis hash

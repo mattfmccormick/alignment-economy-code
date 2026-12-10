@@ -5,16 +5,14 @@ gone. About 30 minutes with everyone in the same chat.
 
 ## What happened
 
-Every block needs votes from validators holding more than two thirds of the
-stake. If validators holding a third or more of the stake are gone for good (a
+Every block needs votes from `floor(2n/3) + 1` of the `n` active validators,
+counted by head, not by stake. If too many are gone for good to reach that (a
 lost laptop, an operator who left, a keystore nobody can find), no block can
 get enough votes. That includes the one block that could remove them, so the
 chain cannot fix itself.
 
 Nothing is lost. Nothing forks. The chain just stops at its last block, and
 every surviving node still holds the state as of that block.
-
-With equal stakes:
 
 | Validators | Can be gone and the chain keeps going |
 |---|---|
@@ -49,7 +47,10 @@ hash with the operators who do have one.
 ## Before you start
 
 - Agree who is staying. Each staying operator needs their own keystore (the
-  same file they validated with before).
+  same file they validated with before). Keep the signing record next to it
+  (`<keystore>.last-signed` and `.last-signed.b`); it is bound to the old
+  chain, so the new chain starts it clean, and nothing needs deleting. See
+  [The signing record](running-a-node.md#the-signing-record).
 - If you can, plan for at least 4 validators on the new chain. New validators
   join the new chain the normal way once it is running.
 
@@ -114,10 +115,23 @@ npm run chain:export -- --check ./recovery/genesis.json --db ./data/ae-node.db
 (`--db` is your database of the old chain. Leave it out and the tool reads
 `previousChainDbPath`, or else `dbPath`, from `./node-config.json`.) It prints
 `verified against <your database>` and the spec hash. If it refuses, read the
-message: a database a block or two behind the exporter's cannot vouch for the
-last block (start that old node once next to the exporter's so it catches up,
-then stop it and check again), and anything else means the file was edited or
+message: anything other than a height problem means the file was edited or
 made from another chain.
+
+**If your old database is one block behind the exporter's.** That is normal:
+the chain stopped while that last block was still reaching everyone. The file
+carries that block and its commit certificate, so your node replays it on a
+throwaway copy of your old database (your database itself is never changed)
+and checks the file against the result. The block must build on your own
+newest block, pass every check catch-up sync makes, and be signed by more than
+two thirds of the validators your own database holds, so you still vouch with
+your own records, not the exporter's word. This needs the same software
+version the old chain ran. A file made by an older `chain:export` does not
+carry the block; ask for it to be exported again.
+
+**If it is two or more blocks behind**, it cannot vouch for the last block.
+Start that old node once next to the exporter's old node so it catches up,
+stop it, and check again.
 
 An operator with no old database (a new validator) runs
 
@@ -145,7 +159,9 @@ On each staying machine:
    `dbPath` to a new file (for example `./data/ae-node-r2.db`), and
    `previousChainDbPath` to the old database (for example
    `./data/ae-node.db`). Keep the same `nodeKeyPath`, `bftLocalAccountId` and
-   `nodeId`. (Environment variables work too: `AE_PREVIOUS_CHAIN_DB_PATH`.)
+   `nodeId`. (Environment variables work too: `AE_PREVIOUS_CHAIN_DB_PATH`.
+   Every setting is listed in
+   [running-a-node.md](running-a-node.md#every-setting).)
    The node only reads the old database, never changes it.
 3. Start the node as usual.
 
@@ -180,6 +196,11 @@ Everything in the state fingerprint:
 - validators, jail terms, stake still unbonding after a validator left, and
   the counters that stop old signed requests from being replayed
 - the day counter and where the daily cycle was
+- the court: every case, post, jury, held stake and deferred payout. Heights
+  are renumbered for the new chain. A sealed vote names the old chain and
+  could never be revealed, so a case whose jury was voting or revealing gets
+  a fresh jury round: that round's jurors get their stakes back in full, and
+  earlier rounds stay as they were (`src/court/continuation.ts`)
 
 If the chain was stopped across a daily boundary (08:59 UTC), the new chain's
 first block runs the missed cycles (expire, rebase, mint), exactly as a node
