@@ -2,9 +2,15 @@
 //
 // A chain with three validators, alice, a payment, a vouch, a miner and a
 // parameter change is exported at its head. These tests pin that importing
-// the file reproduces every registered table (only liveness restarts), that
-// dropping a validator unlocks its stake, that every tampering the operator
-// could do by accident or on purpose is refused, and that the new chain runs.
+// the file reproduces every registered table (only liveness and the record of
+// punished double-signs restart), that dropping a validator unlocks its stake,
+// that every tampering the operator could do by accident or on purpose is
+// refused, and that the new chain runs.
+//
+// The file alone proves nothing: whoever builds it can recompute every
+// fingerprint in it. A node that ran the stopped chain checks the file against
+// its own database (the trust anchor); a brand-new node takes it on trust, and
+// its operator compares the spec hash with the others out of band.
 
 import { describe, it, before } from 'node:test';
 import assert from 'node:assert/strict';
@@ -36,6 +42,8 @@ import { evidenceProblem } from '../src/core/consensus/equivocation-evidence.js'
 import { signVote } from '../src/core/consensus/votes.js';
 import { registeredParamKeys } from '../src/config/governance.js';
 import type { ValidatorKeystore } from '../src/node/genesis-init.js';
+import { evidenceHash } from '../src/core/consensus/equivocation-evidence.js';
+import type { Vote } from '../src/core/consensus/votes.js';
 import {
   stateChainNetwork,
   openStateChainNode,
@@ -106,10 +114,31 @@ function edited(spec: ContinuationGenesisSpec, edit: (raw: any) => void): unknow
 
 const rowsOf = (raw: any, table: string) => raw.continuation.state[table] as { columns: string[]; rows: unknown[][] };
 
+/** Start a node from a continuation file, checked against a database of the stopped chain. */
+const anchoredTo = (old: DatabaseSync = source) => ({ continuation: { previousChainDb: old } });
+/** Start a node from a continuation file taken on trust (a node that never ran the stopped chain). */
+const onTrust = { continuation: { trustFile: true as const } };
+
+/**
+ * A file exported from state edited outside the chain, with the head's
+ * fingerprint recomputed: self-consistent, so it passes every check the file
+ * can make on itself. `source` is put back afterwards.
+ */
+function forgedExport(edit: () => void): ContinuationGenesisSpec {
+  source.exec('BEGIN');
+  try {
+    edit();
+    recordStateRoot(source, getLatestBlock(source)!.number);
+    return exportAt();
+  } finally {
+    source.exec('ROLLBACK');
+  }
+}
+
 describe('continuation genesis', () => {
   it('reproduces every registered table, only liveness restarting', () => {
     const spec = viaFile(exportAt());
-    const fresh = openStateChainNode(spec);
+    const fresh = openStateChainNode(spec, anchoredTo());
     const before = computeStateTableDigests(source);
     const after = computeStateTableDigests(fresh);
     for (const table of Object.keys(before)) {
@@ -135,8 +164,8 @@ describe('continuation genesis', () => {
 
   it('gives every operator the same genesis from the same file, and a different one from a different file', () => {
     const spec = viaFile(exportAt());
-    const a = openStateChainNode(spec);
-    const b = openStateChainNode(viaFile(exportAt()));
+    const a = openStateChainNode(spec, anchoredTo());
+    const b = openStateChainNode(viaFile(exportAt()), onTrust);
     assert.equal(getLatestBlock(a)!.hash, getLatestBlock(b)!.hash);
     assert.equal(computeStateRoot(a), computeStateRoot(b));
     const dropped = viaFile(dropContinuationValidators(exportAt(), [keystores[2].accountId]));
@@ -149,7 +178,7 @@ describe('continuation genesis', () => {
     const gone = keystores[2];
     const before = getAccount(source, gone.accountId)!;
     const spec = viaFile(dropContinuationValidators(exportAt(), [gone.accountId]));
-    const fresh = openStateChainNode(spec);
+    const fresh = openStateChainNode(spec, anchoredTo());
     const set = new SqliteValidatorSet(fresh);
     assert.deepEqual(
       set.listActive().map((v) => v.accountId).sort(),
@@ -163,8 +192,8 @@ describe('continuation genesis', () => {
 
   it('runs: the surviving validators build and agree on the next blocks', () => {
     const spec = viaFile(dropContinuationValidators(exportAt(), [keystores[2].accountId]));
-    const a = openStateChainNode(spec);
-    const b = openStateChainNode(spec);
+    const a = openStateChainNode(spec, anchoredTo());
+    const b = openStateChainNode(spec, onTrust);
     const survivors = keystores.slice(0, 2);
     let prevCert: CommitCertificate | null = null;
     for (let i = 1; i <= 3; i++) {
@@ -188,7 +217,8 @@ describe('continuation genesis', () => {
       const row = t.rows.find((x) => x[t.columns.indexOf('id')] === alice.id)!;
       row[col] = (BigInt(row[col] as string) + 1_000_000n).toString();
     });
-    assert.throws(() => openStateChainNode(validateGenesisSpec(raw)), /does not hold the state it claims/);
+    assert.throws(() => openStateChainNode(validateGenesisSpec(raw), onTrust), /does not hold the state it claims/);
+    assert.throws(() => openStateChainNode(validateGenesisSpec(raw), anchoredTo()), /accounts table is not that database's row/);
   });
 
   it('refuses an account whose public key was swapped', () => {
@@ -197,7 +227,8 @@ describe('continuation genesis', () => {
       const row = t.rows.find((x) => x[t.columns.indexOf('id')] === alice.id)!;
       row[t.columns.indexOf('public_key')] = generateKeyPair().publicKey;
     });
-    assert.throws(() => openStateChainNode(validateGenesisSpec(raw)), /does not match its public key/);
+    assert.throws(() => openStateChainNode(validateGenesisSpec(raw), onTrust), /does not match its public key/);
+    assert.throws(() => openStateChainNode(validateGenesisSpec(raw), anchoredTo()), /accounts table is not that database's row/);
   });
 
   it('refuses an added or edited validator', () => {
@@ -209,11 +240,13 @@ describe('continuation genesis', () => {
         stake: '1',
       });
     });
-    assert.throws(() => openStateChainNode(validateGenesisSpec(added)), /can only have validators removed/);
+    assert.throws(() => openStateChainNode(validateGenesisSpec(added), onTrust), /can only have validators removed/);
+    assert.throws(() => openStateChainNode(validateGenesisSpec(added), anchoredTo()), /can only have validators removed/);
     const restaked = edited(exportAt(), (r) => {
       r.continuation.validators[0].stake = '1';
     });
-    assert.throws(() => openStateChainNode(validateGenesisSpec(restaked)), /can only have validators removed/);
+    assert.throws(() => openStateChainNode(validateGenesisSpec(restaked), onTrust), /can only have validators removed/);
+    assert.throws(() => openStateChainNode(validateGenesisSpec(restaked), anchoredTo()), /can only have validators removed/);
   });
 
   it('refuses to reuse the stopped chain\'s network id, or to drop every validator', () => {
@@ -262,7 +295,7 @@ describe('continuation genesis', () => {
     ).run(alice.id);
     recordStateRoot(db, 3);
     const spec = viaFile(buildContinuationSpec(db, { height: 3, networkId: NEW, genesisTimestamp: t0 + 10 }));
-    const fresh = openStateChainNode(spec);
+    const fresh = openStateChainNode(spec, anchoredTo(db));
     const unbond = fresh.prepare('SELECT started_height FROM validator_unbonding').get() as { started_height: number };
     assert.equal(unbond.started_height, -1, 'started one block before the old head, which is height 0 here');
     const jail = fresh.prepare('SELECT jailed_at_height, jailed_until_height FROM validator_jail').get() as {
@@ -279,7 +312,7 @@ describe('continuation genesis', () => {
     // would conflict with its new one. Votes now name their chain (network id
     // and genesis hash), and the genesis-time rule backs that up.
     const spec = viaFile(exportAt());
-    const fresh = openStateChainNode(spec);
+    const fresh = openStateChainNode(spec, anchoredTo());
     let prevCert: CommitCertificate | null = null;
     for (let i = 1; i <= 3; i++) {
       const ts = spec.genesisTimestamp + i * 5;
@@ -340,5 +373,138 @@ describe('continuation genesis', () => {
     } finally {
       source.exec('ROLLBACK');
     }
+  });
+});
+
+describe("continuation genesis: the stopped chain's database is the trust anchor", () => {
+  it('refuses to start from a continuation file without being told what to check it against', () => {
+    assert.throws(() => openStateChainNode(viaFile(exportAt())), /previousChainDbPath/);
+  });
+
+  it('refuses a forged balance even when every fingerprint in the file was recomputed', () => {
+    const honest = viaFile(exportAt());
+    const forged = viaFile(
+      forgedExport(() => {
+        source.prepare("UPDATE accounts SET earned_balance = '999999900000000' WHERE id = ?").run(alice.id);
+      }),
+    );
+    // The file is consistent with itself, so a node taking it on trust imports
+    // it: what protects that node is its operator comparing spec hashes.
+    const trusting = openStateChainNode(forged, onTrust);
+    assert.equal(getAccount(trusting, alice.id)!.earnedBalance, 999999900000000n);
+    trusting.close();
+    assert.notEqual(genesisSpecHash(forged), genesisSpecHash(honest), 'the spec hash operators compare differs');
+    // A node that ran the stopped chain knows better.
+    assert.throws(() => openStateChainNode(forged, anchoredTo()), /recorded state fingerprint .* The file was edited/);
+  });
+
+  it('refuses a forged validator even when every fingerprint in the file was recomputed', () => {
+    const forged = viaFile(
+      forgedExport(() => {
+        source
+          .prepare(
+            "INSERT INTO validators (account_id, node_public_key, vrf_public_key, stake, is_active, registered_at) VALUES (?, ?, ?, '1', 1, 0)",
+          )
+          .run(alice.id, 'ef'.repeat(32), 'fe'.repeat(32));
+      }),
+    );
+    assert.ok(forged.continuation!.validators.some((v) => v.accountId === alice.id), 'alice made herself a validator');
+    assert.throws(() => openStateChainNode(forged, anchoredTo()), /The file was edited/);
+  });
+
+  it('refuses a file that claims to continue another network, or reuses the old network id', () => {
+    const otherPrevious = edited(exportAt(), (r) => {
+      r.continuation.previous.networkId = 'ae-somewhere-else';
+    });
+    assert.throws(() => openStateChainNode(validateGenesisSpec(otherPrevious), anchoredTo()), /belongs to network "ae-test-old"/);
+    // Naming another stopped network gets past the file's own "must be new" rule; the database does not.
+    const reused = edited(exportAt(), (r) => {
+      r.networkId = OLD;
+      r.continuation.previous.networkId = 'ae-somewhere-else';
+    });
+    const spec = validateGenesisSpec(reused);
+    assert.throws(() => openStateChainNode(spec, anchoredTo()), /belongs to network|must differ/);
+  });
+
+  it('refuses a file that claims another height or another head block', () => {
+    const head = getLatestBlock(source)!.number;
+    const ahead = edited(exportAt(), (r) => {
+      r.continuation.previous.height = head + 5;
+    });
+    assert.throws(() => openStateChainNode(validateGenesisSpec(ahead), anchoredTo()), /never got blocks/);
+    const behind = edited(exportAt(), (r) => {
+      r.continuation.previous.height = head - 1;
+    });
+    assert.throws(() => openStateChainNode(validateGenesisSpec(behind), anchoredTo()), /past the file's block/);
+    const otherHead = edited(exportAt(), (r) => {
+      r.continuation.previous.blockHash = 'ab'.repeat(32);
+    });
+    assert.throws(() => openStateChainNode(validateGenesisSpec(otherHead), anchoredTo()), /continues a different chain/);
+  });
+
+  it('refuses to vouch with a database that was itself changed outside the chain', () => {
+    const spec = viaFile(exportAt());
+    source.exec('BEGIN');
+    try {
+      source.prepare("UPDATE accounts SET earned_balance = '1' WHERE id = ?").run(alice.id);
+      assert.throws(() => openStateChainNode(spec, anchoredTo()), /no longer the state it recorded/);
+    } finally {
+      source.exec('ROLLBACK');
+    }
+  });
+
+  it('does not carry the record of punished double-signs: a real double-sign on the new chain is still evidence', () => {
+    const v1 = keystores[0];
+    // A double-sign at (precommit, height 1, round 0) punished on the old chain.
+    const oldVote: Vote = signVote({
+      kind: 'precommit',
+      height: 1,
+      round: 0,
+      blockHash: 'ab'.repeat(32),
+      validatorAccountId: v1.accountId,
+      validatorPublicKey: v1.publicKey,
+      validatorSecretKey: v1.secretKey,
+      now: headTimestamp,
+    });
+    let fresh!: DatabaseSync;
+    let spec!: GenesisSpec;
+    source.exec('BEGIN');
+    try {
+      source
+        .prepare(
+          `INSERT INTO applied_evidence (evidence_hash, validator_account_id, evidence_height, block_number, slashed_amount, removed)
+           VALUES (?, ?, 1, 2, '0', 0)`,
+        )
+        .run(evidenceHash({ first: oldVote, second: oldVote }), v1.accountId);
+      recordStateRoot(source, getLatestBlock(source)!.number);
+      spec = viaFile(exportAt());
+      fresh = openStateChainNode(spec, anchoredTo());
+    } finally {
+      source.exec('ROLLBACK');
+    }
+    assert.equal((fresh.prepare('SELECT COUNT(*) AS n FROM applied_evidence').get() as { n: number }).n, 0);
+    let prevCert: CommitCertificate | null = null;
+    for (let i = 1; i <= 3; i++) {
+      const ts = spec.genesisTimestamp + i * 5;
+      const p = nextStateChainBlock(fresh, ts, {}, prevCert);
+      applySyncedBlock(fresh, p, new SqliteValidatorSet(fresh));
+      prevCert = certificateFromAll(keystores, p.number, p.hash, ts);
+    }
+    const vote = (blockHash: string, at: number) =>
+      signVote({
+        kind: 'precommit',
+        height: 1,
+        round: 0,
+        blockHash,
+        validatorAccountId: v1.accountId,
+        validatorPublicKey: v1.publicKey,
+        validatorSecretKey: v1.secretKey,
+        now: at,
+        chainDomain: chainDomainFor(fresh),
+      });
+    const first = vote(blockStore(fresh).findByNumber(1)!.hash, spec.genesisTimestamp + 5);
+    const second = vote('cd'.repeat(32), spec.genesisTimestamp + 6);
+    assert.equal(evidenceProblem(fresh, { first, second }, 3), null, 'the same slot on the new chain can still be punished');
+    fresh.close();
   });
 });

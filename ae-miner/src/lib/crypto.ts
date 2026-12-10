@@ -36,8 +36,8 @@ function signOp(domain: ChainDomain, canonical: string, privateKeyHex: string): 
   return bytesToHex(ml_dsa65.sign(new TextEncoder().encode(chainOpSigningString(domain, canonical)), hexToBytes(privateKeyHex)));
 }
 
-// API requests are signed in request-signing.ts (ae-request-v2, with the
-// network id and a nonce). The old untagged "JSON + timestamp" signer is gone:
+// API requests are signed in request-signing.ts (ae-request-v3, with the
+// network id, the genesis hash and a nonce). The old untagged "JSON + timestamp" signer is gone:
 // a signature in that shape could be lifted from one route and replayed on
 // another.
 

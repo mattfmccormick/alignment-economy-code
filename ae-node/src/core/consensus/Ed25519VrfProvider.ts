@@ -45,6 +45,7 @@
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { sha512 } from '@noble/hashes/sha2.js';
 import type { IVRFProvider, VRFProof } from './IVRFProvider.js';
+import { canonicalHexToBytes } from '../hex.js';
 
 function hexToBytes(hex: string): Uint8Array {
   const clean = hex.startsWith('0x') ? hex.slice(2) : hex;
@@ -91,10 +92,10 @@ export class Ed25519VrfProvider implements IVRFProvider {
 
   verifyProof(seed: string, publicKeyHex: string, proof: string): boolean {
     try {
-      const pk = hexToBytes(publicKeyHex);
-      if (pk.length !== 32) return false;
-      const sig = hexToBytes(proof);
-      if (sig.length !== 64) return false;
+      // One accepted spelling per key and proof (core/hex.ts).
+      const pk = canonicalHexToBytes(publicKeyHex, 32);
+      const sig = canonicalHexToBytes(proof, 64);
+      if (!pk || !sig) return false;
       const message = new TextEncoder().encode(seed);
       return ed25519.verify(sig, message, pk);
     } catch {

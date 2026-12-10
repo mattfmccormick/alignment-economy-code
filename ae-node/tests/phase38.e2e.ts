@@ -56,6 +56,7 @@ import { signVote } from '../src/core/consensus/votes.js';
 import { VoteSet } from '../src/core/consensus/vote-aggregator.js';
 import { buildCommitCertificate } from '../src/core/consensus/commit-certificate.js';
 import { chainDomainFor } from '../src/core/consensus/chain-domain.js';
+import { chainDomain as chainDomainOf } from '../src/core/chain-domain.js';
 
 function freshDb(): DatabaseSync {
   const db = new DatabaseSync(':memory:');
@@ -158,7 +159,7 @@ describe('Phase 38: BFT catch-up sync', () => {
       recipientIsHuman: false,
       memo: '',
     };
-    const txSig = signTransactionPayload(txInternalPayload, txTimestamp, senderKeys.privateKey);
+    const txSig = signTransactionPayload(txInternalPayload, txTimestamp, senderKeys.privateKey, chainDomainOf(source.db));
     const txResult = processTransaction(source.db, {
       from: senderId,
       to: receiverId,

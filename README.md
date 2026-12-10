@@ -102,6 +102,15 @@ Plain `npm run dev` with no `--config` does the same thing in
 Every node runs BFT consensus; the old single-authority mode was removed in
 December 2026, and a node refuses `consensusMode: "authority"`.
 
+To start the solo chain over from block 0, stop the node and run
+`npm run dev:solo -- --reset`. That deletes the chain database and the
+validator's signing record next to its key (`*.last-signed`), which says how far
+the key has already signed; a one-validator chain restarted with that record
+kept would never sign again, so the node refuses to start that way and says
+what to delete. Deleting `data/solo-dev.db*` by hand works too. Never delete a
+signing record on a network with other validators: it is what stops the key
+signing two different votes for one round.
+
 Re-run `npm run build` in `sdk/` after any change to `sdk/src/` — the apps
 consume the built `dist/`, not the TypeScript source, so edits are invisible
 until you rebuild.

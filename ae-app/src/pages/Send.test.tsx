@@ -49,7 +49,7 @@ vi.mock('../hooks/useAccount', () => ({
 // A spy rather than a bare arrow so tests can inspect the payload that was
 // actually signed — see the canonical-shape test below.
 const mockSignTransaction = vi.hoisted(() =>
-  vi.fn<(payload: object, timestamp: number, privateKey: string, networkId: string) => string>(
+  vi.fn<(payload: object, timestamp: number, privateKey: string, domain: { networkId: string; genesisHash: string }) => string>(
     () => 'test-signature',
   ),
 );
@@ -66,9 +66,9 @@ vi.mock('../lib/api', () => ({
     searchAccounts: vi.fn(),
     sendTransaction: vi.fn(),
   },
-  // The payment signature names the network (ae-tx-v2); the page reads the id
-  // the node reports and passes it to signTransaction.
-  getNetworkId: vi.fn(async () => 'ae-local'),
+  // The payment signature names the chain (ae-tx-v3); the page reads the
+  // network id and genesis hash the node reports and passes them to signTransaction.
+  getChainDomain: vi.fn(async () => ({ networkId: 'ae-local', genesisHash: 'f'.repeat(64) })),
   resetNetworkId: vi.fn(),
 }));
 
@@ -131,15 +131,15 @@ describe('Send flow', () => {
     expect(arg.payload.isInPerson).toBe(false);
     expect(arg.accountId).toBe('me');
     expect(arg.signature).toBe('test-signature');
-    // Signed for the network the node reported, by this wallet's key.
-    const [, , privateKey, networkId] = mockSignTransaction.mock.calls[0];
+    // Signed for the chain the node reported, by this wallet's key.
+    const [, , privateKey, domain] = mockSignTransaction.mock.calls[0];
     expect(privateKey).toBe('priv');
-    expect(networkId).toBe('ae-local');
+    expect(domain).toEqual({ networkId: 'ae-local', genesisHash: 'f'.repeat(64) });
   });
 
   // Regression guard for the August 16 2026 signature bug.
   //
-  // The payment signature (ae-tx-v2) covers a raw JSON.stringify with no
+  // The payment signature (ae-tx-v3) covers a raw JSON.stringify with no
   // key canonicalization, so the signed bytes depend on the exact key SET and
   // INSERTION ORDER. This page previously omitted `recipientIsHuman`, which
   // ae-node's processTransaction includes when it rebuilds the payload to

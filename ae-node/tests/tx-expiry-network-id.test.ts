@@ -15,7 +15,8 @@ import { seedParams } from '../src/config/params.js';
 import { createAccount } from '../src/core/account.js';
 import { generateKeyPair, sign, signTransactionPayload } from '../src/core/crypto.js';
 import { PRECISION } from '../src/core/constants.js';
-import { setNetworkId, bindNetworkId, readStoredNetworkId, getNetworkId } from '../src/core/network-id.js';
+import { setNetworkId, bindNetworkId, readStoredNetworkId, getNetworkId, DEFAULT_NETWORK_ID } from '../src/core/network-id.js';
+import { NO_GENESIS_HASH } from '../src/core/chain-domain.js';
 import { processTransaction, transactionStore } from '../src/core/transaction.js';
 import {
   TX_MAX_AGE_SEC,
@@ -80,7 +81,7 @@ function signedPayment(
     amount,
     pointType: 'earned' as const,
     timestamp,
-    signature: signTransactionPayload(payload, timestamp, from.privateKey, networkId),
+    signature: signTransactionPayload(payload, timestamp, from.privateKey, { networkId: networkId ?? DEFAULT_NETWORK_ID, genesisHash: NO_GENESIS_HASH }),
   };
 }
 

@@ -142,7 +142,7 @@ describe('Verify vouch-request flow', () => {
 
     await waitFor(() => expect(mockApi.createVouchRequest).toHaveBeenCalledTimes(1));
 
-    // api.createVouchRequest signs the request itself (ae-request-v2), so the
+    // api.createVouchRequest signs the request itself (ae-request-v3), so the
     // page hands over the wallet as signer plus the exact payload.
     const [signer, payload] = mockApi.createVouchRequest.mock.calls[0];
     expect(payload).toEqual({ toId: 'friend-123', message: 'please vouch for me' });

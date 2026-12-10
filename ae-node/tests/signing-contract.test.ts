@@ -31,6 +31,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPair, signTransactionPayload, verifyTransactionPayload } from '../src/core/crypto.js';
+import { UNSET_CHAIN_DOMAIN } from '../src/core/chain-domain.js';
 
 // The canonical transaction signing payload, in the exact order
 // src/core/transaction.ts builds it before calling verifyTransactionPayload.
@@ -75,7 +76,7 @@ describe('signing payload contract (ae-node <-> clients)', () => {
     const payload = canonicalTxPayload();
 
     const sig = signTransactionPayload(payload, ts, privateKey);
-    assert.equal(verifyTransactionPayload(payload, ts, sig, publicKey, 'ae-local'), true);
+    assert.equal(verifyTransactionPayload(payload, ts, sig, publicKey, UNSET_CHAIN_DOMAIN), true);
   });
 
   it('rejects a signature that omits recipientIsHuman (the Aug 16 2026 bug)', () => {
@@ -95,7 +96,7 @@ describe('signing payload contract (ae-node <-> clients)', () => {
 
     // Exactly what the node rebuilds and verifies.
     assert.equal(
-      verifyTransactionPayload(canonicalTxPayload(), ts, sig, publicKey, 'ae-local'),
+      verifyTransactionPayload(canonicalTxPayload(), ts, sig, publicKey, UNSET_CHAIN_DOMAIN),
       false,
       'A payload missing recipientIsHuman must NOT verify. If this passes, ' +
         'something started canonicalizing keys and this whole class of bug ' +
@@ -121,7 +122,7 @@ describe('signing payload contract (ae-node <-> clients)', () => {
     const sig = signTransactionPayload(reordered, ts, privateKey);
 
     assert.equal(
-      verifyTransactionPayload(canonicalTxPayload(), ts, sig, publicKey, 'ae-local'),
+      verifyTransactionPayload(canonicalTxPayload(), ts, sig, publicKey, UNSET_CHAIN_DOMAIN),
       false,
       'Key order is part of the signed bytes today. If this ever passes, ' +
         'signPayload gained canonicalization and the ordering requirement ' +
@@ -134,7 +135,7 @@ describe('signing payload contract (ae-node <-> clients)', () => {
     const payload = canonicalTxPayload();
     const sig = signTransactionPayload(payload, 1786890000, privateKey);
 
-    assert.equal(verifyTransactionPayload(payload, 1786890001, sig, publicKey, 'ae-local'), false);
+    assert.equal(verifyTransactionPayload(payload, 1786890001, sig, publicKey, UNSET_CHAIN_DOMAIN), false);
   });
 
   it('binds the signature to the amount', () => {
@@ -143,7 +144,7 @@ describe('signing payload contract (ae-node <-> clients)', () => {
     const sig = signTransactionPayload(canonicalTxPayload(), ts, privateKey);
 
     assert.equal(
-      verifyTransactionPayload(canonicalTxPayload({ amount: '9900000000' }), ts, sig, publicKey, 'ae-local'),
+      verifyTransactionPayload(canonicalTxPayload({ amount: '9900000000' }), ts, sig, publicKey, UNSET_CHAIN_DOMAIN),
       false,
     );
   });

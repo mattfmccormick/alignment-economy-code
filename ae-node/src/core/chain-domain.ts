@@ -22,7 +22,7 @@
 // The wallet, the miner app and the SDK build the same prefix from /status.
 
 import type { DatabaseSync } from 'node:sqlite';
-import { getNetworkId } from './network-id.js';
+import { DEFAULT_NETWORK_ID, getNetworkId } from './network-id.js';
 
 export const CHAIN_OP_SIGNING_PREFIX = 'ae-chain-op-v1';
 
@@ -38,6 +38,14 @@ export interface ChainDomain {
   networkId: string;
   genesisHash: string;
 }
+
+/**
+ * What chainDomain() reports for a database that was never told its network
+ * and has no block 0 (unit tests, hand-built apps). Signing helpers fall back
+ * to it when given no domain, so signer and verifier agree there; verifiers
+ * never default, they always read chainDomain(db).
+ */
+export const UNSET_CHAIN_DOMAIN: ChainDomain = { networkId: DEFAULT_NETWORK_ID, genesisHash: NO_GENESIS_HASH };
 
 const genesisHashes = new WeakMap<DatabaseSync, string>();
 

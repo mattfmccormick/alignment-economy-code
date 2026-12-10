@@ -54,6 +54,7 @@ import {
 // computeValidatorChangesHash is also re-imported at use sites below for
 // the Session 52 block-hash inclusion path.
 import { generateKeyPair } from '../src/core/crypto.js';
+import { UNSET_CHAIN_DOMAIN, chainDomain } from '../src/core/chain-domain.js';
 import { BFTConsensus } from '../src/core/consensus/BFTConsensus.js';
 import { BftBlockProducer } from '../src/core/consensus/BftBlockProducer.js';
 import { PeerManager } from '../src/network/peer.js';
@@ -116,7 +117,7 @@ describe('Phase 54: On-chain validator changes', () => {
     });
     assert.equal(change.type, 'register');
     assert.ok(change.signature.length > 0);
-    assert.equal(verifyValidatorChange(change, acct.publicKey), true);
+    assert.equal(verifyValidatorChange(change, acct.publicKey, chainDomain(db)), true);
   });
 
   it('signValidatorChangeDeregister roundtrips', () => {
@@ -128,7 +129,7 @@ describe('Phase 54: On-chain validator changes', () => {
       accountPrivateKey: acct.privateKey,
     });
     assert.equal(change.type, 'deregister');
-    assert.equal(verifyValidatorChange(change, acct.publicKey), true);
+    assert.equal(verifyValidatorChange(change, acct.publicKey, chainDomain(db)), true);
   });
 
   it('verifyValidatorChange rejects tampered fields', () => {
@@ -145,15 +146,15 @@ describe('Phase 54: On-chain validator changes', () => {
       accountPrivateKey: acct.privateKey,
     });
     // Each field tampered version should fail
-    assert.equal(verifyValidatorChange({ ...original, stake: pts(999).toString() }, acct.publicKey), false);
-    assert.equal(verifyValidatorChange({ ...original, accountId: 'someone-else' }, acct.publicKey), false);
-    assert.equal(verifyValidatorChange({ ...original, timestamp: 1714838500 }, acct.publicKey), false);
-    assert.equal(verifyValidatorChange({ ...original, nodePublicKey: 'aa'.repeat(32) }, acct.publicKey), false);
+    assert.equal(verifyValidatorChange({ ...original, stake: pts(999).toString() }, acct.publicKey, chainDomain(db)), false);
+    assert.equal(verifyValidatorChange({ ...original, accountId: 'someone-else' }, acct.publicKey, chainDomain(db)), false);
+    assert.equal(verifyValidatorChange({ ...original, timestamp: 1714838500 }, acct.publicKey, chainDomain(db)), false);
+    assert.equal(verifyValidatorChange({ ...original, nodePublicKey: 'aa'.repeat(32) }, acct.publicKey, chainDomain(db)), false);
   });
 
   it('verifyValidatorChange returns false on malformed input', () => {
-    assert.equal(verifyValidatorChange(null as unknown as ValidatorChange, 'aa'.repeat(32)), false);
-    assert.equal(verifyValidatorChange({} as ValidatorChange, 'aa'.repeat(32)), false);
+    assert.equal(verifyValidatorChange(null as unknown as ValidatorChange, 'aa'.repeat(32), UNSET_CHAIN_DOMAIN), false);
+    assert.equal(verifyValidatorChange({} as ValidatorChange, 'aa'.repeat(32), UNSET_CHAIN_DOMAIN), false);
   });
 
   // ── computeValidatorChangesHash ─────────────────────────────────────
@@ -350,6 +351,7 @@ describe('Phase 54: On-chain validator changes', () => {
       stake: pts(200).toString(),
       timestamp: 1714838400,
       accountPrivateKey: env.candidate.privateKey,
+      domain: chainDomain(env.db),
     });
     // Tamper: bump stake AFTER signing
     const tampered = { ...change, stake: pts(999).toString() };
@@ -386,6 +388,7 @@ describe('Phase 54: On-chain validator changes', () => {
       stake: pts(200).toString(),
       timestamp: 1714838400,
       accountPrivateKey: stranger.privateKey,
+      domain: chainDomain(env.db),
     });
 
     const ts = Math.floor(Date.now() / 1000);
@@ -417,6 +420,7 @@ describe('Phase 54: On-chain validator changes', () => {
       stake: pts(200).toString(),
       timestamp: 1714838400,
       accountPrivateKey: env.candidate.privateKey,
+      domain: chainDomain(env.db),
     });
 
     const ts = Math.floor(Date.now() / 1000);
@@ -506,6 +510,7 @@ describe('Phase 54: On-chain validator changes', () => {
       stake: pts(200).toString(),
       timestamp: 1714838400,
       accountPrivateKey: env.candidate.privateKey,
+      domain: chainDomain(env.db),
     });
 
     let drainCalled = false;

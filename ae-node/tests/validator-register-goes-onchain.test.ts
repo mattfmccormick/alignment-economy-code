@@ -32,6 +32,7 @@ import { createServer, type Server } from 'http';
 import { initializeSchema } from '../src/db/schema.js';
 import { seedParams } from '../src/config/params.js';
 import { createGenesisBlock } from '../src/core/block.js';
+import { chainDomain } from '../src/core/chain-domain.js';
 import { createAccount } from '../src/core/account.js';
 import { createApp } from '../src/api/server.js';
 import { signValidatorChangeRegister } from '../src/core/consensus/validator-change.js';
@@ -100,6 +101,7 @@ describe('adding a validator goes on-chain', () => {
       stake: STAKE_FIXED.toString(),
       timestamp: Math.floor(Date.now() / 1000),
       accountPrivateKey: ctx.privateKey,
+      domain: chainDomain(ctx.db),
     });
 
     assert.equal(pendingChangeCount(ctx.db), 0, 'precondition: queue empty');
@@ -147,7 +149,7 @@ describe('adding a validator goes on-chain', () => {
     const res = await fetch(`${ctx.base}/validators/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(signedBody('POST', '/api/v1/validators/register', ctx.accountId, ctx.privateKey, payload)),
+      body: JSON.stringify(signedBody('POST', '/api/v1/validators/register', ctx.accountId, ctx.privateKey, payload, { db: ctx.db })),
     });
     assert.equal(res.status, 200);
 
@@ -173,6 +175,7 @@ describe('adding a validator goes on-chain', () => {
       stake: STAKE_FIXED.toString(),
       timestamp: Math.floor(Date.now() / 1000),
       accountPrivateKey: other.privateKey, // but signed by someone else
+      domain: chainDomain(ctx.db),
     });
 
     const res = await fetch(`${ctx.base}/validators/propose-register`, {
@@ -201,6 +204,7 @@ describe('adding a validator goes on-chain', () => {
       stake: '1', // 1 base unit, far below the floor
       timestamp: Math.floor(Date.now() / 1000),
       accountPrivateKey: ctx.privateKey,
+      domain: chainDomain(ctx.db),
     });
 
     const res = await fetch(`${ctx.base}/validators/propose-register`, {

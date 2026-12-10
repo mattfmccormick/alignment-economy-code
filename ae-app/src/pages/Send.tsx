@@ -2,7 +2,7 @@ import { Link } from 'react-router-dom';
 import { useState, useEffect } from 'react';
 import { loadWallet } from '../lib/keys';
 import { useAccount } from '../hooks/useAccount';
-import { api, getNetworkId, resetNetworkId } from '../lib/api';
+import { api, getChainDomain, resetNetworkId } from '../lib/api';
 import { signTransaction } from '../lib/crypto';
 import { displayPoints, truncateId, toBaseUnits, pointTypeLabel } from '../lib/formatting';
 import type { AccountSearchResult } from '../lib/types';
@@ -154,7 +154,7 @@ export function Send() {
       const timestamp = Math.floor(Date.now() / 1000);
 
       // Build payload for signing (must match backend verification format).
-      // Key set matters: the payment signature (ae-tx-v2, see signTransaction)
+      // Key set matters: the payment signature (ae-tx-v3, see signTransaction)
       // covers a raw JSON.stringify of these seven fields, so a missing key
       // changes the bytes and the signature fails. The node verifies
       // { from, to, amount, pointType, isInPerson, recipientIsHuman, memo }
@@ -176,10 +176,10 @@ export function Send() {
         memo: memo || '',
       };
 
-      // The signature names the network, so a payment signed for a test network
-      // can never be replayed on the real one.
-      const networkId = await getNetworkId();
-      const signature = signTransaction(internalPayload, timestamp, wallet.privateKey, networkId);
+      // The signature names the chain (network id and genesis hash), so a payment
+      // signed for a test network or another chain can never be replayed here.
+      const domain = await getChainDomain();
+      const signature = signTransaction(internalPayload, timestamp, wallet.privateKey, domain);
 
       // Send the base-unit integer string on the wire — the same canonical
       // value we just signed. Money never crosses the boundary as a float.

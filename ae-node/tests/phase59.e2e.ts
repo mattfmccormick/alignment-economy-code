@@ -48,6 +48,7 @@ import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
 import { PRECISION } from '../src/core/constants.js';
 import type { GenesisAccountSpec } from '../src/node/genesis-config.js';
 import type { AENodeConfig } from '../src/node/config.js';
+import { chainDomain } from '../src/core/chain-domain.js';
 
 function pts(n: number): bigint {
   return BigInt(Math.round(n * Number(PRECISION)));
@@ -227,6 +228,7 @@ describe('Phase 59: E2E chain-driven validator changes', () => {
       stake: pts(200).toString(),
       timestamp: Math.floor(Date.now() / 1000),
       accountPrivateKey: candidateKp.privateKey,
+      domain: chainDomain(runnerA.getDb()),
     });
 
     const submitResp = await postJson(aApi, '/api/v1/validators/propose-register', {

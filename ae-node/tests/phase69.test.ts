@@ -31,6 +31,7 @@ import { initializeSchema } from '../src/db/schema.js';
 import { seedParams } from '../src/config/params.js';
 import { createAccount, getAccount, updateBalance } from '../src/core/account.js';
 import { signPayload, signTransactionPayload } from '../src/core/crypto.js';
+import { chainDomain } from '../src/core/chain-domain.js';
 import { processTransaction } from '../src/core/transaction.js';
 import {
   setInheritance,
@@ -39,7 +40,7 @@ import {
   signInheritanceClaim,
   inheritanceClaimSigningString,
 } from '../src/core/inheritance.js';
-import { DEFAULT_NETWORK_ID, getNetworkId, setNetworkId } from '../src/core/network-id.js';
+import { DEFAULT_NETWORK_ID, setNetworkId } from '../src/core/network-id.js';
 import { PRECISION } from '../src/core/constants.js';
 
 function freshDb(): DatabaseSync {
@@ -91,7 +92,7 @@ function armedOneOfOne(db: DatabaseSync): { owner: Party; heir: Party; claimTs: 
   processTransaction(db, {
     from: owner.accountId, to: heir.accountId, amount: pts(1), pointType: 'earned',
     isInPerson: false, recipientIsHuman: false, memo: '', timestamp: ts0,
-    signature: signTransactionPayload(payload, ts0, owner.privateKey, getNetworkId(db)),
+    signature: signTransactionPayload(payload, ts0, owner.privateKey, chainDomain(db)),
   });
   setInheritance(db, owner.accountId, { beneficiaries: [heir.accountId], threshold: 1, deadManSwitchDays: 30 }, ts0);
   return { owner, heir, claimTs: ts0 + 31 * 86_400 };

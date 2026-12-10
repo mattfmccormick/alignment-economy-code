@@ -6,22 +6,28 @@ import { courtCanonicalBytes } from './court-ops';
 import { mnemonicToKeypair, hexToBytes, bytesToHex } from './crypto';
 import { requestSigningString } from './request-signing';
 
-// The miner signs every auth-gated request itself (ae-request-v2). These tests
-// watch what goes over fetch(): the network id comes from /status, the body
+// The miner signs every auth-gated request itself (ae-request-v3). These tests
+// watch what goes over fetch(): the network id and genesis hash come from /status, the body
 // carries accountId + timestamp + nonce + signature + payload, and the
 // signature verifies over the exact method, path and payload sent.
 
 const kp = mnemonicToKeypair('legal winner thank year wave sausage worth useful legal winner thank yellow');
 const accountId = bytesToHex(sha256(hexToBytes(kp.publicKey)).slice(0, 20));
 const signer = { accountId, privateKey: kp.privateKey };
+const GEN = 'cd'.repeat(32);
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 }
 
-function verifies(networkId: string, path: string, body: { timestamp: number; nonce: string; signature: string; payload: unknown }): boolean {
+function verifies(
+  networkId: string,
+  path: string,
+  body: { timestamp: number; nonce: string; signature: string; payload: unknown },
+  genesisHash = GEN,
+): boolean {
   const msg = requestSigningString({
-    networkId, method: 'POST', path, accountId, timestamp: body.timestamp, nonce: body.nonce, payload: body.payload,
+    networkId, genesisHash, method: 'POST', path, accountId, timestamp: body.timestamp, nonce: body.nonce, payload: body.payload,
   });
   return ml_dsa65.verify(hexToBytes(body.signature), new TextEncoder().encode(msg), hexToBytes(kp.publicKey));
 }
@@ -59,7 +65,7 @@ describe('miner signed requests', () => {
     let networkId = 'ae-local';
     let attempts = 0;
     vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
-      if (url.endsWith('/status')) return jsonResponse({ status: 'ok', networkId });
+      if (url.endsWith('/status')) return jsonResponse({ status: 'ok', networkId, genesisHash: GEN });
       attempts += 1;
       const body = JSON.parse(init.body as string);
       if (!verifies('ae-testnet', '/api/v1/miners/register', body)) {
@@ -69,6 +75,25 @@ describe('miner signed requests', () => {
     }));
     const p = api.registerMiner(signer, { op: { type: 'miner_register' } });
     networkId = 'ae-testnet'; // the node switched after the wallet cached its id
+    const res = await p;
+    expect(res.success).toBe(true);
+    expect(attempts).toBe(2);
+  });
+
+  it('re-signs once when the node is on a new chain under the same network id', async () => {
+    let genesisHash = GEN;
+    let attempts = 0;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      if (url.endsWith('/status')) return jsonResponse({ status: 'ok', networkId: 'ae-local', genesisHash });
+      attempts += 1;
+      const body = JSON.parse(init.body as string);
+      if (!verifies('ae-local', '/api/v1/miners/register', body, 'ee'.repeat(32))) {
+        return jsonResponse({ success: false, error: { code: 'AUTH_INVALID', message: 'Invalid signature' } }, 401);
+      }
+      return jsonResponse({ success: true, data: { miner: null } });
+    }));
+    const p = api.registerMiner(signer, { op: { type: 'miner_register' } });
+    genesisHash = 'ee'.repeat(32); // the chain was restarted under the same name
     const res = await p;
     expect(res.success).toBe(true);
     expect(attempts).toBe(2);
@@ -87,7 +112,7 @@ describe('fetchEvidenceFile', () => {
   it('signs a GET to the host named on chain and returns the bytes', async () => {
     const calls: Array<{ url: string; headers: Record<string, string> }> = [];
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
-      if (url.endsWith('/status')) return jsonResponse({ status: 'ok', networkId: 'ae-local' });
+      if (url.endsWith('/status')) return jsonResponse({ status: 'ok', networkId: 'ae-local', genesisHash: GEN });
       calls.push({ url, headers: (init?.headers ?? {}) as Record<string, string> });
       return new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { 'Content-Type': 'image/png' } });
     }));
@@ -101,6 +126,7 @@ describe('fetchEvidenceFile', () => {
     const h = calls[0].headers;
     const msg = requestSigningString({
       networkId: 'ae-local',
+      genesisHash: GEN,
       method: 'GET',
       path: `/api/v1/evidence/panels/panel-1/files/${HASH}`,
       accountId,
@@ -114,14 +140,14 @@ describe('fetchEvidenceFile', () => {
 
   it('reports an unreachable host and a closed review distinctly', async () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-      if (url.endsWith('/status')) return jsonResponse({ status: 'ok', networkId: 'ae-local' });
+      if (url.endsWith('/status')) return jsonResponse({ status: 'ok', networkId: 'ae-local', genesisHash: GEN });
       throw new TypeError('Failed to fetch');
     }));
     const down = await fetchEvidenceFile('https://node.example.org', 'panel-1', HASH, signer);
     expect(down).toMatchObject({ ok: false, reason: 'unreachable' });
 
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-      if (url.endsWith('/status')) return jsonResponse({ status: 'ok', networkId: 'ae-local' });
+      if (url.endsWith('/status')) return jsonResponse({ status: 'ok', networkId: 'ae-local', genesisHash: GEN });
       return jsonResponse({ success: false, error: { code: 'PANEL_CLOSED', message: 'This review is closed.' } }, 410);
     }));
     const closed = await fetchEvidenceFile('https://node.example.org', 'panel-1', HASH, signer);
@@ -142,7 +168,7 @@ describe('fetchEvidenceFile', () => {
 
   it('stops reading a file that says it is bigger than any real evidence file', async () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-      if (url.endsWith('/status')) return jsonResponse({ status: 'ok', networkId: 'ae-local' });
+      if (url.endsWith('/status')) return jsonResponse({ status: 'ok', networkId: 'ae-local', genesisHash: GEN });
       return new Response(new Uint8Array(16), {
         status: 200,
         headers: { 'Content-Type': 'image/png', 'Content-Length': String(6 * 1024 * 1024) },
@@ -155,7 +181,7 @@ describe('fetchEvidenceFile', () => {
   it('stops reading a file that keeps coming past the limit, with no length given', async () => {
     let sentChunks = 0;
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-      if (url.endsWith('/status')) return jsonResponse({ status: 'ok', networkId: 'ae-local' });
+      if (url.endsWith('/status')) return jsonResponse({ status: 'ok', networkId: 'ae-local', genesisHash: GEN });
       // An endless body: the reader must give up, not buffer it all.
       const body = new ReadableStream<Uint8Array>({
         pull(controller) {
@@ -172,7 +198,7 @@ describe('fetchEvidenceFile', () => {
 
   it('gives up on a host that never answers', async () => {
     vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
-      if (url.endsWith('/status')) return Promise.resolve(jsonResponse({ status: 'ok', networkId: 'ae-local' }));
+      if (url.endsWith('/status')) return Promise.resolve(jsonResponse({ status: 'ok', networkId: 'ae-local', genesisHash: GEN }));
       return new Promise<Response>((_resolve, reject) => {
         init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
       });

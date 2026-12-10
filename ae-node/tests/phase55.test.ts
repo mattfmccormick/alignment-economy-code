@@ -41,6 +41,7 @@ import {
   type ValidatorChange,
 } from '../src/core/consensus/validator-change.js';
 import { generateKeyPair } from '../src/core/crypto.js';
+import { chainDomain, type ChainDomain } from '../src/core/chain-domain.js';
 import { registerValidator } from '../src/core/consensus/registration.js';
 import { BftBlockProducer } from '../src/core/consensus/BftBlockProducer.js';
 import { PeerManager } from '../src/network/peer.js';
@@ -78,6 +79,7 @@ function createFundedAccount(db: DatabaseSync, earnedDisplay: number): AccountHa
 function makeRegisterChange(
   acct: AccountHandle,
   ts = 1714838400,
+  domain?: ChainDomain,
 ): ValidatorChange {
   const node = generateNodeIdentity();
   const vrf = Ed25519VrfProvider.generateKeyPair();
@@ -88,6 +90,7 @@ function makeRegisterChange(
     stake: pts(200).toString(),
     timestamp: ts,
     accountPrivateKey: acct.privateKey,
+    domain,
   });
 }
 
@@ -217,7 +220,7 @@ describe('Phase 55: Pending validator-change queue', () => {
 
     // Enqueue a real signed register change
     const candidate = createFundedAccount(db, 500);
-    const change = makeRegisterChange(candidate, Math.floor(Date.now() / 1000));
+    const change = makeRegisterChange(candidate, Math.floor(Date.now() / 1000), chainDomain(db));
     enqueueValidatorChange(db, change);
 
     let drainedFromCallback: ValidatorChange[] = [];

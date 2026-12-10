@@ -26,6 +26,7 @@ import { buildGenesisSet, writeGenesisSet } from '../src/node/genesis-init.js';
 import { getAccount } from '../src/core/account.js';
 import { getLatestBlock } from '../src/core/block.js';
 import { generateKeyPair, signTransactionPayload } from '../src/core/crypto.js';
+import { chainDomain } from '../src/core/chain-domain.js';
 import { signAccountRegistration } from '../src/core/account-registration.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
 import { PRECISION } from '../src/core/constants.js';
@@ -152,7 +153,7 @@ describe('a fresh node syncs accounts registered on chain', () => {
       from: ks.accountId, to: reg.accountId, amount: amount.toString(), pointType: 'earned' as const,
       isInPerson: false, recipientIsHuman: false, memo: '',
     };
-    const signature = signTransactionPayload(internal, timestamp, ks.account.privateKey, 'ae-test');
+    const signature = signTransactionPayload(internal, timestamp, ks.account.privateKey, chainDomain(validator.getDb()));
     const paid = await httpJson(api, 'POST', '/api/v1/transactions', {
       accountId: ks.accountId, timestamp, signature,
       payload: { to: reg.accountId, amount: amount.toString(), pointType: 'earned', isInPerson: false, recipientIsHuman: false, memo: '' },

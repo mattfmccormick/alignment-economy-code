@@ -167,7 +167,7 @@ describe('Phase 47: Genesis configuration', () => {
     const { spec } = buildSpec(1);
     const bad = JSON.parse(JSON.stringify(spec));
     bad.accounts[0].validator.nodePublicKey = 'tooshort';
-    assert.throws(() => validateGenesisSpec(bad), /nodePublicKey must be 64 hex chars/);
+    assert.throws(() => validateGenesisSpec(bad), /nodePublicKey must be 64 lower-case hex characters/);
   });
 
   it('rejects stake below MIN_VALIDATOR_STAKE', () => {

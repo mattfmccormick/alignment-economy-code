@@ -11,7 +11,7 @@
 //   - one message limit, MAX_MESSAGE_BYTES (16 MiB), on inbound and outbound
 //     sockets, and nothing larger is sent;
 //   - a block limit, MAX_BLOCK_BYTES (8 MiB), checked in block validation
-//     before anyone votes (a consensus rule: CHAIN_RULES_VERSION 2026-12-09.10);
+//     before anyone votes (a consensus rule: CHAIN_RULES_VERSION 2026-12-09.11);
 //   - proposers fill blocks to BLOCK_BUILD_BUDGET_BYTES (6 MiB), lane by
 //     lane, and leave the rest queued;
 //   - sync replies stop at SYNC_REPLY_MAX_BYTES (always at least one block),
@@ -42,6 +42,7 @@ import { generateKeyPair, signTransactionPayload } from '../src/core/crypto.js';
 import { processTransaction, transactionStore } from '../src/core/transaction.js';
 import { computeStateRoot } from '../src/core/state-root.js';
 import { chainDomainFor } from '../src/core/consensus/chain-domain.js';
+import { chainDomain } from '../src/core/chain-domain.js';
 import { makeValidator, freshValidatorDb, appendCertifiedBlock } from './helpers/bft-chain.js';
 import { ManualClock, BusPeer, candidatePayload, voteFrom } from './helpers/consensus-harness.js';
 import { PRECISION } from '../src/core/constants.js';
@@ -136,7 +137,7 @@ describe('proposers fill blocks to the build budget', () => {
       const body = { from: alice, to: bob, amount: PRECISION.toString(), pointType: 'earned' as const, isInPerson: false, recipientIsHuman: false, memo: `payment ${i}` };
       processTransaction(
         db,
-        { ...body, amount: PRECISION, timestamp: ts, signature: signTransactionPayload(body, ts, kp.privateKey) },
+        { ...body, amount: PRECISION, timestamp: ts, signature: signTransactionPayload(body, ts, kp.privateKey, chainDomain(db)) },
         { defer: true },
       );
     }

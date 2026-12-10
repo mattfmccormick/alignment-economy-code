@@ -1,5 +1,5 @@
 import { randomNonce, signSubscribe } from './request-signing';
-import { getNetworkId } from './api';
+import { getChainDomain } from './api';
 import { loadMinerWallet } from './keys';
 
 type EventHandler = (data: unknown) => void;
@@ -34,8 +34,8 @@ class WSClient {
         // Sign the subscribe so the server knows we hold the miner's key.
         // Without this, anyone who guesses an account ID could read this
         // miner's verification queue, jury summons, and bounty notifications.
-        // The signed bytes carry their own tag (ae-ws-subscribe-v2), the
-        // network id and a single-use nonce, so a captured handshake cannot be
+        // The signed bytes carry their own tag (ae-ws-subscribe-v3), the
+        // network id, the genesis hash and a single-use nonce, so a captured handshake cannot be
         // replayed and cannot double as an API request signature.
         const socket = this.ws;
         const wallet = loadMinerWallet();
@@ -43,9 +43,9 @@ class WSClient {
           socket?.close();
           return;
         }
-        let networkId: string;
+        let domain: { networkId: string; genesisHash: string };
         try {
-          networkId = await getNetworkId();
+          domain = await getChainDomain();
         } catch {
           // Node not answering yet: close, and onclose schedules a retry.
           socket?.close();
@@ -54,7 +54,7 @@ class WSClient {
         const role = 'miner';
         const timestamp = Math.floor(Date.now() / 1000);
         const nonce = randomNonce();
-        const signature = signSubscribe({ networkId, accountId: minerId, role, timestamp, nonce }, wallet.privateKey);
+        const signature = signSubscribe({ ...domain, accountId: minerId, role, timestamp, nonce }, wallet.privateKey);
         if (socket && socket === this.ws && socket.readyState === WebSocket.OPEN) {
           socket.send(JSON.stringify({ type: 'subscribe', accountId: minerId, role, timestamp, nonce, signature }));
         }

@@ -11,6 +11,7 @@ import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
 import { chainBinding, pendingCourtOperationCount, type CourtOperation } from '../src/court/court-operation.js';
 import { selectCourtOperationsForBlock } from '../src/court/admission.js';
 import { signedBody } from './helpers/auth.js';
+import { genesisBlockHash } from '../src/node/genesis-config.js';
 import { makeCourtNetwork, openCourtNode, commitCourt, type CourtNetwork } from './helpers/court-chain.js';
 import { commitOp, seatJury } from './helpers/court-case.js';
 
@@ -40,7 +41,7 @@ function call(app: ReturnType<typeof createApp>, method: string, path: string, b
 
 function post(app: ReturnType<typeof createApp>, net: CourtNetwork, signer: string, path: string, op: CourtOperation) {
   const a = net.actor(signer);
-  return call(app, 'POST', path, signedBody('POST', path, a.accountId, a.privateKey, { op }, { networkId: 'ae-test-court' }));
+  return call(app, 'POST', path, signedBody('POST', path, a.accountId, a.privateKey, { op }, { networkId: net.set.spec.networkId, genesisHash: genesisBlockHash(net.set.spec) }));
 }
 
 function fileNow(net: CourtNetwork, db: DatabaseSync, by = 'alice'): CourtOperation {

@@ -8,7 +8,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { v4 as uuid } from 'uuid';
 import { verifyTransactionPayload, sha256 } from './crypto.js';
-import { getNetworkId } from './network-id.js';
+import { chainDomain } from './chain-domain.js';
 import { txTimestampProblem, dropExpiredPendingTransactions } from './tx-expiry.js';
 import { TRANSACTION_FEE_RATE, FEE_DENOMINATOR } from './constants.js';
 import { getAccount, updateBalance, accountStore } from './account.js';
@@ -345,14 +345,14 @@ export function acceptPendingTransaction(db: DatabaseSync, input: ReplayInput): 
     recipientIsHuman: input.recipientIsHuman,
     memo: input.memo,
   };
-  if (!verifyTransactionPayload(payload, input.timestamp, input.signature, sender.publicKey, getNetworkId(db))) {
+  if (!verifyTransactionPayload(payload, input.timestamp, input.signature, sender.publicKey, chainDomain(db))) {
     throw new Error(`Pending: invalid signature on tx ${input.id}`);
   }
   if (input.isInPerson) {
     if (!input.receiverSignature) {
       throw new Error(`Pending: in-person tx ${input.id} missing receiver countersignature`);
     }
-    if (!verifyTransactionPayload(payload, input.timestamp, input.receiverSignature, recipient.publicKey, getNetworkId(db))) {
+    if (!verifyTransactionPayload(payload, input.timestamp, input.receiverSignature, recipient.publicKey, chainDomain(db))) {
       throw new Error(`Pending: invalid receiver countersignature on tx ${input.id}`);
     }
   }
@@ -437,14 +437,14 @@ export function replayTransaction(
     recipientIsHuman: input.recipientIsHuman,
     memo: input.memo,
   };
-  const validSig = verifyTransactionPayload(payload, input.timestamp, input.signature, sender.publicKey, getNetworkId(db));
+  const validSig = verifyTransactionPayload(payload, input.timestamp, input.signature, sender.publicKey, chainDomain(db));
   if (!validSig) throw new Error(`Replay: invalid signature on tx ${input.id}`);
 
   if (input.isInPerson) {
     if (!input.receiverSignature) {
       throw new Error(`Replay: in-person tx ${input.id} missing receiver countersignature`);
     }
-    const validCounter = verifyTransactionPayload(payload, input.timestamp, input.receiverSignature, recipient.publicKey, getNetworkId(db));
+    const validCounter = verifyTransactionPayload(payload, input.timestamp, input.receiverSignature, recipient.publicKey, chainDomain(db));
     if (!validCounter) throw new Error(`Replay: invalid receiver countersignature on tx ${input.id}`);
   }
 
@@ -614,7 +614,7 @@ export function processTransaction(
     recipientIsHuman: input.recipientIsHuman ?? false,
     memo: input.memo ?? '',
   };
-  const validSig = verifyTransactionPayload(payload, input.timestamp, input.signature, sender.publicKey, getNetworkId(db));
+  const validSig = verifyTransactionPayload(payload, input.timestamp, input.signature, sender.publicKey, chainDomain(db));
   if (!validSig) throw new ValidationError('Invalid transaction signature', 'INVALID_SIGNATURE');
 
   // In-person attestation requires the receiver's countersignature over the
@@ -626,7 +626,7 @@ export function processTransaction(
     if (!input.receiverSignature) {
       throw new ValidationError('In-person transactions require the receiver countersignature', 'MISSING_COUNTERSIGNATURE');
     }
-    const validCounter = verifyTransactionPayload(payload, input.timestamp, input.receiverSignature, recipient.publicKey, getNetworkId(db));
+    const validCounter = verifyTransactionPayload(payload, input.timestamp, input.receiverSignature, recipient.publicKey, chainDomain(db));
     if (!validCounter) throw new ValidationError('Invalid receiver countersignature on in-person transaction', 'INVALID_COUNTERSIGNATURE');
   }
 

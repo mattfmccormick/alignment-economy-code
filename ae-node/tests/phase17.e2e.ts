@@ -52,6 +52,7 @@ import {
   type IncomingBlockPayload,
   type WireTransaction,
 } from '../src/network/block-validator.js';
+import { chainDomain } from '../src/core/chain-domain.js';
 
 function freshDb(): DatabaseSync {
   const db = new DatabaseSync(':memory:');
@@ -105,7 +106,7 @@ function submitTx(
     recipientIsHuman: false,
     memo: '',
   };
-  const signature = signTransactionPayload(payload, timestamp, sender.privateKey);
+  const signature = signTransactionPayload(payload, timestamp, sender.privateKey, chainDomain(db));
   const result = processTransaction(db, {
     from: sender.account.id,
     to: receiver.account.id,
