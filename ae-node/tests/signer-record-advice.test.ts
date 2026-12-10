@@ -14,8 +14,9 @@
 //      the older copy without a word beyond "cut off by a crash". A whole copy
 //      damaged after it was written may have held the newest vote, so the
 //      older copy is one vote behind and the node could sign a different one.
-//      Now a damaged copy (not a cut-off write) makes the node sign nothing
-//      through max(head at boot + 1, last signed + 1), and a cut-off first
+//      Now a damaged copy (not a cut-off write) moves the record past every
+//      round the lost vote could have been in (see signer-damaged-copy.test.ts
+//      for why it no longer holds whole heights back), and a cut-off first
 //      write gets a plain message that deleting it is safe.
 
 import { describe, it, afterEach } from 'node:test';
@@ -29,7 +30,9 @@ import {
   FileSignerStateStore,
   SignerGuard,
   signerRecordAheadOfChain,
-  signingHoldAfterRecovery,
+  damagedCopyFloor,
+  DAMAGED_COPY_ROUND_MARGIN,
+  RESUME_MARKER,
   type SignedSlot,
 } from '../src/core/consensus/signer-state.js';
 import { loadConfig, type AENodeConfig } from '../src/node/config.js';
@@ -83,7 +86,7 @@ describe('a signing record ahead of a reset database (item 2)', () => {
 describe('a damaged copy of the signing record (item 3)', () => {
   const older: SignedSlot = { height: 6, round: 0, step: 'prevote', blockHash: X };
 
-  it('a whole copy that fails its checksum: the older copy is used, and signing holds through max(head + 1, last + 1)', () => {
+  it('a whole copy that fails its checksum: the older copy is used, and the record moves past the vote the damaged copy held', () => {
     const dir = tempDir();
     const path = join(dir, 'node-key.json.last-signed');
     const [first, second] = FileSignerStateStore.filesFor(path);
@@ -91,45 +94,113 @@ describe('a damaged copy of the signing record (item 3)', () => {
     writeFileSync(second, storedCopy(5, { height: 6, round: 0, step: 'precommit', blockHash: X }, null, '00'.repeat(32)));
     const store = new FileSignerStateStore(path, binding);
     const guard = new SignerGuard(store);
-    assert.deepEqual(guard.lastSignedHeight(), 6);
+    assert.deepEqual(guard.lastSigned(), older);
     const recovery = store.recovery();
     assert.equal(recovery?.file, second);
     assert.equal(recovery?.cutOff, false, 'damaged, not cut off');
+    assert.deepEqual(recovery?.claimed?.last, { height: 6, round: 0, step: 'precommit', blockHash: X }, 'it still reads');
 
-    assert.equal(signingHoldAfterRecovery({ recovery, headHeight: 5, lastHeight: 6 }), 7);
-    assert.equal(signingHoldAfterRecovery({ recovery, headHeight: 9, lastHeight: 6 }), 10);
-    assert.equal(signingHoldAfterRecovery({ recovery, headHeight: 5, lastHeight: 6, soloNetwork: true }), null, 'a private chain signs on');
+    // It still reads: its own last vote, (6, 0), or one round past the older copy's, whichever is later.
+    assert.deepEqual(damagedCopyFloor({ recovery, headHeight: 5, last: older }), { height: 6, round: 1, fromClaim: true });
+    // The chain is already past that height: the next one, from round 0.
+    assert.deepEqual(damagedCopyFloor({ recovery, headHeight: 9, last: older }), { height: 10, round: 0, fromClaim: true });
 
-    guard.holdThrough(7);
-    assert.equal(guard.approve({ height: 6, round: 1, step: 'prevote', blockHash: Y }), false);
-    assert.equal(guard.approve({ height: 7, round: 0, step: 'prevote', blockHash: Y }), false);
-    assert.equal(guard.approve({ height: 8, round: 0, step: 'prevote', blockHash: Y }), true, 'past the hold it signs again');
+    guard.resumeAbove({ height: 6, round: 1 });
+    assert.equal(guard.startRoundFor(6), 2, 'that height starts one round past the floor');
+    assert.equal(guard.approve({ height: 6, round: 0, step: 'precommit', blockHash: Y }), false, 'the slot the damaged copy held');
+    assert.equal(guard.approve({ height: 6, round: 1, step: 'precommit', blockHash: null }), false, 'the floor itself');
+    assert.equal(guard.approve({ height: 6, round: 2, step: 'prevote', blockHash: Y }), true, 'one round later it signs');
+
+    // The damaged copy was written over: the next start is clean and keeps the floor.
+    const again = new FileSignerStateStore(path, binding);
+    const reloaded = new SignerGuard(again);
+    assert.equal(again.recovery(), null);
+    assert.deepEqual(reloaded.lastSigned(), { height: 6, round: 2, step: 'prevote', blockHash: Y });
   });
 
-  it("a damaged copy that still names a higher height makes the hold longer (the database may have lost blocks too)", () => {
+  it('the floor is written to the record at once, and holds across a restart before anything is signed', () => {
     const dir = tempDir();
     const path = join(dir, 'node-key.json.last-signed');
     const [first, second] = FileSignerStateStore.filesFor(path);
     writeFileSync(first, storedCopy(4, older, null));
-    writeFileSync(second, storedCopy(5, { height: 20, round: 0, step: 'prevote', blockHash: X }, null, '00'.repeat(32)));
+    writeFileSync(second, '{"version":2,"seq":5,"chainDomain":"' + '#'.repeat(40) + '"}');
     const store = new FileSignerStateStore(path, binding);
-    store.load();
-    assert.equal(store.recovery()?.claimedHeight, 20);
-    assert.equal(signingHoldAfterRecovery({ recovery: store.recovery(), headHeight: 5, lastHeight: 6 }), 20);
+    const guard = new SignerGuard(store);
+    assert.equal(store.recovery()?.cutOff, false);
+    assert.equal(store.recovery()?.claimed, null, 'nothing of its last vote reads');
+    const floor = damagedCopyFloor({ recovery: store.recovery(), headHeight: 5, last: guard.lastSigned() });
+    assert.deepEqual(floor, { height: 6, round: 1 + DAMAGED_COPY_ROUND_MARGIN, fromClaim: false });
+    guard.resumeAbove(floor!);
+
+    const after = new FileSignerStateStore(path, binding);
+    const restarted = new SignerGuard(after);
+    assert.equal(after.recovery(), null, 'no damaged copy left');
+    assert.deepEqual(restarted.lastSigned(), { height: 6, round: floor!.round, step: 'precommit', blockHash: RESUME_MARKER });
+    assert.equal(restarted.startRoundFor(6), floor!.round + 1);
+    assert.equal(damagedCopyFloor({ recovery: after.recovery(), headHeight: 5, last: restarted.lastSigned() }), null);
   });
 
-  it('a copy cut off mid-write: the older copy is complete, no hold', () => {
+  it("a damaged copy that still names a later height moves the floor there (the database may have lost blocks too)", () => {
+    const dir = tempDir();
+    const path = join(dir, 'node-key.json.last-signed');
+    const [first, second] = FileSignerStateStore.filesFor(path);
+    writeFileSync(first, storedCopy(4, older, null));
+    writeFileSync(second, storedCopy(5, { height: 20, round: 3, step: 'prevote', blockHash: X }, null, '00'.repeat(32)));
+    const store = new FileSignerStateStore(path, binding);
+    store.load();
+    assert.deepEqual(damagedCopyFloor({ recovery: store.recovery(), headHeight: 5, last: older }), { height: 20, round: 3, fromClaim: true });
+  });
+
+  it('a damaged copy whose last vote is not after the older copy is not believed: the margin applies', () => {
+    const dir = tempDir();
+    const path = join(dir, 'node-key.json.last-signed');
+    const [first, second] = FileSignerStateStore.filesFor(path);
+    writeFileSync(first, storedCopy(4, older, null));
+    writeFileSync(second, storedCopy(5, { height: 2, round: 0, step: 'prevote', blockHash: X }, null, '00'.repeat(32)));
+    const store = new FileSignerStateStore(path, binding);
+    store.load();
+    assert.deepEqual(damagedCopyFloor({ recovery: store.recovery(), headHeight: 5, last: older }), {
+      height: 6,
+      round: 1 + DAMAGED_COPY_ROUND_MARGIN,
+      fromClaim: false,
+    });
+  });
+
+  it('a copy cut off mid-write: the older copy is complete, no floor', () => {
+    const dir = tempDir();
+    const path = join(dir, 'node-key.json.last-signed');
+    const [first, second] = FileSignerStateStore.filesFor(path);
+    writeFileSync(first, storedCopy(4, older, null));
+    const whole = storedCopy(5, { height: 6, round: 0, step: 'precommit', blockHash: X }, { height: 6, round: 0, blockHash: X });
+    const afterLast = whole.slice(0, whole.indexOf('},"lock"') + 1); // ends in '}', and is still a cut-off write
+    const cuts = [whole.slice(0, whole.length / 2), '', '\u0000'.repeat(64), whole.slice(0, 40) + '\u0000'.repeat(20), whole.slice(0, 5), afterLast];
+    for (const cut of cuts) {
+      writeFileSync(second, cut);
+      const store = new FileSignerStateStore(path, binding);
+      assert.deepEqual(store.load().last, older);
+      assert.equal(store.recovery()?.cutOff, true, JSON.stringify(cut.slice(-20)));
+      assert.equal(damagedCopyFloor({ recovery: store.recovery(), headHeight: 5, last: older }), null);
+    }
+  });
+
+  it('a whole copy with a character wrong in the middle is damaged, not cut off', () => {
     const dir = tempDir();
     const path = join(dir, 'node-key.json.last-signed');
     const [first, second] = FileSignerStateStore.filesFor(path);
     writeFileSync(first, storedCopy(4, older, null));
     const whole = storedCopy(5, { height: 6, round: 0, step: 'precommit', blockHash: X }, null);
-    for (const cut of [whole.slice(0, whole.length / 2), '', '\u0000'.repeat(64), whole.slice(0, 40) + '\u0000'.repeat(20)]) {
-      writeFileSync(second, cut);
+    const at = whole.indexOf('"round"') + 1;
+    const damaged = [
+      whole.slice(0, at - 1) + '#' + whole.slice(at), // a broken key: not valid JSON before its end
+      whole.slice(0, at - 1) + '#' + whole.slice(at, whole.indexOf('"checksum"')), // the same, and shorter: not a cut-off write either
+      whole.slice(0, whole.length - 2) + ' }', // the checksum's closing quote gone: a complete checksum, so whole
+      whole.slice(0, whole.length - 1), // even its last '}' gone: the same
+    ];
+    for (const text of damaged) {
+      writeFileSync(second, text);
       const store = new FileSignerStateStore(path, binding);
-      assert.deepEqual(store.load().last, older);
-      assert.equal(store.recovery()?.cutOff, true, JSON.stringify(cut.slice(0, 20)));
-      assert.equal(signingHoldAfterRecovery({ recovery: store.recovery(), headHeight: 5, lastHeight: 6 }), null);
+      store.load();
+      assert.equal(store.recovery()?.cutOff, false, JSON.stringify(text.slice(-20)));
     }
   });
 
@@ -207,7 +278,7 @@ describe('end to end on a one-validator chain', () => {
     }
   });
 
-  it('a damaged newest copy holds signing back on a chain not declared private, not on a private one', async () => {
+  it('a damaged newest copy on a one-validator chain not declared private: it keeps committing, and starts clean next time', async () => {
     const dir = tempDir();
     const dbPath = join(dir, 'solo', 'ae-node.db');
     const first = soloConfig(dbPath);
@@ -222,13 +293,16 @@ describe('end to end on a one-validator chain', () => {
     const parsed = JSON.parse(readFileSync(newest, 'utf8')) as Record<string, unknown>;
     writeFileSync(newest, JSON.stringify({ ...parsed, checksum: '00'.repeat(32) }));
 
-    const held = await runFor(byHand(dbPath, solo, {}), { ms: 1500 });
-    assert.equal(held, reached, 'the only validator signs nothing through the next height, so the chain waits');
+    // Not declared private: the old height hold stopped this chain for good (quorum is this one validator).
+    const after = await runFor(byHand(dbPath, solo, {}), { untilHeight: reached + 3 });
+    assert.ok(after >= reached + 3, `the only validator signs on (${after})`);
 
-    // The hold is not remembered: a private chain carries on at once.
-    const damagedAgain = JSON.parse(readFileSync(newest, 'utf8')) as Record<string, unknown>;
-    if (damagedAgain.checksum !== '00'.repeat(32)) writeFileSync(newest, JSON.stringify({ ...damagedAgain, checksum: '00'.repeat(32) }));
-    const after = await runFor(byHand(dbPath, solo, { soloNetwork: true }), { untilHeight: held + 2 });
-    assert.ok(after >= held + 2, `a private chain signs on (${after})`);
+    // The damaged copy was written over: nothing to recover from on the next start.
+    const store = new FileSignerStateStore(`${solo.keystorePath}.last-signed`, {
+      chainDomain: JSON.parse(readFileSync(newest, 'utf8')).chainDomain,
+      publicKey: JSON.parse(readFileSync(newest, 'utf8')).publicKey,
+    });
+    store.load();
+    assert.equal(store.recovery(), null);
   });
 });

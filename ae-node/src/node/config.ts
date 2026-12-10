@@ -134,10 +134,9 @@ export interface AENodeConfig {
    * now or ever. Set for the node's own one-validator chain (no genesis file;
    * solo-network.ts) and by `npm run dev:solo`; config file key "soloNetwork".
    * It changes one thing: when the validator's signing record is ahead of a
-   * reset database, the node may say deleting the record is safe (with no
-   * peers configured; signer-state.ts signerRecordAheadOfChain), and it skips
-   * the signing hold after a damaged record copy. Never set it for a chain
-   * other computers hold.
+   * reset database, the node may say deleting the record is safe
+   * (with no peers configured; signer-state.ts signerRecordAheadOfChain).
+   * Never set it for a chain other computers hold.
    */
   soloNetwork?: boolean;
 

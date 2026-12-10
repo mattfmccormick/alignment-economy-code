@@ -281,9 +281,12 @@ key, so a record for another chain is ignored.
   has ever run this chain with this key.
 - **If one copy of the record is damaged** and the other reads, the node uses
   the good copy. A copy cut off mid-write by a crash is harmless (its vote
-  never left the machine). A whole copy damaged afterwards may have held a
-  newer vote, so the node signs nothing for a block or two, until the chain is
-  past any height that vote could have been for, then signs as usual.
+  never left the machine). A whole copy damaged afterwards may have held one
+  newer vote, so the node moves its record past every round that vote could
+  have been in: it rejoins the next block a round or so later (about ten
+  rounds later if nothing of the damaged copy reads), never waits for the
+  other validators, and rewrites the record so this happens once. It logs an
+  error; if it happens again, check the disk.
 - **If the record cannot be read** (torn, edited, wrong format), the node
   stops rather than sign without it. If it was cut off the very first time it
   was written, the message says deleting it is safe. Otherwise starting

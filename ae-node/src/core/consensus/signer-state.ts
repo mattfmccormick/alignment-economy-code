@@ -34,8 +34,10 @@
 // never acknowledged, so the vote it was for was never sent. On start the
 // newest copy that checks out wins. A copy that is damaged as a whole (not cut
 // off mid-write) may have held the newest vote, so after falling back from one
-// the node signs nothing until the chain is past any height that vote could
-// have been for (signingHoldAfterRecovery). (The old single file was replaced by a
+// the node moves its record past every (height, round) that vote could have
+// been for and resumes one round later (damagedCopyFloor,
+// SignerGuard.resumeAbove), rewriting the record so the next start is clean.
+// (The old single file was replaced by a
 // rename, and a rename is not durable until its folder is flushed, which
 // Windows offers no way to do: a power cut could bring back an older record
 // and let the node sign a second, different vote, slashed at 100%.)
@@ -178,7 +180,16 @@ function parseRecord(text: string, legacyAllowed: boolean): StoredRecord | { bro
  * Does this broken copy look like a write cut off by a crash (nothing, zero
  * bytes, or the start of what save() writes), rather than a whole copy
  * damaged afterwards? Only a cut-off write is known to be the copy whose vote
- * was never sent. Anything unclear counts as damaged.
+ * was never sent. Anything unclear counts as damaged (which costs only a
+ * resume a few rounds later, see damagedCopyFloor).
+ *
+ * save() writes one JSON.stringify'd object ending in its 64-hex checksum, so
+ * a cut-off write is the start of such a text: it does not parse, has nothing
+ * wrong in it before it stops (isJsonPrefix), and stops before the checksum
+ * is complete. The cut can land anywhere, including just after an inner
+ * object's '}'. A whole copy damaged later either still parses (and fails its
+ * checksum), has a character wrong in the middle, or holds a complete
+ * checksum: damaged, in each case.
  */
 function looksCutOff(text: string): boolean {
   let end = text.length;
@@ -186,13 +197,126 @@ function looksCutOff(text: string): boolean {
   const t = text.slice(0, end);
   if (t.trim() === '') return true; // empty, or only zero bytes
   if (t.includes('\u0000')) return false;
-  if (!t.startsWith('{"version":2,') || t.endsWith('}')) return false;
+  const opening = '{"version":2,';
+  if (!t.startsWith(opening) && !opening.startsWith(t)) return false;
+  if (/"checksum":"[0-9a-f]{64}/.test(t)) return false; // written to its end: a whole copy
   try {
     JSON.parse(t);
     return false;
   } catch {
-    return true;
+    return isJsonPrefix(t);
   }
+}
+
+/**
+ * Is `t` the start of some JSON text with nothing wrong in it before it ends?
+ * (True for a complete text too; looksCutOff asks only about text that does
+ * not parse.)
+ */
+function isJsonPrefix(t: string): boolean {
+  const stack: string[] = [];
+  // What may come next: a value, a key, a colon, a comma or close, nothing.
+  let want: 'value' | 'firstValue' | 'key' | 'firstKey' | 'colon' | 'next' | 'end' = 'value';
+  const afterValue = (): typeof want => (stack.length > 0 ? 'next' : 'end');
+  let i = 0;
+  while (i < t.length) {
+    const c = t[i];
+    if (c === ' ' || c === '\n' || c === '\r' || c === '\t') {
+      i++;
+      continue;
+    }
+    if (want === 'end') return false;
+    if (want === 'colon') {
+      if (c !== ':') return false;
+      want = 'value';
+      i++;
+      continue;
+    }
+    if (want === 'next') {
+      const top = stack[stack.length - 1];
+      if (c === ',') {
+        want = top === '{' ? 'key' : 'value';
+      } else if ((c === '}' && top === '{') || (c === ']' && top === '[')) {
+        stack.pop();
+        want = afterValue();
+      } else {
+        return false;
+      }
+      i++;
+      continue;
+    }
+    if ((want === 'firstKey' && c === '}') || (want === 'firstValue' && c === ']')) {
+      stack.pop();
+      want = afterValue();
+      i++;
+      continue;
+    }
+    if (want === 'key' || want === 'firstKey') {
+      if (c !== '"') return false;
+      const end = stringEnd(t, i);
+      if (end < 0) return false;
+      if (end > t.length) return true; // stops inside the key
+      i = end;
+      want = 'colon';
+      continue;
+    }
+    // A value.
+    if (c === '{' || c === '[') {
+      stack.push(c);
+      want = c === '{' ? 'firstKey' : 'firstValue';
+      i++;
+      continue;
+    }
+    if (c === '"') {
+      const end = stringEnd(t, i);
+      if (end < 0) return false;
+      if (end > t.length) return true; // stops inside the string
+      i = end;
+      want = afterValue();
+      continue;
+    }
+    if (c === '-' || (c >= '0' && c <= '9')) {
+      let j = i;
+      while (j < t.length && '+-.eE0123456789'.includes(t[j])) j++;
+      if (j === t.length) return true; // stops inside (or just after) the number
+      if (!/^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$/.test(t.slice(i, j))) return false;
+      i = j;
+      want = afterValue();
+      continue;
+    }
+    const literal = ['true', 'false', 'null'].find((w) => t.startsWith(w, i) || w.startsWith(t.slice(i)));
+    if (!literal) return false;
+    if (!t.startsWith(literal, i)) return true; // stops inside the literal
+    i += literal.length;
+    want = afterValue();
+  }
+  return true;
+}
+
+/**
+ * Index just past the JSON string that starts at t[i] (a '"'); t.length + 1
+ * when t ends inside it; -1 when something in it is not valid JSON.
+ */
+function stringEnd(t: string, i: number): number {
+  for (let j = i + 1; j < t.length; j++) {
+    const c = t[j];
+    if (t.charCodeAt(j) < 0x20) return -1;
+    if (c === '"') return j + 1;
+    if (c !== '\\') continue;
+    const e = t[j + 1];
+    if (e === undefined) return t.length + 1;
+    if (e === 'u') {
+      const hex = t.slice(j + 2, j + 6);
+      if (!/^[0-9a-fA-F]*$/.test(hex)) return -1;
+      if (hex.length < 4) return t.length + 1;
+      j += 5;
+    } else if ('"\\/bfnrt'.includes(e)) {
+      j += 1;
+    } else {
+      return -1;
+    }
+  }
+  return t.length + 1;
 }
 
 /** Why load() used an older copy, when it had to. */
@@ -208,21 +332,23 @@ export interface SignerRecordRecovery {
    */
   cutOff: boolean;
   /**
-   * The highest height the damaged copy still seems to name (its last vote or
-   * lock), when any of it reads. Damaged data, so it is used only to make a
-   * signing hold longer, never shorter.
+   * What the damaged copy still seems to say (its last vote and lock), when
+   * it parses and those entries have the right shape; null otherwise. Damaged
+   * data: damagedCopyFloor uses it only to move the resume point later, and
+   * only when it is consistent with how the node signs.
    */
-  claimedHeight: number | null;
+  claimed: SignerState | null;
 }
 
-/** The highest last-vote or lock height a broken copy still seems to name, or null. */
-function claimedHeightOf(text: string): number | null {
+/** The last vote and lock a broken copy still seems to name, or null when they do not read. */
+function claimedStateOf(text: string): SignerState | null {
   try {
-    const raw = JSON.parse(text) as { last?: { height?: unknown }; lock?: { height?: unknown } };
-    const heights = [raw?.last?.height, raw?.lock?.height].filter(
-      (h): h is number => typeof h === 'number' && Number.isSafeInteger(h) && h >= 0,
-    );
-    return heights.length > 0 ? Math.max(...heights) : null;
+    const raw = JSON.parse(text) as { last?: unknown; lock?: unknown };
+    if (!raw || typeof raw !== 'object' || !('last' in raw) || !('lock' in raw)) return null;
+    const { last, lock } = raw;
+    if (last !== null && !isSlot(last)) return null;
+    if (!isLock(lock)) return null;
+    return { last: last as SignedSlot | null, lock };
   } catch {
     return null;
   }
@@ -285,7 +411,8 @@ export class FileSignerStateStore implements ISignerStateStore {
    * Set when load() had to use an older copy because the other one did not
    * count: which file, why, and whether it looked like a cut-off write (safe)
    * or a damaged whole copy (it may have held the newest vote). The runner
-   * then holds signing back (signingHoldAfterRecovery, SignerGuard.holdThrough).
+   * then moves the record past that vote (damagedCopyFloor,
+   * SignerGuard.resumeAbove).
    */
   recovery(): SignerRecordRecovery | null {
     return this.recovered;
@@ -293,7 +420,7 @@ export class FileSignerStateStore implements ISignerStateStore {
 
   load(): SignerState {
     const good: Array<{ index: number; record: StoredRecord }> = [];
-    const broken: Array<{ index: number; detail: string; cutOff: boolean; claimedHeight: number | null }> = [];
+    const broken: Array<{ index: number; detail: string; cutOff: boolean; claimed: SignerState | null }> = [];
     this.recovered = null;
     this.files.forEach((file, index) => {
       if (!existsSync(file)) return;
@@ -307,9 +434,10 @@ export class FileSignerStateStore implements ISignerStateStore {
         throw this.unreadable(`${file}: ${err instanceof Error ? err.message : String(err)}`);
       }
       if ('broken' in parsed) {
-        broken.push({ index, detail: parsed.broken, cutOff: looksCutOff(text), claimedHeight: claimedHeightOf(text) });
+        broken.push({ index, detail: parsed.broken, cutOff: looksCutOff(text), claimed: claimedStateOf(text) });
+      } else {
+        good.push({ index, record: parsed });
       }
-      else good.push({ index, record: parsed });
     });
     if (good.length === 0) {
       if (broken.length === 0) return emptyState();
@@ -333,7 +461,7 @@ export class FileSignerStateStore implements ISignerStateStore {
     this.newest = index;
     if (broken.length > 0) {
       const b = broken[0];
-      this.recovered = { file: this.files[b.index], detail: b.detail, cutOff: b.cutOff, claimedHeight: b.claimedHeight };
+      this.recovered = { file: this.files[b.index], detail: b.detail, cutOff: b.cutOff, claimed: b.claimed };
       if (b.cutOff) {
         logger.warn(
           'bft',
@@ -345,8 +473,8 @@ export class FileSignerStateStore implements ISignerStateStore {
         logger.error(
           'bft',
           `Signing record copy ${this.files[b.index]} is damaged: ${b.detail}. It is a whole copy, not one cut off ` +
-            `by a crash, so it may have held this key's newest vote. Using the older copy, ${this.files[index]}, ` +
-            'and holding back from signing until the chain is past any height that vote could have been for. ' +
+            `by a crash, so it may have held this key's newest vote. Using the older copy, ${this.files[index]}; ` +
+            'the node moves its record past every round that vote could have been for before it signs again. ' +
             'If this happens again, check the disk.',
         );
       }
@@ -470,31 +598,84 @@ export function signerRecordAheadOfChain(input: {
 }
 
 /**
- * The height through which a validator must not sign after its signing
- * record fell back to an older copy, or null when it need not hold back.
+ * The block hash written into the placeholder slot SignerGuard.resumeAbove
+ * records. Never a real block hash (those are hex), so no message can match
+ * it as "the same vote again", and someone reading the file sees what it is.
+ */
+export const RESUME_MARKER = 'none: resumed past a damaged copy of this record';
+
+/**
+ * Rounds added, when the damaged copy does not read, on top of the highest
+ * round its vote could normally have been in. A validator signs a prevote and
+ * a precommit in every round it passes through, so its next vote is at most
+ * one round past the last one it recorded (or round 0 of a later height);
+ * the margin covers rounds that passed while saves failed (each failure is
+ * logged, and the node signs nothing in such a round). Larger only costs a
+ * few rounds' timeouts once, on a network that cannot commit without this
+ * node; elsewhere the others commit the height and this node joins the next.
+ */
+export const DAMAGED_COPY_ROUND_MARGIN = 10;
+
+/** A (height, round) position: every message at or below it is refused. */
+export interface ResumeFloor {
+  height: number;
+  round: number;
+  /** True when the damaged copy's own last vote still read and was taken into account. */
+  fromClaim: boolean;
+}
+
+function laterPosition(a: { height: number; round: number }, b: { height: number; round: number }): boolean {
+  return a.height !== b.height ? a.height > b.height : a.round > b.round;
+}
+
+/**
+ * Where a validator may resume after its signing record fell back to an older
+ * copy, or null when it need not move at all.
  *
  * A copy cut off by a crash was for a vote that was never sent, so the older
- * copy is complete: no hold. A damaged whole copy may have held the newest
- * vote, one save after the older copy's: past the older copy's last vote, and
- * at most one past this database's head (a validator votes at height h only
- * after committing h - 1). So sign nothing through max(head + 1, last + 1), or
- * the height the damaged copy still seems to name if that is higher: the chain
- * moves past that height on the other validators' votes (a block or two), and
- * nothing this key may already have signed can be contradicted. (One gap: the
- * database runs WAL with synchronous=NORMAL, so a power cut can also roll back
- * its newest blocks, and then "head" is lower than when that vote was made.
- * The damaged copy's own heights cover that when they still read.) A private
- * one-validator chain skips the
- * hold: nobody else could make those blocks, and nobody else holds its votes.
+ * copy is complete: null. A damaged whole copy may have held the newest vote,
+ * the one save after the older copy's last vote (`last`): a later slot than
+ * `last`, at most one height past this database's head (a validator votes at
+ * height h only after committing h - 1). The returned floor is the highest
+ * (height, round) that vote could have been for; the caller records it
+ * (SignerGuard.resumeAbove) so the node refuses everything at or below it and
+ * starts that height one round later. The chain never has to move without
+ * this node, so a network that needs every validator (one to three of them)
+ * keeps going.
+ *
+ *   - When the damaged copy still reads and its last vote comes after `last`
+ *     (as the next save's does), that vote's height and round are used. A
+ *     damaged lock is not taken over: a wrong lock could stall a height,
+ *     and a lost lock is not a double sign.
+ *   - Otherwise: head + 1 (or `last`'s height, if later), at the highest
+ *     round the vote could normally have been in plus
+ *     DAMAGED_COPY_ROUND_MARGIN.
+ *
+ * One gap remains: the database runs WAL with synchronous=NORMAL, so a power
+ * cut can also roll back its newest blocks, and then "head" is lower than
+ * when that vote was made. The damaged copy's own height covers that when it
+ * still reads (the node then follows the chain up to it before signing).
  */
-export function signingHoldAfterRecovery(input: {
+export function damagedCopyFloor(input: {
   recovery: SignerRecordRecovery | null;
   headHeight: number;
-  lastHeight: number | null;
-  soloNetwork?: boolean;
-}): number | null {
-  if (!input.recovery || input.recovery.cutOff || input.soloNetwork) return null;
-  return Math.max(input.headHeight + 1, (input.lastHeight ?? 0) + 1, input.recovery.claimedHeight ?? 0);
+  last: SignedSlot | null;
+}): ResumeFloor | null {
+  const { recovery, headHeight, last } = input;
+  if (!recovery || recovery.cutOff) return null;
+  const height = Math.max(headHeight + 1, last?.height ?? 0);
+  // The highest round the lost vote could normally hold at `height`: the
+  // next round after `last` there, else round 0 (its first vote at a new height).
+  const normal = last && last.height === height ? last.round + 1 : 0;
+  const claimed = recovery.claimed?.last ?? null;
+  if (claimed && (last === null || compareSlots(claimed, last) > 0)) {
+    let floor: ResumeFloor = { height, round: normal, fromClaim: true };
+    for (const pos of [claimed, recovery.claimed?.lock ?? null]) {
+      if (pos && laterPosition(pos, floor)) floor = { height: pos.height, round: pos.round, fromClaim: true };
+    }
+    return floor;
+  }
+  return { height, round: normal + DAMAGED_COPY_ROUND_MARGIN, fromClaim: false };
 }
 
 function compareSlots(a: SignedSlot, b: SignedSlot): number {
@@ -506,44 +687,58 @@ function compareSlots(a: SignedSlot, b: SignedSlot): number {
 /** The double-sign guard over a store. One per local validator. */
 export class SignerGuard implements ISignerGuard {
   private state: SignerState;
-  /** Sign nothing at this height or below (after a damaged record copy, see signingHoldAfterRecovery). */
-  private heldThrough: number | null = null;
-  private holdLoggedAt: number | null = null;
 
   constructor(private readonly store: ISignerStateStore) {
     this.state = store.load();
   }
 
-  /** Height of the last message this key signed on this chain, or null. */
+  /** Height of the last message this key signed on this chain (or of a resume floor), or null. */
   lastSignedHeight(): number | null {
     return this.state.last?.height ?? null;
   }
 
-  /** Refuse to sign anything at `height` or below from now on. */
-  holdThrough(height: number): void {
-    this.heldThrough = Math.max(this.heldThrough ?? 0, height);
+  /** The last message this key signed on this chain (or a resume floor's placeholder), or null. */
+  lastSigned(): SignedSlot | null {
+    return this.state.last ? { ...this.state.last } : null;
+  }
+
+  /**
+   * Move the record past `floor` (damagedCopyFloor): from now on everything at
+   * or below (floor.height, floor.round) is refused, and that height starts at
+   * floor.round + 1. Recorded as a placeholder last slot (blockHash
+   * RESUME_MARKER, matching no real vote), and saved at once: the save
+   * overwrites the damaged copy, so the next start finds a clean record and
+   * does not move again. If the save fails the floor still holds in memory,
+   * and the first vote's save writes over the damaged copy instead. No-op when
+   * the record is already past the floor.
+   */
+  resumeAbove(floor: { height: number; round: number }): void {
+    const placeholder: SignedSlot = { height: floor.height, round: floor.round, step: 'precommit', blockHash: RESUME_MARKER };
+    if (this.state.last && compareSlots(this.state.last, placeholder) >= 0) return;
+    this.state = { last: placeholder, lock: this.state.lock };
+    try {
+      this.store.save(this.state);
+    } catch (err) {
+      logger.error(
+        'bft',
+        `Could not rewrite the signing record after a damaged copy (${err instanceof Error ? err.message : String(err)}). ` +
+          'The node still refuses every round that copy could have held; check the disk.',
+      );
+    }
   }
 
   approve(msg: SignedSlot): boolean {
-    if (this.heldThrough !== null && msg.height <= this.heldThrough) {
-      if (this.holdLoggedAt !== msg.height) {
-        this.holdLoggedAt = msg.height;
-        logger.warn(
-          'bft',
-          `Not signing at height ${msg.height}: a copy of this validator's signing record was damaged, so it ` +
-            `signs nothing through height ${this.heldThrough} (the other validators carry the chain past it)`,
-        );
-      }
-      return false;
-    }
     const last = this.state.last;
     if (last) {
       const order = compareSlots(msg, last);
-      if (order < 0) {
+      if (order < 0 || (order === 0 && last.blockHash === RESUME_MARKER)) {
         logger.warn(
           'bft',
-          `Not signing a ${msg.step} for h=${msg.height} r=${msg.round}: this key already signed a ` +
-            `${last.step} for h=${last.height} r=${last.round}, which comes later`,
+          last.blockHash === RESUME_MARKER
+            ? `Not signing a ${msg.step} for h=${msg.height} r=${msg.round}: after a damaged copy of the signing ` +
+                `record, this key resumes past h=${last.height} r=${last.round}`
+            : `Not signing a ${msg.step} for h=${msg.height} r=${msg.round}: this key already signed a ` +
+                `${last.step} for h=${last.height} r=${last.round}, which comes later`,
         );
         return false;
       }
