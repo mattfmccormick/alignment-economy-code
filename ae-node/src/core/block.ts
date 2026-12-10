@@ -15,7 +15,7 @@ import type { ITransactionStore } from './stores/ITransactionStore.js';
 import { commitBlockSideEffects } from '../mining/rewards.js';
 import { getNumberParam } from '../config/params.js';
 import { runTransaction } from '../db/connection.js';
-import { recordStateRoot } from './state-root.js';
+import { computeStateRoot, recordStateRoot } from './state-root.js';
 
 export function blockStore(db: DatabaseSync): IBlockStore {
   return new SqliteBlockStore(db);
@@ -112,7 +112,14 @@ export function computeBlockHash(
   evidenceHash: string | null = null,
   // Appended last, '' for empty: approved protocol parameter changes (schema v25).
   paramChangesHash: string | null = null,
-  // Appended last, '' for empty: signed court operations (schema v27).
+  // Appended last: the state root after the parent block applied (schema v27,
+  // see core/state-root.ts). Tagged with "|sr:" so no other lane's digest can
+  // ever stand in its place; null (genesis, legacy test blocks) adds nothing,
+  // so those hash exactly as before. Every block after genesis must carry one.
+  parentStateRoot: string | null = null,
+  // Appended after the state root, and tagged "|co:" like it, so no other
+  // lane's digest can stand in its place: signed court operations (schema
+  // v30, court/court-operation.ts). null when none adds nothing.
   courtOperationsHash: string | null = null,
 ): string {
   const certPart = prevCommitCertHash ?? '';
@@ -124,9 +131,10 @@ export function computeBlockHash(
   const taggingPart = taggingOperationsHash ?? '';
   const evidencePart = evidenceHash ?? '';
   const paramPart = paramChangesHash ?? '';
-  const courtPart = courtOperationsHash ?? '';
+  const stateRootPart = parentStateRoot ? `|sr:${parentStateRoot}` : '';
+  const courtPart = courtOperationsHash ? `|co:${courtOperationsHash}` : '';
   return sha256(
-    `${number}${previousHash}${timestamp}${merkleRoot}${day}${certPart}${changesPart}${registrationsPart}${vouchPart}${minerPart}${panelPart}${taggingPart}${evidencePart}${paramPart}${courtPart}`,
+    `${number}${previousHash}${timestamp}${merkleRoot}${day}${certPart}${changesPart}${registrationsPart}${vouchPart}${minerPart}${panelPart}${taggingPart}${evidencePart}${paramPart}${stateRootPart}${courtPart}`,
   );
 }
 
@@ -169,6 +177,7 @@ export function createBlockWithStore(
   rebaseEvent: RebaseEvent | null = null,
   txStore?: ITransactionStore,
   prevCommitCertHash: string | null = null,
+  parentStateRoot: string | null = null,
 ): Block {
   const prev = store.findLatest();
   if (!prev) throw new Error('No genesis block found. Call createGenesisBlock first.');
@@ -176,7 +185,10 @@ export function createBlockWithStore(
   const merkleRoot = computeMerkleRoot(txIds);
   const timestamp = Math.floor(Date.now() / 1000);
   const number = prev.number + 1;
-  const hash = computeBlockHash(number, prev.hash, timestamp, merkleRoot, day, prevCommitCertHash);
+  const hash = computeBlockHash(
+    number, prev.hash, timestamp, merkleRoot, day, prevCommitCertHash,
+    null, null, null, null, null, null, null, null, parentStateRoot,
+  );
 
   const block: Block = {
     number,
@@ -188,6 +200,7 @@ export function createBlockWithStore(
     transactionCount: txIds.length,
     rebaseEvent,
     prevCommitCertHash,
+    parentStateRoot,
     validatorChanges: null,
     // The Authority-mode block builder never carries registrations; on-chain
     // account registration is a BFT-path feature (BftBlockProducer drains the
@@ -233,6 +246,8 @@ export function createBlock(
   rebaseEvent: RebaseEvent | null = null,
   prevCommitCertHash: string | null = null,
 ): Block {
+  // A block carries the state root of the state it builds on (core/state-root.ts),
+  // so a chain built here syncs to other nodes under the same rules as a BFT one.
   const block = createBlockWithStore(
     blockStore(db),
     day,
@@ -240,6 +255,7 @@ export function createBlock(
     rebaseEvent,
     new SqliteTransactionStore(db),
     prevCommitCertHash,
+    computeStateRoot(db),
   );
   // Distribute the block's fees per the WP economics (20% Tier 1, 80% Tier 2
   // with a 60/40 lottery/baseline split). Idempotent â€” safe to re-call.

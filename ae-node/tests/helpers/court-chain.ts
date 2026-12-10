@@ -10,6 +10,10 @@
 //
 // Miners are registered directly on every node with a fixed id (the same rows
 // everywhere), standing in for the miner lane.
+//
+// Every block carries its parent's state root, and every node checks it before
+// applying, as the live vote gate and catch-up sync do. So any court table (or
+// balance) that differs between nodes fails the test at the next block.
 
 import type { DatabaseSync } from 'node:sqlite';
 import { generateKeyPair, deriveAccountId } from '../../src/core/crypto.js';
@@ -34,6 +38,12 @@ import {
   type UnsignedCourtOperation,
 } from '../../src/court/court-operation.js';
 import { COURT_CONSENSUS_TABLES } from '../../src/court/tables.js';
+import {
+  checkParentStateRoot,
+  computeStateTableDigests,
+  recordStateRoot,
+  stateRootFromTableDigests,
+} from '../../src/core/state-root.js';
 import { makeNetwork, openNode, GENESIS_TS } from './lane-chain.js';
 import type { BuildGenesisSetResult } from '../../src/node/genesis-init.js';
 
@@ -130,9 +140,12 @@ export function buildCourtPayload(db: DatabaseSync, opts: CourtBlockOptions = {}
   const timestamp = prev.timestamp + (opts.advance ?? 10);
   const merkleRoot = computeMerkleRoot([]);
   const court = opts.court ?? [];
+  const parentStateTables = computeStateTableDigests(db);
+  const parentStateRoot = stateRootFromTableDigests(parentStateTables)!;
   const hash = computeBlockHash(
     number, prev.hash, timestamp, merkleRoot, prev.day,
     null, null, null, null, null, null, null, null, null,
+    parentStateRoot,
     court.length > 0 ? computeCourtOperationsHash(court) : null,
   );
   return {
@@ -146,6 +159,8 @@ export function buildCourtPayload(db: DatabaseSync, opts: CourtBlockOptions = {}
     rebaseEvent: null,
     txIds: [],
     transactions: [],
+    parentStateRoot,
+    parentStateTables,
     ...(court.length > 0 ? { courtOperations: court } : {}),
   };
 }
@@ -156,6 +171,8 @@ export function applyCourtPayload(db: DatabaseSync, payload: IncomingBlockPayloa
   if (!integrity.valid) throw new Error(`block refused: ${integrity.error}`);
   const sigs = checkBlockOperationSignatures(db, payload);
   if (!sigs.valid) throw new Error(`block refused: ${sigs.error}`);
+  const mismatch = checkParentStateRoot(db, payload);
+  if (mismatch) throw new Error(`block refused: ${mismatch.message}`);
   const block = payloadToBlock(payload);
   runTransaction(db, () => {
     const store = blockStore(db);
@@ -164,6 +181,7 @@ export function applyCourtPayload(db: DatabaseSync, payload: IncomingBlockPayloa
     applyBlockOperations(db, { courtOperations: payload.courtOperations ?? [] }, block.timestamp, block.number);
     commitBlockSideEffects(db, block.number, block.hash, block.timestamp);
     applyBlockParamChanges(db, [], block.timestamp, block.number);
+    recordStateRoot(db, block.number);
   });
 }
 
@@ -186,7 +204,7 @@ export function courtState(db: DatabaseSync): unknown {
     vouches: db.prepare('SELECT id, stake_amount, is_active FROM vouches ORDER BY id').all(),
     miners: db.prepare('SELECT id, is_active FROM miners ORDER BY id').all(),
   };
-  for (const t of COURT_CONSENSUS_TABLES) out[t.table] = db.prepare(`SELECT * FROM ${t.table} ORDER BY ${t.orderBy}`).all();
+  for (const t of COURT_CONSENSUS_TABLES) out[t.table] = db.prepare(`SELECT * FROM ${t.table} ORDER BY ${t.orderBy.join(', ')}`).all();
   return out;
 }
 

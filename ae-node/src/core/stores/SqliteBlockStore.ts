@@ -72,6 +72,7 @@ function rowToBlock(row: Record<string, unknown>): Block {
     taggingOperations: rawTaggingOps ? (JSON.parse(rawTaggingOps) as TaggingOperation[]) : null,
     evidence: rawEvidence ? (JSON.parse(rawEvidence) as EquivocationEvidence[]) : null,
     paramChanges: rawParamChanges ? (JSON.parse(rawParamChanges) as ParamChange[]) : null,
+    parentStateRoot: (row.parent_state_root as string | null | undefined) ?? null,
     courtOperations: rawCourtOps ? (JSON.parse(rawCourtOps) as CourtOperation[]) : null,
   };
 }
@@ -158,10 +159,10 @@ export class SqliteBlockStore implements IBlockStore {
     const cols =
       'number, day, timestamp, previous_hash, hash, merkle_root, transaction_count, ' +
       'rebase_event, prev_commit_cert_hash, validator_changes, account_registrations, vouch_operations, miner_operations, panel_operations, tagging_operations, ' +
-      'evidence, param_changes, court_operations';
+      'evidence, param_changes, parent_state_root, court_operations';
     const sql = isGenesis
-      ? `INSERT OR IGNORE INTO blocks (${cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      : `INSERT INTO blocks (${cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+      ? `INSERT OR IGNORE INTO blocks (${cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      : `INSERT INTO blocks (${cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
     this.db
       .prepare(sql)
       .run(
@@ -182,6 +183,7 @@ export class SqliteBlockStore implements IBlockStore {
         taggingOperationsToColumn(block),
         evidenceToColumn(block),
         paramChangesToColumn(block),
+        block.parentStateRoot ?? null,
         courtOperationsToColumn(block),
       );
   }

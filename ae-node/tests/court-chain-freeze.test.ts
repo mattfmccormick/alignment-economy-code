@@ -112,7 +112,7 @@ describe('court freeze: one rule, every lane', () => {
     const tx = wire(payment(net, db, 'bob', 'alice', 100, prev.timestamp + 5));
     const merkleRoot = computeMerkleRoot([tx.id]);
     const ts = prev.timestamp + 10;
-    const hash = computeBlockHash(prev.number + 1, prev.hash, ts, merkleRoot, prev.day, null, null, null, null, null, null, null, null, null, computeCourtOperationsHash([op]));
+    const hash = computeBlockHash(prev.number + 1, prev.hash, ts, merkleRoot, prev.day, null, null, null, null, null, null, null, null, null, null, computeCourtOperationsHash([op]));
     const payload = {
       number: prev.number + 1, day: prev.day, timestamp: ts, previousHash: prev.hash, hash, merkleRoot,
       transactionCount: 1, rebaseEvent: null, txIds: [tx.id], transactions: [tx], courtOperations: [op],

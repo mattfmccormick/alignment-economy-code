@@ -18,6 +18,7 @@
     "seed:test": "tsx src/scripts/seed-test.ts",
     "gen:openapi": "tsx src/scripts/gen-openapi.ts",
     "genesis:init": "tsx src/scripts/init-genesis.ts",
+    "chain:export": "tsx src/scripts/chain-export.ts",
     "validator:setup": "tsx src/scripts/setup-validator.ts",
     "validator:register": "tsx src/scripts/register-validator.ts",
     "param:approve": "tsx src/scripts/param-approve.ts",

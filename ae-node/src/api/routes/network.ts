@@ -4,7 +4,7 @@ import { countActiveParticipants, getTotalEarnedPool } from '../../core/account.
 import { getFeePool } from '../../core/fee-pool.js';
 import { cycleStateStore } from '../../core/stores/SqliteCycleStateStore.js';
 import { TARGET_EARNED_PER_PERSON } from '../../core/constants.js';
-import { computeStateRoot } from '../../core/state-root.js';
+import { computeStateTableDigests, stateRootFromTableDigests } from '../../core/state-root.js';
 import { transactionStore } from '../../core/transaction.js';
 import { publicTx } from '../public-tx.js';
 import { publicBlockRow, tagActivityCounts } from '../public-block.js';
@@ -178,10 +178,13 @@ export function networkRoutes(db: DatabaseSync): Router {
       // Only comparable across nodes when they are at the same height and idle,
       // which is why the recorded-per-height value below is the one to use for
       // anything careful.
+      // The per-table digests behind it let two operators at the same height
+      // see WHICH table differs.
       if (req.query.height === undefined) {
+        const tables = computeStateTableDigests(db);
         return res.json({
           success: true,
-          data: { height: head, stateRoot: computeStateRoot(db), source: 'live' },
+          data: { height: head, stateRoot: stateRootFromTableDigests(tables), tables, source: 'live' },
           meta: { timestamp: Math.floor(Date.now() / 1000) },
         });
       }

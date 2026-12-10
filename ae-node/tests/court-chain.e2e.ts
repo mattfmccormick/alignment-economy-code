@@ -312,7 +312,7 @@ describe('the on-chain court on three validators', () => {
     // share this process, so a synchronous read of the three databases cannot
     // interleave with a commit.
     const snapshot = (db: DatabaseSync) => ({
-      court: COURT_CONSENSUS_TABLES.map(({ table, orderBy }) => db.prepare(`SELECT * FROM ${table} ORDER BY ${orderBy}`).all()),
+      court: COURT_CONSENSUS_TABLES.map(({ table, orderBy }) => db.prepare(`SELECT * FROM ${table} ORDER BY ${orderBy.join(', ')}`).all()),
       accounts: db.prepare('SELECT id, earned_balance, locked_balance, percent_human, is_active FROM accounts ORDER BY id').all(),
       juryService: db.prepare('SELECT * FROM miner_jury_service ORDER BY id').all(),
     });

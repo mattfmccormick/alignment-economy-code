@@ -34,6 +34,10 @@ export function accountStore(db: DatabaseSync): IAccountStore {
  *
  * Two key-custody modes: pass a publicKey, or omit it and a keypair is made
  * here and its privateKey returned once.
+ *
+ * createdAt is in the state root (core/state-root.ts), so it is never this
+ * computer's clock: createAccount passes the chain head's timestamp, the way a
+ * registration takes its block's, and 0 when there is no chain yet.
  */
 export function createAccountWithStore(
   store: IAccountStore,
@@ -41,6 +45,7 @@ export function createAccountWithStore(
   currentDay: number = 1,
   percentHuman: number = 0,
   providedPublicKey?: string,
+  createdAt: number = 0,
 ): AccountCreationResult {
   let publicKey: string;
   let privateKey: string;
@@ -69,7 +74,7 @@ export function createAccountWithStore(
     type,
     percentHuman,
     joinedDay: currentDay,
-    createdAt: Math.floor(Date.now() / 1000),
+    createdAt,
   });
 
   const account = store.findById(id)!;
@@ -150,7 +155,10 @@ export function createAccount(
   percentHuman: number = 0,
   providedPublicKey?: string,
 ): AccountCreationResult {
-  return createAccountWithStore(accountStore(db), type, currentDay, percentHuman, providedPublicKey);
+  const head = db.prepare('SELECT timestamp FROM blocks ORDER BY number DESC LIMIT 1').get() as
+    | { timestamp: number }
+    | undefined;
+  return createAccountWithStore(accountStore(db), type, currentDay, percentHuman, providedPublicKey, head?.timestamp ?? 0);
 }
 
 export function getAccount(db: DatabaseSync, id: string): Account | null {

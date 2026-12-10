@@ -95,13 +95,36 @@ built yet; for now validators decide.)
 - A network ID to identify your network. Lowercase, 3 to 32 characters, letters/numbers/hyphens. Examples: `ae-friends-2026`, `ae-mom-house`.
 - A list of who's joining. The founder counts as one validator.
 
+## How many validators
+
+**Run at least 4.** Every block needs votes from validators holding more than
+two thirds of the stake. With equal stakes:
+
+| Validators | Can be offline and the chain keeps going |
+|---|---|
+| 1 | none, and everything rests on one machine |
+| 2 or 3 | none: every block needs all of them |
+| 4, 5 or 6 | 1 |
+| 7, 8 or 9 | 2 |
+
+With 2 or 3 validators, one machine off (a reboot, a trip, a flat battery)
+pauses the chain until it comes back. That is annoying but harmless. One
+validator gone for good is worse: the chain cannot continue on its own,
+because the block that would remove the missing validator needs that
+validator's vote too. Getting out of that takes a restart from the last state
+(see [Recover a stopped chain](recover-a-stopped-chain.md)). With 4 or more,
+the rest simply carry on and remove the missing one.
+
+When someone is leaving, remove their validator while the chain is still
+running instead of letting it disappear.
+
 ## Founder flow
 
 1. **Open the wallet's network setup screen.** It is not on the welcome screen (that one is only Create Account and Sign In). Go to `#/onboarding?setup=network` on the wallet's address, for example `http://localhost:5173/#/onboarding?setup=network` in a browser build. The desktop app has no address bar, so from the desktop app use the CLI path above.
 2. On the network choice screen, pick **"Start a new network."**
 3. Fill in the form:
    - **Network ID** as above.
-   - **Number of validators**: how many people will be in this network including you. Minimum 1. Practical max for a friend group: under 10.
+   - **Number of validators**: how many people will be in this network including you. Minimum 1, but 4 or more is what keeps the chain running when someone drops out (see "How many validators" above). Practical max for a friend group: under 10.
    - **Names**: short labels per validator. The first name is yours; the rest label each invitee's keystore so you don't mix them up. Names like `matt`, `kira`, `josh` work.
 4. Click **"Generate genesis."**
 5. The result screen shows a **spec hash** (a 64-character fingerprint), an **invite link**, a **Download genesis.json** button, and one keystore download per validator.
@@ -141,6 +164,8 @@ What you can't do yet:
 ## Recovery
 
 The keystore IS the recovery file for a validator account. Lose it, lose the account. There's no mnemonic backup for founder/joiner identities yet. Keep the keystore somewhere safe.
+
+If the chain itself has stopped because too many validators are gone for good, see [Recover a stopped chain](recover-a-stopped-chain.md).
 
 ## Where things live (Windows)
 

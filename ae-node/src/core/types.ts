@@ -230,7 +230,14 @@ export interface Block {
   paramChanges?: ParamChange[] | null;
 
   /**
-   * Signed court operations carried by this block (schema v27): filings,
+   * State root of the chain after the PARENT block applied (schema v27, see
+   * core/state-root.ts), folded into this block's hash. Every block after
+   * genesis carries one; null/absent only on genesis and legacy test blocks.
+   */
+  parentStateRoot?: string | null;
+
+  /**
+   * Signed court operations carried by this block (schema v30): filings,
    * arguments, withdrawals, trial demands, sealed votes and reveals, appeals
    * (court/court-operation.ts). Applied in shipped order after double-sign
    * evidence. Optional and null/absent when none.

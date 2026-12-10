@@ -127,9 +127,16 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
 // review, a day's validity, no file from another account's completed review,
 // at most 10 new requests a block), so an older node would apply blocks
 // differently.
-// 2026-12-09.6: the court runs on chain. Court operations ride a new block lane
-// (folded into the block hash, signed over the chain domain of
-// core/chain-domain.ts, with a day's validity), deadlines run from block timestamps, juries are drawn from a later
-// block's hash, votes are sealed then revealed, and one settlement moves every
-// point of a case. A defendant's savings are frozen from the filing block on.
-export const CHAIN_RULES_VERSION = '2026-12-09.6';
+// 2026-12-09.6: the state root is enforced. Each block carries the root of the
+// state after its parent (new block-hash bytes), covering every consensus table
+// (core/state-root.ts v3); validators vote NIL and syncing nodes refuse a block
+// whose root differs from their own. Genesis stamps the cycle phase with the
+// genesis timestamp instead of the local clock.
+// 2026-12-09.7: the court runs on chain. Court operations ride a new block lane
+// (folded into the block hash after the state root, tagged "|co:", signed over
+// the chain domain of core/chain-domain.ts, with a day's validity), deadlines
+// run from block timestamps, juries are drawn from a later block's hash, votes
+// are sealed then revealed, and one settlement moves every point of a case. A
+// defendant's savings are frozen from the filing block on. The court tables
+// join the state root (core/state-root.ts).
+export const CHAIN_RULES_VERSION = '2026-12-09.7';

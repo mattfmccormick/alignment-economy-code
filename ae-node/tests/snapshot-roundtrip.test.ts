@@ -74,6 +74,9 @@ function buildChain(db: DatabaseSync, heights: number): void {
       String(1000 * n),
       'nobody',
     );
+    // createdAt is in the root and createAccount stamps the clock; a real
+    // node takes it from the registering block, so pin it like one would.
+    db.prepare('UPDATE accounts SET created_at = ?').run(1_700_000_000 + n);
     recordStateRoot(db, n);
   }
 }

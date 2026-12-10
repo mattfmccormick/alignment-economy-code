@@ -24,13 +24,15 @@
 // hedging:
 //
 //   - The snapshot carries its own state root, so `verify` catches truncation,
-//     corruption, a bad copy, a mid-write export. It cannot catch a donor who
-//     fabricated both the state and the root, because nothing in the chain
-//     commits to the root yet (see core/state-root.ts on why folding it into
-//     the block hash deadlocks the chain today).
-//   - So the check that actually carries weight is `--peer`: ask independent
-//     nodes for their recorded root at the snapshot's height and require them
-//     to agree with it. A donor would have to control every node you ask.
+//     corruption, a bad copy, a mid-write export. Since chain rules
+//     2026-12-09.6 the NEXT block's hash commits to the root (its
+//     parent_state_root, see core/state-root.ts), so the root of any height
+//     below the chain head is fixed by a certified block. The head's own root
+//     is not yet, so a donor could still fabricate state and root together
+//     for a snapshot taken at the head.
+//   - So the check that carries weight is `--peer`: ask independent nodes for
+//     their recorded root at the snapshot's height and require them to agree
+//     with it. A donor would have to control every node you ask.
 //
 // Trust the snapshot as far as you trust the peers you checked it against.
 // Verifying against one node run by the same person who gave you the file is

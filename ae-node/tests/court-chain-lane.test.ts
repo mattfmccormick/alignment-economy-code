@@ -20,6 +20,7 @@ import { admitCourtOperation, selectCourtOperationsForBlock } from '../src/court
 import { checkBlockContentIntegrity } from '../src/network/block-validator.js';
 import { blockStore } from '../src/core/block.js';
 import { COURT_CONSENSUS_TABLES } from '../src/court/tables.js';
+import { STATE_TABLES, computeStateRoot } from '../src/core/state-root.js';
 import {
   makeCourtNetwork,
   openCourtNode,
@@ -184,30 +185,31 @@ describe('court op lane', () => {
     assert.ok(pendingCourtOperationCount(db) >= MAX_PENDING_COURT_OPS_PER_ACCOUNT);
   });
 
-  it('migrates a v28 database: old court tables replaced, court lane column and queue added', () => {
+  it('migrates a v29 database: old court tables replaced, court lane column and queue added', () => {
     const db = new DatabaseSync(':memory:');
     initializeSchema(db);
     const blocksSql = (db.prepare("SELECT sql FROM sqlite_master WHERE name = 'blocks'").get() as { sql: string }).sql;
-    const v28Blocks = blocksSql.replace(/,(\s*--[^\n]*\n)*\s*court_operations TEXT/, '');
-    assert.notEqual(v28Blocks, blocksSql);
-    db.exec(`DROP TABLE blocks; ${v28Blocks};`);
+    const v29Blocks = blocksSql.replace(/,(\s*--[^\n]*\n)*\s*court_operations TEXT/, '');
+    assert.notEqual(v29Blocks, blocksSql);
+    db.exec(`DROP TABLE blocks; ${v29Blocks};`);
     db.exec(`
       DROP TABLE court_cases; DROP TABLE court_jurors; DROP TABLE court_votes; DROP TABLE court_arguments;
       DROP TABLE pending_court_operations;
       CREATE TABLE court_cases (id TEXT PRIMARY KEY, verdict TEXT, appeal_of TEXT);
       CREATE TABLE court_jury (id TEXT PRIMARY KEY);
       CREATE TABLE court_arguments (id TEXT PRIMARY KEY, attachment_hash TEXT);
-      UPDATE schema_version SET version = 28;
+      UPDATE schema_version SET version = 29;
     `);
     initializeSchema(db);
     const cols = (t: string) => (db.prepare(`PRAGMA table_info(${t})`).all() as Array<{ name: string }>).map((c) => c.name);
+    assert.ok(cols('blocks').includes('parent_state_root'), 'the state-root column survives');
     assert.ok(cols('blocks').includes('court_operations'));
     assert.ok(cols('court_cases').includes('jury_seed_height'));
     assert.ok(!cols('court_cases').includes('appeal_of'));
     assert.ok(cols('court_arguments').includes('seq'));
     assert.equal(cols('court_jury').length, 0);
     assert.ok(cols('pending_court_operations').includes('signature'));
-    assert.equal((db.prepare('SELECT version FROM schema_version').get() as { version: number }).version, 29);
+    assert.equal((db.prepare('SELECT version FROM schema_version').get() as { version: number }).version, 30);
   });
 
   it('lists every court consensus table in one constant', () => {
@@ -217,5 +219,34 @@ describe('court op lane', () => {
       assert.ok(db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`).get(t.table), t.table);
     }
     assert.ok(!COURT_CONSENSUS_TABLES.some((t) => (t.table as string) === 'pending_court_operations'));
+    // Every one of them is in the enforced state root, in this order, at the end.
+    const registered = STATE_TABLES.map((s) => s.table);
+    assert.deepEqual(registered.slice(-COURT_CONSENSUS_TABLES.length), COURT_CONSENSUS_TABLES.map((t) => t.table));
+  });
+
+  it('state root: two nodes with the same court agree, and a node whose court rows differ refuses the next block', () => {
+    const net = makeCourtNetwork();
+    const honest = openCourtNode(net);
+    const other = openCourtNode(net);
+    commitCourt([honest, other], { court: [fileOp(net, honest)] });
+    advanceBlocks([honest, other], 2);
+    assert.equal(computeStateRoot(honest), computeStateRoot(other));
+
+    // A queued op is node-local: a node with a longer queue still agrees.
+    const withdraw = net.sign(other, 'alice', { type: 'court_withdraw', caseId: caseIdOf(honest) } as never);
+    assert.deepEqual(admitCourtOperation(other, withdraw, withdraw.timestamp), { ok: true });
+    assert.equal(pendingCourtOperationCount(other), 1);
+    assert.equal(computeStateRoot(honest), computeStateRoot(other));
+
+    // One node edits a case it holds (say, pushes the arbitration deadline out).
+    other.prepare('UPDATE court_cases SET arbitration_deadline = arbitration_deadline + 1').run();
+    assert.notEqual(computeStateRoot(honest), computeStateRoot(other));
+    const next = buildCourtPayload(honest);
+    assert.throws(() => applyCourtPayload(other, next), /State fingerprint mismatch.*"court_cases"/);
+    applyCourtPayload(honest, next);
   });
 });
+
+function caseIdOf(db: DatabaseSync): string {
+  return (db.prepare('SELECT id FROM court_cases LIMIT 1').get() as { id: string }).id;
+}
