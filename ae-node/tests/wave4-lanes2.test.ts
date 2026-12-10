@@ -37,6 +37,7 @@ import {
   registrationDropFor,
   registrationPowZeroBits,
   REGISTRATION_REGOSSIP_EVERY_SEC,
+  REGISTRATION_RELAY_WINDOW_SEC,
   submitAccountRegistration,
   type AccountRegistration,
 } from '../src/core/account-registration.js';
@@ -337,12 +338,15 @@ describe('registrations never wait forever (finding 2)', () => {
     const third = testRegistration(db, kp);
     assert.notEqual(first.signature, second.signature, 'each signing is randomized');
     assert.equal(submitAccountRegistration(db, first, 'local', T0), 'queued');
-    assert.equal(submitAccountRegistration(db, second, PEER_A, T0 + 5), 'relayed');
+    // Gossip passes a fresh one on once ours has waited the relay window
+    // (registration-relay-cap.test.ts covers the cap itself).
+    const later = T0 + REGISTRATION_RELAY_WINDOW_SEC;
+    assert.equal(submitAccountRegistration(db, second, PEER_A, later), 'relayed');
     assert.equal(storedRegistration(db, first.accountId).reg.signature, first.signature, 'ours stays');
-    assert.equal(submitAccountRegistration(db, third, 'local', T0 + 10), 'queued');
+    assert.equal(submitAccountRegistration(db, third, 'local', later + 5), 'queued');
     const held = storedRegistration(db, first.accountId);
     assert.equal(held.reg.signature, third.signature);
-    assert.equal(held.created_at, T0 + 10, 'the hour starts again');
+    assert.equal(held.created_at, later + 5, 'the hour starts again');
     assert.equal(held.source, 'local');
   });
 
@@ -350,7 +354,8 @@ describe('registrations never wait forever (finding 2)', () => {
     const { db, node } = gossipNode();
     const kp = generateKeyPair();
     const first = testRegistration(db, kp);
-    assert.equal(submitAccountRegistration(db, first), 'queued');
+    // Ours has waited the relay window (the wallet makes a fresh one only after a minute).
+    assert.equal(submitAccountRegistration(db, first, 'local', Math.floor(Date.now() / 1000) - REGISTRATION_RELAY_WINDOW_SEC), 'queued');
     let relayed = 0;
     node.peerManager.emit('account:received', testRegistration(db, kp), 'some-peer', 'd4'.repeat(32), () => relayed++);
     assert.equal(relayed, 1);
