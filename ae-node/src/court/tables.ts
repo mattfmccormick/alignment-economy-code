@@ -72,9 +72,14 @@ export const COURT_CONSENSUS_TABLES: readonly StateTableSpec[] = [
   },
   {
     table: 'court_arguments',
-    columns: ['id', 'case_id', 'seq', 'submitter_id', 'role', 'text', 'attachments', 'offers', 'created_at', 'height'],
+    columns: ['id', 'case_id', 'seq', 'submitter_id', 'role', 'content_hash', 'created_at', 'height'],
     orderBy: ['id'],
-    why: 'The argument log of each case, signed by the party who wrote it.',
+    excludedColumns: {
+      text: 'Committed through content_hash (a sha256 over text, attachments and offers), so a block re-hashes 64 characters per post, not 5,000.',
+      attachments: 'Committed through content_hash.',
+      offers: 'Committed through content_hash.',
+    },
+    why: 'The argument log of each case, signed by the party who wrote it; pruned 90 days after the case closes.',
   },
   {
     table: 'court_held_stakes',
@@ -110,6 +115,24 @@ export const COURT_CONSENSUS_TABLES: readonly StateTableSpec[] = [
     why:
       'Jury attendance and accuracy, read by the day-boundary tier evaluation. Written only by court settlement, ' +
       'with ids derived from the case, round and miner, and called_at the seating block timestamp.',
+  },
+  {
+    table: 'court_case_conflicts',
+    columns: ['case_id', 'account_id'],
+    orderBy: ['case_id', 'account_id'],
+    why: 'Who had an active vouch with a party at the filing block; the jury pool leaves them out (schema v32).',
+  },
+  {
+    table: 'court_jury_pool',
+    columns: ['case_id', 'round', 'juror_account_id', 'miner_id'],
+    orderBy: ['case_id', 'round', 'juror_account_id'],
+    why: 'The pool a jury round is drawn from, fixed before the seed is known (schema v32).',
+  },
+  {
+    table: 'court_deferred_payouts',
+    columns: ['id', 'case_id', 'holder_id', 'recipient_id', 'amount', 'kind', 'created_at'],
+    orderBy: ['id'],
+    why: "Payouts from a frozen challenger's stakes, held until the challenger's own case ends (schema v32).",
   },
 ];
 

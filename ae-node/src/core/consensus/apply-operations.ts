@@ -63,8 +63,8 @@ import {
   type TaggingOperation,
 } from '../../tagging/tagging-operation.js';
 import type { CourtOperation } from '../../court/court-operation.js';
-import { applyCourtOperation } from '../../court/case-apply.js';
-import { openCaseIdsInOrder, stepCourtCase } from '../../court/sweep.js';
+import { applyCourtOperation, pruneClosedCaseArguments } from '../../court/case-apply.js';
+import { newCourtSweepBudget, openCaseIdsInOrder, stepCourtCase } from '../../court/sweep.js';
 
 export type OperationLane =
   | 'account_registration'
@@ -292,11 +292,13 @@ export function applyBlockOperations(
     applyOrSkip(db, 'tagging', () => shortRef(op), height, () => applyTaggingOperation(db, op, blockTimestampSec));
   }
   // Every block: court deadlines pass with the clock, like panel deadlines.
+  const courtBudget = newCourtSweepBudget();
   for (const caseId of openCaseIdsInOrder(db)) {
     applyOrSkip(db, 'court', `court case ${caseId.slice(0, 12)} deadline step`, height, () =>
-      stepCourtCase(db, caseId, blockTimestampSec, height),
+      stepCourtCase(db, caseId, blockTimestampSec, height, courtBudget),
     );
   }
+  applyOrSkip(db, 'court', 'court argument pruning', height, () => pruneClosedCaseArguments(db, blockTimestampSec));
   if (ops.parentCertificate) {
     const cert = ops.parentCertificate;
     applyOrSkip(db, 'validator_liveness', `parent cert ${cert.height}`, height, () =>

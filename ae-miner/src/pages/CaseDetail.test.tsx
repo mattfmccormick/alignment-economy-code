@@ -28,6 +28,7 @@ vi.mock('../lib/api', () => ({
     withdrawCase: vi.fn(),
     appealCase: vi.fn(),
     submitCaseArgument: vi.fn(),
+    getParams: vi.fn(async () => ({ success: false, data: {} as never })),
   },
   sealVote: vi.fn(),
   revealVote: vi.fn(),
@@ -147,16 +148,20 @@ describe('CaseDetail (miner)', () => {
     await waitFor(() => expect(mockApi.withdrawCase).toHaveBeenCalledTimes(1));
   });
 
-  it('lets a losing challenger appeal by staking the same share again', async () => {
+  it('lets a losing challenger appeal by staking the same share again, showing the points it costs', async () => {
     me = OTHER;
     mockApi.getCase.mockResolvedValue({
       success: true,
-      data: { case: header({ status: 'verdict_pending', firstVerdict: 'innocent', firstVerdictAt: now, appealDeadline: now + 7 * 86400 }), jury: [], arguments: [] },
+      data: {
+        case: header({ status: 'verdict_pending', firstVerdict: 'innocent', firstVerdictAt: now, appealDeadline: now + 7 * 86400, challengerAppealStake: '250000000000' }),
+        jury: [],
+        arguments: [],
+      },
     });
     mockApi.appealCase.mockResolvedValue({ success: true, data: { ...receipt, type: 'court_appeal' } });
     renderCase();
-    expect(await screen.findByText(/You stake 5% of your savings again/)).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Appeal to a new jury' }));
+    expect(await screen.findByText(/You stake 2,500 points \(5% of your savings, at least 1,440\)/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Appeal to a new jury (stake 2,500 points)' }));
     await waitFor(() => expect(mockApi.appealCase).toHaveBeenCalledTimes(1));
     expect(mockApi.appealCase.mock.calls[0][2]).toBe(5);
   });

@@ -22,6 +22,7 @@ vi.mock('../lib/api', () => ({
     getJuryDuty: vi.fn(),
     getMyCases: vi.fn(),
     fileChallenge: vi.fn(),
+    getParams: vi.fn(async () => ({ success: false, data: {} as never })),
   },
 }));
 

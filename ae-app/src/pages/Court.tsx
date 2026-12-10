@@ -7,6 +7,8 @@ import { displayPoints } from '../lib/formatting';
 import { COURT_STEPS, OPEN_CASE_STATUSES, caseProgress, caseVerdict, claimText, stakeNote, stepIndex } from '../lib/courtSteps';
 import type { MyCaseData } from '../lib/types';
 import { CaseTracker } from '../components/court/CaseTracker';
+import { pointsText } from '../lib/courtParams';
+import { useCourtParams } from '../lib/useCourtParams';
 
 /** "Step 2 of 6: Respond", or how the case closed early. */
 function whereLabel(status: string): string {
@@ -21,6 +23,7 @@ function whereLabel(status: string): string {
 type MyCase = MyCaseData & { isDefendant: boolean; isChallenger: boolean };
 
 export function Court() {
+  const p = useCourtParams();
   const wallet = loadWallet();
   const [cases, setCases] = useState<MyCase[]>([]);
   const [loading, setLoading] = useState(true);
@@ -125,7 +128,7 @@ export function Court() {
                 <CaseTracker progress={caseProgress(c.status)} compact />
                 <p className="text-xs text-gray-500">
                   Challenger staked {displayPoints(c.challengerStake)} pts
-                  {' '}{stakeNote(c.challengerStake, c.challengerStakePercent)}
+                  {' '}{stakeNote(c.challengerStake, c.challengerStakePercent, p.minChallengeStake)}
                 </p>
                 {c.isDefendant && OPEN_CASE_STATUSES.has(c.status) && (
                   <p className="text-xs text-red-400">Your earned points are frozen until the case ends</p>
@@ -152,7 +155,7 @@ export function Court() {
                     {acting === c.id ? 'Withdrawing…' : 'Withdraw case'}
                   </button>
                   <p className="text-[11px] text-gray-500 mt-1.5">
-                    1,440 points of your stake go to the defendant. Otherwise the case goes to a jury on day 7.
+                    {pointsText(p.minChallengeStake)} points of your stake go to the defendant. Otherwise the case goes to a jury when the response window ends.
                   </p>
                 </div>
               )}

@@ -38,6 +38,8 @@ import { admitCourtOperation } from '../../court/admission.js';
 import { getCourtCase, listCourtArguments, heldStakes, type CourtCaseRow } from '../../court/case-apply.js';
 import { OPEN_CASE_STATUSES } from '../../court/freeze.js';
 import { roundVotes, seatedJurors } from '../../court/votes.js';
+import { challengeFloor, stakeFor } from '../../court/stakes.js';
+import { getAccount } from '../../core/account.js';
 
 export type CourtOpBroadcaster = (op: CourtOperation) => void;
 
@@ -74,8 +76,16 @@ function caseDetail(db: DatabaseSync, c: CourtCaseRow): Record<string, unknown> 
   const duty = db
     .prepare('SELECT round, juror_account_id, no_show, matched_final, paid FROM court_juror_duty WHERE case_id = ? ORDER BY round, juror_account_id')
     .all(c.id);
+  // What the challenger would stake to appeal right now (their stake share of
+  // today's savings, never below the minimum), so the button can say it. Null
+  // when there is nothing for the challenger to appeal or they cannot cover it.
+  let challengerAppealStake: string | null = null;
+  if (c.status === 'verdict_pending' && c.round === 1 && c.firstVerdict === 'innocent') {
+    const earned = getAccount(db, c.challengerId)?.earnedBalance ?? 0n;
+    challengerAppealStake = stakeFor(earned, c.challengerStakePercent, challengeFloor(db))?.toString() ?? null;
+  }
   return {
-    case: publicCase(c),
+    case: { ...publicCase(c), challengerAppealStake },
     arguments: listCourtArguments(db, c.id),
     jury,
     heldVoucherStakes: heldStakes(db, c.id).map((h) => ({ vouchId: h.vouchId, accountId: h.accountId, amount: h.amount.toString() })),

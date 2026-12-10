@@ -96,31 +96,114 @@ export interface TransactionPayload {
 
 // ─── Court ──────────────────────────────────────────────────────────────
 
+// The court runs on chain (ae-node src/court). These mirror the read routes in
+// ae-node src/api/routes/court.ts. Times are unix seconds (block time); points
+// are base-10 strings of base units (8 decimals).
+
 export type CaseType = 'not_human' | 'duplicate_account';
-export type CaseLevel = 'tier1_panel' | 'tier2_jury' | 'full_jury';
 export type CaseStatus =
   | 'arbitration'
+  | 'jury_pending'
   | 'voting'
-  | 'resolved'
-  | 'expired'
-  | 'appealed';
-export type Verdict = 'guilty' | 'innocent' | 'no_consensus' | null;
+  | 'revealing'
+  | 'verdict_pending'
+  | 'withdrawn'
+  | 'dismissed'
+  | 'settled';
+/** guilty = found not human; innocent = found human. */
+export type Verdict = 'guilty' | 'innocent' | null;
 
 export interface CourtCase {
   id: string;
   type: CaseType;
-  level: CaseLevel;
   challengerId: string;
   defendantId: string;
-  challengerStake: string;          // bigint base-10 string
+  /** The earlier account of a duplicate_account case, else null. */
+  counterpartId: string | null;
+  challengerStake: string;
   challengerStakePercent: number;
   status: CaseStatus;
+  /** 1, or 2 after an appeal. */
+  round: number;
+  filedAt: number;
+  filedHeight: number;
   arbitrationDeadline: number;
-  votingDeadline: number;
-  verdict: Verdict;
-  appealOf: string | null;
+  trialDemanded: boolean;
+  jurySeedHeight: number | null;
+  seatedAt: number | null;
+  commitDeadline: number | null;
+  revealDeadline: number | null;
+  firstVerdict: Verdict;
+  firstVerdictAt: number | null;
+  appealDeadline: number | null;
+  appealedBy: string | null;
+  appealStake: string;
+  appealStakePercent: number;
+  finalVerdict: Verdict;
+  outcome: string | null;
+  outcomeReason: string | null;
+  closedAt: number | null;
+  closedHeight: number | null;
+}
+
+export interface CourtArgument {
+  id: string;
+  caseId: string;
+  seq: number;
+  submitterId: string;
+  role: 'challenger' | 'defendant';
+  text: string;
+  /** Files stay with their owner; the chain keeps each file's SHA-256. */
+  attachments: Array<{ name: string; hash: string }>;
+  offers: Array<'call' | 'in_person'>;
   createdAt: number;
-  resolvedAt: number | null;
+  height: number;
+}
+
+export interface CourtJurySeat {
+  round: number;
+  seat: number;
+  jurorAccountId: string;
+  minerId: string;
+  stake: string;
+  seatedAt: number;
+  committed: boolean;
+  revealed: boolean;
+  commitment: string | null;
+  vote: 'human' | 'not_human' | null;
+}
+
+export interface CourtCaseDetail {
+  case: CourtCase & {
+    /** What the challenger would stake to appeal now, or null when they have nothing to appeal or cannot cover it. */
+    challengerAppealStake: string | null;
+  };
+  arguments: CourtArgument[];
+  /** Seats of every round (round 2 is the appeal jury). */
+  jury: CourtJurySeat[];
+  heldVoucherStakes: Array<{ vouchId: string; accountId: string; amount: string }>;
+  /** Per-juror settlement records once the case is settled. */
+  jurorResults: Array<{ round: number; juror_account_id: string; no_show: number; matched_final: number; paid: string }>;
+}
+
+/** A seat this account holds on an open case (its current round). */
+export interface JuryAssignment {
+  caseId: string;
+  round: number;
+  seat: number;
+  stake: string;
+  status: CaseStatus;
+  caseType: CaseType;
+  defendantId: string;
+  commitDeadline: number | null;
+  revealDeadline: number | null;
+  committed: boolean;
+  revealed: boolean;
+}
+
+/** A case this account is a party to, with its part in it. */
+export interface MyCourtCase extends CourtCase {
+  role: 'challenger' | 'defendant' | 'counterpart';
 }
 
 // ─── Miners / Vouches ──────────────────────────────────────────────────

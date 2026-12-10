@@ -244,12 +244,14 @@ export class AENode {
       }
     });
 
-    this.peerManager.on('court_op:received', (data: unknown, _senderId?: unknown, _senderPublicKey?: unknown, relay?: () => void) => {
+    this.peerManager.on('court_op:received', (data: unknown, _senderId?: unknown, senderPublicKey?: unknown, relay?: () => void) => {
       // The full check (shape, signature on this network and genesis, freshness
       // and every chain-state rule) before queueing, and relay only what was
-      // newly queued: court/admission.ts.
+      // newly queued: court/admission.ts. Queued under the sender's
+      // authenticated key, so one peer's share of the queue is capped.
       try {
-        const result = admitCourtOperation(this.db, data);
+        const source = typeof senderPublicKey === 'string' && senderPublicKey !== '' ? `peer:${senderPublicKey}` : 'peer:unknown';
+        const result = admitCourtOperation(this.db, data, Math.floor(Date.now() / 1000), source as `peer:${string}`);
         if (!result.ok) {
           logger.warn('p2p', `Rejected gossiped court op: ${result.error}`);
           return;
