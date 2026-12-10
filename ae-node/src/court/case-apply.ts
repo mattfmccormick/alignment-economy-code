@@ -40,6 +40,7 @@ import { challengeFloor, creditEarned, lockStake, stakeFor, takeLocked, unlockSt
 import { applyVoteCommit, applyVoteReveal, voteCommitProblem, voteRevealProblem } from './votes.js';
 import { applyAppeal, appealProblem } from './settlement.js';
 import { MIN_JURY, prospectivePoolSize, recordCaseConflicts, snapshotJuryPool } from './jury.js';
+import { courtArgumentContentHash } from './argument-hash.js';
 
 /** Blocks between the one that moves a case to trial and the one whose hash seeds its jury. */
 export const JURY_SEED_DELAY = 2;
@@ -177,6 +178,34 @@ export function canonicalAttachmentsJson(attachments: CourtAttachment[]): string
   return JSON.stringify(attachments.map((a) => ({ name: a.name, hash: a.hash })));
 }
 
+/** Characters (as JavaScript counts them) one party may post across one case. */
+export const MAX_TEXT_CHARS_PER_PARTY = 50_000;
+
+/** Days after a case closes before its posts are pruned from chain state (they stay in the block bodies). */
+export const ARGUMENT_RETENTION_DAYS = 90;
+/** Closed cases one block prunes at most. */
+export const MAX_ARGUMENT_PRUNES_PER_BLOCK = 20;
+
+/**
+ * Delete the posts of cases closed more than ARGUMENT_RETENTION_DAYS ago (by
+ * block time), oldest first, a bounded number of cases per block. Every node
+ * runs it at the same block, so the state root stays shared; the posts remain
+ * readable in the blocks that carried them.
+ */
+export function pruneClosedCaseArguments(db: DatabaseSync, blockTimestampSec: number): number {
+  const cutoff = blockTimestampSec - ARGUMENT_RETENTION_DAYS * 86_400;
+  const ids = db
+    .prepare(
+      `SELECT id FROM court_cases c WHERE closed_at IS NOT NULL AND closed_at < ?
+         AND EXISTS (SELECT 1 FROM court_arguments a WHERE a.case_id = c.id)
+       ORDER BY closed_at, id LIMIT ?`,
+    )
+    .all(cutoff, MAX_ARGUMENT_PRUNES_PER_BLOCK) as Array<{ id: string }>;
+  const del = db.prepare('DELETE FROM court_arguments WHERE case_id = ?');
+  for (const r of ids) del.run(r.id);
+  return ids.length;
+}
+
 function insertArgument(
   db: DatabaseSync,
   id: string,
@@ -190,9 +219,11 @@ function insertArgument(
   height: number,
 ): void {
   const seq = (db.prepare('SELECT COALESCE(MAX(seq), 0) + 1 AS s FROM court_arguments WHERE case_id = ?').get(caseId) as { s: number }).s;
+  const attachmentsJson = canonicalAttachmentsJson(attachments);
+  const offersJson = offers.length > 0 ? JSON.stringify(offers) : null;
   db.prepare(
-    `INSERT INTO court_arguments (id, case_id, seq, submitter_id, role, text, attachments, offers, created_at, height)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO court_arguments (id, case_id, seq, submitter_id, role, text, attachments, offers, created_at, height, content_hash)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     caseId,
@@ -200,10 +231,11 @@ function insertArgument(
     submitterId,
     role,
     text,
-    canonicalAttachmentsJson(attachments),
-    offers.length > 0 ? JSON.stringify(offers) : null,
+    attachmentsJson,
+    offersJson,
     now,
     height,
+    courtArgumentContentHash(text, attachmentsJson, offersJson),
   );
 }
 
@@ -395,6 +427,11 @@ function argueProblem(db: DatabaseSync, op: CourtOpArgue): string | null {
     db.prepare('SELECT COUNT(*) AS n FROM court_arguments WHERE case_id = ? AND submitter_id = ?').get(op.caseId, op.accountId) as { n: number }
   ).n;
   if (count >= MAX_ARGUMENTS_PER_PARTY) return `at most ${MAX_ARGUMENTS_PER_PARTY} posts per party per case`;
+  let used = op.text.length;
+  for (const r of db.prepare('SELECT text FROM court_arguments WHERE case_id = ? AND submitter_id = ?').all(op.caseId, op.accountId) as Array<{ text: string }>) {
+    used += r.text.length;
+  }
+  if (used > MAX_TEXT_CHARS_PER_PARTY) return `at most ${MAX_TEXT_CHARS_PER_PARTY} characters per party per case`;
   if (db.prepare('SELECT 1 FROM court_arguments WHERE id = ?').get(deriveArgumentId(op, chainBinding(db)))) {
     return 'this post was already applied';
   }

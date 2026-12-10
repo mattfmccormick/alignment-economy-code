@@ -3,7 +3,8 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import type { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync } from 'node:sqlite';
+import { initializeSchema, SCHEMA_VERSION } from '../src/db/schema.js';
 
 import {
   computeCourtOperationsHash,
@@ -22,14 +23,15 @@ import {
 } from '../src/court/court-operation.js';
 import { selectCourtOperationsForBlock } from '../src/court/admission.js';
 import { chainBinding, deriveCaseId } from '../src/court/court-operation.js';
-import { getCourtCase, validateCourtOperationApplicable } from '../src/court/case-apply.js';
+import { ARGUMENT_RETENTION_DAYS, getCourtCase, MAX_TEXT_CHARS_PER_PARTY, validateCourtOperationApplicable } from '../src/court/case-apply.js';
+import { courtArgumentContentHash } from '../src/court/argument-hash.js';
 import { eligibleJurors, jurySeed, MAX_JURY_DRAWS_PER_BLOCK } from '../src/court/jury.js';
 import { PRECISION } from '../src/core/constants.js';
 import { fileCase, seatJury, vote } from './helpers/court-case.js';
 import { registerMiner } from '../src/mining/registration.js';
 import { checkBlockContentIntegrity } from '../src/network/block-validator.js';
 import { getLatestBlock } from '../src/core/block.js';
-import { computeStateRoot } from '../src/core/state-root.js';
+import { computeStateRoot, computeStateTableDigests } from '../src/core/state-root.js';
 import {
   makeCourtNetwork,
   openCourtNode,
@@ -375,5 +377,79 @@ describe('7. court messages stay small on the wire', () => {
     const result = checkBlockContentIntegrity(buildCourtPayload(db, { court: [op, { ...op, signature: op.signature + '00' }] }));
     assert.equal(result.valid, false);
     assert.match(String(result.error), /repeats an operation/);
+  });
+});
+
+describe('8. court text does not make every block slower', () => {
+  const post = (net: CourtNetwork, db: DatabaseSync, who: string, caseId: string, text: string) =>
+    net.sign(db, who, { type: 'court_argue', caseId, text, attachments: [], offers: [] } as never);
+
+  it('the state root holds a digest of each post, not its text', () => {
+    const net = makeCourtNetwork();
+    const db = openCourtNode(net);
+    const caseId = openOn(net, [db]);
+    commitCourt([db], { court: [post(net, db, 'bob', caseId, 'I am a person. '.repeat(300))] });
+    const row = db.prepare("SELECT text, attachments, offers, content_hash FROM court_arguments WHERE role = 'defendant'").get() as {
+      text: string; attachments: string | null; offers: string | null; content_hash: string;
+    };
+    assert.equal(row.content_hash, courtArgumentContentHash(row.text, row.attachments, row.offers));
+    const before = computeStateTableDigests(db).court_arguments;
+    // The long text itself is not re-hashed by every block...
+    db.prepare("UPDATE court_arguments SET text = text || '!' WHERE role = 'defendant'").run();
+    assert.equal(computeStateTableDigests(db).court_arguments, before);
+    // ...because the digest commits to it.
+    db.prepare("UPDATE court_arguments SET content_hash = ? WHERE role = 'defendant'").run('00'.repeat(32));
+    assert.notEqual(computeStateTableDigests(db).court_arguments, before);
+  });
+
+  it(`one party may post at most ${MAX_TEXT_CHARS_PER_PARTY} characters across a case`, () => {
+    const net = makeCourtNetwork();
+    const db = openCourtNode(net);
+    const caseId = openOn(net, [db]);
+    const full = 'x'.repeat(4999);
+    commitCourt([db], { court: Array.from({ length: 10 }, (_, i) => post(net, db, 'bob', caseId, `${full}${i}`)) });
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM court_arguments WHERE role = 'defendant'").get()!.n, 10);
+    const more = post(net, db, 'bob', caseId, 'one more thing');
+    assert.match(String(validateCourtOperationApplicable(db, more, more.timestamp)), /characters per party per case/);
+  });
+
+  it(`posts of a case closed ${ARGUMENT_RETENTION_DAYS} days ago leave chain state, on every node at the same block`, () => {
+    const net = makeCourtNetwork();
+    const nodes = [openCourtNode(net), openCourtNode(net)];
+    const op = fileOp(net, nodes[0], 'alice', 'bob', { text: 'opening' });
+    commitCourt(nodes, { court: [op] });
+    const caseId = deriveCaseId(op, chainBinding(nodes[0]));
+    commitCourt(nodes, { court: [net.sign(nodes[0], 'alice', { type: 'court_withdraw', caseId })] });
+    assert.equal(caseRow(nodes[0], caseId).status, 'withdrawn');
+    const count = (db: DatabaseSync) => (db.prepare('SELECT COUNT(*) AS n FROM court_arguments WHERE case_id = ?').get(caseId) as { n: number }).n;
+    for (const db of nodes) db.prepare('UPDATE court_cases SET closed_at = closed_at - ? WHERE id = ?').run((ARGUMENT_RETENTION_DAYS - 1) * 86_400, caseId);
+    commitCourt(nodes);
+    assert.equal(count(nodes[0]), 1, 'kept before the retention period ends');
+    for (const db of nodes) db.prepare('UPDATE court_cases SET closed_at = closed_at - ? WHERE id = ?').run(2 * 86_400, caseId);
+    commitCourt(nodes);
+    for (const db of nodes) assert.equal(count(db), 0);
+    assert.deepEqual(courtState(nodes[1]), courtState(nodes[0]));
+  });
+});
+
+describe('schema v31 migration', () => {
+  it('rebuilds the court queue and fills content_hash for posts already stored', () => {
+    const db = new DatabaseSync(':memory:');
+    initializeSchema(db);
+    db.exec(`
+      DROP TABLE court_arguments; DROP TABLE pending_court_operations; DROP TABLE court_case_conflicts; DROP TABLE court_jury_pool;
+      CREATE TABLE court_arguments (id TEXT PRIMARY KEY, case_id TEXT NOT NULL, seq INTEGER NOT NULL, submitter_id TEXT NOT NULL, role TEXT NOT NULL,
+        text TEXT NOT NULL, attachments TEXT, offers TEXT, created_at INTEGER NOT NULL, height INTEGER NOT NULL, UNIQUE (case_id, seq));
+      INSERT INTO court_arguments VALUES ('arg-1', 'case-1', 1, 'acct', 'challenger', 'hello', NULL, '["call"]', 1, 1);
+      CREATE TABLE pending_court_operations (id INTEGER PRIMARY KEY AUTOINCREMENT, account_id TEXT, signature TEXT, op_json TEXT, created_at INTEGER);
+      UPDATE schema_version SET version = 30;
+    `);
+    initializeSchema(db);
+    const row = db.prepare('SELECT content_hash FROM court_arguments').get() as { content_hash: string };
+    assert.equal(row.content_hash, courtArgumentContentHash('hello', null, '["call"]'));
+    const cols = (t: string) => (db.prepare(`PRAGMA table_info(${t})`).all() as Array<{ name: string }>).map((c) => c.name);
+    for (const c of ['source', 'op_key', 'op_timestamp', 'op_bytes']) assert.ok(cols('pending_court_operations').includes(c), c);
+    assert.ok(cols('court_case_conflicts').length > 0 && cols('court_jury_pool').length > 0);
+    assert.equal((db.prepare('SELECT version FROM schema_version').get() as { version: number }).version, SCHEMA_VERSION);
   });
 });

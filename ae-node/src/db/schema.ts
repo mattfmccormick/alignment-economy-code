@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { courtArgumentContentHash } from '../court/argument-hash.js';
 
 export const SCHEMA_VERSION = 31;
 
@@ -139,6 +140,9 @@ export const COURT_TABLES = `
     offers TEXT,
     created_at INTEGER NOT NULL,
     height INTEGER NOT NULL,
+    -- sha256 over text, attachments and offers (schema v31): the state root
+    -- hashes this instead of the long text (court/case-apply.ts).
+    content_hash TEXT NOT NULL DEFAULT '',
     UNIQUE (case_id, seq)
   );
   CREATE TABLE IF NOT EXISTS court_held_stakes (
@@ -204,6 +208,7 @@ export const COURT_TABLES = `
   CREATE INDEX IF NOT EXISTS idx_court_parties_account ON court_case_parties(account_id);
   CREATE INDEX IF NOT EXISTS idx_court_jurors_account ON court_jurors(juror_account_id);
   CREATE INDEX IF NOT EXISTS idx_court_arguments_case ON court_arguments(case_id, seq);
+  CREATE INDEX IF NOT EXISTS idx_court_cases_closed ON court_cases(closed_at);
   CREATE INDEX IF NOT EXISTS idx_court_held_account ON court_held_stakes(account_id);
   CREATE INDEX IF NOT EXISTS idx_court_duty_account ON court_juror_duty(juror_account_id, recorded_at);
   CREATE INDEX IF NOT EXISTS idx_pending_court_ops_created ON pending_court_operations(created_at);
@@ -1433,6 +1438,19 @@ function runMigrations(db: DatabaseSync, from: number, _to: number): void {
     // waiting operations, so it is rebuilt empty (senders resend what never
     // landed). New court consensus tables come from COURT_TABLES.
     db.exec('DROP TABLE IF EXISTS pending_court_operations');
+    const argCols = db.prepare('PRAGMA table_info(court_arguments)').all() as Array<{ name: string }>;
+    if (argCols.length > 0 && !argCols.some((c) => c.name === 'content_hash')) {
+      db.exec("ALTER TABLE court_arguments ADD COLUMN content_hash TEXT NOT NULL DEFAULT ''");
+      const fill = db.prepare('UPDATE court_arguments SET content_hash = ? WHERE id = ?');
+      for (const r of db.prepare('SELECT id, text, attachments, offers FROM court_arguments').all() as Array<{
+        id: string;
+        text: string;
+        attachments: string | null;
+        offers: string | null;
+      }>) {
+        fill.run(courtArgumentContentHash(r.text, r.attachments, r.offers), r.id);
+      }
+    }
     db.exec(COURT_TABLES);
   }
 }

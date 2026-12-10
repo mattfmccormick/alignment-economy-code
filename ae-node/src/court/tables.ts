@@ -72,9 +72,14 @@ export const COURT_CONSENSUS_TABLES: readonly StateTableSpec[] = [
   },
   {
     table: 'court_arguments',
-    columns: ['id', 'case_id', 'seq', 'submitter_id', 'role', 'text', 'attachments', 'offers', 'created_at', 'height'],
+    columns: ['id', 'case_id', 'seq', 'submitter_id', 'role', 'content_hash', 'created_at', 'height'],
     orderBy: ['id'],
-    why: 'The argument log of each case, signed by the party who wrote it.',
+    excludedColumns: {
+      text: 'Committed through content_hash (a sha256 over text, attachments and offers), so a block re-hashes 64 characters per post, not 5,000.',
+      attachments: 'Committed through content_hash.',
+      offers: 'Committed through content_hash.',
+    },
+    why: 'The argument log of each case, signed by the party who wrote it; pruned 90 days after the case closes.',
   },
   {
     table: 'court_held_stakes',

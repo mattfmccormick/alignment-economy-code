@@ -63,7 +63,7 @@ import {
   type TaggingOperation,
 } from '../../tagging/tagging-operation.js';
 import type { CourtOperation } from '../../court/court-operation.js';
-import { applyCourtOperation } from '../../court/case-apply.js';
+import { applyCourtOperation, pruneClosedCaseArguments } from '../../court/case-apply.js';
 import { newCourtSweepBudget, openCaseIdsInOrder, stepCourtCase } from '../../court/sweep.js';
 
 export type OperationLane =
@@ -298,6 +298,7 @@ export function applyBlockOperations(
       stepCourtCase(db, caseId, blockTimestampSec, height, courtBudget),
     );
   }
+  applyOrSkip(db, 'court', 'court argument pruning', height, () => pruneClosedCaseArguments(db, blockTimestampSec));
   if (ops.parentCertificate) {
     const cert = ops.parentCertificate;
     applyOrSkip(db, 'validator_liveness', `parent cert ${cert.height}`, height, () =>
