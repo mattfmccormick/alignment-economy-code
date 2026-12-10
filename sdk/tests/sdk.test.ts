@@ -245,6 +245,12 @@ describe('SDK v0.1 smoke', () => {
     assert.ok(Array.isArray(jd.assignments));
     const mine = await client.getMyCases('not-a-real-account');
     assert.ok(Array.isArray(mine.cases));
+    // An unknown case is a 404 the SDK surfaces as an error.
+    const { SDKError } = await import('../src/index.js');
+    await assert.rejects(
+      () => client.getCase('0'.repeat(40)),
+      (err: unknown) => err instanceof SDKError && err.httpStatus === 404,
+    );
   });
 
   it('v0.2 miner reads: getMinerStatus returns isMiner=false for unknown account', async () => {

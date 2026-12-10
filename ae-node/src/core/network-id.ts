@@ -163,7 +163,23 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
 // stored text, and so the state root, of object-valued params such as the
 // verification policy. A continuation genesis starts with an empty list of
 // punished double-signs (applied_evidence).
-// 2026-12-09.11: blocks have a size limit. Validators vote NIL on a block over
+// 2026-12-09.11 (court, second pass): a post's files are stored canonically
+// and the state root hashes a digest of each post (court_arguments.content_hash)
+// instead of its text; posts of cases closed 90 days ago leave state. A court
+// lane over 2,000,000 bytes, control characters in court text, and one op twice
+// under two signature spellings are refused. A filing needs 3 possible jurors
+// and the counterpart of a duplicate case must have joined before the
+// defendant; jury conflicts are the vouches active at filing
+// (court_case_conflicts); the pool is fixed when a case moves to trial
+// (court_jury_pool) and the seed adds the seed block's sealed certificate, drawn
+// at seed + 2, at most 10 draws a block. A dismissal costs the challenger the
+// minimum stake and starts the refile cooldown; protection after an innocent
+// verdict is court.protection_window_days against the same challenger and
+// court.protection_window_others_days against others. A frozen challenger
+// cannot withdraw, and payouts from their stakes wait in court_deferred_payouts.
+// A guilty last validator keeps its bonded stake. A party may post 50,000
+// characters per case. Four unread court settings are gone.
+// 2026-12-09.12: blocks have a size limit. Validators vote NIL on a block over
 // MAX_BLOCK_BYTES (core/block-size.ts), so every block fits in one message on
 // every socket; proposers fill blocks to a smaller budget, lane by lane.
-export const CHAIN_RULES_VERSION = '2026-12-09.11';
+export const CHAIN_RULES_VERSION = '2026-12-09.12';

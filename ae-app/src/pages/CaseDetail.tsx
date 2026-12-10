@@ -24,11 +24,14 @@ import {
   caseProgress,
   caseVerdict,
   claimText,
+  courtSteps,
   stakeNote,
   stepIndex,
   type CaseProgress,
   type CourtStepId,
 } from '../lib/courtSteps';
+import { daysText, percentText, pointsText } from '../lib/courtParams';
+import { useCourtParams } from '../lib/useCourtParams';
 import { CaseTracker } from '../components/court/CaseTracker';
 import type { CaseArgumentData, CaseAttachment, CaseOffer, CourtCaseData, JurorData } from '../lib/types';
 
@@ -222,6 +225,7 @@ export function CaseDetail() {
 }
 
 function CaseSummary({ c, me, progress }: { c: CourtCaseData; me: string; progress: CaseProgress }) {
+  const p = useCourtParams();
   const isChallenger = me === c.challengerId;
   const isDefendant = me === c.defendantId;
   const step = COURT_STEPS[stepIndex(progress.current)];
@@ -254,7 +258,7 @@ function CaseSummary({ c, me, progress }: { c: CourtCaseData; me: string; progre
         <div>
           <div className="text-gray-500 mb-0.5">Challenger staked</div>
           <div className="text-gray-300">
-            {displayPoints(c.challengerStake)} pts {stakeNote(c.challengerStake, c.challengerStakePercent)}
+            {displayPoints(c.challengerStake)} pts {stakeNote(c.challengerStake, c.challengerStakePercent, p.minChallengeStake)}
           </div>
         </div>
         <div>
@@ -313,7 +317,7 @@ function StepPanel({
   canWrite: boolean;
 }) {
   const idx = stepIndex(stepId);
-  const step = COURT_STEPS[idx];
+  const step = courtSteps(useCourtParams())[idx];
   const state = stepState(stepId, progress);
   const badge = {
     done: { text: 'Done', cls: 'bg-teal/15 text-teal' },
@@ -385,10 +389,11 @@ function RespondBody({
   onWrite: () => void;
   canWrite: boolean;
 }) {
+  const p = useCourtParams();
   if (progress.endedEarly === 'withdrawn') {
     return (
       <p className="text-xs text-teal">
-        The challenger dropped the case here. The freeze lifted and 1,440 of their points went to the defendant.
+        The challenger dropped the case here. The freeze lifted and {pointsText(p.minChallengeStake)} of their points went to the defendant.
       </p>
     );
   }
@@ -465,10 +470,13 @@ function seatVote(j: JurorData): 'human' | 'not_human' | 'sealed' | null {
 }
 
 function JuryBody({ state, progress, jury }: { state: StepState; progress: CaseProgress; jury: JurorData[] }) {
+  const p = useCourtParams();
   if (progress.endedEarly === 'dismissed' && state === 'now') {
     return (
       <p className="text-xs text-teal">
-        No jury formed, so the case was dismissed. Nobody was at fault, every stake went back and the freeze lifted.
+        No jury could be seated, so the case was dismissed and the freeze lifted. The challenger paid the defendant{' '}
+        {pointsText(p.minChallengeStake)} points and every other stake went back. This was not a verdict: the same challenger
+        can file again after {daysText(p.refileCooldownDays)}, and anyone else can file now.
       </p>
     );
   }
@@ -476,7 +484,7 @@ function JuryBody({ state, progress, jury }: { state: StepState; progress: CaseP
     return (
       <div>
         <ExampleTag />
-        <p className="text-xs text-gray-400 mb-2">3 jurors seated. Each staked 5% of their savings.</p>
+        <p className="text-xs text-gray-400 mb-2">3 jurors seated. Each staked {percentText(p.jurorStakePercent)} of their savings.</p>
         <JuryList jurors={EXAMPLE_JURORS.map((id) => ({ id, status: 'Seated', tone: 'muted' as const }))} />
       </div>
     );
@@ -520,7 +528,9 @@ function VoteBody({ state, jury, votesRevealed }: { state: StepState; jury: Juro
 }
 
 function OutcomeCards({ c, me }: { c: CourtCaseData; me: string }) {
-  const half = displayPoints((BigInt(c.challengerStake) / 2n).toString());
+  const p = useCourtParams();
+  const share = displayPoints(((BigInt(c.challengerStake) * BigInt(Math.round(p.defendantSharePercent * 100))) / 10_000n).toString());
+  const protection = `${daysText(p.protectionDays)}${p.protectionOthersDays > 0 ? ` (anyone else for ${daysText(p.protectionOthersDays)})` : ''}`;
   const isDefendant = me === c.defendantId;
   return (
     <div className="grid grid-cols-1 gap-2">
@@ -528,16 +538,16 @@ function OutcomeCards({ c, me }: { c: CourtCaseData; me: string }) {
         <p className="text-xs font-medium text-teal mb-1">If the jury says human</p>
         <p className="text-xs text-gray-300 leading-relaxed">
           {isDefendant
-            ? `Your freeze lifts, you get ${half} points from the challenger, and nobody can challenge you for 180 days.`
-            : `The freeze lifts, the defendant gets ${half} points of the challenger's stake, and gets 180 days of protection.`}
+            ? `Your freeze lifts, you get ${share} points from the challenger, and that challenger can't challenge you again for ${protection}.`
+            : `The freeze lifts, the defendant gets ${share} points of the challenger's stake, and is protected from that challenger for ${protection}.`}
         </p>
       </div>
       <div className="rounded-md p-3 bg-red-500/10 border border-red-500/30">
         <p className="text-xs font-medium text-red-300 mb-1">If the jury says not human</p>
         <p className="text-xs text-gray-300 leading-relaxed">
           {isDefendant
-            ? 'Your account closes. 20% of your savings go to the challenger and the rest is burned.'
-            : 'The account closes. 20% of its savings go to the challenger and the rest is burned.'}
+            ? `Your account closes. ${percentText(p.bountyPercent)} of your savings go to the challenger and the rest is burned.`
+            : `The account closes. ${percentText(p.bountyPercent)} of its savings go to the challenger and the rest is burned.`}
         </p>
       </div>
     </div>
@@ -553,6 +563,7 @@ function VerdictBody({
   busy: 'jury' | 'appeal' | null;
   onAppeal: () => void;
 }) {
+  const p = useCourtParams();
   const verdict = caseVerdict(c);
   if (state === 'later' || state === 'skipped' || !verdict) {
     return (
@@ -561,7 +572,7 @@ function VerdictBody({
         <div className="rounded-md p-3 bg-navy border border-navy-light">
           <p className="text-xs text-gray-400">The jury says</p>
           <p className="text-lg font-serif text-teal">Human (2 to 1)</p>
-          <p className="text-[11px] text-gray-500 mt-1">Final in 7 days unless the losing side appeals.</p>
+          <p className="text-[11px] text-gray-500 mt-1">Final in {daysText(p.appealDays)} unless the losing side appeals.</p>
         </div>
         <button disabled className="w-full py-2 bg-navy-light text-gray-400 rounded-lg text-sm cursor-not-allowed">
           Appeal to a new jury
@@ -577,7 +588,7 @@ function VerdictBody({
       <div className="rounded-md p-3 bg-navy border border-navy-light">
         <p className="text-xs text-gray-400">The jury says</p>
         <p className={`text-lg font-serif ${human ? 'text-teal' : 'text-red-400'}`}>{human ? 'Human' : 'Not human'}</p>
-        {state === 'now' && <p className="text-[11px] text-gray-500 mt-1">Final after the 7-day appeal window. Nothing moves until then.</p>}
+        {state === 'now' && <p className="text-[11px] text-gray-500 mt-1">Final once the {daysText(p.appealDays)} to appeal are up. Nothing moves until then.</p>}
       </div>
       {state === 'now' && c.status === 'verdict_pending' && c.round === 1 && me === losingParty && (
         <div>
@@ -586,12 +597,20 @@ function VerdictBody({
             disabled={busy === 'appeal'}
             className="w-full py-2 bg-gold/20 text-gold rounded-lg text-sm hover:bg-gold/30 transition-colors disabled:opacity-50"
           >
-            {busy === 'appeal' ? 'Sending…' : 'Appeal to a new jury'}
+            {busy === 'appeal'
+              ? 'Sending…'
+              : me === c.defendantId
+                ? 'Appeal to a new jury (free)'
+                : c.challengerAppealStake
+                  ? `Appeal to a new jury (stake ${displayPoints(c.challengerAppealStake)} points)`
+                  : 'Appeal to a new jury'}
           </button>
           <p className="text-[11px] text-gray-500 mt-1.5">
             {me === c.defendantId
               ? 'Free for you. A new jury of the same size, with nobody from the first, decides again. One appeal per case.'
-              : 'You stake the same share of your savings again. A new jury of the same size, with nobody from the first, decides again.'}
+              : c.challengerAppealStake
+                ? `You stake ${displayPoints(c.challengerAppealStake)} points (${c.challengerStakePercent}% of your savings, at least ${pointsText(p.minChallengeStake)}). A new jury of the same size, with nobody from the first, decides again.`
+                : `An appeal needs at least ${pointsText(p.minChallengeStake)} of your earned points as a stake.`}
           </p>
         </div>
       )}
@@ -600,6 +619,7 @@ function VerdictBody({
 }
 
 function FinalBody({ state, c, me }: { state: StepState; c: CourtCaseData; me: string }) {
+  const p = useCourtParams();
   const verdict = caseVerdict(c);
   if (state !== 'done' || !verdict) {
     return (
@@ -614,7 +634,7 @@ function FinalBody({ state, c, me }: { state: StepState; c: CourtCaseData; me: s
   return (
     <p className={`text-sm ${human ? 'text-teal' : 'text-red-400'}`}>
       {human
-        ? isDefendant ? 'Found human. Your freeze is lifted and you are protected for 180 days.' : 'Found human. The case is closed.'
+        ? isDefendant ? `Found human. Your freeze is lifted, and that challenger can't challenge you again for ${daysText(p.protectionDays)}.` : 'Found human. The case is closed.'
         : isDefendant ? 'Found not human. This account is closed.' : 'Found not human. The account is closed.'}
     </p>
   );

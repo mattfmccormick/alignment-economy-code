@@ -431,6 +431,8 @@ export interface CaseHeader {
   counterpartId: string | null;
   challengerStake: string;
   challengerStakePercent: number;
+  /** Case detail only: what the challenger would stake to appeal now (base units), or null. */
+  challengerAppealStake?: string | null;
   status: CourtCaseStatus;
   /** 1, or 2 after an appeal. */
   round: number;
@@ -745,6 +747,10 @@ export const api = {
 
   getCase: (caseId: string) =>
     request<ApiResponse<CaseDetailData>>('GET', `/court/cases/${caseId}`),
+
+  // The network's settings (court windows, stakes and shares among them).
+  getParams: () =>
+    request<ApiResponse<{ params: Array<{ key: string; value: unknown }> }>>('GET', '/governance/params'),
 
   // Add to a case (challenger or defendant only).
   submitCaseArgument: (caseId: string, signer: Signer, post: { text: string; attachments: Array<{ name: string; hash: string }>; offers: Array<'call' | 'in_person'> }) =>

@@ -123,16 +123,24 @@ describe('state root registry', () => {
       'court_held_stakes',
       'court_juror_duty',
       'miner_jury_service',
+      'court_case_conflicts',
+      'court_jury_pool',
+      'court_deferred_payouts',
     ]) {
       const spec = STATE_TABLES.find((s) => s.table === t);
       assert.ok(spec, `${t} is consensus state`);
       assert.ok(!(t in EXCLUDED_TABLES), `${t} cannot be both hashed and excluded`);
+      // Every column comes from block data, so every column is hashed, or
+      // (a post's text, files and offers) committed through a hashed digest.
+      const viaDigest = t === 'court_arguments' ? ['text', 'attachments', 'offers'] : [];
+      assert.deepEqual(Object.keys(spec.excludedColumns ?? {}).sort(), [...viaDigest].sort());
       assert.deepEqual(
-        [...spec.columns].sort(),
+        [...spec.columns, ...viaDigest].sort(),
         columnsOf(db, t).sort(),
         `${t}: every column comes from block data, so every column is hashed`,
       );
     }
+    assert.ok(STATE_TABLES.find((s) => s.table === 'court_arguments')!.columns.includes('content_hash'));
     assert.ok(!STATE_TABLES.some((s) => s.table === 'pending_court_operations'));
     assert.ok(!('court_jury' in EXCLUDED_TABLES), 'the node-local court table is gone');
     db.close();

@@ -103,8 +103,11 @@ import {
 import {
   chainBinding,
   computeCourtOperationsHash,
+  courtOpContentKey,
+  courtOpWireBytes,
   courtOperationShapeProblem,
   verifyCourtOperation,
+  MAX_COURT_LANE_BYTES,
   MAX_COURT_OPS_PER_BLOCK,
   type CourtOperation,
 } from '../court/court-operation.js';
@@ -863,13 +866,18 @@ function courtLaneProblem(payload: IncomingBlockPayload): string | null {
   if (ops.length > MAX_COURT_OPS_PER_BLOCK) {
     return `courtOperations carries ${ops.length} entries, more than ${MAX_COURT_OPS_PER_BLOCK}`;
   }
-  const sigs = new Set<string>();
+  const keys = new Set<string>();
   const defendants = new Set<string>();
+  let bytes = 0;
   for (const op of ops) {
-    if (sigs.has(op.signature)) return 'courtOperations repeats an operation';
-    sigs.add(op.signature);
+    // One operation once, however its signature is written (court-operation.ts courtOpContentKey).
+    const key = courtOpContentKey(op);
+    if (keys.has(key)) return 'courtOperations repeats an operation';
+    keys.add(key);
+    bytes += courtOpWireBytes(op);
     if (op.type === 'court_file') defendants.add(op.defendantId);
   }
+  if (bytes > MAX_COURT_LANE_BYTES) return `courtOperations carries ${bytes} bytes, more than ${MAX_COURT_LANE_BYTES}`;
   for (const tx of payload.transactions ?? []) {
     if (tx && tx.pointType === 'earned' && defendants.has(tx.from)) {
       return `block files a court case against ${tx.from} and also carries an earned payment from it`;

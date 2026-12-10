@@ -11,7 +11,7 @@
 //   - one message limit, MAX_MESSAGE_BYTES (16 MiB), on inbound and outbound
 //     sockets, and nothing larger is sent;
 //   - a block limit, MAX_BLOCK_BYTES (8 MiB), checked in block validation
-//     before anyone votes (a consensus rule: CHAIN_RULES_VERSION 2026-12-09.11);
+//     before anyone votes (a consensus rule: CHAIN_RULES_VERSION 2026-12-09.12);
 //   - proposers fill blocks to BLOCK_BUILD_BUDGET_BYTES (6 MiB), lane by
 //     lane, and leave the rest queued;
 //   - sync replies stop at SYNC_REPLY_MAX_BYTES (always at least one block),
@@ -46,6 +46,7 @@ import { chainDomain } from '../src/core/chain-domain.js';
 import { makeValidator, freshValidatorDb, appendCertifiedBlock } from './helpers/bft-chain.js';
 import { ManualClock, BusPeer, candidatePayload, voteFrom } from './helpers/consensus-harness.js';
 import { PRECISION } from '../src/core/constants.js';
+import { MAX_COURT_LANE_BYTES } from '../src/court/court-operation.js';
 
 const cleanups: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
@@ -70,6 +71,14 @@ describe('the limits leave room for each other', () => {
     const raw = createMessage('blocks', [entry], 'node-1', v.identity);
     assert.ok(Buffer.byteLength(raw) <= MAX_MESSAGE_BYTES, `${Buffer.byteLength(raw)} bytes`);
     assert.ok(BLOCK_BUILD_BUDGET_BYTES < MAX_BLOCK_BYTES && SYNC_REPLY_MAX_BYTES < MAX_MESSAGE_BYTES);
+  });
+
+  it('a full court lane fits in the build budget with room for the other lanes', () => {
+    // The court lane has its own cap (court-operation.ts); a block carrying a
+    // full court lane must still leave most of the build budget for payments
+    // and the other lanes, and stay well under the size limit validators enforce.
+    assert.ok(MAX_COURT_LANE_BYTES * 2 < BLOCK_BUILD_BUDGET_BYTES, `court lane ${MAX_COURT_LANE_BYTES} vs budget ${BLOCK_BUILD_BUDGET_BYTES}`);
+    assert.ok(BLOCK_BUILD_BUDGET_BYTES <= MAX_BLOCK_BYTES && MAX_BLOCK_BYTES * 2 <= MAX_MESSAGE_BYTES);
   });
 
   it('a block is measured without the proofs it carries about other blocks', () => {

@@ -1,23 +1,37 @@
 // The court's clock. Runs at the end of every committed block's operations,
 // with the block's timestamp and height, on the live commit path and on
 // catch-up sync alike, so every deadline passes at the same block on every
-// node. At most one step per case per block, in filing order.
+// node. At most one step per case per block, in filing order, and at most
+// MAX_JURY_DRAWS_PER_BLOCK jury draws per block (a draw reads every miner; the
+// rest wait a block, their seeds fixed, so waiting changes no jury).
 
 import type { DatabaseSync } from 'node:sqlite';
 import { getCourtCase, moveToJury, type CourtCaseRow } from './case-apply.js';
-import { drawJury } from './jury.js';
+import { drawJury, juryDrawHeight, MAX_JURY_DRAWS_PER_BLOCK } from './jury.js';
 import { appealCannotSeat, dismissCase, finishRound, settleCase } from './settlement.js';
 import { roundVotes, seatedJurors } from './votes.js';
 import { OPEN_CASE_STATUSES } from './freeze.js';
 import { daysToSec } from './case-apply.js';
 
-function stepCase(db: DatabaseSync, c: CourtCaseRow, now: number, height: number): void {
+/** Work one block's sweep may still do. Made fresh for every block apply (apply-operations.ts). */
+export interface CourtSweepBudget {
+  draws: number;
+}
+
+export function newCourtSweepBudget(): CourtSweepBudget {
+  return { draws: MAX_JURY_DRAWS_PER_BLOCK };
+}
+
+function stepCase(db: DatabaseSync, c: CourtCaseRow, now: number, height: number, budget: CourtSweepBudget): void {
   switch (c.status) {
     case 'arbitration':
-      if (now >= c.arbitrationDeadline) moveToJury(db, c.id, height);
+      if (now >= c.arbitrationDeadline) moveToJury(db, c.id, height, now);
       return;
     case 'jury_pending': {
-      if (c.jurySeedHeight === null || height <= c.jurySeedHeight) return;
+      const drawAt = juryDrawHeight(c);
+      if (drawAt === null || height < drawAt) return;
+      if (budget.draws <= 0) return;
+      budget.draws--;
       if (c.round === 1) {
         if (drawJury(db, c, now) === 0) dismissCase(db, c, 'too few eligible jurors to hear the case', now, height);
       } else {
@@ -71,7 +85,13 @@ export function openCaseIdsInOrder(db: DatabaseSync): string[] {
  * skips a case that throws (the conservation check, for one): chain state
  * only, so every node skips the same case, and it is retried next block.
  */
-export function stepCourtCase(db: DatabaseSync, caseId: string, blockTimestampSec: number, height: number): void {
+export function stepCourtCase(
+  db: DatabaseSync,
+  caseId: string,
+  blockTimestampSec: number,
+  height: number,
+  budget: CourtSweepBudget = newCourtSweepBudget(),
+): void {
   const c = getCourtCase(db, caseId);
-  if (c) stepCase(db, c, blockTimestampSec, height);
+  if (c) stepCase(db, c, blockTimestampSec, height, budget);
 }

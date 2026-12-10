@@ -77,7 +77,7 @@ describe('sealed voting', () => {
   });
 
   it('no-shows forfeit their stake to the majority and sit out later juries; every node agrees', () => {
-    const net = makeCourtNetwork({ jurors: 3 });
+    const net = makeCourtNetwork({ jurors: 6 });
     const nodes = [openCourtNode(net), openCourtNode(net), openCourtNode(net)];
     const caseId = fileCase(net, nodes);
     const jury = seatJury(net, nodes, caseId);

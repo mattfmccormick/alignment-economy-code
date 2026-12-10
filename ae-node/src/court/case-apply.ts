@@ -18,6 +18,7 @@
 
 import type { DatabaseSync } from 'node:sqlite';
 import { getAccount } from '../core/account.js';
+import { isFrozen } from './freeze.js';
 import { getMinerByAccount } from '../mining/registration.js';
 import { getNumberParam } from '../config/params.js';
 import {
@@ -39,6 +40,8 @@ import { frozenProblem, openCaseAgainst } from './freeze.js';
 import { challengeFloor, creditEarned, lockStake, stakeFor, takeLocked, unlockStake } from './stakes.js';
 import { applyVoteCommit, applyVoteReveal, voteCommitProblem, voteRevealProblem } from './votes.js';
 import { applyAppeal, appealProblem } from './settlement.js';
+import { MIN_JURY, prospectivePoolSize, recordCaseConflicts, snapshotJuryPool } from './jury.js';
+import { courtArgumentContentHash } from './argument-hash.js';
 
 /** Blocks between the one that moves a case to trial and the one whose hash seeds its jury. */
 export const JURY_SEED_DELAY = 2;
@@ -161,6 +164,49 @@ export function listCourtArguments(db: DatabaseSync, caseId: string): CourtArgum
   }));
 }
 
+/**
+ * The stored form of a post's files: rebuilt field by field as {name, hash}, in
+ * that order, never the object as it arrived. The signature, the lane hash and
+ * the block's content digest all see a file as its two values, so two copies of
+ * one block whose files list the keys in a different order (hash before name)
+ * are the same block to every check. Storing the arrived JSON would write
+ * different text on different nodes, and court_arguments is in the state root:
+ * the roots would split. Offers need no rebuild: they are strings, in the
+ * signed order.
+ */
+export function canonicalAttachmentsJson(attachments: CourtAttachment[]): string | null {
+  if (attachments.length === 0) return null;
+  return JSON.stringify(attachments.map((a) => ({ name: a.name, hash: a.hash })));
+}
+
+/** Characters (as JavaScript counts them) one party may post across one case. */
+export const MAX_TEXT_CHARS_PER_PARTY = 50_000;
+
+/** Days after a case closes before its posts are pruned from chain state (they stay in the block bodies). */
+export const ARGUMENT_RETENTION_DAYS = 90;
+/** Closed cases one block prunes at most. */
+export const MAX_ARGUMENT_PRUNES_PER_BLOCK = 20;
+
+/**
+ * Delete the posts of cases closed more than ARGUMENT_RETENTION_DAYS ago (by
+ * block time), oldest first, a bounded number of cases per block. Every node
+ * runs it at the same block, so the state root stays shared; the posts remain
+ * readable in the blocks that carried them.
+ */
+export function pruneClosedCaseArguments(db: DatabaseSync, blockTimestampSec: number): number {
+  const cutoff = blockTimestampSec - ARGUMENT_RETENTION_DAYS * 86_400;
+  const ids = db
+    .prepare(
+      `SELECT id FROM court_cases c WHERE closed_at IS NOT NULL AND closed_at < ?
+         AND EXISTS (SELECT 1 FROM court_arguments a WHERE a.case_id = c.id)
+       ORDER BY closed_at, id LIMIT ?`,
+    )
+    .all(cutoff, MAX_ARGUMENT_PRUNES_PER_BLOCK) as Array<{ id: string }>;
+  const del = db.prepare('DELETE FROM court_arguments WHERE case_id = ?');
+  for (const r of ids) del.run(r.id);
+  return ids.length;
+}
+
 function insertArgument(
   db: DatabaseSync,
   id: string,
@@ -174,9 +220,11 @@ function insertArgument(
   height: number,
 ): void {
   const seq = (db.prepare('SELECT COALESCE(MAX(seq), 0) + 1 AS s FROM court_arguments WHERE case_id = ?').get(caseId) as { s: number }).s;
+  const attachmentsJson = canonicalAttachmentsJson(attachments);
+  const offersJson = offers.length > 0 ? JSON.stringify(offers) : null;
   db.prepare(
-    `INSERT INTO court_arguments (id, case_id, seq, submitter_id, role, text, attachments, offers, created_at, height)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO court_arguments (id, case_id, seq, submitter_id, role, text, attachments, offers, created_at, height, content_hash)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     caseId,
@@ -184,10 +232,11 @@ function insertArgument(
     submitterId,
     role,
     text,
-    attachments.length > 0 ? JSON.stringify(attachments) : null,
-    offers.length > 0 ? JSON.stringify(offers) : null,
+    attachmentsJson,
+    offersJson,
     now,
     height,
+    courtArgumentContentHash(text, attachmentsJson, offersJson),
   );
 }
 
@@ -231,7 +280,78 @@ export function releaseHeldStakes(db: DatabaseSync, caseId: string, now: number)
   db.prepare('DELETE FROM court_held_stakes WHERE case_id = ?').run(caseId);
 }
 
-/** Close a case for good. */
+// ─── Payouts from a frozen challenger ──────────────────────────────────────
+//
+// A challenger who is a defendant elsewhere is frozen: their points cannot
+// leave. Without this, ending their own earlier case would still pay the other
+// side out of their stakes (a withdrawal fee, a dismissal fee, the share of a
+// lost case), and an accomplice could collect points the freeze should hold.
+// So while the payer is frozen the payout stays in the payer's locked balance,
+// recorded in court_deferred_payouts, until the payer's own case ends.
+
+/**
+ * Pay `amount` of `payerId`'s locked stake to `recipientId`, or, while the
+ * payer is frozen, hold it. Returns the amount accounted for (paid or held),
+ * at most what is locked.
+ */
+export function payFromStake(
+  db: DatabaseSync,
+  caseId: string,
+  kind: string,
+  payerId: string,
+  recipientId: string,
+  amount: bigint,
+  now: number,
+): bigint {
+  if (amount <= 0n) return 0n;
+  const locked = getAccount(db, payerId)?.lockedBalance ?? 0n;
+  const due = amount < locked ? amount : locked;
+  if (due <= 0n) return 0n;
+  if (isFrozen(db, payerId)) {
+    db.prepare(
+      'INSERT INTO court_deferred_payouts (id, case_id, holder_id, recipient_id, amount, kind, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    ).run(`${caseId}:${kind}`, caseId, payerId, recipientId, due.toString(), kind, now);
+    return due;
+  }
+  creditEarned(db, recipientId, takeLocked(db, payerId, due), 'court_compensation', `court:${caseId}:${kind}`, now);
+  return due;
+}
+
+export interface DeferredPayout {
+  id: string;
+  caseId: string;
+  recipientId: string;
+  amount: bigint;
+  kind: string;
+}
+
+export function deferredPayoutsHeldBy(db: DatabaseSync, holderId: string): DeferredPayout[] {
+  return (
+    db.prepare('SELECT id, case_id, recipient_id, amount, kind FROM court_deferred_payouts WHERE holder_id = ? ORDER BY id').all(holderId) as Array<{
+      id: string;
+      case_id: string;
+      recipient_id: string;
+      amount: string;
+      kind: string;
+    }>
+  ).map((r) => ({ id: r.id, caseId: r.case_id, recipientId: r.recipient_id, amount: BigInt(r.amount), kind: r.kind }));
+}
+
+/**
+ * The holder's own case has ended. `release`: pay every held payout to its
+ * recipient. Otherwise (found not human) the rows go and the amounts are taken
+ * with the rest of the holder's locked balance by the caller.
+ */
+export function endDeferredPayouts(db: DatabaseSync, holderId: string, release: boolean, now: number): void {
+  if (release) {
+    for (const p of deferredPayoutsHeldBy(db, holderId)) {
+      creditEarned(db, p.recipientId, takeLocked(db, holderId, p.amount), 'court_compensation', `court:${p.caseId}:${p.kind}:released`, now);
+    }
+  }
+  db.prepare('DELETE FROM court_deferred_payouts WHERE holder_id = ?').run(holderId);
+}
+
+/** Close a case for good. Its working rows (filing-time conflicts, any pool snapshot) go with it. */
 export function closeCase(
   db: DatabaseSync,
   caseId: string,
@@ -244,11 +364,18 @@ export function closeCase(
   db.prepare(
     'UPDATE court_cases SET status = ?, outcome = ?, outcome_reason = ?, closed_at = ?, closed_height = ? WHERE id = ?',
   ).run(status, outcome, reason, now, height, caseId);
+  db.prepare('DELETE FROM court_case_conflicts WHERE case_id = ?').run(caseId);
+  db.prepare('DELETE FROM court_jury_pool WHERE case_id = ?').run(caseId);
 }
 
-/** Move a case to trial: the jury is drawn from a block that does not exist yet. */
-export function moveToJury(db: DatabaseSync, caseId: string, height: number): void {
+/**
+ * Move a case to trial: the jury is drawn from a block that does not exist
+ * yet, out of the pool fixed here, in this block (court/jury.ts).
+ */
+export function moveToJury(db: DatabaseSync, caseId: string, height: number, now: number): void {
   db.prepare("UPDATE court_cases SET status = 'jury_pending', jury_seed_height = ? WHERE id = ?").run(height + JURY_SEED_DELAY, caseId);
+  const c = getCourtCase(db, caseId)!;
+  snapshotJuryPool(db, c, c.round, now);
 }
 
 // ─── Filing ────────────────────────────────────────────────────────────────
@@ -270,27 +397,54 @@ function fileProblem(db: DatabaseSync, op: CourtOpFile, now: number): string | n
   if (defendant.type !== 'individual') return 'only individual accounts can be challenged';
   if (op.caseType === 'duplicate_account') {
     if (op.counterpartId === op.accountId || op.counterpartId === op.defendantId) return 'the other account must be a third account';
-    if (!getAccount(db, op.counterpartId)) return 'the other account does not exist';
+    // The earlier account of the same person: a real, open individual account
+    // that joined before the defendant. Without this rule the challenger could
+    // name any well-connected account as the counterpart and empty the jury
+    // pool through its vouches.
+    const counterpart = getAccount(db, op.counterpartId);
+    if (!counterpart) return 'the other account does not exist';
+    if (!counterpart.isActive || counterpart.type !== 'individual') return 'the other account must be an open individual account';
+    if (!(counterpart.createdAt < defendant.createdAt)) return 'the other account must have joined before the defendant';
   }
   if (openCaseAgainst(db, op.defendantId)) return 'this account already has an open case against it';
-  const protectedUntil = db
-    .prepare(
-      "SELECT MAX(closed_at) AS t FROM court_cases WHERE defendant_id = ? AND status = 'settled' AND final_verdict = 'innocent'",
-    )
-    .get(op.defendantId) as { t: number | null };
-  if (protectedUntil.t !== null && now < protectedUntil.t + daysToSec(db, 'court.protection_window_days')) {
+  // Found human: protected from the same challenger for
+  // court.protection_window_days, and from everyone else for the shorter
+  // court.protection_window_others_days, so a friendly miner cannot buy a
+  // long immunity with a weak case, and a real problem can still be raised.
+  const innocent = (challenger: string | null) =>
+    (
+      db
+        .prepare(
+          "SELECT MAX(closed_at) AS t FROM court_cases WHERE defendant_id = ? AND status = 'settled' AND final_verdict = 'innocent'" +
+            (challenger === null ? '' : ' AND challenger_id = ?'),
+        )
+        .get(...(challenger === null ? [op.defendantId] : [op.defendantId, challenger])) as { t: number | null }
+    ).t;
+  const bySameChallenger = innocent(op.accountId);
+  if (bySameChallenger !== null && now < bySameChallenger + daysToSec(db, 'court.protection_window_days')) {
+    return 'you challenged this account before and it was found human; it is protected from your challenges for now';
+  }
+  const byAnyone = innocent(null);
+  if (byAnyone !== null && now < byAnyone + daysToSec(db, 'court.protection_window_others_days')) {
     return 'this account was found human recently and is protected from new challenges';
   }
-  const withdrew = db
-    .prepare("SELECT MAX(closed_at) AS t FROM court_cases WHERE challenger_id = ? AND defendant_id = ? AND status = 'withdrawn'")
+  // A withdrawal or a dismissal starts the same cooldown: the same challenger
+  // cannot freeze the same account again right away.
+  const ended = db
+    .prepare("SELECT MAX(closed_at) AS t FROM court_cases WHERE challenger_id = ? AND defendant_id = ? AND status IN ('withdrawn', 'dismissed')")
     .get(op.accountId, op.defendantId) as { t: number | null };
-  if (withdrew.t !== null && now < withdrew.t + daysToSec(db, 'court.refile_cooldown_days')) {
-    return 'you withdrew a case against this account recently; wait before filing again';
+  if (ended.t !== null && now < ended.t + daysToSec(db, 'court.refile_cooldown_days')) {
+    return 'your last case against this account ended without a verdict recently; wait before filing again';
   }
   const binding = chainBinding(db);
   if (db.prepare('SELECT 1 FROM court_cases WHERE id = ?').get(deriveCaseId(op, binding))) return 'this filing was already applied';
   if (stakeFor(challenger.earnedBalance, op.stakePercent, challengeFloor(db)) === null) {
     return 'not enough earned points for the stake (the minimum stake applies whatever percentage is chosen)';
+  }
+  // A case nobody could hear is only a free freeze. Refuse it now rather than
+  // dismiss it a week later.
+  if (prospectivePoolSize(db, op.accountId, op.defendantId, op.counterpartId === '' ? null : op.counterpartId, now) < MIN_JURY) {
+    return `fewer than ${MIN_JURY} miners could sit on a jury for this case right now, so it cannot be filed`;
   }
   return null;
 }
@@ -320,6 +474,7 @@ function applyFile(db: DatabaseSync, op: CourtOpFile, now: number, height: numbe
   party.run(caseId, 'challenger', op.accountId);
   party.run(caseId, 'defendant', op.defendantId);
   if (op.counterpartId !== '') party.run(caseId, 'counterpart', op.counterpartId);
+  recordCaseConflicts(db, caseId, [op.accountId, op.defendantId, ...(op.counterpartId !== '' ? [op.counterpartId] : [])]);
   lockStake(db, op.accountId, stake, `court:${caseId}:challenger-stake`, now);
   if (op.text.trim() !== '' || op.attachments.length > 0) {
     insertArgument(db, deriveArgumentId(op, binding), caseId, op.accountId, 'challenger', op.text, op.attachments, [], now, height);
@@ -344,6 +499,11 @@ function argueProblem(db: DatabaseSync, op: CourtOpArgue): string | null {
     db.prepare('SELECT COUNT(*) AS n FROM court_arguments WHERE case_id = ? AND submitter_id = ?').get(op.caseId, op.accountId) as { n: number }
   ).n;
   if (count >= MAX_ARGUMENTS_PER_PARTY) return `at most ${MAX_ARGUMENTS_PER_PARTY} posts per party per case`;
+  let used = op.text.length;
+  for (const r of db.prepare('SELECT text FROM court_arguments WHERE case_id = ? AND submitter_id = ?').all(op.caseId, op.accountId) as Array<{ text: string }>) {
+    used += r.text.length;
+  }
+  if (used > MAX_TEXT_CHARS_PER_PARTY) return `at most ${MAX_TEXT_CHARS_PER_PARTY} characters per party per case`;
   if (db.prepare('SELECT 1 FROM court_arguments WHERE id = ?').get(deriveArgumentId(op, chainBinding(db)))) {
     return 'this post was already applied';
   }
@@ -362,6 +522,9 @@ function withdrawProblem(db: DatabaseSync, op: CourtOpWithdraw): string | null {
   if (!c) return 'case not found';
   if (c.challengerId !== op.accountId) return 'only the challenger can withdraw a case';
   if (c.status !== 'arbitration') return 'a case can only be withdrawn before it goes to a jury';
+  // Frozen (a defendant elsewhere): the withdrawal fee would move points the
+  // freeze holds. The case waits for the challenger's own case to end.
+  if (isFrozen(db, op.accountId)) return 'you cannot withdraw while a case against your own account is open';
   return null;
 }
 
@@ -377,6 +540,8 @@ function applyWithdraw(db: DatabaseSync, op: CourtOpWithdraw, now: number, heigh
   creditEarned(db, c.defendantId, toDefendant, 'court_compensation', `court:${c.id}:withdrawal-fee`, now);
   unlockStake(db, c.challengerId, c.challengerStake - toDefendant, `court:${c.id}:withdrawn`, now);
   releaseHeldStakes(db, c.id, now);
+  // The defendant's freeze ends: payouts held from their own stakes go out.
+  endDeferredPayouts(db, c.defendantId, true, now);
   closeCase(db, c.id, 'withdrawn', 'withdrawn', 'the challenger withdrew the case', now, height);
 }
 
@@ -391,9 +556,9 @@ function demandTrialProblem(db: DatabaseSync, op: CourtOpDemandTrial): string | 
   return null;
 }
 
-function applyDemandTrial(db: DatabaseSync, op: CourtOpDemandTrial, height: number): void {
+function applyDemandTrial(db: DatabaseSync, op: CourtOpDemandTrial, now: number, height: number): void {
   db.prepare('UPDATE court_cases SET trial_demanded = 1 WHERE id = ?').run(op.caseId);
-  moveToJury(db, op.caseId, height);
+  moveToJury(db, op.caseId, height, now);
 }
 
 // ─── Dispatch ──────────────────────────────────────────────────────────────
@@ -444,7 +609,7 @@ export function applyCourtOperation(db: DatabaseSync, op: CourtOperation, blockT
       applyWithdraw(db, op, blockTimestampSec, height);
       break;
     case 'court_demand_trial':
-      applyDemandTrial(db, op, height);
+      applyDemandTrial(db, op, blockTimestampSec, height);
       break;
     case 'court_vote_commit':
       applyVoteCommit(db, op, blockTimestampSec);

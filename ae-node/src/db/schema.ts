@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
+import { courtArgumentContentHash } from '../court/argument-hash.js';
 
-export const SCHEMA_VERSION = 31;
+export const SCHEMA_VERSION = 32;
 
 // Evidence files an applicant uploads for a verification panel do NOT live in
 // this database (schema v28). They sit in a separate evidence database next to
@@ -144,6 +145,9 @@ export const COURT_TABLES = `
     offers TEXT,
     created_at INTEGER NOT NULL,
     height INTEGER NOT NULL,
+    -- sha256 over text, attachments and offers (schema v32): the state root
+    -- hashes this instead of the long text (court/case-apply.ts).
+    content_hash TEXT NOT NULL DEFAULT '',
     UNIQUE (case_id, seq)
   );
   CREATE TABLE IF NOT EXISTS court_held_stakes (
@@ -169,21 +173,67 @@ export const COURT_TABLES = `
     recorded_at INTEGER NOT NULL,
     PRIMARY KEY (case_id, round, juror_account_id)
   );
+  -- Who had an active vouch either way with a party at the filing block
+  -- (schema v32). The jury pool leaves them out; vouches made or pulled later
+  -- change nothing. Deleted when the case closes.
+  CREATE TABLE IF NOT EXISTS court_case_conflicts (
+    case_id TEXT NOT NULL,
+    account_id TEXT NOT NULL,
+    PRIMARY KEY (case_id, account_id)
+  );
+  -- The eligible pool of a case's jury round, fixed in the block that moves the
+  -- case to trial, before the seed is known (schema v32). The draw reads only
+  -- this; it is deleted once the draw has run.
+  CREATE TABLE IF NOT EXISTS court_jury_pool (
+    case_id TEXT NOT NULL,
+    round INTEGER NOT NULL,
+    juror_account_id TEXT NOT NULL,
+    miner_id TEXT NOT NULL,
+    PRIMARY KEY (case_id, round, juror_account_id)
+  );
+  -- Payouts held back from the stakes of a challenger who is frozen (a
+  -- defendant in another case) when their own case ends (schema v32). The
+  -- amount stays in the holder's locked balance until the holder's case ends:
+  -- found human (or dismissed, or withdrawn) pays the recipient; found not
+  -- human takes it with the rest of the holder's points.
+  CREATE TABLE IF NOT EXISTS court_deferred_payouts (
+    id TEXT PRIMARY KEY,
+    case_id TEXT NOT NULL,
+    holder_id TEXT NOT NULL,
+    recipient_id TEXT NOT NULL,
+    amount TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  -- This node's queue (schema v32 shape). source: 'local' (this node's API) or
+  -- 'peer:<key>' (gossip, by the sender's authenticated key), for per-source
+  -- shares. op_key: hash of the operation's canonical fields, one row per
+  -- operation however its signature is written. op_timestamp: when it was
+  -- signed (staleness is judged on this, not on created_at). op_bytes: its
+  -- wire size, for the block lane's byte budget.
   CREATE TABLE IF NOT EXISTS pending_court_operations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     account_id TEXT NOT NULL,
     signature TEXT NOT NULL UNIQUE,
     op_json TEXT NOT NULL,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    source TEXT NOT NULL DEFAULT 'local',
+    op_key TEXT NOT NULL UNIQUE,
+    op_timestamp INTEGER NOT NULL,
+    op_bytes INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS idx_court_cases_defendant ON court_cases(defendant_id, status);
   CREATE INDEX IF NOT EXISTS idx_court_cases_status ON court_cases(status);
   CREATE INDEX IF NOT EXISTS idx_court_parties_account ON court_case_parties(account_id);
   CREATE INDEX IF NOT EXISTS idx_court_jurors_account ON court_jurors(juror_account_id);
   CREATE INDEX IF NOT EXISTS idx_court_arguments_case ON court_arguments(case_id, seq);
+  CREATE INDEX IF NOT EXISTS idx_court_cases_closed ON court_cases(closed_at);
+  CREATE INDEX IF NOT EXISTS idx_court_deferred_holder ON court_deferred_payouts(holder_id);
   CREATE INDEX IF NOT EXISTS idx_court_held_account ON court_held_stakes(account_id);
   CREATE INDEX IF NOT EXISTS idx_court_duty_account ON court_juror_duty(juror_account_id, recorded_at);
   CREATE INDEX IF NOT EXISTS idx_pending_court_ops_created ON pending_court_operations(created_at);
+  CREATE INDEX IF NOT EXISTS idx_pending_court_ops_source ON pending_court_operations(source, id);
+  CREATE INDEX IF NOT EXISTS idx_pending_court_ops_signed ON pending_court_operations(op_timestamp);
 `;
 
 const TABLES = `
@@ -1461,5 +1511,26 @@ function runMigrations(db: DatabaseSync, from: number, _to: number): void {
       "UPDATE pending_panel_operations SET op_type = json_extract(op_json, '$.type') WHERE op_type IS NULL AND json_valid(op_json)",
     );
     db.exec(V31_INDEXES);
+  }
+  if (from < 32) {
+    // Court fixes (wave 4). The node-local court queue gains its source, a
+    // content key, the signing time and the wire size; its rows are only
+    // waiting operations, so it is rebuilt empty (senders resend what never
+    // landed). New court consensus tables come from COURT_TABLES.
+    db.exec('DROP TABLE IF EXISTS pending_court_operations');
+    const argCols = db.prepare('PRAGMA table_info(court_arguments)').all() as Array<{ name: string }>;
+    if (argCols.length > 0 && !argCols.some((c) => c.name === 'content_hash')) {
+      db.exec("ALTER TABLE court_arguments ADD COLUMN content_hash TEXT NOT NULL DEFAULT ''");
+      const fill = db.prepare('UPDATE court_arguments SET content_hash = ? WHERE id = ?');
+      for (const r of db.prepare('SELECT id, text, attachments, offers FROM court_arguments').all() as Array<{
+        id: string;
+        text: string;
+        attachments: string | null;
+        offers: string | null;
+      }>) {
+        fill.run(courtArgumentContentHash(r.text, r.attachments, r.offers), r.id);
+      }
+    }
+    db.exec(COURT_TABLES);
   }
 }

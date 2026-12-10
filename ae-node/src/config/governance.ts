@@ -106,16 +106,13 @@ export const PARAM_GOVERNANCE: Record<string, ParamSpec> = {
   'court.juror_min_percent_human':         { class: 'bounded', low: 50, high: 100, description: 'Minimum percent-human score to sit on a jury' },
   'court.no_show_suspension_days':         { class: 'bounded', low: 0, high: 365, integer: true, description: 'Days a juror who never voted sits out of jury draws' },
   'court.min_challenge_stake_points':      { class: 'bounded', low: 0, high: 14400, description: 'Minimum challenge stake (points), whatever percentage is chosen' },
-  'court.refile_cooldown_days':            { class: 'bounded', low: 0, high: 365, integer: true, description: 'Days before a challenger who withdrew may refile against the same defendant' },
-  'court.jury_wait_days':                  { class: 'bounded', low: 1, high: 30, integer: true, description: 'Days a case waits for a jury before neutral dismissal' },
-  'court.bounty_percent':                  { class: 'bounded', low: 5, high: 35, description: 'Fraud bounty (% of condemned balance)' },
-  'court.burn_percent':                    { class: 'bounded', low: 65, high: 95, description: 'Burn (% of condemned balance, 100 - bounty)' },
-  'court.protection_window_days':          { class: 'bounded', low: 30, high: 365, integer: true, description: 'Post-case protection window (days)' },
+  'court.refile_cooldown_days':            { class: 'bounded', low: 0, high: 365, integer: true, description: 'Days before a challenger whose case was withdrawn or dismissed may refile against the same defendant' },
+  'court.bounty_percent':                  { class: 'bounded', low: 5, high: 35, description: 'Fraud bounty (% of condemned balance; the rest is burned)' },
+  'court.protection_window_days':          { class: 'bounded', low: 30, high: 365, integer: true, description: 'Days a defendant found human is protected from the same challenger' },
+  'court.protection_window_others_days':   { class: 'bounded', low: 0, high: 365, integer: true, description: 'Days a defendant found human is protected from every other challenger' },
   'court.max_appeals':                     { class: 'bounded', low: 0, high: 2, integer: true, description: 'Maximum appeals allowed' },
   'court.appeal_window_days':              { class: 'open', low: 1, high: 90, genesisLow: 0.001, description: 'Appeal filing window (days)' },
-  'court.evidence_deadline_days':          { class: 'open', low: 1, high: 90, integer: true, description: 'Evidence submission deadline (days)' },
   'court.forfeited_challenger_def_share':  { class: 'bounded', low: 0.25, high: 0.75, description: 'Defendant share of forfeited challenger stake' },
-  'court.duplicate_penalty_multiplier':    { class: 'bounded', low: 1, high: 4, description: 'Duplicate-account penalty multiplier (x overlap days x 1,440)' },
 
   // ── Governance ────────────────────────────────────────────────────
 

@@ -205,6 +205,24 @@ const ALLOWED_KEYS: Record<CourtOperationType, readonly string[]> = {
   court_appeal: ['type', 'accountId', 'timestamp', 'signature', 'caseId', 'stakePercent'],
 };
 
+/**
+ * Text the court stores: well-formed Unicode (no lone surrogate halves) and no
+ * control characters except tab, line feed and carriage return (and none at
+ * all in file names). Control characters serve no reader, and in JSON each
+ * one costs six bytes, so they would let a post outgrow its character limit
+ * on the wire.
+ */
+// eslint-disable-next-line no-control-regex
+const TEXT_FORBIDDEN_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+// eslint-disable-next-line no-control-regex
+const NAME_FORBIDDEN_RE = /[\u0000-\u001f\u007f-\u009f]/;
+
+function textProblem(v: unknown): string | null {
+  if (typeof v !== 'string' || v.length > MAX_ARGUMENT_CHARS) return `text must be at most ${MAX_ARGUMENT_CHARS} characters`;
+  if (TEXT_FORBIDDEN_RE.test(v)) return 'text may not contain control characters (other than tabs and line breaks) or broken characters';
+  return null;
+}
+
 function attachmentsProblem(raw: unknown): string | null {
   if (!Array.isArray(raw)) return 'attachments must be a list';
   if (raw.length > MAX_ATTACHMENTS) return `at most ${MAX_ATTACHMENTS} files per post`;
@@ -216,6 +234,7 @@ function attachmentsProblem(raw: unknown): string | null {
     if (typeof name !== 'string' || name.trim() !== name || name.length < 1 || name.length > 200) {
       return 'each file needs a trimmed name of 1 to 200 characters';
     }
+    if (NAME_FORBIDDEN_RE.test(name) || TEXT_FORBIDDEN_RE.test(name)) return 'file names may not contain control characters or broken characters';
     if (typeof hash !== 'string' || !HEX64_RE.test(hash)) return 'each file needs its SHA-256 fingerprint (64 lowercase hex)';
   }
   return null;
@@ -256,11 +275,13 @@ export function courtOperationShapeProblem(raw: unknown): string | null {
       }
       const p = percentProblem(op.stakePercent);
       if (p) return p;
-      if (typeof op.text !== 'string' || op.text.length > MAX_ARGUMENT_CHARS) return `text must be at most ${MAX_ARGUMENT_CHARS} characters`;
+      const t = textProblem(op.text);
+      if (t) return t;
       return attachmentsProblem(op.attachments);
     }
     case 'court_argue': {
-      if (typeof op.text !== 'string' || op.text.length > MAX_ARGUMENT_CHARS) return `text must be at most ${MAX_ARGUMENT_CHARS} characters`;
+      const t = textProblem(op.text);
+      if (t) return t;
       const a = attachmentsProblem(op.attachments);
       if (a) return a;
       if (!Array.isArray(op.offers) || op.offers.length > 2) return 'offers must be a list of call and/or in_person';
@@ -269,7 +290,7 @@ export function courtOperationShapeProblem(raw: unknown): string | null {
         if (typeof o !== 'string' || !OFFERS.has(o) || seen.has(o)) return 'offers must be a list of call and/or in_person, each once';
         seen.add(o);
       }
-      if (op.text.trim() === '' && (op.attachments as unknown[]).length === 0 && op.offers.length === 0) {
+      if ((op.text as string).trim() === '' && (op.attachments as unknown[]).length === 0 && op.offers.length === 0) {
         return 'an argument needs text, a file or an offer to meet';
       }
       return null;
@@ -338,60 +359,154 @@ export function courtTimestampProblem(op: CourtOperation, nowSec: number): strin
   return null;
 }
 
-/** Order-dependent hash of the lane (apply order matters), folded into the block hash. */
+/**
+ * Order-dependent hash of the lane (apply order matters), folded into the block
+ * hash. It covers each operation's canonical fields (the same positional list
+ * the signature covers, so every value of the operation and nothing about how
+ * its JSON was laid out) plus the signature. Anything the lane hash does not
+ * fix (the key order inside a file object) must never reach a consensus table
+ * as arrived: case-apply.ts stores a rebuilt form.
+ */
 export function computeCourtOperationsHash(ops: CourtOperation[]): string {
   if (ops.length === 0) return sha256('no-court-operations');
   // Signatures included: case and argument ids come from them.
   return sha256(JSON.stringify(ops.map((op) => [fieldsFor(op), op.signature])));
 }
 
+
+/**
+ * What an operation says, without its signature: the hash of its canonical
+ * fields. Two copies of one operation with differently encoded signatures have
+ * the same key, so the queue and the block lane treat them as one operation.
+ */
+export function courtOpContentKey(op: CourtOperation): string {
+  return sha256(`ae.court.opkey.v1|${JSON.stringify(fieldsFor(op))}`);
+}
+
+/** Bytes an operation takes on the wire (its JSON, UTF-8). The block lane has a budget of these. */
+export function courtOpWireBytes(op: CourtOperation): number {
+  return Buffer.byteLength(JSON.stringify(op), 'utf8');
+}
+
+/**
+ * Wire bytes of court operations one block may carry, so a full lane stays far
+ * below the block build budget and size limit (core/block-size.ts: 6 MiB and
+ * 8 MiB of block content, inside a 16 MiB peer message). A signed vote is
+ * about 7 KB (the ML-DSA-65 signature is most of it), so 200 votes fit; the
+ * largest argument is about 30 KB, so about 65 of those do. The producer stops
+ * filling at this budget (court/admission.ts) and a block over it is refused
+ * (network/block-validator.ts).
+ */
+export const MAX_COURT_LANE_BYTES = 2_000_000;
+
 // ─── Persisted queue ───────────────────────────────────────────────────────
+
+/** Who put an operation in this node's queue: this node's own API, or a peer (by its authenticated key). */
+export type CourtOpSource = 'local' | `peer:${string}`;
+
+/** Operations from peers stop being taken past this many queued, keeping the rest of the queue for this node's own users. */
+export const PEER_COURT_QUEUE_LIMIT = 1500;
+/** Operations one peer may have waiting here. */
+export const MAX_PENDING_COURT_OPS_PER_PEER = 200;
+
+/** Why the queue cannot take this operation now, or null. */
+export function courtQueueProblem(db: DatabaseSync, op: CourtOperation, source: CourtOpSource = 'local'): string | null {
+  const count = (sql: string, ...args: string[]) => (db.prepare(sql).get(...args) as { c: number }).c;
+  if (db.prepare('SELECT 1 FROM pending_court_operations WHERE op_key = ?').get(courtOpContentKey(op))) return 'already queued';
+  const total = count('SELECT COUNT(*) AS c FROM pending_court_operations');
+  if (total >= MAX_PENDING_COURT_OPS) return 'the court queue is full; try again shortly';
+  if (count('SELECT COUNT(*) AS c FROM pending_court_operations WHERE account_id = ?', op.accountId) >= MAX_PENDING_COURT_OPS_PER_ACCOUNT) {
+    return `this account already has ${MAX_PENDING_COURT_OPS_PER_ACCOUNT} court operations waiting`;
+  }
+  if (source !== 'local') {
+    if (total >= PEER_COURT_QUEUE_LIMIT) return "the court queue is nearly full; keeping the rest for this node's own users";
+    if (count('SELECT COUNT(*) AS c FROM pending_court_operations WHERE source = ?', source) >= MAX_PENDING_COURT_OPS_PER_PEER) {
+      return `this peer already has ${MAX_PENDING_COURT_OPS_PER_PEER} court operations waiting here`;
+    }
+  }
+  return null;
+}
 
 /**
  * Queue a checked operation for the next block this node proposes. Returns
- * false when it is already queued or the queue is full (overall, or for this
- * account). Callers check the operation in full first (court/admission.ts).
+ * false when it is already queued or the queue is full (overall, for this
+ * account, or for this peer). Callers check the operation in full first
+ * (court/admission.ts).
  */
-export function enqueueCourtOperation(db: DatabaseSync, op: CourtOperation, nowSec = Math.floor(Date.now() / 1000)): boolean {
-  const total = (db.prepare('SELECT COUNT(*) AS c FROM pending_court_operations').get() as { c: number }).c;
-  if (total >= MAX_PENDING_COURT_OPS) return false;
-  const mine = (
-    db.prepare('SELECT COUNT(*) AS c FROM pending_court_operations WHERE account_id = ?').get(op.accountId) as { c: number }
-  ).c;
-  if (mine >= MAX_PENDING_COURT_OPS_PER_ACCOUNT) return false;
+export function enqueueCourtOperation(
+  db: DatabaseSync,
+  op: CourtOperation,
+  nowSec = Math.floor(Date.now() / 1000),
+  source: CourtOpSource = 'local',
+): boolean {
+  if (courtQueueProblem(db, op, source) !== null) return false;
   const res = db
-    .prepare('INSERT OR IGNORE INTO pending_court_operations (account_id, signature, op_json, created_at) VALUES (?, ?, ?, ?)')
-    .run(op.accountId, op.signature, JSON.stringify(op), nowSec);
+    .prepare(
+      `INSERT OR IGNORE INTO pending_court_operations (account_id, signature, op_json, created_at, source, op_key, op_timestamp, op_bytes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(op.accountId, op.signature, JSON.stringify(op), nowSec, source, courtOpContentKey(op), op.timestamp, courtOpWireBytes(op));
   return Number(res.changes) > 0;
 }
 
-export function drainCourtOperations(db: DatabaseSync, limit = 100): CourtOperation[] {
-  const rows = db
-    .prepare('SELECT op_json FROM pending_court_operations ORDER BY created_at ASC, id ASC LIMIT ?')
-    .all(Math.min(limit, MAX_COURT_OPS_PER_BLOCK)) as Array<{ op_json: string }>;
-  const out: CourtOperation[] = [];
-  for (const r of rows) {
-    try {
-      out.push(JSON.parse(r.op_json) as CourtOperation);
-    } catch {
-      /* a malformed row is skipped; removeStale drops it */
-    }
-  }
-  return out;
+export interface QueuedCourtOperation {
+  id: number;
+  op: CourtOperation | null;
+  bytes: number;
 }
 
-/** Drop operations a committed block carried (by signature: unique per operation). */
+/**
+ * Queued operations in the order a proposer considers them: this node's own
+ * users' first, then one from each peer in turn (each peer's oldest, then each
+ * peer's second, ...), so one source flooding the queue cannot crowd out the
+ * rest. Pages of `limit`, skipping the ids in `skip` (already taken or kept).
+ * A row whose JSON does not parse comes back with op null (the caller drops it).
+ */
+export function pageCourtQueue(db: DatabaseSync, skip: number[], limit: number): QueuedCourtOperation[] {
+  const rows = db
+    .prepare(
+      `SELECT id, op_json, op_bytes FROM (
+         SELECT id, op_json, op_bytes,
+                CASE WHEN source = 'local' THEN 0 ELSE 1 END AS grp,
+                ROW_NUMBER() OVER (PARTITION BY source ORDER BY id) AS rk
+           FROM pending_court_operations
+          WHERE id NOT IN (SELECT value FROM json_each(?))
+       )
+       ORDER BY grp ASC, rk ASC, id ASC
+       LIMIT ?`,
+    )
+    .all(JSON.stringify(skip), limit) as Array<{ id: number; op_json: string; op_bytes: number }>;
+  return rows.map((r) => {
+    let op: CourtOperation | null = null;
+    try {
+      op = JSON.parse(r.op_json) as CourtOperation;
+    } catch {
+      op = null;
+    }
+    return { id: r.id, op, bytes: r.op_bytes };
+  });
+}
+
+export function deleteQueuedCourtOperation(db: DatabaseSync, id: number): void {
+  db.prepare('DELETE FROM pending_court_operations WHERE id = ?').run(id);
+}
+
+/** Drop operations a committed block carried (by content: one operation, however its signature is written). */
 export function removeAppliedCourtOperations(db: DatabaseSync, applied: CourtOperation[]): number {
   let removed = 0;
-  const del = db.prepare('DELETE FROM pending_court_operations WHERE signature = ?');
-  for (const op of applied) removed += Number(del.run(op.signature).changes);
+  const del = db.prepare('DELETE FROM pending_court_operations WHERE op_key = ? OR signature = ?');
+  for (const op of applied) removed += Number(del.run(courtOpContentKey(op), op.signature).changes);
   return removed;
 }
 
-/** Drop queued operations too old to ever apply. */
+/**
+ * Drop queued operations too old to ever apply: by the time the operation was
+ * SIGNED (its own timestamp), which is what apply checks, not by when this node
+ * queued it. An operation signed a day ago and queued a minute ago is dead.
+ */
 export function removeStaleCourtOperations(db: DatabaseSync, nowSec: number): number {
   return Number(
-    db.prepare('DELETE FROM pending_court_operations WHERE created_at < ?').run(nowSec - SIGNED_OP_MAX_AGE_SEC).changes,
+    db.prepare('DELETE FROM pending_court_operations WHERE op_timestamp < ?').run(nowSec - SIGNED_OP_MAX_AGE_SEC).changes,
   );
 }
 
