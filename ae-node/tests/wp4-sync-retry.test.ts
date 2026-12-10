@@ -6,6 +6,10 @@
 // returns while syncing, the follower wedged until it reconnected. The watchdog
 // re-requests the outstanding batch a few times, then gives up and frees
 // isSyncing so a later startSync can try again.
+//
+// Since the December 2026 hardening the peer that gave no answer also cools
+// down, so that later try goes to another peer (or to the same one once the
+// cool-down is over).
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -39,19 +43,21 @@ async function until(cond: () => boolean, timeoutMs = 2000): Promise<boolean> {
 // A peer manager that advertises a higher chain but never answers get_blocks,
 // simulating a dropped sync reply. Records every batch request it receives.
 class SilentPeerManager {
-  sentBatches: Array<{ from: number; to: number }> = [];
+  sentBatches: Array<{ peer: string; from: number; to: number }> = [];
+  peers = [{ id: 'peer1', publicKey: '11'.repeat(32), blockHeight: 3 }];
   on(): void { /* ChainSync registers listeners we never fire */ }
-  getConnectedPeers(): Array<{ id: string; blockHeight: number }> {
-    return [{ id: 'peer1', blockHeight: 3 }];
+  getConnectedPeers(): Array<{ id: string; publicKey: string; blockHeight: number }> {
+    return this.peers;
   }
-  sendTo(_peerId: string, type: string, data: { fromHeight: number; toHeight: number }): void {
-    if (type === 'get_blocks') this.sentBatches.push({ from: data.fromHeight, to: data.toHeight });
+  sendTo(peerId: string, type: string, data: { fromHeight: number; toHeight: number }): void {
+    if (type === 'get_blocks') this.sentBatches.push({ peer: peerId, from: data.fromHeight, to: data.toHeight });
   }
   setBlockHeight(): void {}
   banPeer(): void {}
+  resetPeerHeight(): void {}
 }
 
-function makeSync(pm: SilentPeerManager) {
+function makeSync(pm: SilentPeerManager, peerCooldownMs?: number) {
   const db = freshDb();
   createGenesisBlock(db); // local head = block 0
   const set = new SqliteValidatorSet(db);
@@ -59,6 +65,7 @@ function makeSync(pm: SilentPeerManager) {
   return new ChainSync(db, pm as unknown as PeerManager, consensus, set, {
     batchTimeoutMs: 30,
     maxBatchRetries: 2,
+    peerCooldownMs,
   });
 }
 
@@ -83,7 +90,7 @@ describe('W4: catch-up sync retry + stall recovery', () => {
 
   it('can start a fresh sync after a stalled one gave up', async () => {
     const pm = new SilentPeerManager();
-    const sync = makeSync(pm);
+    const sync = makeSync(pm, 0); // no cool-down: the same peer may be asked again at once
 
     sync.startSync();
     await until(() => !sync.getState().isSyncing);
@@ -94,5 +101,21 @@ describe('W4: catch-up sync retry + stall recovery', () => {
     sync.startSync();
     assert.equal(sync.getState().isSyncing, true);
     assert.ok(pm.sentBatches.length > afterFirst, 'a fresh sync re-requests blocks');
+  });
+
+  it('the next sync after a stall asks a different peer while the silent one cools down', async () => {
+    const pm = new SilentPeerManager();
+    const sync = makeSync(pm);
+    sync.startSync();
+    await until(() => !sync.getState().isSyncing);
+    assert.equal(sync.isCoolingDown(pm.peers[0].publicKey), true);
+
+    sync.startSync();
+    assert.equal(sync.getState().isSyncing, false, 'the only peer ahead is cooling down: no sync yet');
+
+    pm.peers.push({ id: 'peer2', publicKey: '22'.repeat(32), blockHeight: 3 });
+    sync.startSync();
+    assert.equal(sync.getState().syncPeer, 'peer2');
+    assert.equal(pm.sentBatches.at(-1)?.peer, 'peer2');
   });
 });

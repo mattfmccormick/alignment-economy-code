@@ -29,6 +29,7 @@ import { payloadToBlock, type IncomingBlockPayload } from '../src/network/block-
 import { PeerManager, blockDedupKey } from '../src/network/peer.js';
 import { generateNodeIdentity } from '../src/network/node-identity.js';
 import { runTransaction } from '../src/db/connection.js';
+import { chainDomainFor } from '../src/core/consensus/chain-domain.js';
 import { makeValidator, freshValidatorDb, type TestValidator } from './helpers/bft-chain.js';
 import {
   ManualClock,
@@ -74,7 +75,9 @@ function setup(opts: { observer?: boolean } = {}) {
   producers.push(producer);
   producer.start();
   const real = candidatePayload({ number: 1, previousHash: genesis.hash, day: 1 });
-  return { db, set, local, remote, genesis, clock, peer, producer, failures, real };
+  // Votes and proposals from the remote validator are signed for this chain.
+  const dom = chainDomainFor(db);
+  return { db, set, local, remote, genesis, clock, peer, producer, failures, real, dom };
 }
 
 /** Junk at head+1 (block 1 needs no parent certificate, the cheapest junk there is). */
@@ -99,7 +102,7 @@ const asRelayer = (v: TestValidator) => ({ id: v.accountId, key: v.identity.publ
 
 describe('Candidate-block stash under a flood', () => {
   it('refuses junk at head+2 and keeps the real proposal through a head+1 flood, then votes for it', () => {
-    const { peer, producer, remote, genesis, real } = setup();
+    const { peer, producer, remote, genesis, real, dom } = setup();
     peer.deliverBlock(real, remote.accountId, remote.identity.publicKey);
     assert.ok(producer.hasStashed(real.hash));
 
@@ -118,17 +121,17 @@ describe('Candidate-block stash under a flood', () => {
     assert.ok(producer.hasStashed(real.hash), 'the real proposal survives');
     assert.ok(producer.stashSize() <= BftBlockProducer.MAX_STASH);
 
-    peer.deliverProposal(proposalFrom(remote, 1, 0, real.hash));
+    peer.deliverProposal(proposalFrom(remote, 1, 0, real.hash, dom));
     const prevote = peer.votesBroadcast('prevote').at(-1);
     assert.equal(prevote?.blockHash, real.hash, 'the node votes for the real proposal, not NIL');
   });
 
   it('pins a proposed block even when it came through a non-validator relay', () => {
-    const { peer, producer, remote, genesis, real } = setup();
+    const { peer, producer, remote, genesis, real, dom } = setup();
     // Observer topology: the block reaches us relayed by a non-validator, the
     // weakest provenance there is.
     peer.deliverBlock(real, 'observer-relay', generateNodeIdentity().publicKey);
-    peer.deliverProposal(proposalFrom(remote, 1, 0, real.hash));
+    peer.deliverProposal(proposalFrom(remote, 1, 0, real.hash, dom));
     assert.equal(peer.votesBroadcast('prevote').at(-1)?.blockHash, real.hash);
 
     // Flood from strangers AND from the remote validator's own key (a faulty
@@ -140,10 +143,10 @@ describe('Candidate-block stash under a flood', () => {
   });
 
   it('keeps a locked block through a flood and applies it when the certificate lands', () => {
-    const { db, peer, producer, remote, genesis, real, failures } = setup();
+    const { db, peer, producer, remote, genesis, real, failures, dom } = setup();
     peer.deliverBlock(real, remote.accountId, remote.identity.publicKey);
-    peer.deliverProposal(proposalFrom(remote, 1, 0, real.hash));
-    peer.deliverVote(voteFrom(remote, 'prevote', 1, 0, real.hash)); // polka: we precommit and lock
+    peer.deliverProposal(proposalFrom(remote, 1, 0, real.hash, dom));
+    peer.deliverVote(voteFrom(remote, 'prevote', 1, 0, real.hash, dom)); // polka: we precommit and lock
     assert.equal(peer.votesBroadcast('precommit').at(-1)?.blockHash, real.hash, 'precommitted (locked)');
 
     floodHeadPlusOne(peer, genesis.hash, 300, strangers(40), 5000);
@@ -152,7 +155,7 @@ describe('Candidate-block stash under a flood', () => {
 
     // The certificate lands after the flood. This used to throw "no local
     // content" and fail-stop the node.
-    peer.deliverVote(voteFrom(remote, 'precommit', 1, 0, real.hash));
+    peer.deliverVote(voteFrom(remote, 'precommit', 1, 0, real.hash, dom));
     assert.deepEqual(failures, []);
     assert.equal(getLatestBlock(db)!.number, 1);
     assert.equal(getLatestBlock(db)!.hash, real.hash);
@@ -160,7 +163,7 @@ describe('Candidate-block stash under a flood', () => {
   });
 
   it('tags a locked re-proposal with its round, so peers that saw the block before take it again', () => {
-    const { peer, remote, producer, real } = setup();
+    const { peer, remote, producer, real, dom } = setup();
     peer.deliverBlock(real, remote.accountId, remote.identity.publicKey);
     const internals = producer as unknown as {
       provideBlock: (height: number, round: number, lockedHash?: string) => string;
@@ -178,11 +181,11 @@ describe('Candidate-block stash under a flood', () => {
   });
 
   it('pauses on a certified block whose content is missing, and resumes when it arrives late', () => {
-    const { db, peer, producer, local, remote, real, failures } = setup({ observer: true });
+    const { db, peer, producer, local, remote, real, failures, dom } = setup({ observer: true });
     // Certificate forms without this observer ever seeing the content.
-    peer.deliverProposal(proposalFrom(remote, 1, 0, real.hash));
-    for (const v of [local, remote]) peer.deliverVote(voteFrom(v, 'prevote', 1, 0, real.hash));
-    for (const v of [local, remote]) peer.deliverVote(voteFrom(v, 'precommit', 1, 0, real.hash));
+    peer.deliverProposal(proposalFrom(remote, 1, 0, real.hash, dom));
+    for (const v of [local, remote]) peer.deliverVote(voteFrom(v, 'prevote', 1, 0, real.hash, dom));
+    for (const v of [local, remote]) peer.deliverVote(voteFrom(v, 'precommit', 1, 0, real.hash, dom));
 
     assert.deepEqual(failures, [], 'missing content is not a halt');
     assert.equal(producer.isAwaitingContent(), true);
@@ -197,10 +200,10 @@ describe('Candidate-block stash under a flood', () => {
   });
 
   it('pauses on missing content and resumes when catch-up sync applies the block', () => {
-    const { db, set, peer, producer, local, remote, real, failures } = setup({ observer: true });
-    peer.deliverProposal(proposalFrom(remote, 1, 0, real.hash));
-    for (const v of [local, remote]) peer.deliverVote(voteFrom(v, 'prevote', 1, 0, real.hash));
-    for (const v of [local, remote]) peer.deliverVote(voteFrom(v, 'precommit', 1, 0, real.hash));
+    const { db, set, peer, producer, local, remote, real, failures, dom } = setup({ observer: true });
+    peer.deliverProposal(proposalFrom(remote, 1, 0, real.hash, dom));
+    for (const v of [local, remote]) peer.deliverVote(voteFrom(v, 'prevote', 1, 0, real.hash, dom));
+    for (const v of [local, remote]) peer.deliverVote(voteFrom(v, 'precommit', 1, 0, real.hash, dom));
     assert.equal(producer.isAwaitingContent(), true);
 
     // What the runner's sync handler does with a certified historical block.

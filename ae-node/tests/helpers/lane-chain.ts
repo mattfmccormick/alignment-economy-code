@@ -14,7 +14,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { initializeSchema } from '../../src/db/schema.js';
 import { runTransaction } from '../../src/db/connection.js';
 import { buildGenesisSet, type BuildGenesisSetResult } from '../../src/node/genesis-init.js';
-import { applyGenesisSpec, type GenesisSpec } from '../../src/node/genesis-config.js';
+import { applyGenesisSpec, genesisBlockHash, type GenesisSpec } from '../../src/node/genesis-config.js';
 import { bindNetworkId } from '../../src/core/network-id.js';
 import { blockStore, computeBlockHash, computeMerkleRoot, getLatestBlock } from '../../src/core/block.js';
 import { SqliteValidatorSet } from '../../src/core/consensus/SqliteValidatorSet.js';
@@ -62,8 +62,20 @@ export function makeNetwork(opts: MakeNetworkOptions = {}): BuildGenesisSetResul
       set.spec.accounts[i].validator!.stake = (BigInt(s) * 100_000_000n).toString();
     });
   }
+  // Votes sign over the chain they belong to (network id and genesis hash).
+  // Stamp it on each keystore so doubleVote signs for this network, copies
+  // made with {...ks} included.
+  const domain = networkDomain(set);
+  for (const ks of set.keystores) (ks as KeystoreOnNetwork).chainDomain = domain;
   return set;
 }
+
+/** The chain domain every node opened from this network checks consensus signatures against. */
+export function networkDomain(set: BuildGenesisSetResult): string {
+  return `${set.spec.networkId}/${genesisBlockHash(set.spec)}`;
+}
+
+type KeystoreOnNetwork = ValidatorKeystore & { chainDomain?: string };
 
 /** A fresh node database started from `spec`, as the runner would start it. */
 export function openNode(specOrSet: GenesisSpec | BuildGenesisSetResult): DatabaseSync {
@@ -168,6 +180,7 @@ export function doubleVote(
     validatorPublicKey: ks.publicKey,
     validatorSecretKey: ks.secretKey,
     now: GENESIS_TS + height * 10,
+    chainDomain: (ks as KeystoreOnNetwork).chainDomain,
   };
   return {
     first: signVote({ ...base, blockHash: 'aa'.repeat(32) }),

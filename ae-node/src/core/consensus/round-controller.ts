@@ -67,6 +67,7 @@ import {
   buildCommitCertificate,
   type CommitCertificate,
 } from './commit-certificate.js';
+import type { SignedSlot } from './signer-state.js';
 
 export type Phase = 'propose' | 'prevote' | 'precommit' | 'committed' | 'failed';
 
@@ -269,6 +270,22 @@ export interface RoundControllerConfig {
    * validate, so safer to vote NIL than to vote blind.
    */
   validateBlockContent?: (blockHash: string) => { valid: boolean; error?: string };
+
+  /**
+   * The chain this round's votes and proposals are signed for (chainDomainFor
+   * in chain-domain.ts): every signature made and checked here folds it in.
+   * Defaults to DEFAULT_CHAIN_DOMAIN, for tests that run rounds without a chain.
+   */
+  chainDomain?: string;
+
+  /**
+   * Double-sign guard (signer-state.ts), asked before this node signs any
+   * proposal, prevote or precommit. False means the key already signed
+   * something conflicting for that slot (typically before a restart): the
+   * controller then stays silent for that step instead of signing. Must record
+   * the message durably before returning true.
+   */
+  beforeSign?: (msg: SignedSlot) => boolean;
 }
 
 const DEFAULT_TIMEOUTS: TimeoutConfig = {
@@ -307,6 +324,8 @@ export class RoundController {
   private readonly validateBlockContent:
     | ((blockHash: string) => { valid: boolean; error?: string })
     | undefined;
+  private readonly chainDomain: string | undefined;
+  private readonly beforeSign: ((msg: SignedSlot) => boolean) | undefined;
 
   constructor(config: RoundControllerConfig) {
     this.height = config.height;
@@ -320,16 +339,19 @@ export class RoundController {
     this.priorLock = config.priorLock;
     this.priorPolka = config.priorPolka;
     this.validateBlockContent = config.validateBlockContent;
+    this.chainDomain = config.chainDomain;
+    this.beforeSign = config.beforeSign;
 
     this.prevotes = new VoteSet('prevote', this.height, this.round, this.validators, {
       nowSec: this.nowSec,
+      chainDomain: this.chainDomain,
     });
     this.precommits = new VoteSet(
       'precommit',
       this.height,
       this.round,
       this.validators,
-      { nowSec: this.nowSec },
+      { nowSec: this.nowSec, chainDomain: this.chainDomain },
     );
   }
 
@@ -418,6 +440,12 @@ export class RoundController {
     ) {
       // We're the proposer for this round — build, sign, broadcast.
       const blockHash = this.blockProvider();
+      if (!this.maySign('proposal', blockHash)) {
+        // This key already signed something conflicting for this round
+        // (before a restart). Wait like any other validator instead.
+        actions.push({ type: 'set-timeout', phase: 'propose', durationMs: this.timeouts.propose });
+        return actions;
+      }
       const proposal = signProposal({
         height: this.height,
         round: this.round,
@@ -426,6 +454,7 @@ export class RoundController {
         proposerPublicKey: this.localValidator.publicKey,
         proposerSecretKey: this.localValidator.secretKey,
         now: this.nowSec(),
+        chainDomain: this.chainDomain,
       });
       this.proposal = proposal;
       actions.push({ type: 'broadcast-proposal', proposal });
@@ -456,6 +485,7 @@ export class RoundController {
     if (
       !verifyProposal(proposal, {
         nowSec: this.nowSec(),
+        chainDomain: this.chainDomain,
       })
     ) {
       return []; // bad signature or stale; just ignore
@@ -661,6 +691,8 @@ export class RoundController {
       if (!r.valid) effectiveHash = null;
     }
 
+    if (!this.maySign('prevote', effectiveHash)) return [];
+
     const vote = signVote({
       kind: 'prevote',
       height: this.height,
@@ -670,6 +702,7 @@ export class RoundController {
       validatorPublicKey: this.localValidator.publicKey,
       validatorSecretKey: this.localValidator.secretKey,
       now: this.nowSec(),
+      chainDomain: this.chainDomain,
     });
     this.prevotes.addVote(vote);
     return [{ type: 'broadcast-vote', vote }];
@@ -719,6 +752,8 @@ export class RoundController {
       if (!r.valid) effectiveHash = null;
     }
 
+    if (!this.maySign('precommit', effectiveHash)) return [];
+
     const vote = signVote({
       kind: 'precommit',
       height: this.height,
@@ -728,6 +763,7 @@ export class RoundController {
       validatorPublicKey: this.localValidator.publicKey,
       validatorSecretKey: this.localValidator.secretKey,
       now: this.nowSec(),
+      chainDomain: this.chainDomain,
     });
     this.precommits.addVote(vote);
     const actions: RoundAction[] = [{ type: 'broadcast-vote', vote }];
@@ -738,6 +774,12 @@ export class RoundController {
       });
     }
     return actions;
+  }
+
+  /** Ask the double-sign guard (if any) whether this node may sign this step. */
+  private maySign(step: SignedSlot['step'], blockHash: string | null): boolean {
+    if (!this.beforeSign) return true;
+    return this.beforeSign({ step, height: this.height, round: this.round, blockHash });
   }
 
   private transitionToPrevote(actions: RoundAction[]): void {

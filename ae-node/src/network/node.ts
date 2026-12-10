@@ -39,7 +39,7 @@ import { getLatestBlock } from '../core/block.js';
 import { serializeBlock } from './messages.js';
 import type { NodeIdentity } from './node-identity.js';
 import type { WireTransaction } from './block-validator.js';
-import { acceptPendingTransaction } from '../core/transaction.js';
+import { acceptPendingTransaction, transactionStore } from '../core/transaction.js';
 import { submitAccountRegistration, type AccountRegistration } from '../core/account-registration.js';
 import { logger } from '../node/logger.js';
 
@@ -122,7 +122,11 @@ export class AENode {
     // Record each gossiped transaction as pending (acceptPendingTransaction).
     // Every node ends up with it in its unblocked queue, so whichever
     // validator gets elected proposer can include it in a block.
-    this.peerManager.on('transaction:received', (txData: unknown) => {
+    //
+    // Every gossip listener below gets a relay callback (peer.ts RelayFn) and
+    // calls it only after the item was accepted into this node's queue, so a
+    // node passes on what it checked and nothing else.
+    this.peerManager.on('transaction:received', (txData: unknown, _senderId?: unknown, relay?: () => void) => {
       const tx = txData as Partial<WireTransaction>;
       const wire = {
         id: String(tx.id ?? ''),
@@ -148,7 +152,9 @@ export class AENode {
         // and with it came the double-spend hole: two conflicting spends
         // sent to two validators at once are each accepted by whichever
         // node saw them first, and the nodes then disagree.
+        const known = transactionStore(this.db).hasTransaction(wire.id);
         acceptPendingTransaction(this.db, wire);
+        if (!known) relay?.();
         this.peerManager.emit('transaction:applied', tx);
       } catch (err) {
         this.peerManager.emit('transaction:apply-failed', tx, err);
@@ -165,9 +171,10 @@ export class AENode {
     // Wired here (constructor, not start()) for the same reason tx gossip is:
     // tests that supply their own WebSocket server need the listener live
     // without calling start().
-    this.peerManager.on('account:received', (data: unknown) => {
+    this.peerManager.on('account:received', (data: unknown, _senderId?: unknown, relay?: () => void) => {
       try {
         if (submitAccountRegistration(this.db, data) === 'queued') {
+          relay?.();
           const id = String((data as { accountId?: unknown })?.accountId ?? '?');
           logger.info('p2p', `Queued gossiped account registration ${id.slice(0, 12)}…`);
         }
@@ -185,7 +192,7 @@ export class AENode {
     // (do not apply on receipt - it applies deterministically at block commit).
     // This lets the next proposer, whoever it is, include the op, instead of it
     // waiting for the submitting node's own turn to propose.
-    this.peerManager.on('miner_op:received', (data: unknown) => {
+    this.peerManager.on('miner_op:received', (data: unknown, _senderId?: unknown, relay?: () => void) => {
       try {
         const op = data as MinerOperation;
         const acct = op?.accountId ? getAccount(this.db, op.accountId) : null;
@@ -195,13 +202,14 @@ export class AENode {
           return;
         }
         enqueueMinerOperation(this.db, op);
+        relay?.();
         logger.info('p2p', `Queued gossiped miner op from ${op.accountId.slice(0, 12)}…`);
       } catch (err) {
         logger.warn('p2p', `Rejected gossiped miner op: ${err instanceof Error ? err.message : String(err)}`);
       }
     });
 
-    this.peerManager.on('vouch_op:received', (data: unknown) => {
+    this.peerManager.on('vouch_op:received', (data: unknown, _senderId?: unknown, relay?: () => void) => {
       try {
         const op = data as VouchOperation;
         const voucher = op?.voucherId ? getAccount(this.db, op.voucherId) : null;
@@ -211,13 +219,14 @@ export class AENode {
           return;
         }
         enqueueVouchOperation(this.db, op);
+        relay?.();
         logger.info('p2p', `Queued gossiped vouch op from ${op.voucherId.slice(0, 12)}…`);
       } catch (err) {
         logger.warn('p2p', `Rejected gossiped vouch op: ${err instanceof Error ? err.message : String(err)}`);
       }
     });
 
-    this.peerManager.on('panel_op:received', (data: unknown) => {
+    this.peerManager.on('panel_op:received', (data: unknown, _senderId?: unknown, relay?: () => void) => {
       try {
         const op = data as PanelOperation;
         const acct = op?.accountId ? getAccount(this.db, op.accountId) : null;
@@ -227,13 +236,14 @@ export class AENode {
           return;
         }
         enqueuePanelOperation(this.db, op);
+        relay?.();
         logger.info('p2p', `Queued gossiped panel op (${op.type}) from ${op.accountId.slice(0, 12)}…`);
       } catch (err) {
         logger.warn('p2p', `Rejected gossiped panel op: ${err instanceof Error ? err.message : String(err)}`);
       }
     });
 
-    this.peerManager.on('tagging_op:received', (data: unknown) => {
+    this.peerManager.on('tagging_op:received', (data: unknown, _senderId?: unknown, relay?: () => void) => {
       try {
         const op = data as TaggingOperation;
         const acct = op?.accountId ? getAccount(this.db, op.accountId) : null;
@@ -250,6 +260,7 @@ export class AENode {
           return;
         }
         enqueueTaggingOperation(this.db, op);
+        relay?.();
         logger.info('p2p', `Queued gossiped tagging op (${op.type}) from ${op.accountId.slice(0, 12)}…`);
       } catch (err) {
         logger.warn('p2p', `Rejected gossiped tagging op: ${err instanceof Error ? err.message : String(err)}`);
@@ -259,7 +270,7 @@ export class AENode {
     // Approved parameter changes: check shape, approvals and stake against
     // this node's chain state before queueing, so a peer cannot fill the
     // queue with bundles that would only be skipped.
-    this.peerManager.on('param_change:received', (data: unknown) => {
+    this.peerManager.on('param_change:received', (data: unknown, _senderId?: unknown, relay?: () => void) => {
       try {
         const change = data as ParamChange;
         const problem = paramChangeProblem(this.db, change);
@@ -268,6 +279,7 @@ export class AENode {
           return;
         }
         if (enqueueParamChange(this.db, change)) {
+          relay?.();
           logger.info('p2p', `Queued gossiped parameter change ${change.key} (proposal ${change.proposalId.slice(0, 12)}…)`);
         }
       } catch (err) {
@@ -277,7 +289,7 @@ export class AENode {
 
     // Double-sign evidence: verify both votes against the validator's key
     // before queueing it for a block.
-    this.peerManager.on('evidence:received', (data: unknown) => {
+    this.peerManager.on('evidence:received', (data: unknown, _senderId?: unknown, relay?: () => void) => {
       try {
         const ev = data as EquivocationEvidence;
         const problem = evidenceAdmissionProblem(this.db, ev);
@@ -286,6 +298,7 @@ export class AENode {
           return;
         }
         if (enqueueEvidence(this.db, ev)) {
+          relay?.();
           logger.warn(
             'p2p',
             `Queued double-sign evidence against ${ev.first.validatorAccountId.slice(0, 12)}… at height ${ev.first.height}`,

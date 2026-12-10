@@ -31,6 +31,12 @@ import {
   slashValidator,
 } from '../src/core/consensus/slashing.js';
 import type { EquivocationEvidence } from '../src/core/consensus/vote-aggregator.js';
+import { DEFAULT_CHAIN_DOMAIN } from '../src/core/consensus/votes.js';
+
+// These votes are signed with the default chain domain (no chain behind
+// them); slashValidator otherwise checks against the database's domain.
+const slashUnbound = (db: DatabaseSync, accountId: string, evidence: EquivocationEvidence) =>
+  slashValidator(db, accountId, evidence, { chainDomain: DEFAULT_CHAIN_DOMAIN });
 import { transactionStore } from '../src/core/transaction.js';
 import { PRECISION } from '../src/core/constants.js';
 
@@ -205,7 +211,7 @@ describe('Phase 41: Slashing pipeline', () => {
     assert.equal(preAcct.lockedBalance, env.stake);
     assert.equal(env.set.findByAccountId(env.accountId)!.isActive, true);
 
-    const result = slashValidator(env.db, env.accountId, evidence);
+    const result = slashUnbound(env.db, env.accountId, evidence);
     assert.equal(result.slashed, true, result.reason);
     assert.equal(result.burnedAmount, env.stake);
 
@@ -232,7 +238,7 @@ describe('Phase 41: Slashing pipeline', () => {
       validatorPublicKey: env.identity.publicKey,
       validatorSecretKey: env.identity.secretKey,
     });
-    const result = slashValidator(env.db, env.accountId, { first: v, second: v });
+    const result = slashUnbound(env.db, env.accountId, { first: v, second: v });
     assert.equal(result.slashed, false);
 
     // Validator still active, stake intact
@@ -243,7 +249,7 @@ describe('Phase 41: Slashing pipeline', () => {
   it('rejects slash when accountId argument does not match evidence', () => {
     const env = setupValidator();
     const evidence = makeEquivocation(env.identity, env.accountId, 5, 0);
-    const result = slashValidator(env.db, 'someone-else', evidence);
+    const result = slashUnbound(env.db, 'someone-else', evidence);
     assert.equal(result.slashed, false);
     // Mismatch is detected BEFORE the validator-set lookup, so we see
     // the "evidence is for X, not Y" message
@@ -269,7 +275,7 @@ describe('Phase 41: Slashing pipeline', () => {
         validatorSecretKey: identity.secretKey,
       }),
     };
-    const result = slashValidator(db, 'unknown-val', evidence);
+    const result = slashUnbound(db, 'unknown-val', evidence);
     assert.equal(result.slashed, false);
     assert.match(result.reason ?? '', /not registered/);
   });
@@ -279,11 +285,11 @@ describe('Phase 41: Slashing pipeline', () => {
     const evidence = makeEquivocation(env.identity, env.accountId, 5, 0);
 
     // First slash succeeds
-    const r1 = slashValidator(env.db, env.accountId, evidence);
+    const r1 = slashUnbound(env.db, env.accountId, evidence);
     assert.equal(r1.slashed, true);
 
     // Second slash is a no-op
-    const r2 = slashValidator(env.db, env.accountId, evidence);
+    const r2 = slashUnbound(env.db, env.accountId, evidence);
     assert.equal(r2.slashed, false);
     assert.match(r2.reason ?? '', /already inactive/);
 
@@ -310,7 +316,7 @@ describe('Phase 41: Slashing pipeline', () => {
       validatorPublicKey: otherIdentity.publicKey,
       validatorSecretKey: otherIdentity.secretKey,
     });
-    const result = slashValidator(env.db, env.accountId, { first: v1, second: v2 });
+    const result = slashUnbound(env.db, env.accountId, { first: v1, second: v2 });
     assert.equal(result.slashed, false);
     assert.match(result.reason ?? '', /does not match registered nodePublicKey/);
     // Validator is still active, stake intact

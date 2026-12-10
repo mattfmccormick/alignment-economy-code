@@ -45,8 +45,10 @@ import { SnapshotValidatorSet } from '../core/consensus/SnapshotValidatorSet.js'
 import {
   verifyCommitCertificate,
   computeCertHash,
+  certificateShapeProblem,
   type CommitCertificate,
 } from '../core/consensus/commit-certificate.js';
+import { chainDomainFor } from '../core/consensus/chain-domain.js';
 import {
   verifyValidatorChange,
   computeValidatorChangesHash,
@@ -413,6 +415,11 @@ export function validateIncomingBlock(
       };
     } else {
       const cert = payload.parentCertificate;
+      // Shape first: everything below compares and hashes its fields.
+      const shape = certificateShapeProblem(cert);
+      if (shape) {
+        return { valid: false, error: `parentCertificate is malformed: ${shape}` };
+      }
       if (cert.height !== payload.number - 1) {
         return {
           valid: false,
@@ -465,6 +472,7 @@ export function validateIncomingBlock(
           : opts.bftValidatorSet;
       const certResult = verifyCommitCertificate(cert, certVerifierSet, {
         skipTimestampWindow: opts.skipCertTimestampWindow,
+        chainDomain: chainDomainFor(db),
       });
       if (!certResult.valid) {
         return {
@@ -1011,12 +1019,11 @@ export function checkParentCertificateSeal(payload: IncomingBlockPayload): Valid
   if (sealed === null) {
     return { valid: false, error: `Block ${payload.number} ships a parent certificate it does not seal` };
   }
-  let actual: string;
-  try {
-    actual = computeCertHash(cert);
-  } catch {
-    return { valid: false, error: `Block ${payload.number} ships a malformed parent certificate` };
+  const shape = certificateShapeProblem(cert);
+  if (shape) {
+    return { valid: false, error: `Block ${payload.number} ships a malformed parent certificate: ${shape}` };
   }
+  const actual = computeCertHash(cert);
   if (actual !== sealed) {
     return {
       valid: false,

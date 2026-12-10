@@ -22,6 +22,7 @@ import { getParam, listParamChanges } from '../src/config/params.js';
 import { newProposalId, signParamApproval, type ParamChange } from '../src/core/consensus/param-change.js';
 import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
 import { signVote } from '../src/core/consensus/votes.js';
+import { chainDomainFor } from '../src/core/consensus/chain-domain.js';
 import { getJail } from '../src/core/consensus/jail.js';
 import { getLatestBlock } from '../src/core/block.js';
 import { getAccount } from '../src/core/account.js';
@@ -183,6 +184,7 @@ describe('on-chain governance and punishment, two real nodes', () => {
         validatorAccountId: offender.accountId,
         validatorPublicKey: offender.publicKey,
         validatorSecretKey: offender.secretKey,
+        chainDomain: chainDomainFor(a.getDb()),
       });
     const ev: EquivocationEvidence = { first: vote('aa'.repeat(32)), second: vote('bb'.repeat(32)) };
 

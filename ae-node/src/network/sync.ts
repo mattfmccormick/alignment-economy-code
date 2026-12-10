@@ -4,13 +4,20 @@ import { serializeBlock } from './messages.js';
 import { SqliteTransactionStore } from '../core/stores/SqliteTransactionStore.js';
 import {
   validateIncomingBlock,
+  checkBlockContentIntegrity,
+  checkParentCertificateSeal,
+  validateBlockTimestamp,
+  DEFAULT_MAX_TIMESTAMP_DRIFT_SEC,
   type IncomingBlockPayload,
+  type ValidationResult,
 } from './block-validator.js';
 import type { WebSocket } from 'ws';
 import type { PeerManager } from './peer.js';
 import type { IConsensusEngine } from '../core/consensus/IConsensusEngine.js';
 import type { IValidatorSet } from '../core/consensus/IValidatorSet.js';
 import { verifyCommitCertificate, type CommitCertificate } from '../core/consensus/commit-certificate.js';
+import { chainDomainFor } from '../core/consensus/chain-domain.js';
+import { logger } from '../node/logger.js';
 
 /**
  * Is this validation failure a transient ordering race rather than misbehaviour?
@@ -97,13 +104,43 @@ export class ChainSync {
   private batchRetries = 0;
   private readonly batchTimeoutMs: number;
   private readonly maxBatchRetries: number;
+  /** Public key of the peer the current sync is pinned to. */
+  private syncPeerKey: string | null = null;
+
+  // ── Peer cool-down ──────────────────────────────────────────────────
+  // A peer that claimed to be ahead and then gave us nothing (an empty
+  // reply, blocks that do not follow ours, no answer at all) is left out of
+  // peer selection for a while, longer each time it happens again. Before
+  // this, sync always picked the highest claim and the claim never came
+  // down, so one peer advertising a made-up height pinned every sync to
+  // itself while honest peers that had the blocks sat unused.
+  private readonly cooldowns = new Map<string, { until: number; strikes: number }>();
+  private readonly peerCooldownMs: number;
+  private readonly maxPeerCooldownMs: number;
+  private readonly random: () => number;
+
+  /**
+   * Verdicts on live candidates for our next height, by
+   * `headHash:blockHash`, so a block relayed again under another round tag
+   * (or by another peer) is not re-verified. Scoped to the head by the key.
+   */
+  private readonly liveVerdicts = new Map<string, ValidationResult>();
 
   constructor(
     db: DatabaseSync,
     peerManager: PeerManager,
     consensus: IConsensusEngine,
     validatorSet: IValidatorSet,
-    options?: { batchTimeoutMs?: number; maxBatchRetries?: number },
+    options?: {
+      batchTimeoutMs?: number;
+      maxBatchRetries?: number;
+      /** First cool-down for a peer that let a sync down; doubles per repeat. Default 30 s. */
+      peerCooldownMs?: number;
+      /** Longest cool-down. Default 5 minutes. */
+      maxPeerCooldownMs?: number;
+      /** Random source for peer selection (tests). */
+      random?: () => number;
+    },
   ) {
     this.db = db;
     this.peerManager = peerManager;
@@ -111,6 +148,9 @@ export class ChainSync {
     this.validatorSet = validatorSet;
     this.batchTimeoutMs = options?.batchTimeoutMs ?? 8000;
     this.maxBatchRetries = options?.maxBatchRetries ?? 3;
+    this.peerCooldownMs = options?.peerCooldownMs ?? 30_000;
+    this.maxPeerCooldownMs = options?.maxPeerCooldownMs ?? 300_000;
+    this.random = options?.random ?? Math.random;
     this.setupListeners();
   }
 
@@ -128,7 +168,12 @@ export class ChainSync {
     return { ...this.state };
   }
 
-  /** Check connected peers and start syncing from the one with the highest block height */
+  /**
+   * Start syncing from a connected peer that says it is ahead of us. Picked at
+   * random among those not cooling down (see cooldowns), not always the
+   * highest claim: a claim costs nothing to make, so the highest one is the
+   * one an attacker would make.
+   */
   startSync(): void {
     if (this.state.isSyncing) return;
 
@@ -136,24 +181,47 @@ export class ChainSync {
     if (peers.length === 0) return;
 
     const localHeight = getLatestBlock(this.db)?.number ?? 0;
+    const now = Date.now();
+    const ready = peers.filter(
+      (p) => p.blockHeight > localHeight && (this.cooldowns.get(p.publicKey)?.until ?? 0) <= now,
+    );
+    if (ready.length === 0) return; // caught up, or every peer ahead is cooling down
 
-    // Find peer with highest block height
-    let bestPeer = peers[0];
-    for (const p of peers) {
-      if (p.blockHeight > bestPeer.blockHeight) bestPeer = p;
-    }
-
-    if (bestPeer.blockHeight <= localHeight) return; // already caught up
-
+    const peer = ready[Math.min(ready.length - 1, Math.floor(this.random() * ready.length))];
     this.state = {
       isSyncing: true,
-      targetHeight: bestPeer.blockHeight,
+      targetHeight: peer.blockHeight,
       currentHeight: localHeight,
-      syncPeer: bestPeer.id,
+      syncPeer: peer.id,
     };
+    this.syncPeerKey = peer.publicKey;
     this.batchRetries = 0;
 
     this.requestNextBatch();
+  }
+
+  /**
+   * The sync peer let us down: lower its recorded height to what it actually
+   * delivered, cool it down (doubling on each repeat), and end this sync so the
+   * next periodic startSync can try another peer.
+   */
+  private penalizeSyncPeer(reason: string, deliveredHeight: number): void {
+    const id = this.state.syncPeer;
+    const key = this.syncPeerKey;
+    if (id && key) {
+      this.peerManager.resetPeerHeight(id, key, deliveredHeight);
+      const strikes = (this.cooldowns.get(key)?.strikes ?? 0) + 1;
+      const ms = Math.min(this.peerCooldownMs * 2 ** (strikes - 1), this.maxPeerCooldownMs);
+      if (this.cooldowns.size >= 1000) this.cooldowns.clear();
+      this.cooldowns.set(key, { until: Date.now() + ms, strikes });
+      logger.info('sync', `sync peer ${id.slice(0, 10)}… ${reason}; asking other peers for ${Math.round(ms / 1000)}s`);
+    }
+    this.finishSync();
+  }
+
+  /** True while `publicKey` is cooling down after letting a sync down. Test / observability hook. */
+  isCoolingDown(publicKey: string): boolean {
+    return (this.cooldowns.get(publicKey)?.until ?? 0) > Date.now();
   }
 
   private requestNextBatch(): void {
@@ -195,9 +263,10 @@ export class ChainSync {
       this.batchRetries++;
       this.requestNextBatch(); // re-request the same, unanswered batch
     } else {
-      // Give up on this peer. Freeing isSyncing lets the next periodic
-      // startSync pick a fresh best peer and try again.
-      this.finishSync();
+      // Give up on this peer: it claimed blocks it will not send. Freeing
+      // isSyncing lets the next periodic startSync try another peer, and the
+      // cool-down stops it picking this one straight back.
+      this.penalizeSyncPeer('did not answer', this.state.currentHeight);
     }
   }
 
@@ -214,14 +283,30 @@ export class ChainSync {
         if (!this.state.isSyncing) return;
         if (senderId !== this.state.syncPeer) return;
 
+        const blocks = data as Array<IncomingBlockPayload>;
+        const expectedFrom = this.state.currentHeight + 1;
+        // A late answer to an earlier request (we asked again after a
+        // timeout and both answers came): all of it is below what we are
+        // asking for now. Ignore it; the current request is still due and its
+        // watchdog stays armed. Acting on it used to clear that watchdog and
+        // send the same request a second time.
+        if (
+          Array.isArray(blocks) &&
+          blocks.length > 0 &&
+          blocks.every((b) => typeof b?.number === 'number' && b.number < expectedFrom)
+        ) {
+          return;
+        }
+
         // A reply landed for the outstanding request — cancel the watchdog.
         this.clearBatchTimeout();
 
-        const blocks = data as Array<IncomingBlockPayload>;
         if (!Array.isArray(blocks) || blocks.length === 0) {
-          this.finishSync();
+          // It said it was ahead of us and then had nothing to send.
+          this.penalizeSyncPeer('had no blocks to send', this.state.currentHeight);
           return;
         }
+        let applied = 0;
 
         for (let idx = 0; idx < blocks.length; idx++) {
           const blockData = blocks[idx];
@@ -279,8 +364,14 @@ export class ChainSync {
             //
             // Cryptographic failures are different: a bad hash, signature or
             // certificate cannot happen by accident.
-            if (isOrderingFailure(result.error) || isLocalKnowledgeGap(result.error)) {
+            if (isLocalKnowledgeGap(result.error)) {
               this.finishSync();
+              return;
+            }
+            if (isOrderingFailure(result.error)) {
+              // Not proof of dishonesty, but no use to us either: blocks that
+              // skip heights or build on a different parent. Try others.
+              this.penalizeSyncPeer(`sent a block that does not follow ours (${result.error})`, this.state.currentHeight);
               return;
             }
             this.peerManager.banPeer(senderPublicKey, `bad sync block: ${result.error ?? 'unknown'}`);
@@ -304,13 +395,25 @@ export class ChainSync {
             const proof: CommitCertificate | undefined =
               blockData.commitCertificate ?? blocks[idx + 1]?.parentCertificate;
             if (!proof) {
-              this.finishSync();
+              // Keep what was proven. A reply that proved nothing at all is a
+              // peer claiming more than it can show: try others for a while.
+              if (applied === 0) {
+                this.penalizeSyncPeer('sent a block with no commit certificate', this.state.currentHeight);
+              } else {
+                this.peerManager.resetPeerHeight(senderId, senderPublicKey, this.state.currentHeight);
+                this.finishSync();
+              }
               return;
             }
             const proofOk =
+              proof !== null &&
+              typeof proof === 'object' &&
               proof.height === blockData.number &&
               proof.blockHash === blockData.hash &&
-              verifyCommitCertificate(proof, this.validatorSet, { skipTimestampWindow: true }).valid;
+              verifyCommitCertificate(proof, this.validatorSet, {
+                skipTimestampWindow: true,
+                chainDomain: chainDomainFor(this.db),
+              }).valid;
             if (!proofOk) {
               this.peerManager.banPeer(
                 senderPublicKey,
@@ -334,19 +437,35 @@ export class ChainSync {
             }
           }
           this.state.currentHeight = blockData.number;
+          applied++;
         }
+
+        // Blocks skipped above as already held still count: the live chain
+        // moved while the reply was in flight, which is nobody's fault.
+        const liveHead = getLatestBlock(this.db)?.number ?? this.state.currentHeight;
+        this.state.currentHeight = Math.max(this.state.currentHeight, liveHead);
 
         // Update peer manager's block height
         this.peerManager.setBlockHeight(this.state.currentHeight);
 
         // Progress made — reset the retry budget for the next batch.
         this.batchRetries = 0;
+        if (applied > 0 && this.syncPeerKey) this.cooldowns.delete(this.syncPeerKey);
 
         if (this.state.currentHeight >= this.state.targetHeight) {
           this.finishSync();
-        } else {
-          this.requestNextBatch();
+          return;
         }
+        const lastSent = blocks[blocks.length - 1]?.number;
+        const askedTo = Math.min(expectedFrom + BATCH_SIZE - 1, this.state.targetHeight);
+        if (typeof lastSent === 'number' && lastSent < askedTo) {
+          // A short reply: the peer has less than it claimed. Believe what it
+          // showed us, and let the next startSync choose again.
+          this.peerManager.resetPeerHeight(senderId, senderPublicKey, Math.max(lastSent, this.state.currentHeight));
+          this.finishSync();
+          return;
+        }
+        this.requestNextBatch();
       },
     );
 
@@ -434,74 +553,79 @@ export class ChainSync {
       this.peerManager.sendToWs(ws as WebSocket, 'blocks', blocks);
     });
 
-    // ── Live gossip: a freshly produced block arrives outside of sync.
-    //    The producer's broadcastBlock() ships txIds in the payload, so
-    //    we get the strong merkle re-derivation here.
+    // ── Live gossip: a candidate for our next height. Nothing here applies
+    //    it (BftBlockProducer applies a block only with a commit certificate
+    //    for its hash); this checks it fully, so a valid one can be relayed
+    //    onward, and learns how far the sender has got.
     this.peerManager.on(
       'block:received',
-      (data: unknown, senderId: string, senderPublicKey: string) => {
+      (data: unknown, senderId: string, senderPublicKey: string, relay?: () => void) => {
+        const blockData = data as IncomingBlockPayload;
+        if (typeof blockData?.number !== 'number' || !Number.isSafeInteger(blockData.number)) return;
+
+        // A gossiped block is a CANDIDATE: its sender has not committed it.
+        // What it does show is that the sender holds the block before it,
+        // which is what catch-up sync needs to know. Recording the candidate's
+        // own height (as this used to) made every node that saw a candidate
+        // for the next height believe its sender was a block ahead, and start
+        // a sync for a block that did not exist yet.
+        this.peerManager.recordPeerHeight(senderId, senderPublicKey, blockData.number - 1);
         if (this.state.isSyncing) return; // ignore gossip during sync
 
-        const blockData = data as IncomingBlockPayload;
+        // Only a block at exactly our next height is checked here. One further
+        // ahead means WE are behind (the periodic catch-up sync pulls the
+        // gap); an older one is already decided.
+        const head = getLatestBlock(this.db);
+        const localHeight = head?.number ?? 0;
+        if (blockData.number !== localHeight + 1) return;
 
-        // Learn the sender's height from the block it just gossiped, so
-        // catch-up sync can detect a peer that advanced after our one-time
-        // handshake height went stale. Do this even when we ignore the block
-        // below for being ahead — that's exactly the case that needs it.
-        this.peerManager.recordPeerHeight(senderId, senderPublicKey, blockData.number);
+        // The clock check depends on the time, so it runs every time and is
+        // never cached.
+        if (typeof blockData.timestamp !== 'number') return;
+        const ts = validateBlockTimestamp(
+          blockData.timestamp,
+          Math.floor(Date.now() / 1000),
+          DEFAULT_MAX_TIMESTAMP_DRIFT_SEC,
+        );
+        if (!ts.valid) return;
 
-        // Height triage BEFORE validation. A gossip block ahead of our head
-        // does NOT mean the sender misbehaved — it means WE are behind
-        // (missed blocks during a restart or partition). Banning here would
-        // isolate a recovering node from the very peers it needs to catch up
-        // from, which is exactly the bug that made restart-resync impossible.
-        // Let the periodic catch-up sync pull the gap instead. Only a block
-        // at exactly our next height is a live-apply candidate; older or
-        // duplicate blocks are ignored.
-        const localHeight = getLatestBlock(this.db)?.number ?? 0;
-        if (blockData.number > localHeight + 1) return; // behind — sync will catch up
-        if (blockData.number <= localHeight) return; // old or duplicate
-
-        const result = validateIncomingBlock(
-          this.db,
-          this.consensus,
-          blockData,
-          senderId,
-          senderPublicKey,
-          {
+        // Per copy: the contents must be the ones the hash commits to, and
+        // the parent certificate the one it seals. Then the expensive part
+        // (certificate signatures, operation signatures), which depends only
+        // on what the hash commits to, once per hash at this head.
+        const integrity = checkBlockContentIntegrity(blockData);
+        const seal = integrity.valid ? checkParentCertificateSeal(blockData) : integrity;
+        if (!seal.valid) return;
+        const key = `${head?.hash ?? ''}:${blockData.hash}`;
+        let verdict = this.liveVerdicts.get(key);
+        if (!verdict) {
+          verdict = validateIncomingBlock(this.db, this.consensus, blockData, senderId, senderPublicKey, {
             bftValidatorSet: this.validatorSet,
             // The envelope sender is whoever relayed this copy: peer.ts
             // re-wraps every relayed block under the relayer's own key, and
-            // the payload does not name its producer. Checking the relayer
-            // against the validator set banned every observer (the default
-            // for a node without a validator account) for relaying an honest
-            // block. Who sent it proves nothing either way; finality does.
-            // Nothing here applies the block: BftBlockProducer applies it
-            // only with this node's own commit certificate for its hash, and
-            // catch-up sync only with a verified certificate (its own, or the
-            // next block's sealed parent certificate). Every other check
-            // (height, hash, merkle, timestamp, parent certificate signatures,
-            // operation signatures) still runs and still bans.
+            // the payload does not name its producer. Who sent it proves
+            // nothing either way; finality does.
             skipProducerCheck: true,
-          },
-        );
-        if (!result.valid) {
-          // A next-height block that fails on signature, hash or cert is
-          // genuinely bad and IS a ban. An ordering failure is not: the two
-          // height guards above are checked before validation, so the chain can
-          // still advance underneath us in between, and punishing that race
-          // permanently partitions two honest nodes.
-          if (isOrderingFailure(result.error) || isLocalKnowledgeGap(result.error)) return;
-          this.peerManager.banPeer(
-            senderPublicKey,
-            `bad gossip block: ${result.error ?? 'unknown'}`,
-          );
+            // The parent certificate's precommits were signed when the parent
+            // was decided, which can be longer ago than the per-vote replay
+            // window after a slow round. Its signatures and quorum still count.
+            skipCertTimestampWindow: true,
+            // Checked just above.
+            skipBlockTimestampWindow: true,
+          });
+          if (this.liveVerdicts.size >= 256) this.liveVerdicts.clear();
+          this.liveVerdicts.set(key, verdict);
+        }
+        if (!verdict.valid) {
+          // Never a ban on this path. The block may have been relayed by an
+          // honest node (bans here once cut honest validators off each other
+          // over one bad block, and on a network of three or fewer that alone
+          // stops the chain), and refusing it already stops it here: it is
+          // not relayed.
+          logger.debug('sync', `not relaying gossiped block ${blockData.number}: ${verdict.error ?? 'invalid'}`);
           return;
         }
-
-        // Valid next-height block: BftBlockProducer (also subscribed to
-        // 'block:received') stashes it and applies it only once this node
-        // holds a commit certificate for its hash.
+        relay?.();
       },
     );
   }
@@ -510,5 +634,6 @@ export class ChainSync {
     this.clearBatchTimeout();
     this.state.isSyncing = false;
     this.state.syncPeer = null;
+    this.syncPeerKey = null;
   }
 }

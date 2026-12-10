@@ -51,6 +51,7 @@ import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js'
 import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
 import { registerValidator } from '../src/core/consensus/registration.js';
 import { signVote } from '../src/core/consensus/votes.js';
+import { chainDomainFor } from '../src/core/consensus/chain-domain.js';
 import {
   buildCommitCertificate,
   computeCertHash,
@@ -112,8 +113,9 @@ function buildQuorumCert(
   validators: ValidatorHandle[],
   height: number,
   blockHash: string,
+  chainDomain?: string,
 ): CommitCertificate {
-  const voteSet = new VoteSet('precommit', height, 0, set);
+  const voteSet = new VoteSet('precommit', height, 0, set, { chainDomain });
   for (const v of validators) {
     voteSet.addVote(
       signVote({
@@ -124,6 +126,7 @@ function buildQuorumCert(
         validatorAccountId: v.accountId,
         validatorPublicKey: v.identity.publicKey,
         validatorSecretKey: v.identity.secretKey,
+        chainDomain,
       }),
     );
   }
@@ -139,7 +142,7 @@ describe('Phase 45: Cert-in-block-hash promotion', () => {
     const env = setupValidators(3);
     createGenesisBlock(env.db);
     const block1 = createBlock(env.db, 1, []);
-    const cert = buildQuorumCert(env.set, env.validators, 1, block1.hash);
+    const cert = buildQuorumCert(env.set, env.validators, 1, block1.hash, chainDomainFor(env.db));
     const reversed: CommitCertificate = {
       ...cert,
       precommits: [...cert.precommits].reverse(),
@@ -151,7 +154,7 @@ describe('Phase 45: Cert-in-block-hash promotion', () => {
     const env = setupValidators(3);
     createGenesisBlock(env.db);
     const block1 = createBlock(env.db, 1, []);
-    const cert = buildQuorumCert(env.set, env.validators, 1, block1.hash);
+    const cert = buildQuorumCert(env.set, env.validators, 1, block1.hash, chainDomainFor(env.db));
     const original = computeCertHash(cert);
 
     // Flip one byte of one signature — same shape, different bytes
@@ -173,7 +176,7 @@ describe('Phase 45: Cert-in-block-hash promotion', () => {
     const env = setupValidators(3);
     createGenesisBlock(env.db);
     const block1 = createBlock(env.db, 1, []);
-    const cert = buildQuorumCert(env.set, env.validators, 1, block1.hash);
+    const cert = buildQuorumCert(env.set, env.validators, 1, block1.hash, chainDomainFor(env.db));
     const original = computeCertHash(cert);
 
     assert.notEqual(computeCertHash({ ...cert, height: cert.height + 1 }), original);
@@ -213,7 +216,7 @@ describe('Phase 45: Cert-in-block-hash promotion', () => {
 
     // Build block 2 with a non-null prevCommitCertHash by hand-threading
     // (the back-compat shim accepts the value as its 5th positional arg).
-    const cert1 = buildQuorumCert(env.set, env.validators, 1, block1.hash);
+    const cert1 = buildQuorumCert(env.set, env.validators, 1, block1.hash, chainDomainFor(env.db));
     const certHash = computeCertHash(cert1);
     const block2 = createBlock(env.db, 1, [], null, certHash);
     assert.equal(block2.prevCommitCertHash, certHash);
@@ -232,8 +235,8 @@ describe('Phase 45: Cert-in-block-hash promotion', () => {
 
     // Build TWO valid certs for block 1 — same block, different rounds.
     // Both are "valid" in isolation; the producer committed cert at round 0.
-    const certRound0 = buildQuorumCert(env.set, env.validators, 1, block1.hash);
-    const round1Set = new VoteSet('precommit', 1, 1, env.set);
+    const certRound0 = buildQuorumCert(env.set, env.validators, 1, block1.hash, chainDomainFor(env.db));
+    const round1Set = new VoteSet('precommit', 1, 1, env.set, { chainDomain: chainDomainFor(env.db) });
     for (const v of env.validators) {
       round1Set.addVote(
         signVote({
@@ -241,6 +244,7 @@ describe('Phase 45: Cert-in-block-hash promotion', () => {
           validatorAccountId: v.accountId,
           validatorPublicKey: v.identity.publicKey,
           validatorSecretKey: v.identity.secretKey,
+          chainDomain: chainDomainFor(env.db),
         }),
       );
     }
@@ -294,7 +298,7 @@ describe('Phase 45: Cert-in-block-hash promotion', () => {
     const env = setupValidators(3);
     createGenesisBlock(env.db);
     const block1 = createBlock(env.db, 1, []);
-    const cert = buildQuorumCert(env.set, env.validators, 1, block1.hash);
+    const cert = buildQuorumCert(env.set, env.validators, 1, block1.hash, chainDomainFor(env.db));
 
     // Synthesize a block-2 payload using the LEGACY 5-arg hash form
     // (no cert hash committed). This simulates a producer that hasn't
@@ -340,7 +344,7 @@ describe('Phase 45: Cert-in-block-hash promotion', () => {
     const env = setupValidators(3);
     createGenesisBlock(env.db);
     const block1 = createBlock(env.db, 1, []);
-    const cert = buildQuorumCert(env.set, env.validators, 1, block1.hash);
+    const cert = buildQuorumCert(env.set, env.validators, 1, block1.hash, chainDomainFor(env.db));
     const certHash = computeCertHash(cert);
 
     const ts = Math.floor(Date.now() / 1000);
@@ -383,7 +387,7 @@ describe('Phase 45: Cert-in-block-hash promotion', () => {
     const env = setupValidators(3);
     createGenesisBlock(env.db);
     const block1 = createBlock(env.db, 1, []);
-    const cert = buildQuorumCert(env.set, env.validators, 1, block1.hash);
+    const cert = buildQuorumCert(env.set, env.validators, 1, block1.hash, chainDomainFor(env.db));
     const certHash = computeCertHash(cert);
 
     // Honest producer commits certHash in block 2.
@@ -444,7 +448,7 @@ describe('Phase 45: Cert-in-block-hash promotion', () => {
     const env = setupValidators(3);
     createGenesisBlock(env.db);
     const block1 = createBlock(env.db, 1, []);
-    const cert = buildQuorumCert(env.set, env.validators, 1, block1.hash);
+    const cert = buildQuorumCert(env.set, env.validators, 1, block1.hash, chainDomainFor(env.db));
     const certHash = computeCertHash(cert);
 
     const ts = Math.floor(Date.now() / 1000);

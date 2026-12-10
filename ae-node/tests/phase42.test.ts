@@ -40,6 +40,7 @@ import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js'
 import { SnapshotValidatorSet } from '../src/core/consensus/SnapshotValidatorSet.js';
 import { registerValidator } from '../src/core/consensus/registration.js';
 import { signVote } from '../src/core/consensus/votes.js';
+import { chainDomainFor } from '../src/core/consensus/chain-domain.js';
 import {
   buildCommitCertificate,
   computeCertHash,
@@ -210,7 +211,7 @@ describe('Phase 42: Per-height validator-set snapshotting', () => {
 
     // Build a cert for block 1 using all three validators (overkill
     // for quorum=3 of 3 but exercises the multi-signer path)
-    const voteSet = new VoteSet('precommit', 1, 0, env.set);
+    const voteSet = new VoteSet('precommit', 1, 0, env.set, { chainDomain: chainDomainFor(env.db) });
     for (const v of env.validators) {
       voteSet.addVote(
         signVote({
@@ -218,6 +219,7 @@ describe('Phase 42: Per-height validator-set snapshotting', () => {
           validatorAccountId: v.accountId,
           validatorPublicKey: v.identity.publicKey,
           validatorSecretKey: v.identity.secretKey,
+          chainDomain: chainDomainFor(env.db),
         }),
       );
     }
@@ -308,13 +310,14 @@ describe('Phase 42: Per-height validator-set snapshotting', () => {
     // about validation, not chain growth).
 
     // Hand-build a sub-quorum cert (1 of 3 signers; quorum is 3)
-    const voteSet = new VoteSet('precommit', 1, 0, env.set);
+    const voteSet = new VoteSet('precommit', 1, 0, env.set, { chainDomain: chainDomainFor(env.db) });
     voteSet.addVote(
       signVote({
         kind: 'precommit', height: 1, round: 0, blockHash: block1.hash,
         validatorAccountId: env.validators[0].accountId,
         validatorPublicKey: env.validators[0].identity.publicKey,
         validatorSecretKey: env.validators[0].identity.secretKey,
+        chainDomain: chainDomainFor(env.db),
       }),
     );
     const cert: CommitCertificate = {

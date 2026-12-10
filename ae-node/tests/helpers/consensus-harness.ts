@@ -78,9 +78,22 @@ export class BusPeer extends EventEmitter {
     return this as unknown as PeerManager;
   }
 
-  /** A new_block as peer.ts emits it: payload, relaying sender id, relaying sender key. */
-  deliverBlock(payload: IncomingBlockPayload, senderId: string, senderPublicKey: string): void {
-    this.emit('block:received', payload, senderId, senderPublicKey);
+  /** How many times listeners asked to relay a delivered block (peer.ts relay callback). */
+  relayed = 0;
+
+  /**
+   * A new_block as peer.ts emits it: payload, relaying sender id, relaying
+   * sender key, and the once-only relay callback (counted in `relayed`).
+   * Returns whether a listener relayed this delivery.
+   */
+  deliverBlock(payload: IncomingBlockPayload, senderId: string, senderPublicKey: string): boolean {
+    let relayedThis = false;
+    this.emit('block:received', payload, senderId, senderPublicKey, () => {
+      if (relayedThis) return;
+      relayedThis = true;
+      this.relayed++;
+    });
+    return relayedThis;
   }
 
   deliverProposal(p: Proposal): void {
@@ -100,7 +113,17 @@ export class BusPeer extends EventEmitter {
   }
 }
 
-export function proposalFrom(v: TestValidator, height: number, round: number, blockHash: string): Proposal {
+/**
+ * `chainDomain`: the chain the signature is for. A node built on a database
+ * checks against chainDomainFor(db); pure in-memory tests leave the default.
+ */
+export function proposalFrom(
+  v: TestValidator,
+  height: number,
+  round: number,
+  blockHash: string,
+  chainDomain?: string,
+): Proposal {
   return signProposal({
     height,
     round,
@@ -108,6 +131,7 @@ export function proposalFrom(v: TestValidator, height: number, round: number, bl
     proposerAccountId: v.accountId,
     proposerPublicKey: v.identity.publicKey,
     proposerSecretKey: v.identity.secretKey,
+    chainDomain,
   });
 }
 
@@ -117,6 +141,7 @@ export function voteFrom(
   height: number,
   round: number,
   blockHash: string | null,
+  chainDomain?: string,
 ): Vote {
   return signVote({
     kind,
@@ -126,6 +151,7 @@ export function voteFrom(
     validatorAccountId: v.accountId,
     validatorPublicKey: v.identity.publicKey,
     validatorSecretKey: v.identity.secretKey,
+    chainDomain,
   });
 }
 
@@ -135,9 +161,10 @@ export function certificateByAll(
   signers: TestValidator[],
   height: number,
   blockHash: string,
+  chainDomain?: string,
 ): CommitCertificate {
-  const precommits = new VoteSet('precommit', height, 0, set);
-  for (const v of signers) precommits.addVote(voteFrom(v, 'precommit', height, 0, blockHash));
+  const precommits = new VoteSet('precommit', height, 0, set, { chainDomain });
+  for (const v of signers) precommits.addVote(voteFrom(v, 'precommit', height, 0, blockHash, chainDomain));
   const cert = buildCommitCertificate(precommits);
   assert.ok(cert, 'signers must reach quorum');
   return cert;

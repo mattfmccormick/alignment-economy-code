@@ -26,7 +26,8 @@ import { getAccount, updateBalance } from '../account.js';
 import { recordLog } from '../transaction.js';
 import { addToFeePool } from '../fee-pool.js';
 import { SqliteValidatorSet } from './SqliteValidatorSet.js';
-import { verifyVote, voteId } from './votes.js';
+import { verifyVote, voteId, DEFAULT_CHAIN_DOMAIN } from './votes.js';
+import { chainDomainFor } from './chain-domain.js';
 import type { EquivocationEvidence } from './vote-aggregator.js';
 
 export interface VerifyEvidenceResult {
@@ -44,7 +45,11 @@ export interface VerifyEvidenceResult {
  *      votes again for the block it already voted for signs a fresh
  *      timestamp, and that must never cost it its stake.
  *   3. Both votes claim the SAME validatorAccountId and validatorPublicKey
- *   4. Both signatures cryptographically verify
+ *   4. Both signatures cryptographically verify, FOR THIS CHAIN: votes are
+ *      signed over the chain domain (network id and genesis hash), so a vote
+ *      from another network or an earlier genesis, where the same key may
+ *      have voted at the same height and round, never pairs with one from
+ *      here.
  *
  * Independent of any validator set, so anyone can check it. Whether that key
  * belonged to that validator at that height is checked by the caller against
@@ -52,6 +57,7 @@ export interface VerifyEvidenceResult {
  */
 export function verifyEquivocationEvidence(
   evidence: EquivocationEvidence,
+  chainDomain: string = DEFAULT_CHAIN_DOMAIN,
 ): VerifyEvidenceResult {
   const a = evidence?.first;
   const b = evidence?.second;
@@ -81,10 +87,10 @@ export function verifyEquivocationEvidence(
   // replayWindowSec=0 with nowSec equal to each vote's own timestamp: evidence
   // may be old by the time it lands, and only the signature matters. This also
   // keeps the check free of the wall clock.
-  if (!verifyVote(a, { replayWindowSec: 0, nowSec: a.timestamp })) {
+  if (!verifyVote(a, { replayWindowSec: 0, nowSec: a.timestamp, chainDomain })) {
     return { valid: false, reason: 'first vote signature invalid' };
   }
-  if (!verifyVote(b, { replayWindowSec: 0, nowSec: b.timestamp })) {
+  if (!verifyVote(b, { replayWindowSec: 0, nowSec: b.timestamp, chainDomain })) {
     return { valid: false, reason: 'second vote signature invalid' };
   }
   return { valid: true };
@@ -103,6 +109,8 @@ export interface SlashOptions {
    * which is wrong once a validator has re-registered with new keys.
    */
   keyAtEvidenceHeight?: string;
+  /** The chain the votes must be signed for. Defaults to this database's (chainDomainFor). */
+  chainDomain?: string;
 }
 
 export interface SlashResult {
@@ -133,7 +141,7 @@ export function slashValidator(
   evidence: EquivocationEvidence,
   opts: SlashOptions = {},
 ): SlashResult {
-  const ev = verifyEquivocationEvidence(evidence);
+  const ev = verifyEquivocationEvidence(evidence, opts.chainDomain ?? chainDomainFor(db));
   if (!ev.valid) return { slashed: false, reason: ev.reason };
   if (evidence.first.validatorAccountId !== accountId) {
     return {
