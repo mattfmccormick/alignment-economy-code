@@ -25,13 +25,14 @@
 //   - The dead account is deactivated after a successful claim so it
 //     stops appearing in rebase / daily mint / etc.
 //
-// Claim signatures ("ae-inheritance-claim-v1")
+// Claim signatures ("ae-inheritance-claim-v2")
 // --------------------------------------------
-// Each beneficiary signs five lines joined with "\n" (no trailing newline),
+// Each beneficiary signs six lines joined with "\n" (no trailing newline),
 // UTF-8 encoded, with their account's ML-DSA-65 key:
 //
-//   ae-inheritance-claim-v1
+//   ae-inheritance-claim-v2
 //   <networkId>        the network the claim is for, from GET /api/v1/status
+//   <genesisHash>      that chain's block 0 hash, from GET /api/v1/status
 //   <deceasedId>       the account being claimed
 //   <beneficiaryId>    the signer's own account id
 //   <timestamp>        unix seconds, base-10 integer, the same for every signer
@@ -39,14 +40,19 @@
 // The first line is a fixed tag, so a claim signature can never verify as a
 // payment (ae-tx-v3), a signed request (ae-request-v3), a chain operation or
 // the WebSocket handshake, and none of those can verify as a claim. The
-// network id stops a claim signed on a test network from working on the real
-// one. The old format (JSON of {action, deceasedId} plus the timestamp, no
-// tag, no network) is refused.
+// network id and genesis hash bind the claim to one chain, the same way every
+// other signature is bound (chain-domain.ts): a network id alone is a label two
+// chains can share (a relaunch, or every developer's "ae-local"). Older formats
+// (v1 without the genesis hash, and the untagged JSON + timestamp) are refused.
+//
+// Note: no API route or block lane calls claimInheritance yet, so a claim can
+// not be submitted on a running network today. When one is added it must run
+// in block apply (chain data only), never from an API call on one node.
 
 import { DatabaseSync } from 'node:sqlite';
 import { v4 as uuid } from 'uuid';
 import { sign, verify } from './crypto.js';
-import { getNetworkId } from './network-id.js';
+import { chainDomain } from './chain-domain.js';
 import { runTransaction } from '../db/connection.js';
 import { accountStore, getAccount, updateBalance, deactivateAccount } from './account.js';
 import { recordLog } from './transaction.js';
@@ -56,10 +62,11 @@ import { frozenProblem } from '../court/freeze.js';
 const MIN_DEAD_MAN_SWITCH_DAYS = 30;
 const SECONDS_PER_DAY = 86_400;
 
-export const INHERITANCE_CLAIM_PREFIX = 'ae-inheritance-claim-v1';
+export const INHERITANCE_CLAIM_PREFIX = 'ae-inheritance-claim-v2';
 
 export interface InheritanceClaimSigningInput {
   networkId: string;
+  genesisHash: string;
   deceasedId: string;
   beneficiaryId: string;
   timestamp: number;
@@ -70,6 +77,7 @@ export function inheritanceClaimSigningString(input: InheritanceClaimSigningInpu
   return [
     INHERITANCE_CLAIM_PREFIX,
     input.networkId,
+    input.genesisHash,
     input.deceasedId,
     input.beneficiaryId,
     String(input.timestamp),
@@ -87,7 +95,7 @@ export function verifyInheritanceClaim(
   publicKeyHex: string,
 ): boolean {
   // A field carrying a line break could be lined up to read as another layout.
-  for (const field of [input.networkId, input.deceasedId, input.beneficiaryId]) {
+  for (const field of [input.networkId, input.genesisHash, input.deceasedId, input.beneficiaryId]) {
     if (typeof field !== 'string' || field.includes('\n') || field.includes('\r')) return false;
   }
   if (!Number.isSafeInteger(input.timestamp)) return false;
@@ -161,7 +169,7 @@ export function setInheritance(
 
 export interface InheritanceClaimSignature {
   beneficiaryId: string;
-  /** ae-inheritance-claim-v1 signature by this beneficiary (signInheritanceClaim). */
+  /** ae-inheritance-claim-v2 signature by this beneficiary (signInheritanceClaim). */
   signature: string;
 }
 
@@ -217,9 +225,9 @@ export function claimInheritance(
     );
   }
 
-  // Verify each signature over the ae-inheritance-claim-v1 string (see the
-  // header comment), bound to this database's network id.
-  const networkId = getNetworkId(db);
+  // Verify each signature over the ae-inheritance-claim-v2 string (see the
+  // header comment), bound to this database's network id and genesis hash.
+  const { networkId, genesisHash } = chainDomain(db);
   const validSigners = new Set<string>();
   for (const entry of signatures) {
     if (!cfg.beneficiaries.includes(entry.beneficiaryId)) {
@@ -232,7 +240,7 @@ export function claimInheritance(
     const beneficiary = getAccount(db, entry.beneficiaryId);
     if (!beneficiary || !beneficiary.isActive) continue;
     const ok = verifyInheritanceClaim(
-      { networkId, deceasedId, beneficiaryId: entry.beneficiaryId, timestamp },
+      { networkId, genesisHash, deceasedId, beneficiaryId: entry.beneficiaryId, timestamp },
       entry.signature,
       beneficiary.publicKey,
     );

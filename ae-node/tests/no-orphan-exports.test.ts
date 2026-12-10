@@ -46,7 +46,7 @@ const KNOWN_ORPHANS: Record<string, string> = {
   signRequest: 'test and script signing of ae-request-v3 requests (tests/helpers/auth.ts, scripts/test-lan-multi-validator.mjs); the node only verifies',
   signSubscribe: 'test signing of the ae-ws-subscribe-v3 handshake (tests/helpers/auth.ts); the node only verifies',
   signAccountRegistration: 'client-side signing and proof of work for a new account (tests, tests/helpers/registration.ts); wallets and the SDK do it in their own code, the node only verifies',
-  signInheritanceClaim: 'beneficiary-side signing of an ae-inheritance-claim-v1 claim (tests/phase69.test.ts); the node only verifies',
+  signInheritanceClaim: 'beneficiary-side signing of an ae-inheritance-claim-v2 claim (tests/phase69.test.ts); the node only verifies',
   signVouchCreate: 'client-side (ae-miner) + test signing of a vouch operation',
   signVouchWithdraw: 'client-side (ae-miner) + test signing of a vouch operation',
   pendingVouchOperationCount: 'test/observability helper for the vouch-op queue',

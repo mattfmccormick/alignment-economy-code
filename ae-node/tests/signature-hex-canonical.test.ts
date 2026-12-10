@@ -131,7 +131,7 @@ describe('ML-DSA signatures and keys have exactly one accepted spelling', () => 
   });
 
   it('inheritance claims', () => {
-    const claim = { networkId: DOMAIN.networkId, deceasedId: 'f'.repeat(40), beneficiaryId: aliceId, timestamp: TS };
+    const claim = { networkId: DOMAIN.networkId, genesisHash: DOMAIN.genesisHash, deceasedId: 'f'.repeat(40), beneficiaryId: aliceId, timestamp: TS };
     const sig = signInheritanceClaim(claim, alice.privateKey);
     refusesCopies(sig, (s) => verifyInheritanceClaim(claim, s, alice.publicKey));
   });

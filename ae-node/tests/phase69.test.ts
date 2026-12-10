@@ -30,8 +30,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { initializeSchema } from '../src/db/schema.js';
 import { seedParams } from '../src/config/params.js';
 import { createAccount, getAccount, updateBalance } from '../src/core/account.js';
-import { signPayload, signTransactionPayload } from '../src/core/crypto.js';
-import { chainDomain } from '../src/core/chain-domain.js';
+import { sign, signPayload, signTransactionPayload } from '../src/core/crypto.js';
+import { chainDomain, getGenesisHash, NO_GENESIS_HASH } from '../src/core/chain-domain.js';
+import { createGenesisBlock } from '../src/core/block.js';
 import { processTransaction } from '../src/core/transaction.js';
 import {
   setInheritance,
@@ -67,17 +68,18 @@ function makeParty(db: DatabaseSync, earnedDisplay: number = 0): Party {
   return { accountId: r.account.id, publicKey: r.publicKey, privateKey: r.privateKey };
 }
 
-// Claims are ae-inheritance-claim-v1 signatures bound to the network id. A
-// fresh test database is never bound to a network, so it verifies against
-// DEFAULT_NETWORK_ID.
+// Claims are ae-inheritance-claim-v2 signatures bound to the network id and the
+// genesis hash. A fresh test database is never bound to a network and has no
+// block 0, so it verifies against DEFAULT_NETWORK_ID and NO_GENESIS_HASH.
 function signClaim(
   deceasedId: string,
   timestamp: number,
   beneficiary: Party,
   networkId: string = DEFAULT_NETWORK_ID,
+  genesisHash: string = NO_GENESIS_HASH,
 ): { beneficiaryId: string; signature: string } {
   const sig = signInheritanceClaim(
-    { networkId, deceasedId, beneficiaryId: beneficiary.accountId, timestamp },
+    { networkId, genesisHash, deceasedId, beneficiaryId: beneficiary.accountId, timestamp },
     beneficiary.privateKey,
   );
   return { beneficiaryId: beneficiary.accountId, signature: sig };
@@ -366,7 +368,7 @@ describe('Phase 69: inheritance + dead-man-switch', () => {
     const forged = {
       beneficiaryId: a.accountId,
       signature: signInheritanceClaim(
-        { networkId: DEFAULT_NETWORK_ID, deceasedId: owner.accountId, beneficiaryId: a.accountId, timestamp: claimTs },
+        { networkId: DEFAULT_NETWORK_ID, genesisHash: NO_GENESIS_HASH, deceasedId: owner.accountId, beneficiaryId: a.accountId, timestamp: claimTs },
         eve.privateKey,
       ),
     };
@@ -380,13 +382,38 @@ describe('Phase 69: inheritance + dead-man-switch', () => {
 
 // Claims used to be signed in the untagged JSON + timestamp format, which named
 // neither what the signature was for nor which network. They now have their
-// own tagged format, ae-inheritance-claim-v1, bound to the network id.
-describe('Phase 69: inheritance claim signatures (ae-inheritance-claim-v1)', () => {
-  it('pins the signed string: tag, network, deceased, beneficiary, timestamp', () => {
+// own tagged format, ae-inheritance-claim-v2, bound to the network id and the
+// genesis hash (v1 carried the network id only).
+describe('Phase 69: inheritance claim signatures (ae-inheritance-claim-v2)', () => {
+  it('pins the signed string: tag, network, genesis, deceased, beneficiary, timestamp', () => {
     assert.equal(
-      inheritanceClaimSigningString({ networkId: 'ae-testnet-1', deceasedId: 'd'.repeat(40), beneficiaryId: 'b'.repeat(40), timestamp: 1_700_000_000 }),
-      `ae-inheritance-claim-v1\nae-testnet-1\n${'d'.repeat(40)}\n${'b'.repeat(40)}\n1700000000`,
+      inheritanceClaimSigningString({ networkId: 'ae-testnet-1', genesisHash: 'g'.repeat(64), deceasedId: 'd'.repeat(40), beneficiaryId: 'b'.repeat(40), timestamp: 1_700_000_000 }),
+      `ae-inheritance-claim-v2\nae-testnet-1\n${'g'.repeat(64)}\n${'d'.repeat(40)}\n${'b'.repeat(40)}\n1700000000`,
     );
+  });
+
+  it('refuses a claim signed for another chain that shares the network id', () => {
+    const db = freshDb();
+    createGenesisBlock(db);
+    const genesisHash = getGenesisHash(db);
+    assert.notEqual(genesisHash, NO_GENESIS_HASH);
+    const { owner, heir, claimTs } = armedOneOfOne(db);
+    // Same network id, a different chain (a relaunch, or another solo chain).
+    const otherChainClaim = signClaim(owner.accountId, claimTs, heir, DEFAULT_NETWORK_ID, 'e'.repeat(64));
+    assert.throws(() => claimInheritance(db, owner.accountId, claimTs, [otherChainClaim], claimTs), insufficient);
+
+    const thisChainClaim = signClaim(owner.accountId, claimTs, heir, DEFAULT_NETWORK_ID, genesisHash);
+    assert.equal(claimInheritance(db, owner.accountId, claimTs, [thisChainClaim], claimTs).signers.length, 1);
+    db.close();
+  });
+
+  it('refuses a claim in the old v1 format (network id, no genesis hash)', () => {
+    const db = freshDb();
+    const { owner, heir, claimTs } = armedOneOfOne(db);
+    const v1String = ['ae-inheritance-claim-v1', DEFAULT_NETWORK_ID, owner.accountId, heir.accountId, String(claimTs)].join('\n');
+    const v1 = { beneficiaryId: heir.accountId, signature: sign(new TextEncoder().encode(v1String), heir.privateKey) };
+    assert.throws(() => claimInheritance(db, owner.accountId, claimTs, [v1], claimTs), insufficient);
+    db.close();
   });
 
   it('refuses a claim in the old untagged format, and accepts the same claim tagged', () => {

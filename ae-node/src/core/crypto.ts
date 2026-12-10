@@ -109,7 +109,7 @@ export function verifyTransactionPayload(
 // JSON + timestamp, with no domain prefix and no network id. Nothing in the
 // node verifies this format any more: payments are ae-tx-v3 (above), signed
 // requests ae-request-v3 (request-signing.ts), inheritance claims
-// ae-inheritance-claim-v1 (inheritance.ts). The signer stays only so tests can
+// ae-inheritance-claim-v2 (inheritance.ts). The signer stays only so tests can
 // build an old-format signature and prove every verifier refuses it.
 export function signPayload(payload: object, timestamp: number, privateKeyHex: string): string {
   return sign(new TextEncoder().encode(JSON.stringify(payload) + timestamp.toString()), privateKeyHex);
