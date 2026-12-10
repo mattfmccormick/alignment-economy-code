@@ -46,7 +46,13 @@
 import { DatabaseSync } from 'node:sqlite';
 import { runTransaction } from '../../db/connection.js';
 import { logger } from '../../node/logger.js';
-import { computeStateRoot, recordStateRoot } from '../state-root.js';
+import {
+  checkParentStateRoot,
+  computeStateTableDigests,
+  recordStateRoot,
+  stateRootFromTableDigests,
+  StateRootMismatchError,
+} from '../state-root.js';
 import {
   computeAccountRegistrationsHash,
   maxRegistrationsPerBlock,
@@ -475,6 +481,11 @@ export class BftBlockProducer {
    * with the stash.
    */
   private readonly dryRunCache = new Map<string, { valid: boolean; error?: string }>();
+  /**
+   * Memoised parent-state-root verdicts, keyed by block hash, for the same
+   * reason as dryRunCache. Cleared with the stash.
+   */
+  private readonly stateRootVerdicts = new Map<string, { valid: boolean; error?: string }>();
   private readonly runtime: BftRuntime;
   private readonly onBlockCommitted: ((block: Block, cert: CommitCertificate) => void) | undefined;
   private readonly day: number;
@@ -687,6 +698,7 @@ export class BftBlockProducer {
     }
     this.stash.clear();
     this.dryRunCache.clear();
+    this.stateRootVerdicts.clear();
     this.ownCandidates.clear();
     this.parentCertVerified.clear();
     this.admissionVerdicts.clear();
@@ -872,6 +884,7 @@ export class BftBlockProducer {
     // Verdicts were against the old state; and keeping them would grow forever.
     this.dryRunCache.clear();
     this.admissionVerdicts.clear();
+    this.stateRootVerdicts.clear();
   }
 
   /** Number of stashed candidate blocks. Useful for tests / metrics. */
@@ -1078,40 +1091,42 @@ export class BftBlockProducer {
       }
     }
 
-    // State-root agreement. DIAGNOSTIC ONLY — this deliberately does not
-    // affect the vote.
-    //
-    // The first version voted NIL on a mismatch. That was a liveness bug while
-    // accounts also arrived by gossip, because a node that missed the gossip
-    // had a different root through no fault of its own. Accounts now come
-    // only from committed blocks (core/account-registration.ts), so honest
-    // nodes should always agree here; turning a mismatch into a NIL vote is a
-    // separate consensus change that has not been made yet.
-    //
-    // Enforcement belongs to the dry run below, which asks the question that
-    // matters: can this node apply this block?
-    //
-    // So the root's job is to make silent drift audible. Balance drift used to
-    // surface only as an incidental replay throw; percentHuman drift produced
-    // no signal at any point, ever. Now it produces a log line naming the
-    // likely cause, which is what an operator needs and what nothing else
-    // provides.
-    if (typeof payload.parentStateRoot === 'string') {
-      const localRoot = computeStateRoot(this.db);
-      if (localRoot !== payload.parentStateRoot) {
-        logger.warn(
-          'bft',
-          `State root differs from the proposer at height ${payload.number}: theirs ` +
-            `${payload.parentStateRoot.slice(0, 16)}…, ours ${localRoot.slice(0, 16)}…. ` +
-            `This node has drifted. The usual causes are a direct SQL write such as ` +
-            `scripts/dev-bump-ph.mjs or a dev seed script run on some nodes but not all, ` +
-            `or a protocol param set on one node only. Not blocking the vote; the dry run ` +
-            `below decides whether this block is actually applicable here.`,
-        );
-      }
-    }
+    // State-root agreement: the block must carry the root of the state this
+    // node holds after the parent block (core/state-root.ts). A missing or
+    // different root is a NIL vote, so no certificate forms for a block whose
+    // parent state an honest validator does not share.
+    const rootVerdict = this.parentStateRootVerdict(blockHash, payload);
+    if (!rootVerdict.valid) return rootVerdict;
 
     return this.dryRunTransactions(blockHash, payload);
+  }
+
+  /**
+   * Does the candidate carry this node's current state root as its parent
+   * root? Accounts and every other registered table come only from committed
+   * blocks, so honest nodes at the same head always agree; a mismatch means
+   * one side's database was changed outside the chain (or a bug), and voting
+   * for the block would certify state this node does not have. Cached per
+   * block hash like the dry run.
+   */
+  private parentStateRootVerdict(
+    blockHash: string,
+    payload: IncomingBlockPayload,
+  ): { valid: boolean; error?: string } {
+    const cached = this.stateRootVerdicts.get(blockHash);
+    if (cached) return cached;
+    const mismatch = checkParentStateRoot(this.db, payload);
+    const verdict = mismatch ? { valid: false, error: mismatch.message } : { valid: true };
+    if (mismatch) {
+      logger.warn(
+        'bft',
+        `Voting NIL on ${blockHash.slice(0, 12)}…: ${mismatch.message} Either the proposer or this node ` +
+          'holds state the chain did not produce (a direct database edit such as scripts/dev-bump-ph.mjs, ' +
+          'a seed script, an admin day advance or a hand-set param).',
+      );
+    }
+    this.stateRootVerdicts.set(blockHash, verdict);
+    return verdict;
   }
 
   /**
@@ -1338,6 +1353,16 @@ export class BftBlockProducer {
     const paramChanges: ParamChange[] = this.pendingParamChanges ? this.pendingParamChanges() : [];
     const paramChangesHash = paramChanges.length > 0 ? computeParamChangesHash(paramChanges) : null;
 
+    // State as of the END of the parent block (its day cycle included), i.e.
+    // before this block applies. The parent's state rather than this block's:
+    // every receiver already holds it, so checking it needs no prediction of
+    // post-apply effects. Folded into the hash; validators recompute it and
+    // vote NIL on a mismatch (core/state-root.ts). The per-table digests ride
+    // alongside, outside the hash, so a node that disagrees can say which
+    // table differs.
+    const parentStateTables = computeStateTableDigests(this.db);
+    const parentStateRoot = stateRootFromTableDigests(parentStateTables)!;
+
     const hash = computeBlockHash(
       height,
       previousHash,
@@ -1353,6 +1378,7 @@ export class BftBlockProducer {
       taggingOperationsHash,
       evidenceListHash,
       paramChangesHash,
+      parentStateRoot,
     );
 
     // Session 53 fix: include parentCertificate + parentValidatorSnapshot
@@ -1391,14 +1417,8 @@ export class BftBlockProducer {
       prevCommitCertHash,
       txIds,
       transactions: txs,
-      // State as of the END of the parent block, i.e. before this block's
-      // transactions apply. Deliberately the parent's rather than this
-      // block's: every receiver already holds that state, so the check needs
-      // no prediction of post-apply side effects (fee distribution, day
-      // cycle, validator changes) and stays a pure comparison. Divergence is
-      // caught one block later than a post-state root would catch it, which
-      // costs nothing when the alternative was never catching it at all.
-      parentStateRoot: computeStateRoot(this.db),
+      parentStateRoot,
+      parentStateTables,
       ...(accountRegistrations.length > 0 ? { accountRegistrations } : {}),
       ...(validatorChanges.length > 0 ? { validatorChanges } : {}),
       ...(vouchOperations.length > 0 ? { vouchOperations } : {}),
@@ -1496,6 +1516,22 @@ export class BftBlockProducer {
         `Committed block ${height} (${hash.slice(0, 12)}…) does not extend this node's head ` +
           `${head?.number ?? '?'}; local chain disagrees with the certified one.`,
       );
+    }
+
+    // The parent state root, checked again here because an observer commits
+    // without running the vote gate, and because a quorum can certify a block
+    // without this node. If the network committed a block whose parent state
+    // this node does not hold, stop (fail-stop) rather than build on state
+    // nobody else has: the driver halts consensus at height-1 and the runner
+    // reports it (onApplyFailed).
+    const rootMismatch = checkParentStateRoot(this.db, payload);
+    if (rootMismatch) {
+      const err = new StateRootMismatchError(
+        rootMismatch,
+        `The network committed block ${height} (${hash.slice(0, 12)}…) anyway.`,
+      );
+      logger.error('bft', `FATAL: ${err.message}`);
+      throw err;
     }
 
     const block = payloadToBlock(payload);
@@ -1653,6 +1689,12 @@ export class BftBlockProducer {
         // A deterministic failure halts every node alike rather than letting
         // them drift apart. The sync path does the same (runner.ts).
         applyChainDayCycle(this.db, block.timestamp);
+
+        // Fingerprint the resulting state, last of all and inside the same
+        // transaction: after the day cycle (a block that crosses 08:59 UTC
+        // expires, rebases and mints), and so a block is never stored without
+        // its root. The next block must carry this value as its parent root.
+        recordStateRoot(this.db, block.number);
       });
     } catch (err) {
       logger.error(
@@ -1758,13 +1800,6 @@ export class BftBlockProducer {
     // Drain the stash: this block, and every candidate at this height or
     // below (other rounds' proposals, forks), which can never commit now.
     this.pruneStash(height);
-
-    // Fingerprint the resulting state. Deliberately AFTER the day cycle (which
-    // ran inside the block's transaction above): a
-    // block that crosses 08:59 UTC expires, rebases and mints, and a root
-    // taken before that describes state no node ever settles on. Every node
-    // records at this same point from the same inputs, so honest nodes agree.
-    recordStateRoot(this.db, block.number);
 
     this.onBlockCommitted?.(block, cert);
   }

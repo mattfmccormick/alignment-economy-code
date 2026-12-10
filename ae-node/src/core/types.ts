@@ -228,6 +228,13 @@ export interface Block {
    * null/absent when none.
    */
   paramChanges?: ParamChange[] | null;
+
+  /**
+   * State root of the chain after the PARENT block applied (schema v27, see
+   * core/state-root.ts), folded into this block's hash. Every block after
+   * genesis carries one; null/absent only on genesis and legacy test blocks.
+   */
+  parentStateRoot?: string | null;
 }
 
 export interface RebaseEvent {

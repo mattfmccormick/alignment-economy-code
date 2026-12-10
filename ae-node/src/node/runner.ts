@@ -4,15 +4,12 @@ import { dirname, join } from 'node:path';
 import { initializeSchema } from '../db/schema.js';
 import { getLatestBlock, getBlock } from '../core/block.js';
 import { loadGenesisSpec, applyGenesisSpec, genesisSpecHash, genesisBlockHash } from './genesis-config.js';
-import { resumeCycle, getCycleState, applyChainDayCycle, isInterruptedCyclePhase } from '../core/day-cycle.js';
+import { resumeCycle, getCycleState, isInterruptedCyclePhase } from '../core/day-cycle.js';
 import { startServer } from '../api/server.js';
 import { bindNetworkId, readStoredNetworkId } from '../core/network-id.js';
 import { AENode } from '../network/node.js';
 import { loadOrCreateNodeIdentity, type NodeIdentity } from '../network/node-identity.js';
-import { payloadToBlock, type IncomingBlockPayload } from '../network/block-validator.js';
-import { blockStore } from '../core/block.js';
-import { replayTransaction } from '../core/transaction.js';
-import { commitBlockSideEffects } from '../mining/rewards.js';
+import { type IncomingBlockPayload } from '../network/block-validator.js';
 import { runTransaction } from '../db/connection.js';
 import { SqliteValidatorSet } from '../core/consensus/SqliteValidatorSet.js';
 import { BftBlockProducer } from '../core/consensus/BftBlockProducer.js';
@@ -27,11 +24,6 @@ import {
   removeAppliedAccountRegistrations,
 } from '../core/account-registration.js';
 import {
-  applyBlockAccountRegistrations,
-  applyBlockOperations,
-  applyBlockParamChanges,
-} from '../core/consensus/apply-operations.js';
-import {
   drainParamChanges,
   removeAppliedParamChanges,
 } from '../core/consensus/param-change.js';
@@ -44,7 +36,8 @@ import {
 } from '../core/consensus/equivocation-evidence.js';
 import type { IValidatorSet } from '../core/consensus/IValidatorSet.js';
 import { eventBus } from '../api/websocket.js';
-import { recordStateRoot } from '../core/state-root.js';
+import { StateRootMismatchError } from '../core/state-root.js';
+import { applySyncedBlock } from './sync-apply.js';
 import {
   drainVouchOperations,
   removeAppliedVouchOperations,
@@ -102,6 +95,12 @@ export class AENodeRunner {
   private consensusHalt:
     | { height: number; blockHash: string; reason: string; at: number }
     | null = null;
+  /**
+   * Set when catch-up sync refused a block because its parent state root did
+   * not match this node's replay (node/sync-apply.ts). Like consensusHalt it is
+   * never cleared at runtime: sync stops trying until the node is rebuilt.
+   */
+  private syncStoppedForStateRoot = false;
 
   /**
    * Null when consensus is healthy (or not in BFT mode). Non-null means the
@@ -200,8 +199,11 @@ export class AENodeRunner {
           'db',
           `Applied genesis spec from ${this.config.genesisConfigPath}: ` +
             `network=${spec.networkId}, ` +
-            `${spec.accounts.length} accounts, ` +
-            `${spec.accounts.filter((a) => a.validator).length} validators, ` +
+            (spec.continuation
+              ? `continuing ${spec.continuation.previous.networkId} from block ${spec.continuation.previous.height} ` +
+                `(state verified), ${spec.continuation.validators.length} validators, `
+              : `${spec.accounts.length} accounts, ` +
+                `${spec.accounts.filter((a) => a.validator).length} validators, `) +
             `genesisHash=${genesis.hash.slice(0, 16)}…, ` +
             `specHash=${genesisSpecHash(spec).slice(0, 16)}…`,
         );
@@ -391,144 +393,15 @@ export class AENodeRunner {
     // live gossip would commit blocks BEFORE consensus finalized them.
     {
       this.p2pNode.chainSync.setSyncBlockApplyHandler((blockData) => {
+        // A node stopped for a state-root mismatch stays stopped: retrying
+        // every sync round would only repeat the refusal (and the log line).
+        if (this.syncStoppedForStateRoot) return false;
         try {
           const payload = blockData as unknown as IncomingBlockPayload;
-          const block = payloadToBlock(payload);
-          const txs = payload.transactions ?? [];
-          // Block N ships parentCertificate = cert for block N-1 (already
-          // checked against the seal in this block's hash and against our own
-          // validator snapshot). Persist it so this node can serve it onward
-          // in its own sync replies.
-          const parentCert = payload.parentCertificate;
-          // Session 51: validatorChanges that rode this block. The
-          // sync source ships them as part of the block payload (via
-          // serializeBlock spreading the persisted Block fields).
-          // Apply them post-snapshot so the snapshot we save for THIS
-          // block reflects the pre-change set — matching what
-          // BftBlockProducer.onCommit does on the live path.
-          const validatorChanges = payload.validatorChanges ?? [];
-          // Accounts that joined in this block. This is the whole point of
-          // putting registrations on-chain: a node catching up has no other
-          // way to learn about an account created while it was offline, and
-          // without the row the very next transaction replay throws.
-          const accountRegistrations = payload.accountRegistrations ?? [];
-          runTransaction(this.db, () => {
-            // Before the transactions, for the same reason as on the live
-            // commit path: a newly registered account can be paid inside the
-            // block that creates it, and the credit needs somewhere to land.
-            applyBlockAccountRegistrations(this.db, accountRegistrations, block.timestamp, block.number);
-            for (const wireTx of txs) {
-              replayTransaction(
-                this.db,
-                {
-                  id: wireTx.id,
-                  from: wireTx.from,
-                  to: wireTx.to,
-                  amount: BigInt(wireTx.amount),
-                  fee: BigInt(wireTx.fee),
-                  netAmount: BigInt(wireTx.netAmount),
-                  pointType: wireTx.pointType,
-                  isInPerson: wireTx.isInPerson,
-                  recipientIsHuman: wireTx.recipientIsHuman ?? false,
-                  memo: wireTx.memo,
-                  signature: wireTx.signature,
-                  receiverSignature: wireTx.receiverSignature ?? null,
-                  timestamp: wireTx.timestamp,
-                },
-                block.number,
-              );
-            }
-            const store = blockStore(this.db);
-            // Block insert persists block.validatorChanges via
-            // SqliteBlockStore so this node can serve the changes
-            // onward when it later acts as a sync source.
-            store.insert(block, /* isGenesis */ false);
-            // This block's own certificate, which sync already checked
-            // against our validator set. Keeping it means this node can build
-            // the next block (which must seal it) and serve the block onward.
-            // The next block's sealed copy replaces it when that block applies.
-            if (payload.commitCertificate) {
-              store.saveCommitCertificate(block.number, payload.commitCertificate);
-            }
-            if (parentCert) {
-              // The cert is for the PARENT block (height = block.number - 1).
-              store.saveCommitCertificate(block.number - 1, parentCert);
-            }
-            // The peer's parentValidatorSnapshot is deliberately NOT saved.
-            // It is the sender's claim about who the validators were, and
-            // writing it over our own record let a dishonest sync peer pick
-            // the validator set every later certificate is checked against.
-            // Our snapshot for the parent's height was written when we applied
-            // the parent (just below, one block ago), from our own state.
-            // Snapshot the validator set as it stands right now —
-            // BEFORE applying this block's changes. This becomes the
-            // snapshot for cert(N), which was signed by validators
-            // voting at the start of height N (= end of N-1, before
-            // block N's mutations). Without this, a future joiner
-            // verifying cert(N) against the wrong-era snapshot would
-            // see signatures from validators "not in the active set."
-            if (this.bftValidatorSet) {
-              store.saveValidatorSnapshot(block.number, this.bftValidatorSet.listAll());
-            }
-            // Apply validator changes to mutate the set for block
-            // N+1 onward. Same code path as BftBlockProducer.onCommit;
-            // every honest node arrives at the same set after applying
-            // because the inputs (chain state + signed change) are
-            // identical.
-            //
-            // Then vouches, miners, panels and tags, in the same fixed order
-            // and through the same helper as the live commit path, so a
-            // syncing node skips exactly the operations the live nodes skipped.
-            applyBlockOperations(
-              this.db,
-              {
-                validatorChanges,
-                evidence: payload.evidence ?? [],
-                vouchOperations: payload.vouchOperations ?? [],
-                minerOperations: payload.minerOperations ?? [],
-                panelOperations: payload.panelOperations ?? [],
-                taggingOperations: payload.taggingOperations ?? [],
-                parentCertificate: parentCert ?? null,
-              },
-              block.timestamp,
-              block.number,
-            );
-
-            // Distribute fees per WP economics. Idempotent — matches the
-            // distribution the original proposer ran on its side.
-            commitBlockSideEffects(this.db, block.number, block.hash, block.timestamp);
-
-            // Parameter changes after the lanes and fees and before the day
-            // cycle, exactly where the live commit path applies them.
-            applyBlockParamChanges(this.db, payload.paramChanges ?? [], block.timestamp, block.number);
-            // Run the day cycle for this block exactly as the live commit
-            // path does (BftBlockProducer.onCommit): same position, same
-            // input, and inside the same transaction, so a failure leaves
-            // this block unapplied and sync retries it with the same
-            // timestamp rather than letting a later block run the cycle.
-            applyChainDayCycle(this.db, block.timestamp);
-          });
-
-          // Why the cycle runs on the sync path at all:
-          //
-          // Without this, catch-up sync could never replay a chain that had
-          // seen a day boundary. The cycle is what mints daily allocations, and
-          // a syncing node skipped it entirely: every account stayed at zero,
-          // so the first historical transaction that spent minted points threw
-          //   "Replay: insufficient active balance ... has 0, needs N"
-          // and the node retried the same block forever. A fresh node simply
-          // could not join a chain that had any real activity on it — which is
-          // exactly what happened bringing a new machine online.
-          //
-          // Deterministic because it keys off block.timestamp, so a node
-          // replaying history at full speed derives the same mints, expiries
-          // and rebases the original validators did in real time.
-
-          // Same point in the sequence as the live commit path, which is the
-          // whole point: a node that catches up by sync must end each height
-          // with the same fingerprint as the validators that produced it live.
-          recordStateRoot(this.db, block.number);
-
+          // Checks the block's parent state root against this node's own
+          // first, then applies it exactly as the live commit path does and
+          // records this height's root (node/sync-apply.ts).
+          const block = applySyncedBlock(this.db, payload, this.bftValidatorSet);
           this.p2pNode.consensus.notifyHeightAdvanced?.(block.number);
           // Tell API clients, as the live commit path does: the block is now
           // part of this node's chain.
@@ -539,10 +412,27 @@ export class AENodeRunner {
           this.bftBlockProducer?.syncToChainHead();
           logger.info(
             'blocks',
-            `Synced historical block ${block.number} (${txs.length} txs replayed, ${validatorChanges.length} validator changes applied)`,
+            `Synced historical block ${block.number} (${(payload.transactions ?? []).length} txs replayed, ` +
+              `${(payload.validatorChanges ?? []).length} validator changes applied)`,
           );
           return true;
         } catch (err) {
+          if (err instanceof StateRootMismatchError) {
+            // This node's replay disagrees with the chain the network built.
+            // Stop taking part, the same way the live commit path fail-stops,
+            // and make it queryable on the health endpoint.
+            this.syncStoppedForStateRoot = true;
+            const blockHash = String((blockData as { hash?: unknown }).hash ?? '');
+            this.consensusHalt = {
+              height: err.height,
+              blockHash,
+              reason: err.message,
+              at: Math.floor(Date.now() / 1000),
+            };
+            this.bftBlockProducer?.stop();
+            logger.error('blocks', `CONSENSUS HALTED: ${err.message}`);
+            return false;
+          }
           logger.error('blocks', 'Failed to apply synced block', err);
           return false;
         }

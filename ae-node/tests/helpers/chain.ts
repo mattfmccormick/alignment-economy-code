@@ -6,8 +6,9 @@
 // with createGenesisBlock / createBlock still want to know the result is a
 // linked chain whose stored hashes match their contents; this checks that.
 //
-// createBlock builds blocks with no operation lanes, so the six-field
-// computeBlockHash form is the full hash for every block it makes.
+// createBlock builds blocks with no operation lanes, so the six header fields
+// plus the parent state root (core/state-root.ts) are the full hash for every
+// block it makes.
 
 import assert from 'node:assert/strict';
 import type { DatabaseSync } from 'node:sqlite';
@@ -24,7 +25,10 @@ export function assertChainLinked(db: DatabaseSync): void {
     assert.equal(block.previousHash, prev.hash, `block ${n} does not link to block ${n - 1}`);
     assert.equal(
       block.hash,
-      computeBlockHash(block.number, block.previousHash, block.timestamp, block.merkleRoot, block.day, block.prevCommitCertHash),
+      computeBlockHash(
+        block.number, block.previousHash, block.timestamp, block.merkleRoot, block.day, block.prevCommitCertHash,
+        null, null, null, null, null, null, null, null, block.parentStateRoot ?? null,
+      ),
       `block ${n} hash does not match its contents`,
     );
     prev = block;

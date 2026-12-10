@@ -32,6 +32,7 @@ import type { CommitCertificate } from '../src/core/consensus/commit-certificate
 import { createAccount, updateBalance } from '../src/core/account.js';
 import { generateKeyPair, signTransactionPayload } from '../src/core/crypto.js';
 import { deriveTxId } from '../src/core/transaction.js';
+import { computeStateRoot } from '../src/core/state-root.js';
 import { makeValidator, freshValidatorDb, type TestValidator } from './helpers/bft-chain.js';
 import {
   ManualClock,
@@ -110,12 +111,15 @@ function paymentBlock(db: DatabaseSync): { honest: IncomingBlockPayload; tampere
   };
   const previousHash = getLatestBlock(db)!.hash;
   const merkleRoot = computeMerkleRoot([id]);
+  // Blocks carry the root of the state after their parent (core/state-root.ts).
+  const parentStateRoot = computeStateRoot(db);
   const honest: IncomingBlockPayload = {
     number: 1,
     day: 1,
     timestamp: ts,
     previousHash,
-    hash: computeBlockHash(1, previousHash, ts, merkleRoot, 1, null),
+    hash: computeBlockHash(1, previousHash, ts, merkleRoot, 1, null, null, null, null, null, null, null, null, null, parentStateRoot),
+    parentStateRoot,
     merkleRoot,
     transactionCount: 1,
     rebaseEvent: null,
@@ -220,7 +224,7 @@ function atHeightOne() {
   const env = setup({ observer: true });
   const { db, set, a, b, dom } = env;
   const genesis = getLatestBlock(db)!;
-  const block1 = candidatePayload({ number: 1, previousHash: genesis.hash });
+  const block1 = candidatePayload({ number: 1, previousHash: genesis.hash, parentStateRoot: computeStateRoot(db) });
   const cert1 = certificateByAll(set, [a, b], 1, block1.hash, dom);
   runTransaction(db, () => {
     const store = blockStore(db);
@@ -266,7 +270,12 @@ describe('parent certificates on the commit path', () => {
     const bad: CommitCertificate = JSON.parse(JSON.stringify(cert1));
     const otherSig = voteFrom(a, 'precommit', 1, 0, 'ee'.repeat(32), env.dom).signature;
     bad.precommits[0] = { ...bad.precommits[0], signature: otherSig };
-    const block2 = candidatePayload({ number: 2, previousHash: block1.hash, parentCertificate: bad });
+    const block2 = candidatePayload({
+      number: 2,
+      previousHash: block1.hash,
+      parentCertificate: bad,
+      parentStateRoot: computeStateRoot(db),
+    });
 
     // The validators certify block 2 before this observer has its content...
     certify(env, [a, b], proposerAt2, 2, block2.hash);
@@ -353,7 +362,7 @@ describe('consensus and catch-up sync agree on the chain', () => {
     const { db, set, peer, producer, local, remote, failures, dom } = setup();
     producer.start();
     const genesis = getLatestBlock(db)!;
-    const block1 = candidatePayload({ number: 1, previousHash: genesis.hash });
+    const block1 = candidatePayload({ number: 1, previousHash: genesis.hash, parentStateRoot: computeStateRoot(db) });
     peer.deliverBlock(block1, remote.accountId, remote.identity.publicKey);
     peer.deliverProposal(proposalFrom(remote, 1, 0, block1.hash, dom));
     peer.deliverVote(voteFrom(remote, 'prevote', 1, 0, block1.hash, dom));

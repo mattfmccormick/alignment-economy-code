@@ -15,6 +15,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import type { DatabaseSync } from 'node:sqlite';
 import { blockStore, computeBlockHash, computeMerkleRoot, getLatestBlock } from '../../src/core/block.js';
+import { computeStateRoot } from '../../src/core/state-root.js';
 import type { IBftClock, TimerId } from '../../src/core/consensus/bft-driver.js';
 import type { IValidatorSet } from '../../src/core/consensus/IValidatorSet.js';
 import { signProposal, type Proposal } from '../../src/core/consensus/proposal.js';
@@ -181,17 +182,37 @@ export function candidatePayload(opts: {
   parentCertificate?: CommitCertificate;
   day?: number;
   timestamp?: number;
+  /** The parent state root to carry (core/state-root.ts). Omitted: none. */
+  parentStateRoot?: string | null;
 }): IncomingBlockPayload {
   const timestamp = opts.timestamp ?? Math.floor(Date.now() / 1000);
   const day = opts.day ?? 1;
   const merkleRoot = computeMerkleRoot([]);
   const prevCommitCertHash = opts.parentCertificate ? computeCertHash(opts.parentCertificate) : null;
+  const parentStateRoot = opts.parentStateRoot ?? null;
   return {
     number: opts.number,
     day,
     timestamp,
     previousHash: opts.previousHash,
-    hash: computeBlockHash(opts.number, opts.previousHash, timestamp, merkleRoot, day, prevCommitCertHash),
+    hash: computeBlockHash(
+      opts.number,
+      opts.previousHash,
+      timestamp,
+      merkleRoot,
+      day,
+      prevCommitCertHash,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      parentStateRoot,
+    ),
+    ...(parentStateRoot ? { parentStateRoot } : {}),
     merkleRoot,
     transactionCount: 0,
     rebaseEvent: null,
@@ -230,10 +251,19 @@ export function splitProposer(
   return p.accountId === a.accountId ? { local: b, remote: a } : { local: a, remote: b };
 }
 
-/** The honest next block on this database's head (sealing the head's certificate past block 1). */
+/**
+ * The honest next block on this database's head (sealing the head's
+ * certificate past block 1, and carrying the root of the head's state).
+ */
 export function nextBlockOn(db: DatabaseSync, day = 1): IncomingBlockPayload {
   const head = getLatestBlock(db)!;
   const parentCertificate =
     head.number >= 1 ? (blockStore(db).findCommitCertificate(head.number) ?? undefined) : undefined;
-  return candidatePayload({ number: head.number + 1, previousHash: head.hash, parentCertificate, day });
+  return candidatePayload({
+    number: head.number + 1,
+    previousHash: head.hash,
+    parentCertificate,
+    day,
+    parentStateRoot: computeStateRoot(db),
+  });
 }

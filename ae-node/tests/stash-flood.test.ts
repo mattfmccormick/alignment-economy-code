@@ -41,6 +41,7 @@ import {
   voteFrom,
 } from './helpers/consensus-harness.js';
 import { waitForCondition } from './helpers/wait.js';
+import { computeStateRoot } from '../src/core/state-root.js';
 
 const producers: BftBlockProducer[] = [];
 
@@ -74,7 +75,7 @@ function setup(opts: { observer?: boolean } = {}) {
   });
   producers.push(producer);
   producer.start();
-  const real = candidatePayload({ number: 1, previousHash: genesis.hash, day: 1 });
+  const real = candidatePayload({ number: 1, previousHash: genesis.hash, day: 1, parentStateRoot: computeStateRoot(db) });
   // Votes and proposals from the remote validator are signed for this chain.
   const dom = chainDomainFor(db);
   return { db, set, local, remote, genesis, clock, peer, producer, failures, real, dom };

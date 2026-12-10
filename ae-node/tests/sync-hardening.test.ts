@@ -156,6 +156,7 @@ function blockForWire(db: DatabaseSync, n: number) {
     txIds: [],
     transactions: [],
     prevCommitCertHash: (row.prev_commit_cert_hash as string | null) ?? null,
+    ...(row.parent_state_root ? { parentStateRoot: row.parent_state_root as string } : {}),
   };
 }
 

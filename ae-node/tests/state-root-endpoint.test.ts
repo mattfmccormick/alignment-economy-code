@@ -136,11 +136,15 @@ describe('GET /network/state-root', () => {
     seedParams(other);
     createGenesisBlock(other);
 
-    const seen = db.prepare('SELECT public_key FROM accounts ORDER BY id').all() as Array<{
+    const seen = db.prepare('SELECT public_key, created_at FROM accounts ORDER BY id').all() as Array<{
       public_key: string;
+      created_at: number;
     }>;
     for (const row of seen) {
-      createAccount(other, 'individual', 1, 100, row.public_key);
+      const made = createAccount(other, 'individual', 1, 100, row.public_key).account;
+      // createdAt is in the root; on a real network it is the registering
+      // block's timestamp, the same on every node.
+      other.prepare('UPDATE accounts SET created_at = ? WHERE id = ?').run(row.created_at, made.id);
     }
     addBlock(other, 1);
     recordStateRoot(other, 1);

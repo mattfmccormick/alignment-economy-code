@@ -246,8 +246,20 @@ Remove-Item .\data\ae-node.db* -Force
 is in memory only, so restarting the *banning* node clears it. Almost always
 caused by check 1 above.
 
-**Block height not moving** — BFT needs a quorum. With two validators that means
-both; with three, any two. Check the other machines are actually up.
+**Block height not moving** — BFT needs validators holding more than two thirds
+of the stake. With two or three equal validators that means all of them; with
+four, any three. Check the other machines are actually up. If a validator is
+gone for good and the rest cannot reach that, the chain will not restart on its
+own: see [Recover a stopped chain](recover-a-stopped-chain.md).
+
+**`State fingerprint mismatch` or `CONSENSUS HALTED`**: this node's state is
+not the state the rest of the network built on, so it stopped rather than carry
+on with it. Every block carries the state fingerprint (state root) of the state
+it builds on, and the message names the block height and the first table that
+differs. The usual cause is a direct edit to this node's database: a dev script
+such as `scripts/dev-bump-ph.mjs` run on this node only, a seed script, an
+admin day advance, or a hand-set setting. Rebuild the node from a healthy
+node's snapshot (below), or delete its database and let it resync from genesis.
 
 **Never delete a database to "start fresh" on a node that has state you care
 about.** It holds the chain.
@@ -305,10 +317,11 @@ while a node is using it. Your keystore is a separate file and is not touched,
 so the machine keeps its own identity.
 
 This is operator-assisted, the same model as Bitcoin's `assumeutxo` and
-Solana's snapshot download — not trustless peer-to-peer state sync. The state
-root is not yet folded into the block hash (see `core/state-root.ts` for why
-doing that today deadlocks the chain), so cross-checking peers is what makes it
-sound rather than the file checking itself.
+Solana's snapshot download, not trustless peer-to-peer state sync. Since chain
+rules 2026-12-09.6 every block carries the state root of the state it builds
+on, so a node started from a snapshot that differs from the network stops at
+the first block it tries to sync, naming the table. Cross-checking peers is
+still worth doing: it catches a bad file before you start instead of after.
 
 **Comparing two machines** without moving anything:
 
@@ -317,9 +330,11 @@ curl http://<node-a>:3000/api/v1/network/state-root?height=5000
 curl http://<node-b>:3000/api/v1/network/state-root?height=5000
 ```
 
-Same 64 hex characters means the two nodes hold identical account state at that
-height. Different, persistently, means real drift — usually a direct SQL write
-such as `scripts/dev-bump-ph.mjs` run on some nodes and not others.
+Same 64 hex characters means the two nodes hold identical consensus state at
+that height. Leave `?height=` off to get the live root plus a `tables` list
+of per-table fingerprints, which shows which part differs. A node whose state
+drifts (usually a direct SQL write such as `scripts/dev-bump-ph.mjs` run on
+some nodes and not others) stops itself at the next block and says so.
 
 ---
 
@@ -391,9 +406,13 @@ one machine stopping halts the chain, exactly like two. **Four is the first size
 that survives one machine going down.** Three is still worth running for the
 extra proposer, but do not treat it as redundancy: it is not.
 
-**And a validator whose machine dies permanently cannot currently be removed by
-anyone but itself.** Deregistration is signed by the leaving validator's own
-key (audit #25), so a dead machine's slot stays in the set forever, dragging the
-quorum up. There is no operator override yet. Until there is, the practical
-advice is: run four so you can lose one, and keep each validator's keystore
-backed up so a dead machine can be rebuilt rather than abandoned.
+**A validator whose machine dies for good.** With four or more validators the
+rest keep making blocks, and once the missing one has signed nothing for long
+enough it is taken out of the set automatically, with no penalty; its stake
+comes back once the double-sign evidence window has passed
+(`core/consensus/validator-liveness.ts`). With two or three, blocks stop, so
+that removal can never happen: the chain has to be restarted from its last
+state with the missing validator dropped. See
+[Recover a stopped chain](recover-a-stopped-chain.md). Either way, keep each
+validator's keystore backed up so a dead machine can be rebuilt rather than
+abandoned.

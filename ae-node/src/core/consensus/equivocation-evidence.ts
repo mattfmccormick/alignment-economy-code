@@ -133,9 +133,36 @@ interface EvidenceVerdict {
   keyAtHeight?: string;
 }
 
+/**
+ * A vote signed before this chain's genesis is not about this chain.
+ *
+ * Votes do not name the chain they were cast on. A chain restarted from a
+ * stopped one's state (node/continuation.ts) keeps the same validators and
+ * starts its heights again at 0, so every honest validator's old precommit at
+ * height h would pair with its new precommit at height h into what looks like
+ * a double-sign, and anyone holding the old chain's certificates could slash
+ * the whole new validator set. The old chain's votes were all signed before
+ * the new genesis time (chain:export refuses a genesis time earlier than the
+ * stopped chain's last block), so refusing them here closes that. On any chain
+ * an honest vote is signed after genesis anyway. Both inputs are chain data
+ * (the genesis block and the signed vote timestamps), so every node agrees.
+ */
+function preGenesisVoteProblem(db: DatabaseSync, ev: EquivocationEvidence): string | null {
+  const genesis = new SqliteBlockStore(db).findByNumber(0);
+  if (!genesis) return null;
+  for (const v of [ev.first, ev.second]) {
+    if (v.timestamp < genesis.timestamp) {
+      return `a vote in the evidence was signed at ${v.timestamp}, before this chain's genesis (${genesis.timestamp})`;
+    }
+  }
+  return null;
+}
+
 function checkEvidence(db: DatabaseSync, ev: EquivocationEvidence, blockHeight: number): EvidenceVerdict {
   const shape = evidenceShapeProblem(ev);
   if (shape) return { problem: shape };
+  const preGenesis = preGenesisVoteProblem(db, ev);
+  if (preGenesis) return { problem: preGenesis };
   const height = ev.first.height;
   if (height >= blockHeight) {
     return { problem: `evidence is for height ${height}, which is not before block ${blockHeight}` };
@@ -181,6 +208,8 @@ function headHeight(db: DatabaseSync): number {
 export function evidenceAdmissionProblem(db: DatabaseSync, ev: EquivocationEvidence): string | null {
   const shape = evidenceShapeProblem(ev);
   if (shape) return shape;
+  const preGenesis = preGenesisVoteProblem(db, ev);
+  if (preGenesis) return preGenesis;
   const next = headHeight(db) + 1;
   const height = ev.first.height;
   if (height < next) return evidenceProblem(db, ev, next);
