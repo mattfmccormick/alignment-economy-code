@@ -106,6 +106,18 @@ describe('a damaged copy of the signing record (item 3)', () => {
     assert.equal(guard.approve({ height: 8, round: 0, step: 'prevote', blockHash: Y }), true, 'past the hold it signs again');
   });
 
+  it("a damaged copy that still names a higher height makes the hold longer (the database may have lost blocks too)", () => {
+    const dir = tempDir();
+    const path = join(dir, 'node-key.json.last-signed');
+    const [first, second] = FileSignerStateStore.filesFor(path);
+    writeFileSync(first, storedCopy(4, older, null));
+    writeFileSync(second, storedCopy(5, { height: 20, round: 0, step: 'prevote', blockHash: X }, null, '00'.repeat(32)));
+    const store = new FileSignerStateStore(path, binding);
+    store.load();
+    assert.equal(store.recovery()?.claimedHeight, 20);
+    assert.equal(signingHoldAfterRecovery({ recovery: store.recovery(), headHeight: 5, lastHeight: 6 }), 20);
+  });
+
   it('a copy cut off mid-write: the older copy is complete, no hold', () => {
     const dir = tempDir();
     const path = join(dir, 'node-key.json.last-signed');

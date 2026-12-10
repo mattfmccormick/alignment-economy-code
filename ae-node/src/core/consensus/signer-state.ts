@@ -207,6 +207,25 @@ export interface SignerRecordRecovery {
    * was damaged: it may have held this key's newest vote.
    */
   cutOff: boolean;
+  /**
+   * The highest height the damaged copy still seems to name (its last vote or
+   * lock), when any of it reads. Damaged data, so it is used only to make a
+   * signing hold longer, never shorter.
+   */
+  claimedHeight: number | null;
+}
+
+/** The highest last-vote or lock height a broken copy still seems to name, or null. */
+function claimedHeightOf(text: string): number | null {
+  try {
+    const raw = JSON.parse(text) as { last?: { height?: unknown }; lock?: { height?: unknown } };
+    const heights = [raw?.last?.height, raw?.lock?.height].filter(
+      (h): h is number => typeof h === 'number' && Number.isSafeInteger(h) && h >= 0,
+    );
+    return heights.length > 0 ? Math.max(...heights) : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Flush a folder's entries to disk (a newly created file). POSIX only: Windows has no way to, and NTFS journals them. */
@@ -274,7 +293,7 @@ export class FileSignerStateStore implements ISignerStateStore {
 
   load(): SignerState {
     const good: Array<{ index: number; record: StoredRecord }> = [];
-    const broken: Array<{ index: number; detail: string; cutOff: boolean }> = [];
+    const broken: Array<{ index: number; detail: string; cutOff: boolean; claimedHeight: number | null }> = [];
     this.recovered = null;
     this.files.forEach((file, index) => {
       if (!existsSync(file)) return;
@@ -287,7 +306,9 @@ export class FileSignerStateStore implements ISignerStateStore {
       } catch (err) {
         throw this.unreadable(`${file}: ${err instanceof Error ? err.message : String(err)}`);
       }
-      if ('broken' in parsed) broken.push({ index, detail: parsed.broken, cutOff: looksCutOff(text) });
+      if ('broken' in parsed) {
+        broken.push({ index, detail: parsed.broken, cutOff: looksCutOff(text), claimedHeight: claimedHeightOf(text) });
+      }
       else good.push({ index, record: parsed });
     });
     if (good.length === 0) {
@@ -312,7 +333,7 @@ export class FileSignerStateStore implements ISignerStateStore {
     this.newest = index;
     if (broken.length > 0) {
       const b = broken[0];
-      this.recovered = { file: this.files[b.index], detail: b.detail, cutOff: b.cutOff };
+      this.recovered = { file: this.files[b.index], detail: b.detail, cutOff: b.cutOff, claimedHeight: b.claimedHeight };
       if (b.cutOff) {
         logger.warn(
           'bft',
@@ -454,12 +475,16 @@ export function signerRecordAheadOfChain(input: {
  *
  * A copy cut off by a crash was for a vote that was never sent, so the older
  * copy is complete: no hold. A damaged whole copy may have held the newest
- * vote, one step after the older copy's. That vote is at most one height past
- * the older copy's last vote, and at most one past this database's head (a
- * validator votes at height h only after committing h - 1). So sign nothing
- * through max(head + 1, last + 1): the chain moves past that height on the
- * other validators' votes (a block or two), and nothing this key may already
- * have signed can be contradicted. A private one-validator chain skips the
+ * vote, one save after the older copy's: past the older copy's last vote, and
+ * at most one past this database's head (a validator votes at height h only
+ * after committing h - 1). So sign nothing through max(head + 1, last + 1), or
+ * the height the damaged copy still seems to name if that is higher: the chain
+ * moves past that height on the other validators' votes (a block or two), and
+ * nothing this key may already have signed can be contradicted. (One gap: the
+ * database runs WAL with synchronous=NORMAL, so a power cut can also roll back
+ * its newest blocks, and then "head" is lower than when that vote was made.
+ * The damaged copy's own heights cover that when they still read.) A private
+ * one-validator chain skips the
  * hold: nobody else could make those blocks, and nobody else holds its votes.
  */
 export function signingHoldAfterRecovery(input: {
@@ -469,7 +494,7 @@ export function signingHoldAfterRecovery(input: {
   soloNetwork?: boolean;
 }): number | null {
   if (!input.recovery || input.recovery.cutOff || input.soloNetwork) return null;
-  return Math.max(input.headHeight + 1, (input.lastHeight ?? 0) + 1);
+  return Math.max(input.headHeight + 1, (input.lastHeight ?? 0) + 1, input.recovery.claimedHeight ?? 0);
 }
 
 function compareSlots(a: SignedSlot, b: SignedSlot): number {
