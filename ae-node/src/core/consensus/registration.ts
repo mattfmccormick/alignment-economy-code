@@ -16,11 +16,17 @@
 //          'validator_stake_lock' in a follow-up if the audit log gets
 //          confused).
 //
-// Deregister reverses the stake lock and marks the validator inactive. It
-// does NOT delete the row — keeping deregistered validators in the table
-// preserves audit history and lets a future re-register reuse the same
-// keys without a UNIQUE collision (when re-activating, mark_active is used
-// instead of insert).
+// The account must also hold a percent-human score of at least
+// consensus.validator_min_percent_human: a validator seat belongs to a
+// verified human, as a jury seat does.
+//
+// Deregister marks the validator inactive. Its stake does NOT come back at
+// once: it stays locked and slashable for the double-sign evidence window and
+// is released by block apply after that (unbonding.ts). Offline removal does
+// the same. The row is not deleted either: keeping deregistered validators in
+// the table preserves audit history and lets a future re-register reuse the
+// same keys without a UNIQUE collision (when re-activating, the row is updated
+// instead of inserted).
 
 import { DatabaseSync } from 'node:sqlite';
 import { runTransaction } from '../../db/connection.js';
@@ -31,6 +37,8 @@ import type { ValidatorInfo } from './IValidatorSet.js';
 import { PRECISION } from '../constants.js';
 import { jailProblem } from './jail.js';
 import { frozenProblem } from '../../court/freeze.js';
+import { getNumberParam } from '../../config/params.js';
+import { startUnbonding, rebaseUnbonding } from './unbonding.js';
 
 // Minimum stake to become a validator: 100 points.
 //
@@ -98,6 +106,18 @@ export function checkValidatorRegistration(
   // every node agrees.
   const jailed = jailProblem(db, input.accountId, input.atHeight ?? nextBlockHeight(db));
   if (jailed) return jailed;
+  // A validator seat belongs to a verified human. Without this, a jailed
+  // double-signer could fund a fresh account (only proof of work) and register
+  // it with new keys straight away, so the jail would be keyed to nothing.
+  // Percent-human is chain state, so every node gives the same answer.
+  const minPercentHuman = getNumberParam(db, 'consensus.validator_min_percent_human');
+  if (account.percentHuman < minPercentHuman) {
+    return (
+      `Account ${input.accountId} has a percent-human score of ${account.percentHuman}; a validator needs at ` +
+      `least ${minPercentHuman}. A validator seat belongs to a verified human: get verified first.`
+    );
+  }
+
   // The court freeze (court/freeze.ts): a defendant cannot lock savings into a
   // validator stake (deregistering stays allowed: the stake returns to earned).
   const frozen = frozenProblem(db, input.accountId);
@@ -186,6 +206,12 @@ export interface DeregisterValidatorInput {
   accountId: string;
   /** Override the timestamp (for tests). */
   now?: number;
+  /**
+   * Height of the block the deregistration applies in: the stake's unbonding
+   * starts here. The block lane passes the block being applied; left out, it
+   * is the block after this node's head.
+   */
+  atHeight?: number;
 }
 
 /**
@@ -213,9 +239,11 @@ export function checkValidatorDeregistration(db: DatabaseSync, accountId: string
 }
 
 /**
- * Deregister a validator. Unlocks their stake back to earnedBalance and
- * marks the validator row inactive. Throws if the account isn't a
- * currently-active validator.
+ * Deregister a validator: mark the row inactive and start the stake's
+ * unbonding (unbonding.ts). The stake stays in the locked balance, and can
+ * still be slashed for a double-sign from while it was bonded, until
+ * consensus.evidence_max_age_blocks blocks have passed; block apply then moves
+ * it back to earned. Throws if the account isn't a currently-active validator.
  */
 export function deregisterValidator(
   db: DatabaseSync,
@@ -226,27 +254,17 @@ export function deregisterValidator(
 
   const validatorSet = new SqliteValidatorSet(db);
   const validator = validatorSet.findByAccountId(input.accountId)!;
-  const account = getAccount(db, input.accountId)!;
 
   const now = input.now ?? Math.floor(Date.now() / 1000);
-  const newEarned = account.earnedBalance + validator.stake;
-  const newLocked = account.lockedBalance - validator.stake;
+  const height = input.atHeight ?? nextBlockHeight(db);
+
+  const locked = getAccount(db, input.accountId)?.lockedBalance ?? 0n;
+  // Capped at what is actually locked, like the offline removal below.
+  const bonded = locked < validator.stake ? locked : validator.stake;
 
   runTransaction(db, () => {
-    updateBalance(db, input.accountId, 'earned_balance', newEarned);
-    updateBalance(db, input.accountId, 'locked_balance', newLocked);
     validatorSet.markInactive(input.accountId, now);
-    recordLog(
-      db,
-      input.accountId,
-      'vouch_unlock',
-      'earned',
-      validator.stake,
-      account.earnedBalance,
-      newEarned,
-      `validator-deregister:${input.accountId}:${now}`,
-      now,
-    );
+    startUnbonding(db, input.accountId, bonded, height, 'deregister');
   });
 }
 
@@ -255,13 +273,15 @@ export function deregisterValidator(
  * (see validator-liveness.ts). Unlike deregisterValidator this needs no
  * signature from the validator, since an offline machine cannot sign, and it
  * does not apply the last-validator rule because the liveness check keeps its
- * own floor. The stake comes back to the earned balance; there is no penalty.
+ * own floor. There is no penalty, but the stake unbonds like any departure
+ * (unbonding.ts): it stays locked and slashable for the evidence window, so a
+ * validator cannot double-sign and then go quiet to get its stake back.
  *
  * Runs only while applying a committed block, with the block's timestamp as
- * `now`, so every node writes the same rows. Returns false when the account is
- * not an active validator (nothing to do).
+ * `now` and its height as `height`, so every node writes the same rows.
+ * Returns false when the account is not an active validator (nothing to do).
  */
-export function removeOfflineValidator(db: DatabaseSync, accountId: string, now: number): boolean {
+export function removeOfflineValidator(db: DatabaseSync, accountId: string, now: number, height: number): boolean {
   const validatorSet = new SqliteValidatorSet(db);
   const validator = validatorSet.findByAccountId(accountId);
   if (!validator || !validator.isActive) return false;
@@ -270,36 +290,24 @@ export function removeOfflineValidator(db: DatabaseSync, accountId: string, now:
   runTransaction(db, () => {
     validatorSet.markInactive(accountId, now);
     if (!account) return;
-    // Unlock what is actually locked, capped at the stake. Genesis validators
-    // may have been seated without a lock, and this must never fail halfway.
-    const unlock = account.lockedBalance < validator.stake ? account.lockedBalance : validator.stake;
-    if (unlock <= 0n) return;
-    const newEarned = account.earnedBalance + unlock;
-    updateBalance(db, accountId, 'earned_balance', newEarned);
-    updateBalance(db, accountId, 'locked_balance', account.lockedBalance - unlock);
-    recordLog(
-      db,
-      accountId,
-      'vouch_unlock',
-      'earned',
-      unlock,
-      account.earnedBalance,
-      newEarned,
-      `validator-offline-removal:${accountId}:${now}`,
-      now,
-    );
+    // What is actually locked, capped at the stake. Genesis validators may
+    // have been seated without a lock, and this must never fail halfway.
+    const bonded = account.lockedBalance < validator.stake ? account.lockedBalance : validator.stake;
+    startUnbonding(db, accountId, bonded, height, 'offline');
   });
   return true;
 }
 
 /**
- * Scale every active validator's recorded stake by the daily rebase ratio.
+ * Scale every active validator's recorded stake, and every unbonding amount,
+ * by the daily rebase ratio.
  *
  * A validator's stake sits inside its locked balance, and the rebase scales
  * locked balances. The stake record did not move with it, so after the first
  * rebase below 1 the record was larger than what was actually locked and
  * every deregistration was refused ("locked balance underflow") forever.
- * Rounded down like the balance itself, so the record never exceeds the lock.
+ * Unbonding amounts sit in the locked balance too, for the same reason.
+ * Rounded down like the balance itself, so a record never exceeds the lock.
  * Runs inside the rebase transaction, in account order, on every node.
  */
 export function rebaseValidatorStakes(db: DatabaseSync, targetTotal: bigint, preRebaseTotal: bigint): void {
@@ -311,4 +319,5 @@ export function rebaseValidatorStakes(db: DatabaseSync, targetTotal: bigint, pre
   for (const row of rows) {
     update.run(((BigInt(row.stake) * targetTotal) / preRebaseTotal).toString(), row.account_id);
   }
+  rebaseUnbonding(db, targetTotal, preRebaseTotal);
 }

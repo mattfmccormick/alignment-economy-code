@@ -11,7 +11,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { getAccount, updateBalance } from '../core/account.js';
 import { recordLog } from '../core/transaction.js';
 import { PRECISION } from '../core/constants.js';
-import { getParam } from '../config/params.js';
+import { getNumberParam } from '../config/params.js';
 
 /** Whole or fractional display points to base units. */
 export function pointsToBase(points: number): bigint {
@@ -35,11 +35,11 @@ export function stakeFor(earned: bigint, percent: number, floor: bigint): bigint
 }
 
 export function challengeFloor(db: DatabaseSync): bigint {
-  return pointsToBase(getParam<number>(db, 'court.min_challenge_stake_points'));
+  return pointsToBase(getNumberParam(db, 'court.min_challenge_stake_points'));
 }
 
 export function jurorFloor(db: DatabaseSync): bigint {
-  return pointsToBase(getParam<number>(db, 'court.min_juror_stake_points'));
+  return pointsToBase(getNumberParam(db, 'court.min_juror_stake_points'));
 }
 
 /** Earned to locked inside one account. Throws when the account cannot cover it (the caller checked first). */

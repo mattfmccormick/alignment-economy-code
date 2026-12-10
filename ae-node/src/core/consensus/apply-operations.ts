@@ -46,6 +46,7 @@ import { applyValidatorLiveness } from './validator-liveness.js';
 import type { CommitCertificate } from './commit-certificate.js';
 import { applyEquivocationEvidence, type EquivocationEvidence } from './equivocation-evidence.js';
 import { applyParamChange, type ParamChange } from './param-change.js';
+import { releaseMaturedUnbonding } from './unbonding.js';
 import { applyVouchOperation, type VouchOperation } from '../../verification/vouch-operation.js';
 import { applyMinerOperation, type MinerOperation } from '../../mining/miner-operation.js';
 import { applyPanelOperation, expireOverduePanels, type PanelOperation } from '../../verification/panel-operation.js';
@@ -68,6 +69,7 @@ export type OperationLane =
   | 'tagging'
   | 'validator_liveness'
   | 'evidence'
+  | 'validator_unbonding'
   | 'param_change'
   | 'court';
 
@@ -217,6 +219,12 @@ export interface BlockOperations {
  *   8. validator liveness: who signed the parent block, and removal of any
  *      validator silent for a full day (after the block's own validator
  *      changes, so a validator that deregistered here is not also removed)
+ *   8. unbonding release: stake of validators that left the set more than
+ *      consensus.evidence_max_age_blocks ago goes back to earned
+ *      (unbonding.ts). Any order would do (evidence that could still slash a
+ *      record and the release of that record can never both apply in one
+ *      block), but last reads plainly: nothing is released in the block that
+ *      could still have slashed it.
  *
  * Protocol parameter changes are not here: they go through
  * applyBlockParamChanges after the block's fee distribution.
@@ -272,14 +280,25 @@ export function applyBlockOperations(
       applyValidatorLiveness(db, cert, height, blockTimestampSec),
     );
   }
+  // Every block: an unbonding window ends with the chain's height, not with
+  // anything a block carries.
+  applyOrSkip(db, 'validator_unbonding', 'unbonding release', height, () =>
+    releaseMaturedUnbonding(db, height, blockTimestampSec),
+  );
 }
 
 /**
- * Apply a block's protocol parameter changes. The very last thing a block
- * does (after every operation lane and the fee distribution, in both the live
- * commit path and catch-up sync), so nothing in the block runs under a value
- * the block itself changed, and approvals are counted against the validator
- * set as the block leaves it (after any slashing or removal in it).
+ * Apply a block's protocol parameter changes. Runs after every operation lane
+ * and the fee distribution, in both the live commit path and catch-up sync, so
+ * none of them runs under a value the block itself changed. The chain-driven
+ * day cycle runs AFTER this step on both paths, so a day boundary in the same
+ * block already uses the new value.
+ *
+ * Approvals are counted against the validator set of the PARENT block (the
+ * set that signed this block, recorded before any of this block's validator
+ * changes, evidence or removals), never the set as this block leaves it: an
+ * account that registers in this block cannot approve a change in it. See
+ * param-change.ts.
  */
 export function applyBlockParamChanges(
   db: DatabaseSync,

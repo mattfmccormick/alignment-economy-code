@@ -22,7 +22,9 @@
 //      the parent was signed and could not have signed it;
 //   3. an active validator unseen for OFFLINE_REMOVAL_AFTER_SEC of block time
 //      AND at least OFFLINE_REMOVAL_MIN_BLOCKS blocks is taken out of the
-//      active set and its stake is unlocked back to its earned balance. No
+//      active set and its stake starts unbonding: it comes back to the earned
+//      balance once the double-sign evidence window has passed (unbonding.ts),
+//      so going quiet is never a way to get away from a double-sign. No
 //      slash: being offline is not cheating. It can rejoin with a normal
 //      registration after sitting out consensus.jail_blocks blocks (jail.ts),
 //      which stops a flaky machine from churning the set.
@@ -169,7 +171,7 @@ export function applyValidatorLiveness(
     if (silentFor < OFFLINE_REMOVAL_AFTER_SEC || missedBlocks < requiredBlocks(row.account_id)) continue;
     if (activeCount - 1 < MIN_ACTIVE_VALIDATORS_AFTER_REMOVAL) break;
 
-    if (removeOfflineValidator(db, row.account_id, blockTimestampSec)) {
+    if (removeOfflineValidator(db, row.account_id, blockTimestampSec, blockHeight)) {
       db.prepare('DELETE FROM validator_liveness WHERE account_id = ?').run(row.account_id);
       // Sit out consensus.jail_blocks before re-registering, so an unreliable
       // machine cannot bounce in and out of the set (each re-entry shifts
@@ -181,7 +183,7 @@ export function applyValidatorLiveness(
         'bft',
         `Validator ${row.account_id.slice(0, 12)}… removed from the active set at block ${blockHeight}: ` +
           `it has not signed a block in ${Math.floor(silentFor / 3600)}h (${missedBlocks} blocks). ` +
-          `Its stake is unlocked; it can register again from block ${releasedAt}.`,
+          `Its stake unbonds over the evidence window; it can register again from block ${releasedAt}.`,
       );
     }
   }

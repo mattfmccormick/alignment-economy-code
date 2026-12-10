@@ -184,20 +184,20 @@ describe('court op lane', () => {
     assert.ok(pendingCourtOperationCount(db) >= MAX_PENDING_COURT_OPS_PER_ACCOUNT);
   });
 
-  it('migrates a v26 database: old court tables replaced, court lane column and queue added', () => {
+  it('migrates a v27 database: old court tables replaced, court lane column and queue added', () => {
     const db = new DatabaseSync(':memory:');
     initializeSchema(db);
     const blocksSql = (db.prepare("SELECT sql FROM sqlite_master WHERE name = 'blocks'").get() as { sql: string }).sql;
-    const v26Blocks = blocksSql.replace(/,(\s*--[^\n]*\n)*\s*court_operations TEXT/, '');
-    assert.notEqual(v26Blocks, blocksSql);
-    db.exec(`DROP TABLE blocks; ${v26Blocks};`);
+    const v27Blocks = blocksSql.replace(/,(\s*--[^\n]*\n)*\s*court_operations TEXT/, '');
+    assert.notEqual(v27Blocks, blocksSql);
+    db.exec(`DROP TABLE blocks; ${v27Blocks};`);
     db.exec(`
       DROP TABLE court_cases; DROP TABLE court_jurors; DROP TABLE court_votes; DROP TABLE court_arguments;
       DROP TABLE pending_court_operations;
       CREATE TABLE court_cases (id TEXT PRIMARY KEY, verdict TEXT, appeal_of TEXT);
       CREATE TABLE court_jury (id TEXT PRIMARY KEY);
       CREATE TABLE court_arguments (id TEXT PRIMARY KEY, attachment_hash TEXT);
-      UPDATE schema_version SET version = 26;
+      UPDATE schema_version SET version = 27;
     `);
     initializeSchema(db);
     const cols = (t: string) => (db.prepare(`PRAGMA table_info(${t})`).all() as Array<{ name: string }>).map((c) => c.name);
@@ -207,7 +207,7 @@ describe('court op lane', () => {
     assert.ok(cols('court_arguments').includes('seq'));
     assert.equal(cols('court_jury').length, 0);
     assert.ok(cols('pending_court_operations').includes('signature'));
-    assert.equal((db.prepare('SELECT version FROM schema_version').get() as { version: number }).version, 27);
+    assert.equal((db.prepare('SELECT version FROM schema_version').get() as { version: number }).version, 28);
   });
 
   it('lists every court consensus table in one constant', () => {

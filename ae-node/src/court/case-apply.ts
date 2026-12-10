@@ -19,7 +19,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { getAccount } from '../core/account.js';
 import { getMinerByAccount } from '../mining/registration.js';
-import { getParam } from '../config/params.js';
+import { getNumberParam } from '../config/params.js';
 import {
   type CourtOperation,
   type CourtOpFile,
@@ -128,7 +128,7 @@ export function isOpenStatus(status: CaseStatus): boolean {
 
 /** Days as whole seconds (fractional days allowed, e.g. tiny windows a test genesis sets). */
 export function daysToSec(db: DatabaseSync, key: string): number {
-  const days = getParam<number>(db, key);
+  const days = getNumberParam(db, key);
   return Math.max(0, Math.round((Number.isFinite(days) ? days : 0) * 86_400));
 }
 

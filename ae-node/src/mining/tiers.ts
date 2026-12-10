@@ -50,7 +50,7 @@
 // clock.
 
 import { DatabaseSync } from 'node:sqlite';
-import { getParam } from '../config/params.js';
+import { getParam, getNumberParam } from '../config/params.js';
 import { getAccount } from '../core/account.js';
 import { NotFoundError } from '../core/errors.js';
 import { runSavepoint, isLocalDatabaseFailure, LocalDatabaseFailure } from '../db/connection.js';
@@ -126,7 +126,7 @@ export function evaluateMinerTier(
     };
   }
 
-  const tier2AccuracyThreshold = getParam<number>(db, 'mining.tier2_accuracy_threshold') * 100;
+  const tier2AccuracyThreshold = getNumberParam(db, 'mining.tier2_accuracy_threshold') * 100;
   const juryAttendanceRequired = getParam<number>(db, 'mining.tier2_jury_attendance_required');
 
   // Court-written inputs come from chain apply only (see the header).

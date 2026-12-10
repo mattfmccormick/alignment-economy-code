@@ -35,6 +35,8 @@ import { existsSync } from 'node:fs';
 import { buildGenesisSet, writeGenesisSet } from '../node/genesis-init.js';
 import { genesisSpecHash } from '../node/genesis-config.js';
 import { SMALL_NETWORK_PARAMS } from '../node/solo-network.js';
+import { DEFAULT_PARAMS } from '../config/defaults.js';
+import { canonicalParamJson } from '../config/governance.js';
 
 interface ParsedArgs {
   output: string;
@@ -79,6 +81,7 @@ Options:
   --genesis-timestamp <unix>   Pin a specific genesis unix timestamp. Default = now.
   --small-network              Start with small-network params (panel of 1, jury of 1,
                                1 miner for a jury) so a few people can test everything.
+                               Every setting is written into genesis.json either way.
   --param <key=value>          Set one starting protocol param (repeatable). Value is
                                JSON (10, 0.5, true, {"a":1}) or a plain string.
                                Applied after --small-network.
@@ -194,8 +197,13 @@ function main(): void {
   console.log(`Spec:        ${specPath}`);
   console.log(`Spec hash:   ${specHash}`);
   console.log(`Validators:  ${set.keystores.length}`);
-  const paramKeys = Object.keys(set.spec.protocolParams ?? {}).sort();
-  console.log(`Params:      ${paramKeys.length === 0 ? 'all defaults' : paramKeys.map((k) => `${k}=${JSON.stringify(set.spec.protocolParams![k])}`).join(', ')}`);
+  // The file lists every setting; show only the ones that differ from this
+  // build's defaults.
+  const params = set.spec.protocolParams ?? {};
+  const changed = Object.keys(params)
+    .sort()
+    .filter((k) => canonicalParamJson(params[k]) !== canonicalParamJson(DEFAULT_PARAMS[k] ?? null));
+  console.log(`Params:      ${Object.keys(params).length} settings written; ${changed.length === 0 ? 'all at their defaults' : `changed: ${changed.map((k) => `${k}=${JSON.stringify(params[k])}`).join(', ')}`}`);
   console.log('');
   for (const ks of set.keystores) {
     const path = keystorePaths.find((p) => p.endsWith(`${ks.accountId}.json`))!;

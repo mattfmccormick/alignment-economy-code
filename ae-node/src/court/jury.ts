@@ -22,7 +22,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { sha256 } from '../core/crypto.js';
 import { getAccount } from '../core/account.js';
-import { getParam } from '../config/params.js';
+import { getNumberParam } from '../config/params.js';
 import type { CourtCaseRow } from './case-apply.js';
 import { daysToSec } from './case-apply.js';
 import { isFrozen } from './freeze.js';
@@ -47,8 +47,8 @@ export interface EligibleJuror {
 
 /** The pool for this case at `now`, in account-id order. */
 export function eligibleJurors(db: DatabaseSync, c: CourtCaseRow, now: number): EligibleJuror[] {
-  const minPh = getParam<number>(db, 'court.juror_min_percent_human');
-  const stakePct = getParam<number>(db, 'court.juror_stake_percent');
+  const minPh = getNumberParam(db, 'court.juror_min_percent_human');
+  const stakePct = getNumberParam(db, 'court.juror_stake_percent');
   const floor = jurorFloor(db);
   const suspensionSec = daysToSec(db, 'court.no_show_suspension_days');
   const parties = [c.challengerId, c.defendantId, c.counterpartId].filter((p): p is string => p !== null);
@@ -119,7 +119,7 @@ export function drawJury(db: DatabaseSync, c: CourtCaseRow, now: number, forcedS
   const seed = jurySeed(db, c, c.round);
   if (seed === null) return 0;
   const pool = eligibleJurors(db, c, now);
-  const size = forcedSize ?? jurySizeFor(pool.length, getParam<number>(db, 'court.jury_size'));
+  const size = forcedSize ?? jurySizeFor(pool.length, getNumberParam(db, 'court.jury_size'));
   if (size === 0 || pool.length < size) return 0;
   const order = pool
     .map((j) => ({ j, score: sha256(`${seed}|${j.accountId}`) }))

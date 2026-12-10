@@ -18,7 +18,7 @@ import { sha256 } from '../core/crypto.js';
 import { getAccount, deactivateAccount, updateBalance } from '../core/account.js';
 import { getMinerByAccount, deactivateMiner } from '../mining/registration.js';
 import { SqliteValidatorSet } from '../core/consensus/SqliteValidatorSet.js';
-import { getParam } from '../config/params.js';
+import { getNumberParam } from '../config/params.js';
 import type { CourtOpAppeal } from './court-operation.js';
 import {
   type CourtCaseRow,
@@ -45,7 +45,7 @@ export function appealProblem(db: DatabaseSync, op: CourtOpAppeal, now: number):
   const c = getCourtCase(db, op.caseId);
   if (!c) return 'case not found';
   if (c.status !== 'verdict_pending' || c.round !== 1) return 'this case has no verdict open to appeal';
-  if (getParam<number>(db, 'court.max_appeals') < 1) return 'appeals are turned off on this network';
+  if (getNumberParam(db, 'court.max_appeals') < 1) return 'appeals are turned off on this network';
   if (c.appealDeadline === null || now > c.appealDeadline) return 'the appeal window has closed';
   if (losingParty(c) !== op.accountId) return 'only the side that lost can appeal';
   if (op.accountId === c.defendantId) {
@@ -90,7 +90,7 @@ export function finishRound(db: DatabaseSync, c: CourtCaseRow, now: number, heig
       now + daysToSec(db, 'court.appeal_window_days'),
       c.id,
     );
-    if (getParam<number>(db, 'court.max_appeals') < 1) settleCase(db, getCourtCase(db, c.id)!, tally.verdict, 'the jury reached a verdict', now, height);
+    if (getNumberParam(db, 'court.max_appeals') < 1) settleCase(db, getCourtCase(db, c.id)!, tally.verdict, 'the jury reached a verdict', now, height);
     return;
   }
   settleCase(db, c, tally.verdict, 'the appeal jury reached a verdict', now, height);
@@ -223,7 +223,7 @@ export function settleCase(db: DatabaseSync, c: CourtCaseRow, final: 'guilty' | 
     const total = d.earnedBalance + d.lockedBalance;
     updateBalance(db, c.defendantId, 'earned_balance', 0n);
     updateBalance(db, c.defendantId, 'locked_balance', 0n);
-    const bounty = percentOf(total, getParam<number>(db, 'court.bounty_percent'));
+    const bounty = percentOf(total, getNumberParam(db, 'court.bounty_percent'));
     creditEarned(db, c.challengerId, bounty, 'bounty', `court:${c.id}:bounty`, now);
     ledger.burn(c.defendantId, total - bounty, `court:${c.id}:defendant-burn`, now);
     unlockStake(db, c.challengerId, challengerStakes, `court:${c.id}:challenger-stake-return`, now);
@@ -246,7 +246,7 @@ export function settleCase(db: DatabaseSync, c: CourtCaseRow, final: 'guilty' | 
     }
   } else {
     const forfeited = takeLocked(db, c.challengerId, challengerStakes);
-    const share = getParam<number>(db, 'court.forfeited_challenger_def_share');
+    const share = getNumberParam(db, 'court.forfeited_challenger_def_share');
     const toDefendant = percentOf(forfeited, share * 100);
     creditEarned(db, c.defendantId, toDefendant, 'court_compensation', `court:${c.id}:compensation`, now);
     ledger.burn(c.challengerId, forfeited - toDefendant, `court:${c.id}:challenger-burn`, now);

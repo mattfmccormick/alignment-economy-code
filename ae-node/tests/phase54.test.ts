@@ -222,7 +222,7 @@ describe('Phase 54: On-chain validator changes', () => {
     assert.equal(acctRow.locked_balance, pts(200).toString());
   });
 
-  it('applyValidatorChange deregister: unlocks stake and marks validator inactive', () => {
+  it('applyValidatorChange deregister: marks validator inactive, stake unbonds from the block height', () => {
     const db = freshDb();
     // A second validator stays, because the last active one may not leave.
     const stays = createFundedAccount(db, 500);
@@ -249,7 +249,7 @@ describe('Phase 54: On-chain validator changes', () => {
       timestamp: blockTs,
       accountPrivateKey: acct.privateKey,
     });
-    applyValidatorChange(db, change, blockTs);
+    applyValidatorChange(db, change, blockTs, 42);
 
     const v = new SqliteValidatorSet(db).findByAccountId(acct.accountId)!;
     assert.equal(v.isActive, false);
@@ -258,8 +258,12 @@ describe('Phase 54: On-chain validator changes', () => {
     const acctRow = db
       .prepare('SELECT earned_balance, locked_balance FROM accounts WHERE id = ?')
       .get(acct.accountId) as { earned_balance: string; locked_balance: string };
-    assert.equal(acctRow.earned_balance, pts(500).toString(), 'stake fully unlocked');
-    assert.equal(acctRow.locked_balance, '0');
+    assert.equal(acctRow.earned_balance, pts(300).toString(), 'stake not back yet');
+    assert.equal(acctRow.locked_balance, pts(200).toString(), 'stake still locked while it unbonds');
+    const unbonding = db
+      .prepare('SELECT amount, started_height, reason FROM validator_unbonding WHERE account_id = ?')
+      .all(acct.accountId);
+    assert.deepEqual(unbonding.map((r) => ({ ...r })), [{ amount: pts(200).toString(), started_height: 42, reason: 'deregister' }]);
   });
 
   // ── validateIncomingBlock signature checks ──────────────────────────

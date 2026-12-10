@@ -1,6 +1,6 @@
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import { DEFAULT_PARAMS } from './defaults.js';
-import { PARAM_GOVERNANCE, validateParamChange, type ParamClass } from './governance.js';
+import { PARAM_GOVERNANCE, paramHardRange, validateParamChange, type ParamClass } from './governance.js';
 import { runTransaction } from '../db/connection.js';
 
 // Protocol params are chain state. A network's starting values come from its
@@ -41,10 +41,11 @@ export function seedParams(db: DatabaseSync, now: number = Math.floor(Date.now()
 }
 
 /**
- * Write a network's starting params: DEFAULT_PARAMS, overridden by the
- * genesis file's `protocolParams`. Stamped with the genesis timestamp so
- * every node writes identical rows. The caller has validated the overrides
- * (genesis-config.ts validateGenesisSpec).
+ * Write a network's starting params: the genesis file's `protocolParams`,
+ * which lists every registered param (genesis-config.ts refuses a file that
+ * does not). DEFAULT_PARAMS only fill a gap in a spec built by hand in a test.
+ * Stamped with the genesis timestamp so every node writes identical rows. The
+ * caller has validated the values (genesis-config.ts validateGenesisSpec).
  */
 export function applyGenesisParams(
   db: DatabaseSync,
@@ -72,9 +73,35 @@ export function getParam<T = unknown>(db: DatabaseSync, key: string): T {
     if (defaultVal === undefined) {
       throw new Error(`Unknown protocol param: ${key}`);
     }
-    return defaultVal as T;
+    // A copy, so a caller that edits the object (the verification policy is
+    // one) can never change the default every later read sees.
+    return (defaultVal !== null && typeof defaultVal === 'object' ? structuredClone(defaultVal) : defaultVal) as T;
   }
   return JSON.parse(raw) as T;
+}
+
+/**
+ * A number param as the code should use it: the stored value (else the
+ * default), clamped into the param's range and rounded down to a whole number
+ * where the param must be one. The range is the genesis range, which contains
+ * every value a genesis file or an approved change can store.
+ *
+ * Governance and genesis checks already keep stored values in range; this is
+ * the second line, so a value written some other way (a local test write, a
+ * future bug) still reads as the same usable number on every node instead of
+ * making a block lane throw or misbehave (a negative deadline, a fractional
+ * panel size).
+ */
+export function getNumberParam(db: DatabaseSync, key: string): number {
+  const raw = getParam<unknown>(db, key);
+  const def = DEFAULT_PARAMS[key];
+  let n = typeof raw === 'number' && Number.isFinite(raw) ? raw : typeof def === 'number' ? def : 0;
+  const range = paramHardRange(key);
+  if (range) {
+    if (range.integer) n = Math.floor(n);
+    n = Math.min(range.high, Math.max(range.low, n));
+  }
+  return n;
 }
 
 // A LOCAL write: it changes this database only and never rides a block. For

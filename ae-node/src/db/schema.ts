@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 
-const SCHEMA_VERSION = 27;
+const SCHEMA_VERSION = 28;
 
 // Evidence files an applicant uploaded to THIS node for a verification panel
 // (verification/evidence-files.ts). Node-local and private: never in a block,
@@ -445,6 +445,18 @@ const TABLES = `
     jailed_at_height INTEGER NOT NULL,
     jailed_until_height INTEGER NOT NULL,
     reason TEXT NOT NULL
+  );
+
+  -- Stake of a validator that left the active set, still locked and slashable
+  -- until the double-sign evidence window has passed (schema v27,
+  -- core/consensus/unbonding.ts). Chain state, written and released only while
+  -- applying a block. amount is a fixed-precision bigint as text.
+  CREATE TABLE IF NOT EXISTS validator_unbonding (
+    account_id TEXT NOT NULL,
+    amount TEXT NOT NULL,
+    started_height INTEGER NOT NULL,
+    reason TEXT NOT NULL,
+    PRIMARY KEY (account_id, started_height, reason)
   );
 
   CREATE TABLE IF NOT EXISTS verification_evidence (
@@ -1301,6 +1313,13 @@ function runMigrations(db: DatabaseSync, from: number, _to: number): void {
     db.exec(V26_INDEXES);
   }
   if (from < 27) {
+    // validator_unbonding: a departed validator's stake stays locked and
+    // slashable for the evidence window. CREATE IF NOT EXISTS, so re-running
+    // TABLES adds it and touches nothing else. Idempotent, so it is safe
+    // whatever number this migration ends up with.
+    db.exec(TABLES);
+  }
+  if (from < 28) {
     // The court moves on chain (court/court-operation.ts). The node-local
     // court's tables are dropped, not migrated: CHAIN_RULES changed, so a fresh
     // genesis is required anyway. Blocks gain a lane.

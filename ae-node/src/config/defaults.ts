@@ -1,5 +1,36 @@
 // Default configurable parameter values from the white paper.
 // These are starting values, not constants. Changeable by governance.
+//
+// Every registered protocol param has an entry here (governance.ts holds the
+// matching class and bounds). A new genesis file copies the whole map, so the
+// values a network runs under are written in its genesis file and covered by
+// its genesis hash, never taken silently from whichever build a node runs.
+
+import type { VerificationPolicy } from '../verification/types.js';
+
+/**
+ * The verification policy a new network starts with: which evidence counts
+ * toward percent-human and how much. Governable as one object
+ * (`verification_policy`); governance.ts verificationPolicyProblem says what
+ * shape a replacement must have.
+ */
+export const DEFAULT_VERIFICATION_POLICY: VerificationPolicy = {
+  version: 1,
+  evidenceTypes: [
+    { id: 'gov_id', name: 'Government-Issued ID', tier: 'A', scoreValue: 15, maxPerAccount: 1, description: 'Verified government-issued identification document' },
+    { id: 'photo_match', name: 'Photo/Video Matched to ID', tier: 'A', scoreValue: 10, maxPerAccount: 1, description: 'Photo or video verified against submitted ID' },
+    { id: 'voice_print', name: 'Voice Print Analysis', tier: 'A', scoreValue: 5, maxPerAccount: 1, description: 'Voice pattern analysis' },
+    { id: 'captcha', name: 'CAPTCHA/Behavioral Analysis', tier: 'A', scoreValue: 5, maxPerAccount: 1, description: 'Automated human verification challenge' },
+    { id: 'in_person_tx', name: 'In-Person Transaction Confirmation', tier: 'A', scoreValue: 2.5, maxPerAccount: null, maxScorePerWindow: 10, windowDays: 30, description: 'Verified point-of-sale terminal confirms human' },
+    { id: 'biometric_primary', name: 'Primary Biometric', tier: 'B', scoreValue: 60, maxPerAccount: 1, description: 'First biometric scan' },
+    { id: 'biometric_secondary', name: 'Secondary Biometric', tier: 'B', scoreValue: 15, maxPerAccount: 1, requires: 'biometric_primary', description: 'Second biometric modality' },
+    { id: 'biometric_tertiary', name: 'Tertiary Biometric', tier: 'B', scoreValue: 5, maxPerAccount: 1, requires: 'biometric_secondary', description: 'Third biometric modality' },
+    { id: 'vouch', name: 'Human Vouch (Stake-Backed)', tier: 'C', scoreValue: 10, maxPerAccount: null, minStakePercent: 5, description: 'Another verified human stakes earned points' },
+  ],
+  tierCaps: { A: 30, B: 80, C: null },
+  totalCap: 100,
+  decay: { monthlyRate: 10, humanTagCredit: 2.5, maxOffsetPerWindow: 10, windowDays: 30 },
+};
 
 export const DEFAULT_PARAMS: Record<string, unknown> = {
   // Verification Evidence Weights
@@ -22,6 +53,9 @@ export const DEFAULT_PARAMS: Record<string, unknown> = {
   'verification.tier_c.tier_c_max': null,
 
   'verification.total_max': 100,
+
+  // The whole verification policy as one object (see DEFAULT_VERIFICATION_POLICY).
+  'verification_policy': DEFAULT_VERIFICATION_POLICY,
 
   // Accounts. A new account costs a little work and rides a block (see
   // core/account-registration.ts): sha256 of the registration's proof string
@@ -118,7 +152,21 @@ export const DEFAULT_PARAMS: Record<string, unknown> = {
   // blocks is two days at 10-second blocks (Tendermint's default window).
   // Evidence normally lands in the next block; the window covers a node that
   // was briefly offline, and stops very old evidence from being dug up.
+  //
+  // The same window is how long a validator's stake stays locked after it
+  // leaves the set (deregistered, removed for being offline, or slashed and
+  // removed): evidence of a double-sign can still land that long after the
+  // offense, so the stake has to still be there to slash. See
+  // core/consensus/unbonding.ts.
   'consensus.evidence_max_age_blocks': 17280,
+  // A validator seat belongs to a verified human, the same way a jury seat
+  // does: an account needs at least this percent-human score to register as a
+  // validator. Genesis validators start at 100. Without it, a validator jailed
+  // for double-signing could fund a brand-new account (which costs only a
+  // little proof of work) and register again with fresh keys the next block.
+  // This ties each seat to a verified person; it cannot stop one person from
+  // holding several verified accounts beyond what verification itself stops.
+  'consensus.validator_min_percent_human': 90,
 
   // Network
   'network.day_length_seconds': 86400,
