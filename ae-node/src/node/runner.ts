@@ -25,8 +25,9 @@ import {
   FileSignerStateStore,
   SignerGuard,
   signerRecordAheadOfChain,
-  signingHoldAfterRecovery,
+  damagedCopyFloor,
 } from '../core/consensus/signer-state.js';
+import { declaredSoloNetwork } from './solo-network.js';
 import {
   drainValidatorChanges,
   removeAppliedValidatorChanges,
@@ -389,7 +390,10 @@ export class AENodeRunner {
    * kept) stops a private one-validator chain for good, so that refuses to
    * start; anywhere else the node syncs past it and signs again
    * (signerRecordAheadOfChain). A record that fell back from a damaged copy
-   * holds signing back for a height or two (signingHoldAfterRecovery).
+   * is moved past every round that copy's vote could have been in, and
+   * rewritten (damagedCopyFloor, SignerGuard.resumeAbove): the node resumes a
+   * round or so later and never waits on the others, so a network that needs
+   * every validator keeps going.
    */
   private openSignerGuard(): SignerGuard | undefined {
     const localAccountId = this.config.bftLocalAccountId;
@@ -401,9 +405,22 @@ export class AENodeRunner {
     });
     const guard = new SignerGuard(store);
     const headHeight = getLatestBlock(this.db)?.number ?? 0;
-    // Private by the operator's word and with nobody to dial: only then may
-    // the node call deleting its record safe.
-    const soloNetwork = this.config.soloNetwork === true && (this.config.seedNodes?.length ?? 0) === 0;
+    const floor = damagedCopyFloor({ recovery: store.recovery(), headHeight, last: guard.lastSigned() });
+    if (floor) {
+      guard.resumeAbove(floor);
+      logger.error(
+        'bft',
+        `A copy of this validator's signing record was damaged, so it may have held one vote newer than the copy ` +
+          `in use. So that vote can never be contradicted, the record now resumes at height ${floor.height}, ` +
+          `round ${floor.round + 1} (past every round that vote could have been in` +
+          (floor.fromClaim ? ', as the damaged copy itself still reads' : '') +
+          '), and it was rewritten, so this happens once. Nothing to do unless it happens again; then check the disk.',
+      );
+    }
+    // Private by the operator's word, with nobody to dial, on a network id
+    // only a private chain gets: only then may the node call deleting its
+    // record safe.
+    const soloNetwork = declaredSoloNetwork(this.config, this.networkId, (m) => logger.warn('node', m));
     const active = new SqliteValidatorSet(this.db).listActive();
     const ahead = signerRecordAheadOfChain({
       lastHeight: guard.lastSignedHeight(),
@@ -414,21 +431,6 @@ export class AENodeRunner {
     });
     if (ahead?.refuse) throw new Error(ahead.message);
     if (ahead) logger.warn('bft', ahead.message);
-    const hold = signingHoldAfterRecovery({
-      recovery: store.recovery(),
-      headHeight,
-      lastHeight: guard.lastSignedHeight(),
-      soloNetwork,
-    });
-    if (hold !== null) {
-      guard.holdThrough(hold);
-      logger.error(
-        'bft',
-        `This validator signs nothing through height ${hold}: a copy of its signing record was damaged and may ` +
-          'have held a newer vote than the copy it is using. The other validators carry the chain past that ' +
-          'height (a block or two), then it signs as usual. Nothing to do unless it happens again.',
-      );
-    }
     return guard;
   }
 

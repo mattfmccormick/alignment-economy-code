@@ -29,6 +29,43 @@ import { deriveAccountId } from '../core/crypto.js';
 import type { AENodeConfig } from './config.js';
 import { FileSignerStateStore } from '../core/consensus/signer-state.js';
 
+/** The network id `npm run dev:solo` gives its chain (scripts/dev-solo.mjs). */
+export const DEV_SOLO_NETWORK_ID = 'ae-devnet-solo';
+
+/**
+ * Is `networkId` one that only a private chain gets: the node's own chain
+ * ("ae-solo-<8 hex>", ensureSoloNetwork) or dev:solo's?
+ */
+export function isSoloNetworkId(networkId: string): boolean {
+  return /^ae-solo-[0-9a-f]{8}$/.test(networkId) || networkId === DEV_SOLO_NETWORK_ID;
+}
+
+/**
+ * Does this node's config truthfully declare a private chain? `soloNetwork`
+ * counts only with no peers configured AND on a network id that only a
+ * private chain gets. A real network's first node often has no seed nodes
+ * (the others dial it); if its config was copied from a dev:solo one, the
+ * flag would otherwise make the node call deleting its signing record safe,
+ * and a deleted record there means signing a second, different vote for a
+ * height it already voted on, which costs its whole stake. In that case the
+ * flag is ignored and `warn` says so.
+ */
+export function declaredSoloNetwork(
+  config: Pick<AENodeConfig, 'soloNetwork' | 'seedNodes'>,
+  networkId: string,
+  warn: (message: string) => void,
+): boolean {
+  if (config.soloNetwork !== true || (config.seedNodes?.length ?? 0) > 0) return false;
+  if (isSoloNetworkId(networkId)) return true;
+  warn(
+    `IGNORING "soloNetwork": true in the config: this node runs network "${networkId}", which is not a private ` +
+      `chain made on this computer (those are named ae-solo-... or ${DEV_SOLO_NETWORK_ID}). Other computers may ` +
+      'hold this chain, so the node treats its signing record as if they do. Remove "soloNetwork" from the ' +
+      'config file to silence this.',
+  );
+  return false;
+}
+
 export interface SoloNetwork {
   /** Folder holding genesis.json and keys/. */
   dir: string;

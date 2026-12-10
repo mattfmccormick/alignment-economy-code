@@ -273,17 +273,22 @@ key, so a record for another chain is ignored.
   the record says it signed higher than the new database reaches (no one else
   can make those blocks), and says deleting the record is safe. That only
   happens on a chain marked private: the node's own chain with no genesis file,
-  `npm run dev:solo`, or a config with `"soloNetwork": true` and no
-  `seedNodes`. `npm run dev:solo -- --reset` deletes the dev chain's record
+  or `npm run dev:solo`. A config with `"soloNetwork": true` counts only with
+  no `seedNodes` and on one of those chains (network id `ae-solo-...` or
+  `ae-devnet-solo`); on any other network the node logs that it ignores the
+  setting. `npm run dev:solo -- --reset` deletes the dev chain's record
   with its database. Anywhere else the node only warns and does not sign: a
   reset database may not know every validator, so it cannot tell whether
   other computers run the chain. Delete the record only if no other computer
   has ever run this chain with this key.
 - **If one copy of the record is damaged** and the other reads, the node uses
   the good copy. A copy cut off mid-write by a crash is harmless (its vote
-  never left the machine). A whole copy damaged afterwards may have held a
-  newer vote, so the node signs nothing for a block or two, until the chain is
-  past any height that vote could have been for, then signs as usual.
+  never left the machine). A whole copy damaged afterwards may have held one
+  newer vote, so the node moves its record past every round that vote could
+  have been in: it rejoins the next block a round or so later (about ten
+  rounds later if nothing of the damaged copy reads), never waits for the
+  other validators, and rewrites the record so this happens once. It logs an
+  error; if it happens again, check the disk.
 - **If the record cannot be read** (torn, edited, wrong format), the node
   stops rather than sign without it. If it was cut off the very first time it
   was written, the message says deleting it is safe. Otherwise starting
@@ -521,7 +526,7 @@ with `--config=<path>` or `AE_CONFIG_FILE`. The source of truth is
 | `p2pPort` | `AE_P2P_PORT` | `9000` | Peer-to-peer port. |
 | `p2pHost` | `AE_P2P_HOST` | `0.0.0.0` | Interface the P2P port listens on. |
 | `seedNodes` | `AE_SEED_NODES` (`host:port,host:port`) | none | Peers to dial at start. |
-| `soloNetwork` | none (config file only) | `true` on the node's own chain and `dev:solo`, else off | This chain runs on this one computer and never will anywhere else. Only changes what the node says and does about a signing record ahead of a reset database (see [The signing record](#the-signing-record)). Never set it for a chain other computers hold. |
+| `soloNetwork` | none (config file only) | `true` on the node's own chain and `dev:solo`, else off | This chain runs on this one computer and never will anywhere else. Only changes what the node says and does about a signing record ahead of a reset database (see [The signing record](#the-signing-record)). Counts only with no `seedNodes` and on a network id only a private chain gets (`ae-solo-...`, `ae-devnet-solo`); anywhere else the node logs that it ignores it. Never set it for a chain other computers hold. |
 | `maxPeers` | `AE_MAX_PEERS` | `20` | Most peer connections. |
 | `corsOrigins` | `AE_CORS_ORIGINS` (comma-separated; replaces the default) | the wallet, miner and explorer dev servers on ports 5173, 5174, 5175 | Browser pages allowed to call the API. `*` allows every origin. |
 | `apiPublicUrl` | `AE_API_PUBLIC_URL` | none | The address other computers reach this API at, in front of `/api/v1`. Required on a multi-validator network before the node takes verification files. Checked at startup. |
