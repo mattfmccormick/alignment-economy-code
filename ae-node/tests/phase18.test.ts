@@ -34,6 +34,7 @@ import { createAccount } from '../src/core/account.js';
 import { generateNodeIdentity } from '../src/network/node-identity.js';
 import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js';
 import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
+import { listUnbonding, releaseMaturedUnbonding, unbondingWindowBlocks } from '../src/core/consensus/unbonding.js';
 import {
   registerValidator,
   deregisterValidator,
@@ -388,7 +389,7 @@ describe('Phase 18: Validator set + registration', () => {
     });
   }
 
-  it('deregister unlocks stake back to earned + marks row inactive', () => {
+  it('deregister marks the row inactive; the stake unbonds, then returns to earned after the evidence window', () => {
     const db = freshDb();
     seatAnotherValidator(db);
     const acct = createAccount(db, 'individual', 1, 100);
@@ -403,13 +404,27 @@ describe('Phase 18: Validator set + registration', () => {
       stake,
     });
 
-    deregisterValidator(db, { accountId: acct.account.id });
+    deregisterValidator(db, { accountId: acct.account.id, atHeight: 10 });
 
-    const post = db
-      .prepare('SELECT earned_balance, locked_balance FROM accounts WHERE id = ?')
-      .get(acct.account.id) as { earned_balance: string; locked_balance: string };
-    assert.equal(BigInt(post.earned_balance), pts(500));
-    assert.equal(BigInt(post.locked_balance), 0n);
+    const balances = () => {
+      const r = db
+        .prepare('SELECT earned_balance, locked_balance FROM accounts WHERE id = ?')
+        .get(acct.account.id) as { earned_balance: string; locked_balance: string };
+      return { earned: BigInt(r.earned_balance), locked: BigInt(r.locked_balance) };
+    };
+    // Still locked: double-sign evidence can arrive for the evidence window.
+    assert.deepEqual(balances(), { earned: pts(300), locked: stake });
+    assert.deepEqual(
+      listUnbonding(db, acct.account.id).map((u) => [u.amount, u.startedHeight, u.reason]),
+      [[stake, 10, 'deregister']],
+    );
+    const window = unbondingWindowBlocks(db);
+    assert.equal(releaseMaturedUnbonding(db, 10 + window, 1), 0);
+    assert.deepEqual(balances(), { earned: pts(300), locked: stake });
+    // One block past the window it comes back.
+    assert.equal(releaseMaturedUnbonding(db, 10 + window + 1, 1), 1);
+    assert.deepEqual(balances(), { earned: pts(500), locked: 0n });
+    assert.deepEqual(listUnbonding(db, acct.account.id), []);
 
     const set = new SqliteValidatorSet(db);
     const v = set.findByAccountId(acct.account.id);

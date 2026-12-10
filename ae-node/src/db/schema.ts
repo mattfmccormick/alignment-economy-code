@@ -1,16 +1,16 @@
 import { DatabaseSync } from 'node:sqlite';
 
-export const SCHEMA_VERSION = 27;
+export const SCHEMA_VERSION = 28;
 
 // Evidence files an applicant uploads for a verification panel do NOT live in
-// this database (schema v27). They sit in a separate evidence database next to
+// this database (schema v28). They sit in a separate evidence database next to
 // it (verification/evidence-files.ts), so uploads can never fill the file that
-// holds consensus state. v25 to v26 kept them here in an evidence_files table;
-// the v27 migration drops it.
+// holds consensus state. v25 to v27 kept them here in an evidence_files table;
+// the v28 migration drops it.
 
-// Indexes on columns added in v27. Kept out of INDEXES for the same reason as
-// V26_INDEXES: older migrations re-run INDEXES before the v27 columns exist.
-const V27_INDEXES = `
+// Indexes on columns added in v28. Kept out of INDEXES for the same reason as
+// V26_INDEXES: older migrations re-run INDEXES before the v28 columns exist.
+const V28_INDEXES = `
   CREATE INDEX IF NOT EXISTS idx_pending_account_regs_source ON pending_account_registrations(source, id);
   CREATE UNIQUE INDEX IF NOT EXISTS idx_pending_panel_ops_key
     ON pending_panel_operations(op_key) WHERE op_key IS NOT NULL;
@@ -318,6 +318,18 @@ const TABLES = `
     jailed_at_height INTEGER NOT NULL,
     jailed_until_height INTEGER NOT NULL,
     reason TEXT NOT NULL
+  );
+
+  -- Stake of a validator that left the active set, still locked and slashable
+  -- until the double-sign evidence window has passed (schema v27,
+  -- core/consensus/unbonding.ts). Chain state, written and released only while
+  -- applying a block. amount is a fixed-precision bigint as text.
+  CREATE TABLE IF NOT EXISTS validator_unbonding (
+    account_id TEXT NOT NULL,
+    amount TEXT NOT NULL,
+    started_height INTEGER NOT NULL,
+    reason TEXT NOT NULL,
+    PRIMARY KEY (account_id, started_height, reason)
   );
 
   CREATE TABLE IF NOT EXISTS verification_evidence (
@@ -696,7 +708,7 @@ ${REQUEST_NONCES_TABLE}
   -- but every node applies the result from the block payload, so all nodes
   -- converge without anyone reading anyone else's queue.
   --
-  -- source (schema v27): 'local' for one sent to this node's API, otherwise
+  -- source (schema v28): 'local' for one sent to this node's API, otherwise
   -- 'peer:<nodeId>' of the peer that gossiped it. The proposer drains local
   -- ones first and each peer may hold only a share of the queue, so one
   -- sender cannot crowd out everyone else's sign-ups.
@@ -741,7 +753,7 @@ ${REQUEST_NONCES_TABLE}
   -- node-locally, so it must ride the chain or the ledgers fork. See
   -- verification/panel-operation.ts.
   --
-  -- panel_id (schema v27): the panel the op creates, scores or withdraws, so
+  -- panel_id (schema v28): the panel the op creates, scores or withdraws, so
   -- evidence cleanup can tell a request still waiting for a block from one
   -- that will never land. op_key: sha256 of the signature, so the same op
   -- gossiped twice is queued once.
@@ -755,7 +767,7 @@ ${REQUEST_NONCES_TABLE}
   );
 
   -- Evidence hashes of every panel that completed with a score above zero
-  -- (schema v27), written by completePanel in the block apply step. The
+  -- (schema v28), written by completePanel in the block apply step. The
   -- duplicate-file rule (a file that verified one person cannot verify
   -- another) is one indexed lookup here instead of a json scan of every panel.
   -- Derived from verification_panels, identically on every node.
@@ -863,7 +875,7 @@ export function initializeSchema(db: DatabaseSync): void {
       db.exec(TABLES);
       db.exec(INDEXES);
       db.exec(V26_INDEXES);
-      db.exec(V27_INDEXES);
+      db.exec(V28_INDEXES);
       // DELETE first so a retry after a partial init cannot leave two rows.
       db.prepare('DELETE FROM schema_version').run();
       db.prepare('INSERT INTO schema_version (version) VALUES (?)').run(SCHEMA_VERSION);
@@ -1220,7 +1232,7 @@ function runMigrations(db: DatabaseSync, from: number, _to: number): void {
   if (from < 25) {
     // The commitment a panel carries on chain: the files' sha256 list and
     // their host URL. Existing panel rows get NULL, which reads as "no files
-    // shared". (v25 also made an evidence_files table here; v27 moved the
+    // shared". (v25 also made an evidence_files table here; v28 moved the
     // files to their own database and drops it.)
     const panelCols = db.prepare('PRAGMA table_info(verification_panels)').all() as Array<{ name: string }>;
     if (!panelCols.some((c) => c.name === 'evidence_hashes')) {
@@ -1249,6 +1261,13 @@ function runMigrations(db: DatabaseSync, from: number, _to: number): void {
     db.exec(V26_INDEXES);
   }
   if (from < 27) {
+    // validator_unbonding: a departed validator's stake stays locked and
+    // slashable for the evidence window. CREATE IF NOT EXISTS, so re-running
+    // TABLES adds it and touches nothing else. Idempotent, so it is safe
+    // whatever number this migration ends up with.
+    db.exec(TABLES);
+  }
+  if (from < 28) {
     // Registration and panel lanes hardened, evidence files moved out:
     //   - pending_account_registrations.source (local first, per-peer share);
     //   - pending_panel_operations.panel_id and op_key (cleanup, dedupe);
@@ -1275,6 +1294,6 @@ function runMigrations(db: DatabaseSync, from: number, _to: number): void {
         WHERE p.status = 'complete' AND p.median_score > 0 AND p.evidence_hashes IS NOT NULL`,
     );
     db.exec('DROP TABLE IF EXISTS evidence_files');
-    db.exec(V27_INDEXES);
+    db.exec(V28_INDEXES);
   }
 }

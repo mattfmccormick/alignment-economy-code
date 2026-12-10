@@ -493,8 +493,8 @@ export class AENodeRunner {
             // distribution the original proposer ran on its side.
             commitBlockSideEffects(this.db, block.number, block.hash, block.timestamp);
 
-            // Parameter changes last, exactly where the live commit path
-            // applies them.
+            // Parameter changes after the lanes and fees and before the day
+            // cycle, exactly where the live commit path applies them.
             applyBlockParamChanges(this.db, payload.paramChanges ?? [], block.timestamp, block.number);
             // Run the day cycle for this block exactly as the live commit
             // path does (BftBlockProducer.onCommit): same position, same

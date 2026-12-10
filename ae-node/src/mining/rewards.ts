@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { getParam } from '../config/params.js';
+import { getNumberParam } from '../config/params.js';
 import { getAccount, updateBalance } from '../core/account.js';
 import { recordLog } from '../core/transaction.js';
 import { runTransaction } from '../db/connection.js';
@@ -41,8 +41,8 @@ export function distributeFeesPublicLottery(
   ).get(blockNumber) as { block_number: number } | undefined;
   if (existing) return null;
 
-  const tier1FeeShare = getParam<number>(db, 'mining.tier1_fee_share');
-  const tier2LotteryShare = getParam<number>(db, 'mining.tier2_lottery_share');
+  const tier1FeeShare = getNumberParam(db, 'mining.tier1_fee_share');
+  const tier2LotteryShare = getNumberParam(db, 'mining.tier2_lottery_share');
 
   const tier1Miners = getActiveMiners(db, 1);
   const tier2Miners = getActiveMiners(db, 2);

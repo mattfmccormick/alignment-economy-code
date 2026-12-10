@@ -157,10 +157,12 @@ describe('validator changes that cannot apply are skipped, not fatal', () => {
     const v = new SqliteValidatorSet(db).findByAccountId(a.accountId)!;
     assert.equal(v.isActive, true);
     assert.equal(v.registeredAt, 1_700_000_300);
-    // Stake moved once per registration, back once on deregister.
+    // Stake locked once per registration. The first seat's stake is still
+    // unbonding (locked and slashable for the evidence window), so both are
+    // locked now.
     const acct = getAccount(db, a.accountId)!;
-    assert.equal(acct.lockedBalance, MIN_VALIDATOR_STAKE);
-    assert.equal(acct.earnedBalance, 500n * PRECISION - MIN_VALIDATOR_STAKE);
+    assert.equal(acct.lockedBalance, 2n * MIN_VALIDATOR_STAKE);
+    assert.equal(acct.earnedBalance, 500n * PRECISION - 2n * MIN_VALIDATOR_STAKE);
   });
 
   it('the last active validator cannot deregister (the chain would have nobody to sign)', () => {

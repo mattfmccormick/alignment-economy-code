@@ -308,10 +308,18 @@ describe('Phase 52: Validator API surface', () => {
     assert.equal(data.data.isActive, false);
     assert.ok(data.data.deregisteredAt);
 
-    // Stake unlocked back to earned
+    // The stake stays locked while it unbonds (double-sign evidence can still
+    // arrive), and the validator's page says when it comes back.
     const acct = getAccount(env.db, env.accountId)!;
-    assert.equal(acct.earnedBalance, pts(500), 'earned restored to original');
-    assert.equal(acct.lockedBalance, 0n);
+    assert.equal(acct.earnedBalance, pts(300), 'stake not back yet');
+    assert.equal(acct.lockedBalance, pts(200));
+    const page = await request(env.app, 'GET', `/api/v1/validators/${env.accountId}`);
+    assert.equal(page.status, 200);
+    assert.equal(page.data.data.unbonding.length, 1);
+    const [u] = page.data.data.unbonding;
+    assert.equal(u.amount, pts(200).toString());
+    assert.equal(u.reason, 'deregister');
+    assert.equal(u.releasesAtHeight, u.startedHeight + 17_280 + 1);
   });
 
   it('POST /deregister: non-validator → 400', async () => {

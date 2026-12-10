@@ -93,7 +93,7 @@ import { sha256, sign, verify } from '../core/crypto.js';
 import { getAccount, updatePercentHuman } from '../core/account.js';
 import { chainDomain, chainOpSigningBytes, derivedIdSeed, type ChainDomain } from '../core/chain-domain.js';
 import { getActiveMiners, getMinerByAccount } from '../mining/registration.js';
-import { getParam } from '../config/params.js';
+import { getNumberParam } from '../config/params.js';
 import { verificationStore } from './panel.js';
 import { isLoopbackEvidenceHost, isValidEvidenceHostUrl } from './evidence-host.js';
 import { EVIDENCE_MAX_FILES, PANEL_OP_MAX_AGE_SEC, PANEL_OP_MAX_FUTURE_SEC } from './evidence-files.js';
@@ -358,7 +358,7 @@ export function computePanelOperationsHash(ops: PanelOperation[]): string {
  * panel with no scores and write a NaN median.
  */
 function completionTarget(db: DatabaseSync): number {
-  const panelSize = getParam<number>(db, 'mining.panel_size');
+  const panelSize = getNumberParam(db, 'mining.panel_size');
   const activeCount = getActiveMiners(db).length;
   const effective = activeCount === 0 ? panelSize : Math.min(panelSize, activeCount);
   return Math.max(1, effective);
@@ -487,7 +487,7 @@ export function applyPanelOperation(
     if (verif.findPanelById(id)) return null; // already applied
     if (panelOperationProblem(db, op, blockTimestampSec) !== null) return null;
     const target = completionTarget(db);
-    const deadlineHours = getParam<number>(db, 'mining.verification_deadline_hours');
+    const deadlineHours = getNumberParam(db, 'mining.verification_deadline_hours');
     const deadline = blockTimestampSec + deadlineHours * 3600;
     db.prepare(
       `INSERT INTO verification_panels

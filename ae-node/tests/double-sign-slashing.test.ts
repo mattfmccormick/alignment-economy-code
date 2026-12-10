@@ -8,6 +8,8 @@
 //     same way on every node; malformed evidence makes the block invalid.
 //   - A jailed validator cannot register again until the jail ends.
 //   - The last active validator is never removed.
+//   - What a partial slash leaves stays locked for the evidence window and is
+//     not slashed again (unbonding.test.ts covers validators that left first).
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -133,19 +135,42 @@ describe('double-sign evidence', () => {
     assert.equal(new SqliteBlockStore(a).findValidatorSnapshot(3)?.find((v) => v.accountId === offender.accountId)?.isActive, false);
   });
 
-  it('slashes only the configured share and unlocks the rest', () => {
-    const net = makeNetwork({ validators: 4, protocolParams: { 'consensus.double_sign_slash_percent': 50 } });
+  it('slashes only the configured share; the rest stays locked for the evidence window and is not slashed twice', () => {
+    const net = makeNetwork({
+      validators: 4,
+      protocolParams: { 'consensus.double_sign_slash_percent': 50, 'consensus.evidence_max_age_blocks': 5 },
+    });
     const db = openNode(net);
     const offender = net.keystores[0];
-    commitOnAll([db]);
+    commitOnAll([db]); // 1
+    commitOnAll([db]); // 2
     const earnedBefore = getAccount(db, offender.accountId)!.earnedBalance;
     const poolBefore = getFeePool(db).currentBalance;
-    commitOnAll([db], { evidence: [doubleVote(offender, 1)] });
-    const acct = getAccount(db, offender.accountId)!;
+    commitOnAll([db], { evidence: [doubleVote(offender, 1)] }); // 3
+    let acct = getAccount(db, offender.accountId)!;
     assert.equal(getFeePool(db).currentBalance - poolBefore, STAKE / 2n);
+    assert.equal(acct.lockedBalance, STAKE / 2n, 'the other half stays locked');
+    assert.equal(acct.earnedBalance, earnedBefore, 'nothing comes back yet');
+    assert.equal(new SqliteValidatorSet(db).findByAccountId(offender.accountId)!.isActive, false);
+    assert.deepEqual(
+      db.prepare('SELECT amount, started_height, reason FROM validator_unbonding').all().map((r) => ({ ...r })),
+      [{ amount: (STAKE / 2n).toString(), started_height: 3, reason: 'slashed' }],
+    );
+
+    // A second offense from the same seat (another height) slashes nothing
+    // more: a stake is slashed for double-signing once.
+    commitOnAll([db], { evidence: [doubleVote(offender, 2)] }); // 4
+    assert.equal(getFeePool(db).currentBalance - poolBefore, STAKE / 2n);
+    assert.equal(getAccount(db, offender.accountId)!.lockedBalance, STAKE / 2n);
+
+    // Released once more than 5 blocks have passed since block 3.
+    for (let h = 5; h <= 8; h++) commitOnAll([db]);
+    assert.equal(getAccount(db, offender.accountId)!.lockedBalance, STAKE / 2n, 'still locked at block 8');
+    commitOnAll([db]); // 9
+    acct = getAccount(db, offender.accountId)!;
     assert.equal(acct.lockedBalance, 0n);
     assert.equal(acct.earnedBalance, earnedBefore + STAKE / 2n);
-    assert.equal(new SqliteValidatorSet(db).findByAccountId(offender.accountId)!.isActive, false);
+    assert.equal((db.prepare('SELECT COUNT(*) AS n FROM validator_unbonding').get() as { n: number }).n, 0);
   });
 
   it('skips invalid, already-punished, future and wrong-key evidence the same way on every node', () => {

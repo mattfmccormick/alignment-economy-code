@@ -1,12 +1,17 @@
 // Protocol settings: read them, and submit an approved change.
 //
 // Settings are chain state. A network starts from its genesis file and every
-// later change rides a block as an approved bundle: validators holding more
-// than 2/3 of active stake each sign the same (proposal id, key, value) with
-// their account key (core/consensus/param-change.ts). This route takes a
-// bundle someone has already collected approvals for, checks it against this
-// node's chain state, queues it for the next block and gossips it so every
-// node queues it too. It needs no login: the approvals are the authorization.
+// later change rides a block as an approved bundle: more than 2/3 of the
+// validators, also holding more than 2/3 of the stake, each sign the same
+// change (network, genesis hash, proposal id, key, new value, the value it
+// replaces, and an expiry height) with their account key
+// (core/consensus/param-change.ts). This route takes a bundle someone has
+// already collected approvals for, checks it against this node's chain state,
+// queues it for the next block and gossips it so every node queues it too. It
+// needs no login: the approvals are the authorization.
+//
+// GET /params also returns what a signer needs to build an approval: the
+// network id, the genesis hash and the current block height.
 //
 // The operator tooling that produces approvals and bundles is
 // `npm run param:approve` and `npm run param:bundle`.
@@ -19,6 +24,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { listEffectiveParams, listParamChanges } from '../../config/params.js';
 import {
   paramChangeProblem,
+  paramChangeContext,
   enqueueParamChange,
   type ParamChange,
 } from '../../core/consensus/param-change.js';
@@ -38,7 +44,8 @@ export function governanceRoutes(db: DatabaseSync, broadcaster?: ParamChangeBroa
   const router = Router();
 
   // GET /params: every setting in force (with where its value came from and
-  // its governance bounds), plus the most recent changes.
+  // its governance bounds), the most recent changes, and the chain facts an
+  // approval signs (network id, genesis hash, block height).
   router.get('/params', (req, res, next) => {
     try {
       res.json({
@@ -46,6 +53,7 @@ export function governanceRoutes(db: DatabaseSync, broadcaster?: ParamChangeBroa
         data: {
           params: listEffectiveParams(db),
           changes: listParamChanges(db, { limit: parseLimit(req.query.limit, 50) }),
+          chain: paramChangeContext(db),
         },
         meta: { timestamp: now() },
       });

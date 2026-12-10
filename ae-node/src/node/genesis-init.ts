@@ -33,9 +33,9 @@ import { generateNodeIdentity } from '../network/node-identity.js';
 import { Ed25519VrfProvider } from '../core/consensus/Ed25519VrfProvider.js';
 import { MIN_VALIDATOR_STAKE } from '../core/consensus/registration.js';
 import { PRECISION } from '../core/constants.js';
-import { genesisParamProblem } from '../config/governance.js';
 import {
   NETWORK_ID_REGEX,
+  fullGenesisParams,
   validateGenesisSpec,
   type GenesisSpec,
   type GenesisAccountSpec,
@@ -103,8 +103,10 @@ export interface BuildGenesisSetOptions {
    */
   names?: string[];
   /**
-   * Starting protocol params for the network (GenesisSpec.protocolParams).
-   * Checked here so a bad key fails when the file is made, not at boot.
+   * Starting protocol params that differ from this build's defaults. The spec
+   * gets the FULL map (every registered param; GenesisSpec.protocolParams),
+   * with these on top. Checked here so a bad key fails when the file is made,
+   * not at boot.
    */
   protocolParams?: Record<string, unknown>;
 }
@@ -242,19 +244,14 @@ export function buildGenesisSet(opts: BuildGenesisSetOptions): BuildGenesisSetRe
     });
   }
 
-  const params = opts.protocolParams ?? {};
-  for (const [key, value] of Object.entries(params)) {
-    const problem = genesisParamProblem(key, value);
-    if (problem) throw new Error(`protocolParams.${key}: ${problem}`);
-  }
-
   const spec: GenesisSpec = {
     version: 2,
     networkId: opts.networkId,
     genesisTimestamp,
     genesisDay,
     accounts,
-    ...(Object.keys(params).length > 0 ? { protocolParams: { ...params } } : {}),
+    // Every param, written out, so the file (not a build's defaults) decides.
+    protocolParams: fullGenesisParams(opts.protocolParams ?? {}),
   };
 
   return { spec, keystores };
@@ -286,6 +283,8 @@ export interface BuildGenesisSpecOptions {
   genesisDay?: number;
   initialEarnedDisplay?: number;
   stakeDisplay?: number;
+  /** Starting params that differ from the defaults; the spec gets the full map either way. */
+  protocolParams?: Record<string, unknown>;
 }
 
 /**
@@ -330,6 +329,7 @@ export function buildGenesisSpecFromPublicKeys(opts: BuildGenesisSpecOptions): G
     genesisTimestamp: opts.genesisTimestamp ?? Math.floor(Date.now() / 1000),
     genesisDay: opts.genesisDay ?? DEFAULT_GENESIS_DAY,
     accounts,
+    protocolParams: fullGenesisParams(opts.protocolParams ?? {}),
   };
   // Duplicate account, node or VRF keys, and anything else the loader would
   // refuse at boot, are refused here instead of on every operator's machine.

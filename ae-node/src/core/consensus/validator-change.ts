@@ -224,6 +224,7 @@ export function applyValidatorChange(
     deregisterValidator(db, {
       accountId: change.accountId,
       now: blockTimestampSec,
+      atHeight: blockHeight,
     });
   }
   recordSignedOp(db, 'validator', change.accountId, change.timestamp);
