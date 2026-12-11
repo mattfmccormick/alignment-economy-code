@@ -127,7 +127,8 @@ describe('FileSignerStateStore', () => {
     g1.approve({ height: 3, round: 2, step: 'precommit', blockHash: X });
     assert.equal(existsSync(`${path}.tmp`), false, 'no temp file: each copy is overwritten in place');
     const g2 = new SignerGuard(new FileSignerStateStore(path, binding));
-    assert.equal(g2.startRoundFor(3), 3);
+    // Every start moves one round past the last save (a copy may have gone back one save unseen).
+    assert.equal(g2.startRoundFor(3), 4);
     assert.deepEqual(g2.lockFor(3), { blockHash: X, round: 2 });
     assert.equal(g2.approve({ height: 3, round: 2, step: 'precommit', blockHash: Y }), false);
   });
@@ -204,7 +205,9 @@ describe('a validator restarted mid-round does not sign a second vote for a slot
 
     // After the restart, reading the record from disk.
     const second = driverFor(env, { store: new FileSignerStateStore(path, binding) });
-    assert.equal(second.driver.getCurrentRound(), 1, 'round 0 is behind it');
+    // Round 0 is behind it, and every start moves one more round past the
+    // last save (in case a copy silently went back one save).
+    assert.equal(second.driver.getCurrentRound(), 2, 'rounds 0 and 1 are behind it');
     assert.equal(second.driver.getCurrentLock()?.blockHash, X, 'the lock survived');
     assert.ok(second.driver.getPinnedHashes().has(X), 'and the locked block stays pinned');
     second.driver.start();
@@ -212,14 +215,15 @@ describe('a validator restarted mid-round does not sign a second vote for a slot
     // A round-0 proposal for another block (say, a re-proposal after the
     // proposer restarted too) gets no vote at all.
     second.transport.deliverProposal(proposalFrom(env.remote, 1, 0, Y));
-    assert.equal(second.transport.votes.filter((v) => v.round === 0).length, 0);
+    second.transport.deliverProposal(proposalFrom(env.remote, 1, 1, Y));
+    assert.equal(second.transport.votes.filter((v) => v.round < 2).length, 0);
 
-    // In round 1 the lock holds: a proposal for Y gets NIL, never a vote for Y.
-    const proposer1 = selectProposer(env.set.listActive(), 1, SEED, 1)!;
-    if (proposer1.accountId === env.remote.accountId) {
-      second.transport.deliverProposal(proposalFrom(env.remote, 1, 1, Y));
-      const prevote1 = second.transport.votes.find((v) => v.kind === 'prevote' && v.round === 1);
-      assert.equal(prevote1?.blockHash, null);
+    // In round 2 the lock holds: a proposal for Y gets NIL, never a vote for Y.
+    const proposer2 = selectProposer(env.set.listActive(), 1, SEED, 2)!;
+    if (proposer2.accountId === env.remote.accountId) {
+      second.transport.deliverProposal(proposalFrom(env.remote, 1, 2, Y));
+      const prevote2 = second.transport.votes.find((v) => v.kind === 'prevote' && v.round === 2);
+      assert.equal(prevote2?.blockHash, null);
     } else {
       assert.equal(second.transport.proposals[0]?.blockHash, X, 're-proposes the locked block');
     }

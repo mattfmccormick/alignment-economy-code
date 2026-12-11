@@ -260,9 +260,34 @@ the fee pool.
 
 The record belongs to the key, not to the database, and it is never part of
 consensus. It is bound to the chain (network id and genesis hash) and to the
-key, so a record for another chain is ignored.
+key, so a record for another chain is ignored. Entries whose block hash starts
+with `none:` are placeholders: nothing was signed there, they only mark rounds
+the key will never sign in.
 
-- **Back it up with the keystore,** and restore both together.
+Every vote is saved exactly one step past the save before it, so the save
+after any copy, if it was a vote, was at most one round past that copy. A copy
+can silently go back to its previous contents (a drive that acknowledged a
+write and lost it, a sync tool or "previous versions" putting an old file
+back), and the two copies then look like an ordinary record one save behind.
+So on **every start** the node moves its record one round past its newest
+good copy and rewrites it before it signs anything. A restart between heights
+costs nothing; a restart in the middle of a height costs one round there. The
+node logs it (info) each time.
+
+Recovery keeps the lock in the good copy. If the vote that was lost was a
+precommit for a block, the node forgets that lock: that is not a double sign
+and cannot be slashed, but the node may then vote for a different block in a
+later round of that height.
+
+- **Never restore the record from a backup.** Back up the keystore, not the
+  record. An old record lets the key sign again in a round it already signed
+  in, which costs its whole stake. One copy restored from a backup is covered
+  (every start moves past the newest good copy, and the node reports the copy
+  out of step), but both copies restored together from one backup look like
+  an ordinary record, and nothing can tell. Moving a validator
+  to a new disk: stop it, then move the record as it is. If the record is
+  lost with the disk, restore only the keystore and follow the steps in "If
+  the record cannot be read" below.
 - **Never copy the keystore and its record to a second machine and run both.**
   Two machines with one key will double-sign sooner or later, and the record
   cannot help: each machine only sees its own copy.
@@ -281,18 +306,35 @@ key, so a record for another chain is ignored.
   reset database may not know every validator, so it cannot tell whether
   other computers run the chain. Delete the record only if no other computer
   has ever run this chain with this key.
-- **If one copy of the record is damaged** and the other reads, the node uses
-  the good copy. A copy cut off mid-write by a crash is harmless (its vote
-  never left the machine). A whole copy damaged afterwards may have held one
-  newer vote, so the node moves its record past every round that vote could
-  have been in: it rejoins the next block a round or so later (about ten
-  rounds later if nothing of the damaged copy reads), never waits for the
-  other validators, and rewrites the record so this happens once. It logs an
-  error; if it happens again, check the disk.
+- **If one copy of the record is damaged, cut short, unreadable, missing, or
+  out of step with the other** (restored from a backup, or replaced by hand),
+  the start is the same: the node may have lost its newest vote, and moving
+  one round past the good copy covers it. It never waits for the other
+  validators, does not depend on what the database holds, and uses nothing
+  from the copy that failed. It logs a warning (cut off by a crash, missing)
+  or an error (damaged, unreadable, out of step); if it happens again, check
+  the disk. A copy that cannot be read is retried briefly first (an antivirus
+  or sync tool may be holding it).
+  - If the rewrite at start-up fails (a full disk, permissions, a program
+    holding the file), the node does not start until it can write the record.
+    Fix the disk and start again; do not delete the record, the good copy is
+    what keeps the next start safe.
+  - A copy written by a newer version of the node (its checksum checks out,
+    but this version does not know its format) stops the node: run the newer
+    version. Older versions refuse to read a record this version wrote, so do
+    not downgrade a validator.
+- **A record an older version of the node wrote** (before this release) is set
+  aside when it names another chain, which it should: this release needs every
+  network to start from a new genesis. One that names this same chain means
+  the old genesis was reused. The old format did not save every vote one step
+  past the last, so a lost vote cannot be bounded, and the node refuses to
+  start: start the network from a new genesis, or, only if the chain must be
+  kept, stop the node, wait until the chain is past the height the message
+  names (other validators have to make those blocks), then delete both files.
 - **If the record cannot be read** (torn, edited, wrong format), the node
-  stops rather than sign without it. If it was cut off the very first time it
-  was written, the message says deleting it is safe. Otherwise starting
-  without it is only safe if this node has not voted in the last few minutes
+  stops rather than sign without it. If what is left shows it was cut off the
+  very first time it was written, the message says deleting it is safe.
+  Otherwise starting without it is only safe if this node has not voted in the last few minutes
   of the chain: stop it, wait until the chain has moved on by a block, delete
   both files, start again.
 
