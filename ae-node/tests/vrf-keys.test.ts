@@ -22,7 +22,10 @@ import { validateGenesisSpec } from '../src/node/genesis-config.js';
 import { buildContinuationSpec, formatContinuationSpec } from '../src/node/continuation.js';
 import { generateNodeIdentity, loadOrCreateNodeIdentity } from '../src/network/node-identity.js';
 import { makeValidator, freshValidatorDb, asLocalValidator } from './helpers/bft-chain.js';
-import { BusPeer, ManualClock } from './helpers/consensus-harness.js';
+import { BusPeer, ManualClock, addValidator } from './helpers/consensus-harness.js';
+import { RoundController } from '../src/core/consensus/round-controller.js';
+import type { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
+import type { DatabaseSync } from 'node:sqlite';
 import { makeCourtNetwork, openCourtNode, commitCourt } from './helpers/court-chain.js';
 
 const Point = ed25519.Point;
@@ -116,34 +119,48 @@ describe('a node checks its own VRF key', () => {
     return path;
   };
 
-  it('loading a key file refuses a VRF pair that is malformed or does not match', () => {
+  it('loading a key file drops a VRF pair that is malformed or does not match (logged), and still loads the node key', () => {
+    // Refusing the whole file stopped observers too, which never use the pair.
+    // A validator without a usable pair is handled where consensus starts.
     const node = generateNodeIdentity();
     const vrf = Ed25519VrfProvider.generateKeyPair();
     assert.deepEqual(loadOrCreateNodeIdentity(keyFile({ ...node, vrf })).vrf, vrf);
-    assert.throws(() => loadOrCreateNodeIdentity(keyFile({ ...node, vrf: { publicKey: vrf.publicKey, secretKey: 'zz'.repeat(32) } })), /64 lower-case hex/);
-    assert.throws(() => loadOrCreateNodeIdentity(keyFile({ ...node, vrf: { publicKey: vrf.publicKey.toUpperCase(), secretKey: vrf.secretKey } })), /64 lower-case hex/);
-    assert.throws(() => loadOrCreateNodeIdentity(keyFile({ ...node, vrf: { secretKey: vrf.secretKey } })), /64 lower-case hex/);
     const other = Ed25519VrfProvider.generateKeyPair();
-    assert.throws(() => loadOrCreateNodeIdentity(keyFile({ ...node, vrf: { publicKey: other.publicKey, secretKey: vrf.secretKey } })), /not the key its vrf\.secretKey makes/);
-    // A node with no VRF pair (an observer) still loads.
+    for (const bad of [
+      { publicKey: vrf.publicKey, secretKey: 'zz'.repeat(32) },
+      { publicKey: vrf.publicKey.toUpperCase(), secretKey: vrf.secretKey },
+      { secretKey: vrf.secretKey },
+      null,
+      { publicKey: other.publicKey, secretKey: vrf.secretKey },
+    ]) {
+      const loaded = loadOrCreateNodeIdentity(keyFile({ ...node, vrf: bad }));
+      assert.equal(loaded.vrf, undefined, JSON.stringify(bad));
+      assert.equal(loaded.publicKey, node.publicKey);
+      assert.equal(loaded.secretKey, node.secretKey);
+    }
+    // A node with no VRF pair (an observer) loads as before.
     assert.equal(loadOrCreateNodeIdentity(keyFile(node)).vrf, undefined);
   });
 
-  it('a seated validator whose VRF key is missing or not its registered one refuses to start, saying what to do', () => {
+  const producerFor = (db: DatabaseSync, set: SqliteValidatorSet, local: object) =>
+    new BftBlockProducer({
+      db,
+      peerManager: new BusPeer().asPeerManager(),
+      validatorSet: set,
+      localValidator: local as never,
+      day: 1,
+      clock: new ManualClock(),
+      startupDelayMs: 0,
+    });
+  const provide = (p: BftBlockProducer, h: number) =>
+    (p as unknown as { provideBlock: (h: number, r: number) => string | null }).provideBlock(h, 0);
+
+  it('the only active validator refuses to start without its VRF key, saying what to do', () => {
     const v = makeValidator('validator-1');
     const { db, set } = freshValidatorDb(v);
-    const start = (vrfSecretKey: string | undefined) =>
-      new BftBlockProducer({
-        db,
-        peerManager: new BusPeer().asPeerManager(),
-        validatorSet: set,
-        localValidator: { ...asLocalValidator(v), vrfSecretKey } as never,
-        day: 1,
-        clock: new ManualClock(),
-        startupDelayMs: 0,
-      });
-    assert.throws(() => start(undefined), /has no VRF key pair.*Restore the key file/s);
-    assert.throws(() => start(Ed25519VrfProvider.generateKeyPair().secretKey), /not the one registered for that seat/);
+    const start = (vrfSecretKey: string | undefined) => producerFor(db, set, { ...asLocalValidator(v), vrfSecretKey });
+    assert.throws(() => start(undefined), /no usable VRF key pair.*only active validator.*Restore the key file/s);
+    assert.throws(() => start(Ed25519VrfProvider.generateKeyPair().secretKey), /not the one registered for that seat.*only active validator/s);
     const ok = start(v.vrfSecretKey);
     ok.stop();
     // A node running an account with no seat (an observer) needs no VRF key.
@@ -157,6 +174,62 @@ describe('a node checks its own VRF key', () => {
       startupDelayMs: 0,
     });
     observer.stop();
+  });
+
+  it('with other validators, a validator without its VRF key starts, votes, and never proposes', () => {
+    // Refusing to start took its vote away too: on a 2-validator network the
+    // 2-of-2 quorum then failed and the chain stopped.
+    const v1 = makeValidator('validator-1');
+    const v2 = makeValidator('validator-2');
+    const { db, set } = freshValidatorDb(v1);
+    addValidator(db, v2);
+    for (const vrfSecretKey of [undefined, Ed25519VrfProvider.generateKeyPair().secretKey]) {
+      const p = producerFor(db, set, { ...asLocalValidator(v1), vrfSecretKey });
+      try {
+        assert.equal(provide(p, 1), null, 'proposes nothing');
+      } finally {
+        p.stop();
+      }
+    }
+    const ok = producerFor(db, set, asLocalValidator(v1));
+    try {
+      assert.match(provide(ok, 1)!, /^[0-9a-f]{64}$/, 'with its key it proposes');
+    } finally {
+      ok.stop();
+    }
+  });
+
+  it('a validator drawn to propose without a block to offer prevotes NIL at once', () => {
+    const v1 = makeValidator('validator-1');
+    const v2 = makeValidator('validator-2');
+    const { db, set } = freshValidatorDb(v1);
+    addValidator(db, v2);
+    const ctrl = new RoundController({
+      validatorSet: set,
+      height: 1,
+      round: 0,
+      proposerSeed: 'seed',
+      proposerFor: () => set.findByAccountId('validator-1'),
+      localValidator: { accountId: v1.accountId, publicKey: v1.identity.publicKey, secretKey: v1.identity.secretKey },
+      blockProvider: () => null,
+    });
+    const actions = ctrl.handle({ type: 'start' });
+    assert.ok(!actions.some((a) => a.type === 'set-timeout' && a.phase === 'propose'), 'does not wait for its own proposal');
+    assert.ok(!actions.some((a) => a.type === 'broadcast-proposal'));
+    const prevote = actions.find((a) => a.type === 'broadcast-vote');
+    assert.ok(prevote && prevote.type === 'broadcast-vote' && prevote.vote.kind === 'prevote' && prevote.vote.blockHash === null);
+  });
+
+  it('a seat registered with another node key is not this node\'s to check: a restored old database or a standby machine starts', () => {
+    // The seat in this database was registered with other keys (the
+    // validator registered again later with this key file's keys, and this
+    // database predates that; or another machine holds the seat). Refusing
+    // pointed the wrong way: this node will learn the seat's keys as it syncs.
+    const seat = makeValidator('validator-1');
+    const { db, set } = freshValidatorDb(seat);
+    const elsewhere = makeValidator('validator-1');
+    const p = producerFor(db, set, asLocalValidator(elsewhere));
+    p.stop();
   });
 
   it('a VRF key that breaks after start makes a block without a proof (it gets NIL), never a crash', () => {

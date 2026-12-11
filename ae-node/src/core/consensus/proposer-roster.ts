@@ -26,10 +26,23 @@
 // block h-1 (or any block after R(h)) cannot change the roster of h, and the
 // seed of h-1 is fixed by its proposer's key, so the proposer of h is fixed by
 // chain data nobody building block h-1 controls. A drawn validator that is no
-// longer active at h simply has no proposal that round: validators time out and
-// vote NIL, and the next round draws again (from the same roster). Nobody is
-// added to the roster mid-epoch, so a new validator first proposes one or two
-// epochs after it joins (it votes from the block after it joins).
+// longer active at h simply has no proposal that round: every validator knows
+// that at once and prevotes NIL without waiting out the propose timeout
+// (round-controller.ts), and the next round draws again (from the same
+// roster). Nobody is added to the roster mid-epoch, so a new validator first
+// proposes one or two epochs after it joins (it votes from the block after it
+// joins).
+//
+// From round PROPOSER_LIVE_ROUND on, a height's proposer is drawn from the
+// live active set instead (with the same hash). A roster can hold a validator
+// that is still active but whose machine is gone: on a chain that started with
+// one validator and gained three more in its first blocks, that one is the
+// only roster entry until block 33, and if it dies every round would have no
+// proposer while offline removal needs blocks to happen. It also bounds the
+// wait when most of the roster's weight has left. Every node agrees on
+// (height, round), since rounds advance by votes, so the switch is
+// deterministic; and the live set can only be reached after
+// PROPOSER_LIVE_ROUND failed rounds that everyone sees.
 //
 // What is left. To change the roster of h, the proposer of block R(h) would
 // have to know seed(h-1) while building R(h), which takes knowing the VRF
@@ -43,10 +56,12 @@
 // proposer and the next round draws again from the same roster: one more
 // draw per round given up, never a choice of who.
 //
-// One escape: when no validator of the stored roster is active any more
-// (every one of them left within two epochs; or a chain that started with no
-// validators, which only tests build), the draw uses the live set, since a
-// roster of departed validators could never propose and the chain would stop.
+// There is no other escape to the live set: a roster whose validators have all
+// left reaches it through PROPOSER_LIVE_ROUND quick NIL rounds. (Only an empty
+// roster, which a chain that started with no validators has and which only
+// tests build, uses the live set from round 0.) An earlier escape, taken while
+// no roster validator was active, let block h-1 switch height h to the live
+// set by deactivating the last one, re-opening the weight lever.
 //
 // Storage: proposer_rosters, one row per epoch boundary (heights that are a
 // multiple of PROPOSER_EPOCH_BLOCKS, and the starting row), written at the end
@@ -63,6 +78,9 @@ import { drawFromRoster, rosterOf, sortRoster, type RosterEntry } from './propos
 
 /** Blocks per proposer epoch. */
 export const PROPOSER_EPOCH_BLOCKS = 16;
+
+/** The first round of a height whose proposer is drawn from the live active set (see the top of this file). */
+export const PROPOSER_LIVE_ROUND = 8;
 
 /** The height whose end state is the roster for `height` (see the top of this file). */
 export function rosterHeightFor(height: number): number {
@@ -87,24 +105,36 @@ export function storedProposerRoster(db: DatabaseSync, height: number): RosterEn
 }
 
 /**
- * The roster `height` draws its proposers from, sorted (see the top of this
- * file): the stored one, or the live set when none is stored yet (block 1 of a
- * new chain, before the starting row exists; it is the same set) or none of the
- * stored validators is active any more.
+ * The roster `height` draws its proposers from in rounds before
+ * PROPOSER_LIVE_ROUND, sorted (see the top of this file): the stored one, or
+ * the live set when none is stored yet (block 1 of a new chain, before the
+ * starting row exists; it is the same set) or the stored one is empty.
  */
 export function proposerRosterFor(db: DatabaseSync, validatorSet: IValidatorSet, height: number): RosterEntry[] {
   const stored = storedProposerRoster(db, height);
-  if (stored && stored.some((e) => validatorSet.findByAccountId(e.accountId)?.isActive === true)) return sortRoster(stored);
+  if (stored && stored.length > 0) return sortRoster(stored);
+  return liveRoster(validatorSet);
+}
+
+function liveRoster(validatorSet: IValidatorSet): RosterEntry[] {
   return sortRoster(rosterOf(validatorSet.listActive()));
+}
+
+/** Rosters one check reuses across rounds (filled as needed). */
+export interface ScheduleCache {
+  roster?: RosterEntry[];
+  live?: RosterEntry[];
 }
 
 /**
  * The proposer scheduled for (height, round): the roster entry the draw lands
  * on, as the live set records it, or null when it is no longer active (that
- * round has no proposer) or the roster is empty. `seed` is the seed block
- * height - 1 left (block-vrf.ts blockSeed). Every check of who proposes (the
- * round controller, the vote gate, the gossip gate, buffered-proposal pinning
- * and catch-up sync) asks this, so they always agree.
+ * round has no proposer) or the roster is empty; from round
+ * PROPOSER_LIVE_ROUND on, the draw is from the live active set. `seed` is the
+ * seed block height - 1 left (block-vrf.ts blockSeed). Every check of who
+ * proposes (the round controller, the vote gate, the gossip gate,
+ * buffered-proposal pinning and catch-up sync) asks this, so they always
+ * agree. `cache` lets one check reuse the rosters across rounds.
  */
 export function scheduledProposer(
   db: DatabaseSync,
@@ -112,8 +142,12 @@ export function scheduledProposer(
   height: number,
   seed: string,
   round: number,
-  roster: readonly RosterEntry[] = proposerRosterFor(db, validatorSet, height),
+  cache: ScheduleCache = {},
 ): ValidatorInfo | null {
+  const roster =
+    round >= PROPOSER_LIVE_ROUND
+      ? (cache.live ??= liveRoster(validatorSet))
+      : (cache.roster ??= proposerRosterFor(db, validatorSet, height));
   const id = drawFromRoster(roster, height, seed, round, true);
   if (id === null) return null;
   const v = validatorSet.findByAccountId(id);

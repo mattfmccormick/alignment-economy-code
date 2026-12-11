@@ -38,7 +38,7 @@ export interface BftRuntimeConfig {
   /** Who proposes (height, round) under the chain's rule (proposer-roster.ts); see BftDriverConfig.proposerFor. */
   proposerFor?: (height: number, round: number) => ValidatorInfo | null;
   /** When local is the proposer, returns the blockHash to put up for vote. */
-  blockProviderFor: (height: number, round: number, lockedHash?: string) => string;
+  blockProviderFor: (height: number, round: number, lockedHash?: string) => string | null;
   /**
    * Optional content-validation gate (Session 45). Forwarded to the
    * driver and on to each round's RoundController. Without it the

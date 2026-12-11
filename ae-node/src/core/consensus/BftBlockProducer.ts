@@ -244,7 +244,7 @@ import type { CommitCertificate } from './commit-certificate.js';
 import { computeCertHash, verifyCommitCertificate } from './commit-certificate.js';
 import { SnapshotValidatorSet } from './SnapshotValidatorSet.js';
 import { chainDomainFor } from './chain-domain.js';
-import { blockSeed, blockVrfProblem, proveBlockVrf, vrfKeyStartProblem } from './block-vrf.js';
+import { blockSeed, blockVrfProblem, canProveForSeat, proveBlockVrf, vrfKeyStartProblem } from './block-vrf.js';
 import { ensureProposerRoster, recordProposerRoster, scheduledProposer } from './proposer-roster.js';
 import type { ISignerGuard } from './signer-state.js';
 import { blockContentDigest } from '../../network/content-digest.js';
@@ -606,11 +606,17 @@ export class BftBlockProducer {
     if (config.localValidator) {
       // A seated validator must be able to prove the blocks it proposes
       // (core/consensus/block-vrf.ts). Without its VRF key, or with one that
-      // does not match its seat, every block it proposed would get NIL, and a
-      // chain with no other validator would stop for good. Refuse to start
-      // instead, saying what to fix.
-      const problem = vrfKeyStartProblem(config.validatorSet.findByAccountId(config.localValidator.accountId), config.localValidator.vrfSecretKey);
-      if (problem) throw new Error(problem);
+      // does not match its seat, it votes but never proposes (provideBlock),
+      // which the other validators carry. As the only active validator it
+      // would make no block at all, so it refuses to start, saying what to fix.
+      const problem = vrfKeyStartProblem(
+        config.validatorSet.findByAccountId(config.localValidator.accountId),
+        config.localValidator.publicKey,
+        config.localValidator.vrfSecretKey,
+        config.validatorSet.listActive().length,
+      );
+      if (problem?.fatal) throw new Error(problem.message);
+      if (problem) logger.error('bft', problem.message);
     }
 
     this.runtime = new BftRuntime({
@@ -1447,7 +1453,7 @@ export class BftBlockProducer {
    * change tracked separately - but it strictly improves liveness and never
    * risks safety.
    */
-  private provideBlock(height: number, round: number, lockedHash?: string): string {
+  private provideBlock(height: number, round: number, lockedHash?: string): string | null {
     if (lockedHash) {
       const payload = this.stash.get(lockedHash)?.payload;
       if (payload) {
@@ -1469,6 +1475,14 @@ export class BftBlockProducer {
         'bft',
         `locked on ${lockedHash.slice(0, 10)}… but its payload is not stashed; building a fresh candidate`,
       );
+    }
+    // A fresh block needs this validator's VRF proof. Without a key that
+    // matches its seat (vrfKeyStartProblem), it proposes nothing: the round
+    // controller prevotes NIL at once and the next round draws again.
+    const local = this.localValidator;
+    if (local && !canProveForSeat(this.validatorSet.findByAccountId(local.accountId), local.vrfSecretKey)) {
+      logger.error('bft', `drawn to propose block ${height} round ${round} but has no VRF key matching its seat: proposing nothing`);
+      return null;
     }
     return this.buildCandidateBlock(height, round);
   }

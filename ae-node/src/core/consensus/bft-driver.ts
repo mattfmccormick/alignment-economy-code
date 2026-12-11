@@ -154,7 +154,7 @@ export interface BftDriverConfig {
   // height, if any. A locked proposer must re-propose its lock rather than mint
   // a fresh block, or the height can deadlock (audit #1). Undefined when not
   // locked.
-  blockProviderFor?: (height: number, round: number, lockedHash?: string) => string;
+  blockProviderFor?: (height: number, round: number, lockedHash?: string) => string | null;
   /**
    * Optional content-validation gate (Session 45). Forwarded to each
    * round's RoundController. When set, validators downgrade to NIL on
@@ -949,6 +949,9 @@ export class BftDriver {
           ? `; still locked on ${this.currentLock.blockHash.slice(0, 10)}… — if this repeats every round the height is deadlocked`
           : ' (no lock)'),
     );
+    // A round nobody was scheduled to propose (proposer-roster.ts) failed
+    // because of the draw, not because of anything a retry would repeat.
+    const noProposer = this.controller !== null && this.controller.getExpectedProposer() === null;
     this.config.onRoundFailed?.(this.currentHeight, this.currentRound);
     if (!this.running) return;
     // Same height, round+1
@@ -956,7 +959,10 @@ export class BftDriver {
     // A round that fails inside its own start (a solo validator that cannot
     // vote for its own proposal) would otherwise retry in a tight loop. Hold
     // it for one prevote timeout, which is what the round waited before a
-    // validator evaluated its own vote.
-    this.startNextRound(this.computeRoundTimeouts().prevote);
+    // validator evaluated its own vote. Not after a round with no proposer:
+    // the next round draws again, and from PROPOSER_LIVE_ROUND on it always
+    // draws an active validator, so that loop is bounded and holding it would
+    // put back the wait the immediate NIL prevote removed.
+    this.startNextRound(noProposer ? 0 : this.computeRoundTimeouts().prevote);
   }
 }

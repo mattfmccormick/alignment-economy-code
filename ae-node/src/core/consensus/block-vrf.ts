@@ -51,7 +51,7 @@ import { blockStore } from '../block.js';
 import { SqliteValidatorSet } from './SqliteValidatorSet.js';
 import type { IValidatorSet } from './IValidatorSet.js';
 import { chainDomainFor } from './chain-domain.js';
-import { proposerRosterFor, scheduledProposer } from './proposer-roster.js';
+import { scheduledProposer, type ScheduleCache } from './proposer-roster.js';
 
 export const BLOCK_VRF_TAG = 'ae-block-vrf-v1';
 
@@ -119,30 +119,46 @@ export function vrfKeyMatches(vrfSecretKeyHex: string, vrfPublicKeyHex: string):
 }
 
 /**
- * Why a node may not start as this validator, or null when it may: an active
- * seat needs the VRF secret key that makes its registered vrfPublicKey. A node
- * without a seat (an observer, or a validator that left) needs none.
+ * Whether this node can prove blocks for this seat: an active seat whose node
+ * key is this node's needs the VRF secret key that makes its registered
+ * vrfPublicKey. Null when nothing is wrong, or when the check does not apply:
+ * no seat or an inactive one (an observer, or a validator that left), or a
+ * seat registered with another node key (this database predates the seat
+ * being registered again with this key file's keys, and will learn the new
+ * keys as it syncs; or this is a standby machine for the seat). Otherwise the
+ * node cannot propose (BftBlockProducer votes but never proposes), and
+ * `fatal` says it must not start at all: it is the only active validator, so
+ * no block could ever be made.
  */
 export function vrfKeyStartProblem(
-  seat: { isActive: boolean; vrfPublicKey: string; accountId: string } | null,
+  seat: { isActive: boolean; vrfPublicKey: string; nodePublicKey: string; accountId: string } | null,
+  localNodePublicKey: string,
   vrfSecretKeyHex: string | undefined,
-): string | null {
-  if (!seat || !seat.isActive) return null;
-  if (!vrfSecretKeyHex) {
-    return (
-      `This node runs as validator ${seat.accountId}, but its key file has no VRF key pair (the "vrf" entry), so it ` +
-      'could not prove the blocks it proposes and every one would be refused. Restore the key file this validator ' +
-      'was set up with, or start the node without the validator account (as an observer) and deregister the seat.'
-    );
-  }
-  if (!vrfKeyMatches(vrfSecretKeyHex, seat.vrfPublicKey)) {
-    return (
-      `This node runs as validator ${seat.accountId}, but the VRF key in its key file is not the one registered for ` +
-      'that seat, so every block it proposed would be refused. Restore the key file this validator was set up with, ' +
-      'or start the node without the validator account (as an observer) and register again with the new key.'
-    );
-  }
-  return null;
+  activeValidators: number,
+): { fatal: boolean; message: string } | null {
+  if (!seat || !seat.isActive || seat.nodePublicKey !== localNodePublicKey) return null;
+  const fatal = activeValidators <= 1;
+  const what = !vrfSecretKeyHex
+    ? 'its key file has no usable VRF key pair (the "vrf" entry is missing or was ignored as malformed; see the log above)'
+    : !vrfKeyMatches(vrfSecretKeyHex, seat.vrfPublicKey)
+      ? 'the VRF key in its key file is not the one registered for that seat'
+      : null;
+  if (!what) return null;
+  const message =
+    `This node runs as validator ${seat.accountId}, but ${what}, so it cannot prove a block. ` +
+    (fatal
+      ? 'It is the only active validator, so no block could ever be made: it will not start. Restore the key file this validator was set up with.'
+      : 'It will vote but never propose; rounds that draw it pass to the next draw. Restore the key file this validator ' +
+        'was set up with and restart, or register this validator again with the keys in this key file.');
+  return { fatal, message };
+}
+
+/** Can this local validator prove blocks for its seat right now? (See vrfKeyStartProblem.) */
+export function canProveForSeat(
+  seat: { isActive: boolean; vrfPublicKey: string } | null,
+  vrfSecretKeyHex: string | undefined,
+): boolean {
+  return seat !== null && seat.isActive && vrfSecretKeyHex !== undefined && vrfKeyMatches(vrfSecretKeyHex, seat.vrfPublicKey);
 }
 
 /** Shape of the two fields on a wire payload, or null when they are fine (absent counts as fine here). */
@@ -190,12 +206,13 @@ export function blockVrfProblem(
   const proposer = set.findByAccountId(payload.proposerId);
   if (!proposer || !proposer.isActive) return `block ${payload.number} names ${payload.proposerId}, not an active validator`;
   if (opts.round !== undefined) {
-    // Drawn from the epoch's fixed roster (proposer-roster.ts), read and
+    // Drawn from the epoch's fixed roster, and from round
+    // PROPOSER_LIVE_ROUND on the live set (proposer-roster.ts), each read and
     // sorted once for every round checked.
-    const roster = proposerRosterFor(db, set, payload.number);
+    const cache: ScheduleCache = {};
     let scheduled = false;
     for (let r = 0; r <= opts.round && !scheduled; r++) {
-      scheduled = scheduledProposer(db, set, payload.number, parentSeed, r, roster)?.accountId === payload.proposerId;
+      scheduled = scheduledProposer(db, set, payload.number, parentSeed, r, cache)?.accountId === payload.proposerId;
     }
     if (!scheduled) return `block ${payload.number} names ${payload.proposerId}, who is not the scheduled proposer of any round up to ${opts.round}`;
   }

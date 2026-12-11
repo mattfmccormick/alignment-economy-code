@@ -216,11 +216,12 @@ export interface RoundControllerConfig {
   localValidator?: LocalValidator;
   /**
    * Called when local node is the proposer for this round. Returns the
-   * blockHash this controller should put up for vote. Required if you want
+   * blockHash this controller should put up for vote, or null when it cannot
+   * make one (it then prevotes NIL at once). Required if you want
    * the controller to emit broadcast-proposal — without it, even a
    * proposing validator just waits for the propose-timeout to fire NIL.
    */
-  blockProvider?: () => string;
+  blockProvider?: () => string | null;
   /** Timeout durations in ms. */
   timeouts?: Partial<TimeoutConfig>;
   /** Injectable clock (seconds) for deterministic tests. */
@@ -321,7 +322,7 @@ export class RoundController {
   private readonly proposerSeed: string;
   private readonly proposerFor: ((height: number, round: number) => ValidatorInfo | null) | undefined;
   private readonly localValidator: LocalValidator | undefined;
-  private readonly blockProvider: (() => string) | undefined;
+  private readonly blockProvider: (() => string | null) | undefined;
   private readonly timeouts: TimeoutConfig;
   private readonly nowSec: () => number;
 
@@ -448,8 +449,14 @@ export class RoundController {
     const actions: RoundAction[] = [];
 
     const proposer = this.getExpectedProposer();
+    if (proposer === null) {
+      // Nobody is scheduled for this round (proposer-roster.ts: the drawn
+      // roster entry has left the set). Every node works that out the same
+      // way, so there is no proposal to wait for: prevote NIL at once instead
+      // of sitting out the propose timeout, and the next round draws again.
+      return this.onProposeTimeout();
+    }
     if (
-      proposer &&
       this.localValidator &&
       proposer.accountId === this.localValidator.accountId &&
       proposer.nodePublicKey === this.localValidator.publicKey &&
@@ -457,6 +464,11 @@ export class RoundController {
     ) {
       // We're the proposer for this round — build, sign, broadcast.
       const blockHash = this.blockProvider();
+      if (blockHash === null) {
+        // Scheduled, but this node cannot make a block (BftBlockProducer: no
+        // VRF key matching its seat). No proposal will come: prevote NIL now.
+        return this.onProposeTimeout();
+      }
       if (!this.maySign('proposal', blockHash)) {
         // This key already signed something conflicting for this round
         // (before a restart). Wait like any other validator instead.
