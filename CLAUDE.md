@@ -12,24 +12,42 @@ Optimize for, in order:
 
 Deployment-stage and operations work (NAT traversal, public bootstrap nodes, picking a host, code-signing certs, running infrastructure, external audits) is explicitly the professional team's job. We make the code ready for that work and document the seams. We do not have to operate it ourselves.
 
-## Current state (December 10, 2026): read this first
+## Current state (December 11, 2026): read this first
 
-- **Versions:** `CHAIN_RULES_VERSION` `2026-12-09.12` (`ae-node/src/core/network-id.ts`), `SCHEMA_VERSION` 32 (`ae-node/src/db/schema.ts`).
+- **Versions:** `CHAIN_RULES_VERSION` `2026-12-09.18` (`ae-node/src/core/network-id.ts`), `SCHEMA_VERSION` 34 (`ae-node/src/db/schema.ts`).
 - **Fresh genesis required.** A node refuses to start on a database whose blocks were built under older chain rules. Every existing chain needs a fresh database and a new genesis file. Bump `CHAIN_RULES_VERSION` in any change that makes an existing chain replay differently.
-- **Tests (December 10):** 1,425 `ae-node` unit tests in 146 files, plus 2 multi-node smoke chains; 28 `*.e2e.ts` files; wallet 126 tests, miner 97. All green.
-- **Test commands** (from `ae-node/`): `npm test` = unit suite + smoke chains (`smoke-multiblock`, `day-boundary`); `npm run test:unit`; `npm run test:smoke`; `npm run test:e2e` (every `*.e2e.ts`, one at a time); `npm run test:all` (unit + e2e). Never add `--test-force-exit` on Windows. Wallet and miner: `npx vitest run`.
+- **Tests (December 11):** 1,653 `ae-node` unit tests, plus 2 multi-node smoke chains; all 28 `*.e2e.ts` files pass run one at a time; wallet 126, miner 97, SDK 34, custody server (`platform-server`) 37. All green on `main`.
+- **Test commands** (from `ae-node/`): `npm test` = unit suite + smoke chains (`smoke-multiblock`, `day-boundary`); `npm run test:unit`; `npm run test:smoke`; `npm run test:e2e` (every `*.e2e.ts`, one at a time); `npm run test:all` (unit + e2e). Never add `--test-force-exit` on Windows. Wallet and miner: `npx vitest run`. The SDK tests start a `platform-server` process and can leave it running; stop it afterwards.
 - **Run a local node:** `npm run dev:solo` (its own config, database and P2P port 9100; `-- --reset` starts over and clears the dev validator's signing record).
 - **Full status:** `docs/STATE-OF-THE-CODE-2026-10.md`, "December 2026 update" (what changed since October, what is open). Operator settings: `docs/running-a-node.md`, "Every setting".
 
-**Open founder decisions** (one line each; detail in the state-of-the-code update):
-1. Court burns destroy points (`court_burn`) while slashing feeds the fee pool (`slash_to_fee_pool`): keep the difference?
-2. Juror bribery: sealed votes and loser-pays rewards, with juror identities public from seating. Enough?
-3. A guilty verdict removes a validator from the set (down to one). Should the court change who runs consensus?
+**Open founder decisions.** The code ships a default for each; these are the ones that are judgment calls, not bugs. Detail in the state-of-the-code update.
+
+*Court economics*
+1. **Court flooding is cheap.** Filing against your own throwaway accounts wins and returns your stake plus the bounty, so floods cost little. Juror backing rules only move the damage around; making self-filing not pay is the real lever. Today: unsolved, documented in `court/jury.ts`.
+2. Court burns destroy points (`court_burn`) while slashing and court fees feed the fee pool. Keep the difference?
+3. Juror bribery and cartels: sealed votes (commit, then reveal) and loser-pays shares, with juror identities public from seating. Enough?
 4. Jurors are drafted from eligible miners, not volunteers. Keep the draft?
-5. A frozen defendant still gets daily points. Keep that?
-6. Account proof of work (20 bits base) is cheap for a GPU farm and slow on a phone. Right cost?
-7. The rebase target counts every active person equally, whatever their percent human. Weight it?
-8. Validators (two thirds by head and stake) change settings in place of the white paper's citizen referendum. OK until a referendum exists?
+5. A juror who moves savings out (for example into a vouch) before being drawn backs extra seats with less than a full stake ("short" seats: no share if they win, lose only what was locked). Lowers the cost of a colluding jury by about one stake per such juror; nobody can do it to someone else.
+6. Rotating filings can buy a defendant temporary immunity (one open case per defendant). What should that cost?
+7. A payout owed by someone who is frozen (a defendant elsewhere) is held until their own case ends, then paid to its recipient if they are found human, or taken with the rest of their stake if not. Keep?
+8. Vouchers for either party can sit on the jury. Exclude them?
+9. Below about 7 miners, conflict rules leave fewer than 3 jurors; a defendant can influence which panel's reviewers are excluded; seats held by closed accounts wait out the full vote window.
+10. A convicted challenger's stake goes to zero, so an innocent defendant gets nothing; bounties paid to closed accounts sit in dead balances.
+11. A frozen defendant still receives and can spend daily points. Keep?
+
+*Consensus and validators*
+12. A guilty verdict removes a validator from the set, but never below 3 active; until then the convicted validator keeps its seat and powers (on a 3-validator network, indefinitely). Should the court change who runs consensus?
+13. A proposer can withhold its block to pick between two random seeds (1 bit per height, also after a failed first-round block). Removing it needs a full proof-of-lock round rule.
+14. Settings change by validator supermajority (two thirds by head and by stake) in place of the white paper's citizen referendum. Defaults: 90% validator floor, approvals live 1 week (30 days max), slash once per offence. OK until a referendum exists?
+
+*Identity and accounts*
+15. Account proof of work (20 bits base) is cheap for a GPU farm and slow on a phone. Right cost?
+16. The rebase target counts every active person equally, whatever their percent human. Weight it?
+17. Verification accuracy is never recorded, so Tier 2 and proposer weight rest on the jury record alone.
+18. Evidence: any active miner can review; files are not end-to-end encrypted (the node operator can read them); court arguments are on chain, 5,000 characters max.
+
+**Known engineering limits** (for the team that takes this over): the BFT driver has no round fast-forward, so a node that falls behind by rounds catches up slowly (the likely cause of the occasional `phase35` failure); sync cannot serve an 8 MiB block once the validator set passes about 5,000; inheritance (`core/inheritance.ts`) signs and checks claims but no route or block lane calls it; the CometBFT migration recommended by an outside advisor is not started.
 
 The sections below are a history log. Where they disagree with this section, `docs/STATE-OF-THE-CODE-2026-10.md` (December update) or the code, those win.
 

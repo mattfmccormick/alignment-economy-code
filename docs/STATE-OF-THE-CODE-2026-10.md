@@ -1,6 +1,6 @@
 # State of the code, October 12, 2026
 
-## December 2026 update (December 10)
+## December 2026 update (December 10, extended December 11)
 
 Everything below this section is the October review, kept as it was. Where it
 disagrees with this section, this section and the code win. Each line here was
@@ -10,6 +10,57 @@ schema 32).
 **Every chain needs a fresh database and a new genesis.** A node refuses a
 database whose blocks were built under older chain rules
 (`CHAIN_RULES_VERSION` in `ae-node/src/core/network-id.ts`).
+
+### December 11 additions (chain rules `2026-12-09.18`, schema 34)
+
+Built December 10 and 11. Each change was adversarially reviewed, the
+findings fixed, and the fixes reviewed again (the last small court pass was
+checked by hand, not by a separate review). All tests green on `main`
+(1,653 unit, all 28 e2e files one at a time, wallet, miner, SDK, custody
+server).
+
+- **Proposers are drawn by a verifiable random function.** Each block carries
+  an ECVRF proof (RFC 9381, `core/consensus/ecvrf.ts`, `block-vrf.ts`) over
+  the network, height, round and the previous seed. Proposers come from a
+  roster fixed per 16-block epoch from state at least 17 blocks old, with the
+  VRF and node keys stored in the roster (`proposer-roster.ts`); a seat whose
+  live keys no longer match gets no proposer. From round 8 the draw uses the
+  live validator set, so a stale roster cannot stall the chain. Only a block
+  first proposed in round 0 leaves its VRF output as the next seed; any other
+  block leaves a neutral seed. Juries are seeded from 16 consecutive VRF
+  outputs (`JURY_SEED_BLOCKS`).
+- **A validator that cannot propose says so.** `/status` and the metrics show
+  `canPropose`. A sole validator with no usable VRF key stops consensus only
+  at the network head (never while catching up), and resumes on its own once
+  a synced block clears the problem. A fail-stop (a certified block that will
+  not apply, or a state-root mismatch) stays final.
+- **Ed25519 verification is strict everywhere** (`core/ed25519-strict.ts`):
+  canonical encodings only, small-order keys refused. Closes the "accepts
+  non-canonical encodings" item below.
+- **Signing record format 3** (`core/consensus/signer-state.ts`). Every vote
+  is saved exactly one step past the last before it leaves the machine, and
+  every start moves one round past the newest good copy, so a damaged,
+  deleted, rolled-back or restored copy cannot cause a second vote.
+- **Gossip is shape-checked before signature checks**; blocks are capped at
+  8 MiB (6 MiB build budget) and every socket at 16 MiB
+  (`core/block-size.ts`).
+- **Court juror stakes.** One shared escrow per miner; each seat records its
+  own backing at the draw, topped up from earned up to one juror stake. A seat
+  backed below a full stake is "short": no share if it wins, and a loss
+  forfeits only its backing. Whatever the escrow holds beyond what open seats
+  and pending pools need goes back to earned whenever a seat closes or a pool
+  membership ends. There is no juror debt and no savings freeze for jurors.
+- **Court eligibility counts scores as they stood at filing**
+  (`court_score_history`), so a score raised after a filing cannot be used to
+  get onto that case's jury.
+- **Convicted validators** are removed on chain once at least 3 active
+  validators would remain and the parent block's signers still make a quorum
+  (`court_validator_removals`); their bonded stake is protected from other
+  court takes until then. Frozen forfeits go to the fee pool.
+
+The open founder decisions, consolidated, are in `CLAUDE.md` under "Current
+state". The list below ("Decisions for Matt, new since October") is kept for
+history.
 
 ### What changed since October
 
@@ -96,10 +147,8 @@ to 22 are still open.
 
 ### Still open
 
-- **Ed25519 accepts non-canonical encodings.** `@noble/curves` `ed25519.verify`
-  defaults to ZIP-215 rules, and no call passes `zip215: false`. Votes,
-  proposals and node messages can be re-encoded into different bytes that
-  still verify.
+- ~~**Ed25519 accepts non-canonical encodings.**~~ Fixed December 11:
+  every verifier goes through `core/ed25519-strict.ts` (strict RFC 8032).
 - **Rebase dust is mostly handled.** A dust pass gives each lost unit back to
   an account that holds earned points, so supply is exact. Only when no
   account holds earned points is the dust dropped.
