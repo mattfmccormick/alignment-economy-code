@@ -33,6 +33,19 @@
 // proposes one or two epochs after it joins (it votes from the block after it
 // joins).
 //
+// Keys are part of the roster. Each entry records the VRF and node keys the
+// seat held at R(h), and a drawn seat whose live keys differ from those has no
+// proposal that round, exactly like an inactive one. Otherwise one block could
+// deregister a roster member and register it again with a new VRF key, ground
+// against the seed that block leaves: the seat keeps its roster place, its
+// next block's seed is whatever the grinder picked, and through it the next
+// proposer, without end. (Verifying the proof against the roster's key instead
+// would also hold, but a seat that lost its old key would then make every
+// other validator wait out a propose timeout whenever it is drawn; a key
+// mismatch is visible in chain state, so everyone prevotes NIL at once.) A
+// validator that registers again with new keys proposes again once a roster
+// holds them, one or two epochs later; it votes throughout.
+//
 // From round PROPOSER_LIVE_ROUND on, a height's proposer is drawn from the
 // live active set instead (with the same hash). A roster can hold a validator
 // that is still active but whose machine is gone: on a chain that started with
@@ -42,7 +55,12 @@
 // wait when most of the roster's weight has left. Every node agrees on
 // (height, round), since rounds advance by votes, so the switch is
 // deterministic; and the live set can only be reached after
-// PROPOSER_LIVE_ROUND failed rounds that everyone sees.
+// PROPOSER_LIVE_ROUND failed rounds that everyone sees. The live set is what
+// block h-1 left, so its proposer could add a seat (or re-key one, or move a
+// weight) to pick the proposer of those rounds; that is why a block first
+// proposed after round 0 leaves a seed nobody chooses (block-vrf.ts), never
+// its proposer's VRF output. Who proposes such a round still matters for
+// which transactions go in, not for any draw.
 //
 // What is left. To change the roster of h, the proposer of block R(h) would
 // have to know seed(h-1) while building R(h), which takes knowing the VRF
@@ -50,10 +68,11 @@
 // with whoever holds) every proposer turn in between, at least
 // PROPOSER_EPOCH_BLOCKS of them in a row. What remains is giving up a round:
 // the proposer of h-1 may withhold its block after seeing its own output
-// (block-vrf.ts), or make the validator drawn for h inactive in block h-1 (say,
-// by leaving its precommit out of the certificate h-1 seals, on the block
-// where the liveness rule would then remove it). Either way the round has no
-// proposer and the next round draws again from the same roster: one more
+// (block-vrf.ts), or make the validator drawn for h unable to propose in
+// block h-1 (say, by leaving its precommit out of the certificate h-1 seals,
+// on the block where the liveness rule would then remove it, or, for a seat it
+// controls, by registering it again with new keys). Either way the round has
+// no proposer and the next round draws again from the same roster: one more
 // draw per round given up, never a choice of who.
 //
 // There is no other escape to the live set: a roster whose validators have all
@@ -74,7 +93,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { IValidatorSet, ValidatorInfo } from './IValidatorSet.js';
 import { SqliteValidatorSet } from './SqliteValidatorSet.js';
-import { drawFromRoster, rosterOf, sortRoster, type RosterEntry } from './proposer-selection.js';
+import { drawEntryFromRoster, rosterOf, sortRoster, type RosterEntry } from './proposer-selection.js';
 
 /** Blocks per proposer epoch. */
 export const PROPOSER_EPOCH_BLOCKS = 16;
@@ -89,11 +108,19 @@ export function rosterHeightFor(height: number): number {
 }
 
 function encodeRoster(entries: readonly RosterEntry[]): string {
-  return JSON.stringify(sortRoster(entries).map((e) => [e.accountId, e.weight.toString()]));
+  return JSON.stringify(
+    sortRoster(entries).map((e) => [e.accountId, e.weight.toString(), e.vrfPublicKey ?? '', e.nodePublicKey ?? '']),
+  );
 }
 
 function decodeRoster(text: string): RosterEntry[] {
-  return (JSON.parse(text) as Array<[string, string]>).map(([accountId, weight]) => ({ accountId, weight: BigInt(weight) }));
+  return (JSON.parse(text) as Array<[string, string, string?, string?]>).map(([accountId, weight, vrfPublicKey, nodePublicKey]) => ({
+    accountId,
+    weight: BigInt(weight),
+    // A row without keys (none exists on a chain under these rules) matches no seat.
+    vrfPublicKey: vrfPublicKey ?? '',
+    nodePublicKey: nodePublicKey ?? '',
+  }));
 }
 
 /** The roster stored for `height`: the newest row at or before R(height), or null when there is none. */
@@ -128,9 +155,10 @@ export interface ScheduleCache {
 
 /**
  * The proposer scheduled for (height, round): the roster entry the draw lands
- * on, as the live set records it, or null when it is no longer active (that
- * round has no proposer) or the roster is empty; from round
- * PROPOSER_LIVE_ROUND on, the draw is from the live active set. `seed` is the
+ * on, as the live set records it, or null when it is no longer active or its
+ * keys are no longer the ones the roster holds (that round has no proposer),
+ * or the roster is empty; from round PROPOSER_LIVE_ROUND on, the draw is from
+ * the live active set. `seed` is the
  * seed block height - 1 left (block-vrf.ts blockSeed). Every check of who
  * proposes (the round controller, the vote gate, the gossip gate,
  * buffered-proposal pinning and catch-up sync) asks this, so they always
@@ -148,10 +176,11 @@ export function scheduledProposer(
     round >= PROPOSER_LIVE_ROUND
       ? (cache.live ??= liveRoster(validatorSet))
       : (cache.roster ??= proposerRosterFor(db, validatorSet, height));
-  const id = drawFromRoster(roster, height, seed, round, true);
-  if (id === null) return null;
-  const v = validatorSet.findByAccountId(id);
-  return v && v.isActive ? v : null;
+  const entry = drawEntryFromRoster(roster, height, seed, round, true);
+  if (entry === null) return null;
+  const v = validatorSet.findByAccountId(entry.accountId);
+  if (!v || !v.isActive) return null;
+  return v.vrfPublicKey === entry.vrfPublicKey && v.nodePublicKey === entry.nodePublicKey ? v : null;
 }
 
 function writeRoster(db: DatabaseSync, height: number): void {

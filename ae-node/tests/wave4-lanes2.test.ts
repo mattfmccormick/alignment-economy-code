@@ -558,10 +558,10 @@ describe("the proposer judges queued work at the block's timestamp (finding 6)",
       },
     });
     const p = producer as unknown as {
-      buildCandidateBlock(height: number): string;
+      buildCandidateBlock(height: number, round: number): string;
       stash: Map<string, { payload: IncomingBlockPayload }>;
     };
-    const hash = p.buildCandidateBlock(1);
+    const hash = p.buildCandidateBlock(1, 0);
     const ts = p.stash.get(hash)!.payload.timestamp;
     assert.equal(typeof ts, 'number');
     assert.equal(seen.regs, ts);

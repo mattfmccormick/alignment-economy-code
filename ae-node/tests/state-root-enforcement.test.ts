@@ -204,7 +204,7 @@ describe('state root in the block hash', () => {
     const root = computeStateRoot(db);
     const honest = block1(db, { root });
     const args = [1, honest.previousHash, honest.timestamp, honest.merkleRoot, 1, null, null, null, null, null, null, null, null, null] as const;
-    const vrf = { proposerId: honest.proposerId!, vrfProof: honest.vrfProof! };
+    const vrf = { proposerId: honest.proposerId!, proposerRound: honest.proposerRound!, vrfProof: honest.vrfProof! };
     assert.equal(computeBlockHash(...args, root, null, vrf), honest.hash);
     assert.notEqual(computeBlockHash(...args, root), computeBlockHash(...args, null));
     assert.equal(checkBlockContentIntegrity(honest).valid, true);

@@ -82,7 +82,7 @@ import {
   type TaggingOperation,
 } from '../tagging/tagging-operation.js';
 import { chainDomain } from '../core/chain-domain.js';
-import { blockVrfProblem, blockVrfShapeProblem } from '../core/consensus/block-vrf.js';
+import { blockVrfOf, blockVrfProblem, blockVrfShapeProblem } from '../core/consensus/block-vrf.js';
 import {
   computeAccountRegistrationsHash,
   type AccountRegistration,
@@ -274,7 +274,9 @@ export interface IncomingBlockPayload {
    * gate and catch-up sync (blockVrfProblem).
    */
   proposerId?: string | null;
+  proposerRound?: number | null;
   vrfProof?: string | null;
+  parentSeed?: string | null;
 }
 
 export interface ValidationResult {
@@ -806,7 +808,9 @@ export function payloadToBlock(payload: IncomingBlockPayload): Block {
     parentStateRoot: typeof payload.parentStateRoot === 'string' ? payload.parentStateRoot : null,
     courtOperations: payload.courtOperations && payload.courtOperations.length > 0 ? payload.courtOperations : null,
     proposerId: typeof payload.proposerId === 'string' ? payload.proposerId : null,
+    proposerRound: typeof payload.proposerRound === 'number' ? payload.proposerRound : null,
     vrfProof: typeof payload.vrfProof === 'string' ? payload.vrfProof : null,
+    parentSeed: typeof payload.parentSeed === 'string' ? payload.parentSeed : null,
   };
 }
 
@@ -1040,7 +1044,7 @@ export function computeBlockPayloadHash(payload: IncomingBlockPayload): string {
   const parentStateRoot = payload.parentStateRoot ?? null;
   const courtOperationsHash =
     payload.courtOperations && payload.courtOperations.length > 0 ? computeCourtOperationsHash(payload.courtOperations) : null;
-  const vrf = payload.proposerId && payload.vrfProof ? { proposerId: payload.proposerId, vrfProof: payload.vrfProof } : null;
+  const vrf = blockVrfOf(payload);
   return computeBlockHash(
     payload.number,
     payload.previousHash,

@@ -19,6 +19,25 @@ export interface NodeIdentitySummary {
   consensusMode: string;
   /** Target seconds between blocks, so peers can be checked for agreement. */
   blockIntervalMs: number;
+  /**
+   * Whether this validator can propose (core/consensus/BftBlockProducer.ts
+   * proposingStatus): null on an observer, before consensus starts, or while
+   * its seat is inactive or registered with another node key.
+   */
+  proposing?: () => { canPropose: boolean; problem: string | null; stopped: boolean } | null;
+}
+
+function proposingFields(identity: NodeIdentitySummary | undefined): {
+  canPropose: boolean | null;
+  cannotProposeReason: string | null;
+  consensusStoppedNoProposer: boolean | null;
+} {
+  const s = identity?.proposing?.() ?? null;
+  return {
+    canPropose: s ? s.canPropose : null,
+    cannotProposeReason: s ? s.problem : null,
+    consensusStoppedNoProposer: s ? s.stopped : null,
+  };
 }
 
 export function healthRoutes(
@@ -101,6 +120,13 @@ export function healthRoutes(
                 )?.ok,
               )
             : false,
+          // Whether this validator can prove, and so propose, blocks: false when
+          // its key file has no VRF key matching its seat. It still votes, but
+          // every round that draws it fails after the others wait out a
+          // propose timeout, so an operator should fix it (the reason says how).
+          // stopped: it found itself the only active validator without a key and
+          // stopped consensus. All null where the check does not apply.
+          ...proposingFields(identity),
         },
         chain: {
           blockHeight: latest?.number ?? 0,
@@ -131,6 +157,7 @@ export function healthRoutes(
   // Prometheus-style metrics (text/plain)
   router.get('/metrics', (_req, res) => {
     try {
+      const proposing = identity?.proposing?.() ?? null;
       const latest = getLatestBlock(db);
       const cycleState = getCycleState(db);
       const participants = countActiveParticipants(db);
@@ -159,6 +186,13 @@ export function healthRoutes(
         '# HELP ae_memory_heap_bytes Heap memory used',
         '# TYPE ae_memory_heap_bytes gauge',
         `ae_memory_heap_bytes ${mem.heapUsed}`,
+        ...(proposing
+          ? [
+              '# HELP ae_can_propose 1 when this validator can prove the blocks it proposes, 0 when not',
+              '# TYPE ae_can_propose gauge',
+              `ae_can_propose ${proposing.canPropose ? 1 : 0}`,
+            ]
+          : []),
         '',
       ];
 

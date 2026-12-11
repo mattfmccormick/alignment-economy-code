@@ -194,7 +194,7 @@ describe('verdict and settlement', () => {
     const caseId = fileCase(net, nodes, 10);
     // dave pulls out after the filing: held with the case.
     for (const db of nodes) {
-      applyVouchOperation(db, { type: 'vouch_withdraw', voucherId: dave, vouchId: 'v-dave', timestamp: 1, signature: 'ab'.repeat(32) } as never as VouchOperation, getLatestBlock(db)!.timestamp);
+      applyVouchOperation(db, { type: 'vouch_withdraw', voucherId: dave, vouchId: 'v-dave', timestamp: 1, signature: 'ab'.repeat(32) } as never as VouchOperation, getLatestBlock(db)!.timestamp, getLatestBlock(db)!.number + 1);
     }
     const jury = seatJury(net, nodes, caseId);
     vote(net, nodes, caseId, allVote(jury, 'not_human'));
@@ -216,7 +216,7 @@ describe('verdict and settlement', () => {
     createVouch(nodes[0], dave, bob, 10, { id: 'v-dave', now: 1 });
     const daveBefore = balances(nodes[0], dave);
     const caseId = fileCase(net, nodes, 10);
-    applyVouchOperation(nodes[0], { type: 'vouch_withdraw', voucherId: dave, vouchId: 'v-dave', timestamp: 1, signature: 'ab'.repeat(32) } as never as VouchOperation, getLatestBlock(nodes[0])!.timestamp);
+    applyVouchOperation(nodes[0], { type: 'vouch_withdraw', voucherId: dave, vouchId: 'v-dave', timestamp: 1, signature: 'ab'.repeat(32) } as never as VouchOperation, getLatestBlock(nodes[0])!.timestamp, getLatestBlock(nodes[0])!.number + 1);
     const jury = seatJury(net, nodes, caseId);
     vote(net, nodes, caseId, allVote(jury, 'human'));
     commitCourt(nodes, { advance: 120 });

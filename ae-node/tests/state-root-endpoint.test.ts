@@ -234,6 +234,32 @@ describe('GET /status — node identity', () => {
     assert.equal(body.node.accountId, null);
     assert.equal(body.node.consensusMode, null);
     assert.equal(body.node.isActiveValidator, false);
+    assert.equal(body.node.canPropose, null);
+    s.close();
+    bare.close();
+  });
+
+  it('says whether this validator can propose, and why not', async () => {
+    const bare = new DatabaseSync(':memory:');
+    bare.exec('PRAGMA foreign_keys = ON');
+    initializeSchema(bare);
+    seedParams(bare);
+    createGenesisBlock(bare);
+    const reason = 'its key file has no usable VRF key pair';
+    const s = createServer(
+      createApp(bare, {
+        nodeIdentity: { accountId, consensusMode: 'bft', blockIntervalMs: 10_000, proposing: () => ({ canPropose: false, problem: reason, stopped: false }) },
+      }),
+    );
+    const port: number = await new Promise((resolve) => {
+      s.listen(0, '127.0.0.1', () => resolve((s.address() as { port: number }).port));
+    });
+    const body = (await (await fetch(`http://127.0.0.1:${port}/api/v1/status`)).json()) as any;
+    assert.equal(body.node.canPropose, false);
+    assert.equal(body.node.cannotProposeReason, reason);
+    assert.equal(body.node.consensusStoppedNoProposer, false);
+    const metrics = await (await fetch(`http://127.0.0.1:${port}/api/v1/metrics`)).text();
+    assert.match(metrics, /^ae_can_propose 0$/m);
     s.close();
     bare.close();
   });

@@ -7,9 +7,13 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DatabaseSync } from 'node:sqlite';
 import { createBlock, getBlock, getLatestBlock } from '../src/core/block.js';
-import { blockSeed } from '../src/core/consensus/block-vrf.js';
+import { blockSeed, blockVrfProblem, neutralSeed, proveBlockVrf } from '../src/core/consensus/block-vrf.js';
+import { chainDomainFor } from '../src/core/consensus/chain-domain.js';
+import { applyValidatorChange, type ValidatorChange } from '../src/core/consensus/validator-change.js';
+import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js';
 import {
   PROPOSER_EPOCH_BLOCKS,
+  PROPOSER_LIVE_ROUND,
   proposerRosterFor,
   rosterHeightFor,
   scheduledProposer as scheduledOn,
@@ -21,7 +25,7 @@ import { registerMiner } from '../src/mining/registration.js';
 import { runTransaction } from '../src/db/connection.js';
 import { makeValidator, freshValidatorDb } from './helpers/bft-chain.js';
 import { addValidator } from './helpers/consensus-harness.js';
-import { scheduledProposer, vrfKeyOf } from './helpers/block-vrf.js';
+import { rememberVrfKey, scheduledProposer, vrfKeyOf } from './helpers/block-vrf.js';
 
 const ROUNDS = 8;
 
@@ -51,6 +55,30 @@ function schedule(db: DatabaseSync, set: SqliteValidatorSet, height: number): Ar
 function liveSchedule(db: DatabaseSync, set: SqliteValidatorSet, height: number): Array<string | null> {
   const seed = blockSeed(getBlock(db, height - 1)!);
   return Array.from({ length: ROUNDS }, (_, r) => drawFromRoster(rosterOf(set.listActive()), height, seed, r));
+}
+
+/** Append blocks, each proven by the proposer of the first round that has one. */
+function growAnyRound(db: DatabaseSync, set: SqliteValidatorSet, n: number): void {
+  for (let i = 0; i < n; i++) {
+    const height = getLatestBlock(db)!.number + 1;
+    const seed = blockSeed(getBlock(db, height - 1)!);
+    let r = 0;
+    let p = scheduledOn(db, set, height, seed, r);
+    while (!p) p = scheduledOn(db, set, height, seed, ++r);
+    createBlock(db, 1, [], null, null, { accountId: p.accountId, vrfSecretKey: vrfKeyOf(p.accountId)!, round: r });
+  }
+}
+
+/** The fields blockVrfProblem reads, for `height` proposed by `id` with `secret` in `round`. */
+function vrfPayload(db: DatabaseSync, height: number, id: string, secret: string, round: number) {
+  const parentSeed = blockSeed(getBlock(db, height - 1)!);
+  return {
+    number: height,
+    proposerId: id,
+    proposerRound: round,
+    vrfProof: proveBlockVrf(secret, chainDomainFor(db), height, parentSeed),
+    parentSeed: round > 0 ? parentSeed : null,
+  };
 }
 
 const ROLLBACK = new Error('rollback');
@@ -143,6 +171,78 @@ describe('the proposer roster', () => {
     const after = schedule(db, set, h);
     for (let r = 0; r < ROUNDS; r++) assert.equal(after[r], before[r] === gone ? null : before[r], `round ${r}`);
     assert.equal(after[0], null);
+  });
+
+  it('a seat registered again with new keys in block h-1 cannot propose h from the roster, with either key', () => {
+    // One block can carry "deregister M" then "register M" with a VRF key its
+    // proposer ground against the seed that block leaves. The roster holds the
+    // keys, so M's roster turns at h have no proposer instead of a chosen seed.
+    const { db, set } = chain(6);
+    grow(db, 2 * PROPOSER_EPOCH_BLOCKS + 10);
+    const h = getLatestBlock(db)!.number + 1;
+    const before = schedule(db, set, h);
+    const m = before.find((p) => p !== null)!;
+    const mRounds = before.flatMap((p, r) => (p === m ? [r] : []));
+    const old = set.findByAccountId(m)!;
+    const oldSecret = vrfKeyOf(m)!;
+    const fresh = Ed25519VrfProvider.generateKeyPair();
+    const ts = getLatestBlock(db)!.timestamp;
+    applyValidatorChange(db, { type: 'deregister', accountId: m, timestamp: ts } as ValidatorChange, ts, h - 1);
+    applyValidatorChange(
+      db,
+      { type: 'register', accountId: m, nodePublicKey: old.nodePublicKey, vrfPublicKey: fresh.publicKey, stake: old.stake.toString(), timestamp: ts + 1 } as ValidatorChange,
+      ts,
+      h - 1,
+    );
+    const now = set.findByAccountId(m)!;
+    assert.equal(now.isActive, true);
+    assert.notEqual(now.vrfPublicKey, old.vrfPublicKey, 'the seat was re-keyed');
+    const after = schedule(db, set, h);
+    for (let r = 0; r < ROUNDS; r++) assert.equal(after[r], before[r] === m ? null : before[r], `round ${r}`);
+    for (const r of mRounds) {
+      assert.match(String(blockVrfProblem(db, vrfPayload(db, h, m, fresh.secretKey, r), { round: r })), /not the scheduled proposer/);
+      assert.match(String(blockVrfProblem(db, vrfPayload(db, h, m, oldSecret, r), { round: r })), /not the scheduled proposer/);
+    }
+    // Once a roster holds the new keys (one or two epochs on), M proposes again with them.
+    rememberVrfKey(m, fresh.secretKey);
+    growAnyRound(db, set, 2 * PROPOSER_EPOCH_BLOCKS + 1);
+    assert.equal(proposerRosterFor(db, set, getLatestBlock(db)!.number + 1).find((e) => e.accountId === m)!.vrfPublicKey, fresh.publicKey);
+    let found = false;
+    for (let i = 0; i < 4 * PROPOSER_EPOCH_BLOCKS && !found; i++) {
+      const next = getLatestBlock(db)!.number + 1;
+      const r = schedule(db, set, next).indexOf(m);
+      if (r >= 0) {
+        assert.equal(blockVrfProblem(db, vrfPayload(db, next, m, fresh.secretKey, r), { round: r }), null);
+        found = true;
+      } else growAnyRound(db, set, 1);
+    }
+    assert.ok(found, 'M was drawn again');
+  });
+
+  it('a seat added or re-keyed in block h-1 and drawn from round 8 on leaves the neutral seed: its key changes nothing', () => {
+    // From PROPOSER_LIVE_ROUND the draw covers the set block h-1 left, so a
+    // coalition could add a seat with a ground VRF key and fail the earlier
+    // rounds. Such a block leaves H(tag | h | seed(h-1)), whatever its key.
+    const { db, set } = chain(6);
+    grow(db, 2 * PROPOSER_EPOCH_BLOCKS + 10);
+    const h = getLatestBlock(db)!.number + 1;
+    const parentSeed = blockSeed(getBlock(db, h - 1)!);
+    const x = makeValidator('validator-x');
+    addValidator(db, x);
+    let rx = PROPOSER_LIVE_ROUND;
+    while (scheduledOn(db, set, h, parentSeed, rx)?.accountId !== x.accountId) rx++;
+    assert.ok(rx < PROPOSER_LIVE_ROUND + 500, 'the fresh seat is drawn in a live round');
+    for (let r = 0; r < PROPOSER_LIVE_ROUND; r++) assert.notEqual(scheduledOn(db, set, h, parentSeed, r)?.accountId, x.accountId, `not in roster round ${r}`);
+    const seeds = new Set<string>();
+    for (let k = 0; k < 3; k++) {
+      // Any key the coalition could have ground for x: re-key it and prove again.
+      const pair = k === 0 ? { publicKey: x.vrfPublicKey, secretKey: x.vrfSecretKey } : Ed25519VrfProvider.generateKeyPair();
+      db.prepare('UPDATE validators SET vrf_public_key = ? WHERE account_id = ?').run(pair.publicKey, x.accountId);
+      const block = vrfPayload(db, h, x.accountId, pair.secretKey, rx);
+      assert.equal(blockVrfProblem(db, block, { round: rx }), null, `key ${k} proposes round ${rx}`);
+      seeds.add(blockSeed({ ...block, hash: 'unused' }));
+    }
+    assert.deepEqual([...seeds], [neutralSeed(h, parentSeed)], 'one seed, whatever the key');
   });
 
   it('a new chain starts from the set it was started with, and keeps at most three rows', () => {

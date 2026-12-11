@@ -75,7 +75,9 @@ function rowToBlock(row: Record<string, unknown>): Block {
     parentStateRoot: (row.parent_state_root as string | null | undefined) ?? null,
     courtOperations: rawCourtOps ? (JSON.parse(rawCourtOps) as CourtOperation[]) : null,
     proposerId: (row.proposer_id as string | null | undefined) ?? null,
+    proposerRound: row.proposer_round === null || row.proposer_round === undefined ? null : Number(row.proposer_round),
     vrfProof: (row.vrf_proof as string | null | undefined) ?? null,
+    parentSeed: (row.parent_seed as string | null | undefined) ?? null,
   };
 }
 
@@ -161,10 +163,10 @@ export class SqliteBlockStore implements IBlockStore {
     const cols =
       'number, day, timestamp, previous_hash, hash, merkle_root, transaction_count, ' +
       'rebase_event, prev_commit_cert_hash, validator_changes, account_registrations, vouch_operations, miner_operations, panel_operations, tagging_operations, ' +
-      'evidence, param_changes, parent_state_root, court_operations, proposer_id, vrf_proof';
+      'evidence, param_changes, parent_state_root, court_operations, proposer_id, vrf_proof, proposer_round, parent_seed';
     const sql = isGenesis
-      ? `INSERT OR IGNORE INTO blocks (${cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      : `INSERT INTO blocks (${cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+      ? `INSERT OR IGNORE INTO blocks (${cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      : `INSERT INTO blocks (${cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
     this.db
       .prepare(sql)
       .run(
@@ -189,6 +191,8 @@ export class SqliteBlockStore implements IBlockStore {
         courtOperationsToColumn(block),
         block.proposerId ?? null,
         block.vrfProof ?? null,
+        block.proposerRound ?? null,
+        block.parentSeed ?? null,
       );
   }
 

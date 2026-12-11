@@ -16,17 +16,33 @@ import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js'
 import { checkValidatorRegistration } from '../src/core/consensus/registration.js';
 import { MIN_VALIDATOR_STAKE } from '../src/core/consensus/registration.js';
 import { BftBlockProducer } from '../src/core/consensus/BftBlockProducer.js';
-import { getLatestBlock } from '../src/core/block.js';
+import { createBlock, getLatestBlock } from '../src/core/block.js';
+import { chainDomainFor } from '../src/core/consensus/chain-domain.js';
 import { buildGenesisSet, buildGenesisSpecFromPublicKeys } from '../src/node/genesis-init.js';
 import { validateGenesisSpec } from '../src/node/genesis-config.js';
 import { buildContinuationSpec, formatContinuationSpec } from '../src/node/continuation.js';
 import { generateNodeIdentity, loadOrCreateNodeIdentity } from '../src/network/node-identity.js';
 import { makeValidator, freshValidatorDb, asLocalValidator } from './helpers/bft-chain.js';
-import { BusPeer, ManualClock, addValidator } from './helpers/consensus-harness.js';
+import { BusPeer, ManualClock, addValidator, nextBlockOn, proposalFrom, splitProposer, voteFrom } from './helpers/consensus-harness.js';
 import { RoundController } from '../src/core/consensus/round-controller.js';
 import type { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { makeCourtNetwork, openCourtNode, commitCourt } from './helpers/court-chain.js';
+
+/** Collect console.error lines (the logger writes errors there) until restore(). */
+function captureErrors() {
+  const lines: string[] = [];
+  const orig = console.error;
+  console.error = (...args: unknown[]) => {
+    lines.push(args.map(String).join(' '));
+  };
+  return {
+    count: (re: RegExp) => lines.filter((l) => re.test(l)).length,
+    restore: () => {
+      console.error = orig;
+    },
+  };
+}
 
 const Point = ed25519.Point;
 const hex = (p: InstanceType<typeof Point>) => bytesToHex(p.toBytes());
@@ -232,6 +248,96 @@ describe('a node checks its own VRF key', () => {
     p.stop();
   });
 
+  it('a validator says whether it can propose (GET /status), and repeats that it cannot once an epoch', () => {
+    const v1 = makeValidator('validator-1');
+    const v2 = makeValidator('validator-2');
+    const { db, set } = freshValidatorDb(v1);
+    addValidator(db, v2);
+    const errors = captureErrors();
+    const p = producerFor(db, set, { ...asLocalValidator(v1), vrfSecretKey: undefined });
+    try {
+      const s = p.proposingStatus()!;
+      assert.equal(s.canPropose, false);
+      assert.match(String(s.problem), /no usable VRF key pair.*will vote but never propose/s);
+      assert.equal(s.stopped, false);
+      assert.equal(errors.count(/no usable VRF key pair/), 1, 'said once at start');
+      const check = (h: number) => (p as unknown as { checkProposing: (h: number) => void }).checkProposing(h);
+      for (let h = 1; h <= 40; h++) check(h);
+      assert.equal(errors.count(/Still unable to propose/), 2, 'again at blocks 16 and 32, not every block');
+    } finally {
+      errors.restore();
+      p.stop();
+    }
+    const ok = producerFor(db, set, asLocalValidator(v1));
+    assert.deepEqual(ok.proposingStatus(), { canPropose: true, problem: null, stopped: false });
+    ok.stop();
+    const observer = producerFor(db, set, { accountId: 'not-a-validator', ...generateNodeIdentity() });
+    assert.equal(observer.proposingStatus(), null, 'nothing to say on an observer');
+    observer.stop();
+  });
+
+  it('a block the node commits re-checks it: a seat re-keyed elsewhere is reported at once', () => {
+    const v1 = makeValidator('validator-1');
+    const v2 = makeValidator('validator-2');
+    const { db, set } = freshValidatorDb(v1);
+    addValidator(db, v2);
+    const { local, remote } = splitProposer(set, db, v1, v2);
+    const peer = new BusPeer();
+    const producer = new BftBlockProducer({
+      db,
+      peerManager: peer.asPeerManager(),
+      validatorSet: set,
+      localValidator: asLocalValidator(local),
+      day: 1,
+      clock: new ManualClock(),
+      startupDelayMs: 0,
+    });
+    const errors = captureErrors();
+    try {
+      producer.start();
+      assert.equal(producer.proposingStatus()!.canPropose, true);
+      const dom = chainDomainFor(db);
+      // Another machine registered this validator again with a new VRF key (same node key).
+      db.prepare('UPDATE validators SET vrf_public_key = ? WHERE account_id = ?').run(Ed25519VrfProvider.generateKeyPair().publicKey, local.accountId);
+      const block = nextBlockOn(db);
+      peer.deliverBlock(block, remote.accountId, remote.identity.publicKey);
+      peer.deliverProposal(proposalFrom(remote, 1, 0, block.hash, dom));
+      for (const v of [local, remote]) peer.deliverVote(voteFrom(v, 'prevote', 1, 0, block.hash, dom));
+      for (const v of [local, remote]) peer.deliverVote(voteFrom(v, 'precommit', 1, 0, block.hash, dom));
+      assert.equal(getLatestBlock(db)!.number, 1, 'committed');
+      assert.equal(errors.count(/Still unable to propose at block 1.*not the one registered for that seat/s), 1);
+      assert.equal(producer.proposingStatus()!.canPropose, false);
+    } finally {
+      errors.restore();
+      producer.stop();
+    }
+  });
+
+  it('a validator without its key that becomes the only active one stops consensus, saying what to do', () => {
+    const v1 = makeValidator('validator-1');
+    const v2 = makeValidator('validator-2');
+    const { db, set } = freshValidatorDb(v1);
+    addValidator(db, v2);
+    const p = producerFor(db, set, { ...asLocalValidator(v1), vrfSecretKey: undefined });
+    const errors = captureErrors();
+    try {
+      p.start();
+      // The other validator leaves; this node catches up to the block after it.
+      db.prepare('UPDATE validators SET is_active = 0 WHERE account_id = ?').run(v2.accountId);
+      createBlock(db, 1, [], null, null, { accountId: v2.accountId, vrfSecretKey: v2.vrfSecretKey });
+      p.syncToChainHead();
+      const s = p.proposingStatus()!;
+      assert.equal(s.stopped, true);
+      assert.match(String(s.problem), /only active validator.*Restore the key file/s);
+      assert.equal(errors.count(/STOPPING CONSENSUS after block 1/), 1);
+      p.syncToChainHead();
+      assert.equal(errors.count(/STOPPING CONSENSUS/), 1, 'said once');
+    } finally {
+      errors.restore();
+      p.stop();
+    }
+  });
+
   it('a VRF key that breaks after start makes a block without a proof (it gets NIL), never a crash', () => {
     const v = makeValidator('validator-1');
     const { db, set } = freshValidatorDb(v);
@@ -246,10 +352,10 @@ describe('a node checks its own VRF key', () => {
       startupDelayMs: 0,
     });
     try {
-      const prove = (producer as unknown as { proveCandidate: (h: number, parent: unknown) => unknown }).proveCandidate.bind(producer);
-      assert.ok(prove(1, getLatestBlock(db)), 'proves with the right key');
+      const prove = (producer as unknown as { proveCandidate: (h: number, parent: unknown, round: number) => unknown }).proveCandidate.bind(producer);
+      assert.ok(prove(1, getLatestBlock(db), 0), 'proves with the right key');
       (producer as unknown as { localValidator: { vrfSecretKey: string } }).localValidator = { ...local, vrfSecretKey: 'not hex at all' };
-      assert.equal(prove(1, getLatestBlock(db)), null);
+      assert.equal(prove(1, getLatestBlock(db), 0), null);
     } finally {
       producer.stop();
     }

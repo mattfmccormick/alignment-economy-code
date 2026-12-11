@@ -262,7 +262,7 @@ describe('the proposer takes at most the per-block cap', () => {
     });
     // Private methods, reached directly so the test needs no running rounds.
     const p = producer as unknown as {
-      buildCandidateBlock(height: number): string;
+      buildCandidateBlock(height: number, round: number): string;
       validateStashedBlock(hash: string): { valid: boolean; error?: string };
       stash: Map<string, { payload: IncomingBlockPayload }>;
     };
@@ -280,7 +280,7 @@ describe('the proposer takes at most the per-block cap', () => {
         'INSERT INTO pending_account_registrations (account_id, registration_json, created_at) VALUES (?, ?, 0)',
       ).run(r.accountId, JSON.stringify(r));
     }
-    const hash = p.buildCandidateBlock(1);
+    const hash = p.buildCandidateBlock(1, 0);
     const carried = p.stash.get(hash)!.payload.accountRegistrations!;
     assert.deepEqual(carried.map((r) => r.accountId), [regs[0].accountId, regs[1].accountId]);
     const verdict = p.validateStashedBlock(hash);
@@ -295,11 +295,11 @@ describe('the proposer takes at most the per-block cap', () => {
     db = d;
     regs = [testRegistration(db), testRegistration(db), testRegistration(db)];
     setParam(db, MAX_REGISTRATIONS_PER_BLOCK_PARAM, 2);
-    assert.equal(p.stash.get(p.buildCandidateBlock(1))!.payload.accountRegistrations!.length, 2, 'proposer never ships more');
+    assert.equal(p.stash.get(p.buildCandidateBlock(1, 0))!.payload.accountRegistrations!.length, 2, 'proposer never ships more');
 
     // A block built under a cap of 3, judged by a validator whose cap is 2.
     setParam(db, MAX_REGISTRATIONS_PER_BLOCK_PARAM, 3);
-    const big = p.buildCandidateBlock(1);
+    const big = p.buildCandidateBlock(1, 0);
     assert.equal(p.stash.get(big)!.payload.accountRegistrations!.length, 3);
     setParam(db, MAX_REGISTRATIONS_PER_BLOCK_PARAM, 2);
     const verdict = p.validateStashedBlock(big);

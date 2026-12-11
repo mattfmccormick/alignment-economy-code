@@ -244,8 +244,17 @@ import type { CommitCertificate } from './commit-certificate.js';
 import { computeCertHash, verifyCommitCertificate } from './commit-certificate.js';
 import { SnapshotValidatorSet } from './SnapshotValidatorSet.js';
 import { chainDomainFor } from './chain-domain.js';
-import { blockSeed, blockVrfProblem, canProveForSeat, proveBlockVrf, vrfKeyStartProblem } from './block-vrf.js';
-import { ensureProposerRoster, recordProposerRoster, scheduledProposer } from './proposer-roster.js';
+import {
+  blockSeed,
+  blockVrfProblem,
+  canProveForSeat,
+  leavesNeutralSeed,
+  proveBlockVrf,
+  vrfKeyStartProblem,
+  vrfPublicKeyOf,
+  type BlockVrf,
+} from './block-vrf.js';
+import { ensureProposerRoster, PROPOSER_EPOCH_BLOCKS, recordProposerRoster, scheduledProposer } from './proposer-roster.js';
 import type { ISignerGuard } from './signer-state.js';
 import { blockContentDigest } from '../../network/content-digest.js';
 import { BlockByteBudget, BLOCK_BUILD_BUDGET_BYTES, jsonBytes } from '../block-size.js';
@@ -289,6 +298,16 @@ function txRowToWire(tx: TransactionRow): WireTransaction {
     signature: tx.signature,
     timestamp: tx.timestamp,
   };
+}
+
+/** Whether this validator can propose (BftBlockProducer.proposingStatus, shown by GET /status). */
+export interface ProposingStatus {
+  /** True when its VRF key matches its active seat, so it proves the blocks it proposes. */
+  canPropose: boolean;
+  /** What is wrong and what to do, or null. */
+  problem: string | null;
+  /** True once it found itself the only active validator without a usable key and stopped consensus. */
+  stopped: boolean;
 }
 
 export interface BftBlockProducerConfig {
@@ -566,6 +585,12 @@ export class BftBlockProducer {
     | undefined;
   private readonly onTransactionsApplied: ((txs: WireTransaction[]) => void) | undefined;
   private readonly localValidator: LocalValidator | undefined;
+  /** The VRF public key this node's key file makes, derived once (null without a usable one). */
+  private readonly localVrfPublicKey: string | null;
+  /** Height of the last repeated cannot-propose warning (checkProposing), null while it can propose. */
+  private proposingWarnedAt: number | null = null;
+  /** Set when checkProposing stopped consensus: the only active validator cannot propose. */
+  private proposingStopped = false;
   private incomingBlockHandler:
     | ((data: unknown, senderId?: unknown, senderPublicKey?: unknown, relay?: unknown) => void)
     | null = null;
@@ -603,20 +628,18 @@ export class BftBlockProducer {
     const latest = getLatestBlock(this.db);
     const initialHeight = (latest?.number ?? 0) + 1;
     this.localValidator = config.localValidator;
-    if (config.localValidator) {
-      // A seated validator must be able to prove the blocks it proposes
-      // (core/consensus/block-vrf.ts). Without its VRF key, or with one that
-      // does not match its seat, it votes but never proposes (provideBlock),
-      // which the other validators carry. As the only active validator it
-      // would make no block at all, so it refuses to start, saying what to fix.
-      const problem = vrfKeyStartProblem(
-        config.validatorSet.findByAccountId(config.localValidator.accountId),
-        config.localValidator.publicKey,
-        config.localValidator.vrfSecretKey,
-        config.validatorSet.listActive().length,
-      );
-      if (problem?.fatal) throw new Error(problem.message);
-      if (problem) logger.error('bft', problem.message);
+    this.localVrfPublicKey = vrfPublicKeyOf(config.localValidator?.vrfSecretKey);
+    // A seated validator must be able to prove the blocks it proposes
+    // (core/consensus/block-vrf.ts). Without its VRF key, or with one that
+    // does not match its seat, it votes but never proposes (provideBlock),
+    // which the other validators carry. As the only active validator it
+    // would make no block at all, so it refuses to start, saying what to fix.
+    // Checked again after every block (checkProposing).
+    const problem = this.proposingProblem(config.validatorSet);
+    if (problem?.fatal) throw new Error(problem.message);
+    if (problem) {
+      logger.error('bft', problem.message);
+      this.proposingWarnedAt = initialHeight - 1;
     }
 
     this.runtime = new BftRuntime({
@@ -1175,6 +1198,7 @@ export class BftBlockProducer {
     }
     this.pruneStash(headNumber);
     this.runtime.advanceToHeight(headNumber + 1, this.pauseLeftAfter(getLatestBlock(this.db)));
+    this.checkProposing(headNumber);
   }
 
   /**
@@ -1501,8 +1525,13 @@ export class BftBlockProducer {
     } as Record<string, unknown>);
   }
 
-  /** This node's proposer id and VRF proof for a candidate at `height`, or null without a VRF key. */
-  private proveCandidate(height: number, parent: Block | null): { proposerId: string; vrfProof: string } | null {
+  /**
+   * This node's proposer fields for a fresh candidate at `height`, first
+   * proposed in `round`: its id, the round, its VRF proof, and for a block
+   * after round 0 the parent's seed (core/consensus/block-vrf.ts). Null
+   * without a VRF key.
+   */
+  private proveCandidate(height: number, parent: Block | null, round: number): BlockVrf | null {
     const local = this.localValidator;
     if (!local?.vrfSecretKey) {
       logger.error('bft', `cannot prove block ${height}: this validator has no VRF secret key loaded; validators will vote NIL on it`);
@@ -1514,7 +1543,12 @@ export class BftBlockProducer {
     // stop the node every time it proposed. A block without a proof only
     // gets NIL; the round moves on.
     try {
-      return { proposerId: local.accountId, vrfProof: proveBlockVrf(local.vrfSecretKey, chainDomainFor(this.db), height, parentSeed) };
+      return {
+        proposerId: local.accountId,
+        proposerRound: round,
+        vrfProof: proveBlockVrf(local.vrfSecretKey, chainDomainFor(this.db), height, parentSeed),
+        parentSeed: leavesNeutralSeed(round) ? parentSeed : null,
+      };
     } catch (err) {
       logger.error('bft', `cannot prove block ${height}: ${err instanceof Error ? err.message : String(err)}; validators will vote NIL on it`);
       return null;
@@ -1653,10 +1687,11 @@ export class BftBlockProducer {
     const parentStateTables = computeStateTableDigests(this.db);
     const parentStateRoot = stateRootFromTableDigests(parentStateTables)!;
 
-    // This node's VRF proof over the seed the parent left: the new block's
-    // seed (core/consensus/block-vrf.ts). Without the key the block cannot be
+    // This node's VRF proof over the seed the parent left, and the round: the
+    // new block's seed is the proof's output in round 0, else a neutral seed
+    // (core/consensus/block-vrf.ts). Without the key the block cannot be
     // proven and validators will vote NIL on it; the round moves on.
-    const vrf = this.proveCandidate(height, latest);
+    const vrf = this.proveCandidate(height, latest, round);
 
     const hash = computeBlockHash(
       height,
@@ -1714,7 +1749,9 @@ export class BftBlockProducer {
       ...(paramChanges.length > 0 ? { paramChanges } : {}),
       ...(courtOperations.length > 0 ? { courtOperations } : {}),
       ...(parentCert ? { parentCertificate: parentCert } : {}),
-      ...(vrf ? { proposerId: vrf.proposerId, vrfProof: vrf.vrfProof } : {}),
+      ...(vrf
+        ? { proposerId: vrf.proposerId, proposerRound: vrf.proposerRound, vrfProof: vrf.vrfProof, ...(vrf.parentSeed ? { parentSeed: vrf.parentSeed } : {}) }
+        : {}),
     };
 
     this.ownCandidates.add(hash);
@@ -1736,6 +1773,58 @@ export class BftBlockProducer {
    * Called by BftDriver when the round commits. Persists the stashed
    * block + replays transactions in one DB transaction.
    */
+  /**
+   * Whether this validator can propose right now: null on an observer, or
+   * while its seat is inactive or registered with another node key (the
+   * check does not apply then, see vrfKeyStartProblem). For GET /status.
+   */
+  proposingStatus(): ProposingStatus | null {
+    const local = this.localValidator;
+    if (!local) return null;
+    const seat = this.validatorSet.findByAccountId(local.accountId);
+    if (!seat || !seat.isActive || seat.nodePublicKey !== local.publicKey) return null;
+    const problem = this.proposingProblem(this.validatorSet);
+    return { canPropose: problem === null, problem: problem?.message ?? null, stopped: this.proposingStopped };
+  }
+
+  /** vrfKeyStartProblem for this node, with a fast path for the usual case (key matches the seat). */
+  private proposingProblem(set: IValidatorSet): { fatal: boolean; message: string } | null {
+    const local = this.localValidator;
+    if (!local) return null;
+    const seat = set.findByAccountId(local.accountId);
+    if (!seat || !seat.isActive || seat.nodePublicKey !== local.publicKey) return null;
+    if (this.localVrfPublicKey !== null && seat.vrfPublicKey === this.localVrfPublicKey) return null;
+    return vrfKeyStartProblem(seat, local.publicKey, local.vrfSecretKey, set.listActive().length);
+  }
+
+  /**
+   * After every block this node applies (live, or by catch-up sync): a
+   * validator that cannot propose says so again once an epoch while it lasts
+   * (every round that draws it fails after the others wait out a propose
+   * timeout, and it is never removed for being offline, since it votes); and
+   * one that has become the only active validator stops consensus, since no
+   * block could be made, the rule it starts by. Reads chain state and this
+   * node's key file only.
+   */
+  private checkProposing(height: number): void {
+    const problem = this.proposingProblem(this.validatorSet);
+    if (!problem) {
+      this.proposingWarnedAt = null;
+      return;
+    }
+    if (problem.fatal) {
+      if (this.proposingStopped) return;
+      this.proposingStopped = true;
+      logger.error('bft', `STOPPING CONSENSUS after block ${height}: ${problem.message}`);
+      this.runtime.stop();
+      return;
+    }
+    if (this.proposingWarnedAt === null || height - this.proposingWarnedAt >= PROPOSER_EPOCH_BLOCKS) {
+      this.proposingWarnedAt = height;
+      logger.error('bft', `Still unable to propose at block ${height}. ${problem.message}`);
+    }
+  }
+
   private onCommit(height: number, hash: string, cert: CommitCertificate): void {
     const head = getLatestBlock(this.db);
     if (head && head.number >= height) {
@@ -2104,5 +2193,6 @@ export class BftBlockProducer {
     this.pruneStash(height);
 
     this.onBlockCommitted?.(block, cert);
+    this.checkProposing(height);
   }
 }

@@ -184,12 +184,14 @@ export function rebaseCourtStakes(db: DatabaseSync, targetTotal: bigint, preReba
   for (const d of deferred) updD.run(scale(d.amount), d.id);
   // Juror escrow sits in the miners' locked balances the same way. One record
   // per miner, so the rounding left locked when it goes back is at most one
-  // base unit per miner per rebase it was held through.
-  const escrow = db.prepare('SELECT account_id, stake, amount FROM court_juror_escrow ORDER BY account_id').all() as Array<{
+  // base unit per miner per rebase it was held through. A juror debt is in
+  // points too, so it scales with them.
+  const escrow = db.prepare('SELECT account_id, stake, amount, owed FROM court_juror_escrow ORDER BY account_id').all() as Array<{
     account_id: string;
     stake: string;
     amount: string;
+    owed: string;
   }>;
-  const updE = db.prepare('UPDATE court_juror_escrow SET stake = ?, amount = ? WHERE account_id = ?');
-  for (const e of escrow) updE.run(scale(e.stake), scale(e.amount), e.account_id);
+  const updE = db.prepare('UPDATE court_juror_escrow SET stake = ?, amount = ?, owed = ? WHERE account_id = ?');
+  for (const e of escrow) updE.run(scale(e.stake), scale(e.amount), scale(e.owed), e.account_id);
 }

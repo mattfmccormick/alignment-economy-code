@@ -67,15 +67,27 @@ export function selectProposer(
   return id === null ? null : (validators.find((v) => v.accountId === id) ?? null);
 }
 
-/** One validator a proposer draw can land on, with its weight. */
+/**
+ * One validator a proposer draw can land on, with its weight, and the keys it
+ * held when the roster was fixed (proposer-roster.ts: a drawn seat whose keys
+ * have changed since has no proposal that round). The draw itself reads only
+ * accountId and weight.
+ */
 export interface RosterEntry {
   accountId: string;
   weight: bigint;
+  vrfPublicKey?: string;
+  nodePublicKey?: string;
 }
 
 /** Roster entries for a validator list: weight = accuracy-derived proposerWeight when populated, else stake. */
 export function rosterOf(validators: readonly ValidatorInfo[]): RosterEntry[] {
-  return validators.map((v) => ({ accountId: v.accountId, weight: v.proposerWeight ?? v.stake }));
+  return validators.map((v) => ({
+    accountId: v.accountId,
+    weight: v.proposerWeight ?? v.stake,
+    vrfPublicKey: v.vrfPublicKey,
+    nodePublicKey: v.nodePublicKey,
+  }));
 }
 
 /**
@@ -103,6 +115,17 @@ export function drawFromRoster(
   round: number = 0,
   sorted = false,
 ): string | null {
+  return drawEntryFromRoster(entries, height, seed, round, sorted)?.accountId ?? null;
+}
+
+/** drawFromRoster, returning the whole entry the draw lands on. */
+export function drawEntryFromRoster(
+  entries: readonly RosterEntry[],
+  height: number,
+  seed: string,
+  round: number = 0,
+  sorted = false,
+): RosterEntry | null {
   if (entries.length === 0) return null;
   const list = sorted ? entries : sortRoster(entries);
 
@@ -112,7 +135,7 @@ export function drawFromRoster(
     // Degenerate case: every validator has zero weight. Fall back to
     // round-robin (rotating by round to give every NIL recovery a fresh
     // proposer).
-    return list[(height + round) % list.length].accountId;
+    return list[(height + round) % list.length];
   }
 
   // Hash (height, round, seed) → 256-bit value → modulo totalWeight.
@@ -126,11 +149,11 @@ export function drawFromRoster(
   let acc = 0n;
   for (const e of list) {
     acc += e.weight;
-    if (target < acc) return e.accountId;
+    if (target < acc) return e;
   }
   // Shouldn't reach here because target < totalWeight = acc-final, but
   // defensive fallback to the last entry.
-  return list[list.length - 1].accountId;
+  return list[list.length - 1];
 }
 
 /**

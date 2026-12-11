@@ -73,8 +73,8 @@ describe('vouch operation determinism across nodes', () => {
       voucherPrivateKey: voucher.priv,
     });
 
-    applyVouchOperation(a, op, 1_700_000_100);
-    applyVouchOperation(b, op, 1_700_000_100);
+    applyVouchOperation(a, op, 1_700_000_100, 1);
+    applyVouchOperation(b, op, 1_700_000_100, 1);
 
     assert.equal(
       computeStateRoot(a),
@@ -105,8 +105,8 @@ describe('vouch operation determinism across nodes', () => {
       timestamp: 1_700_000_200,
       voucherPrivateKey: voucher.priv,
     });
-    applyVouchOperation(a, createOp, 1_700_000_200);
-    applyVouchOperation(b, createOp, 1_700_000_200);
+    applyVouchOperation(a, createOp, 1_700_000_200, 1);
+    applyVouchOperation(b, createOp, 1_700_000_200, 1);
     assert.equal(computeStateRoot(a), computeStateRoot(b));
 
     const withdrawOp = signVouchWithdraw({ domain: PURE_DOMAIN,
@@ -115,8 +115,8 @@ describe('vouch operation determinism across nodes', () => {
       timestamp: 1_700_000_300,
       voucherPrivateKey: voucher.priv,
     });
-    applyVouchOperation(a, withdrawOp, 1_700_000_300);
-    applyVouchOperation(b, withdrawOp, 1_700_000_300);
+    applyVouchOperation(a, withdrawOp, 1_700_000_300, 1);
+    applyVouchOperation(b, withdrawOp, 1_700_000_300, 1);
 
     assert.equal(computeStateRoot(a), computeStateRoot(b));
     assert.equal(getAccount(a, voucher.id)!.lockedBalance, 0n, 'stake unlocked');
@@ -135,9 +135,9 @@ describe('vouch operation determinism across nodes', () => {
       timestamp: 1_700_000_400,
       voucherPrivateKey: voucher.priv,
     });
-    applyVouchOperation(db, op, 1_700_000_400);
+    applyVouchOperation(db, op, 1_700_000_400, 1);
     const once = computeStateRoot(db);
-    applyVouchOperation(db, op, 1_700_000_400); // re-delivery
+    applyVouchOperation(db, op, 1_700_000_400, 1); // re-delivery
     assert.equal(computeStateRoot(db), once, 'a re-applied vouch must not move state again');
     db.close();
   });

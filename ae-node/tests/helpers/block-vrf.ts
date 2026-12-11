@@ -14,7 +14,7 @@
 
 import type { DatabaseSync } from 'node:sqlite';
 import { blockStore } from '../../src/core/block.js';
-import { blockSeed, proveBlockVrf } from '../../src/core/consensus/block-vrf.js';
+import { blockSeed, leavesNeutralSeed, proveBlockVrf } from '../../src/core/consensus/block-vrf.js';
 import { chainDomainFor } from '../../src/core/consensus/chain-domain.js';
 import { scheduledProposer as scheduledOn } from '../../src/core/consensus/proposer-roster.js';
 import { SqliteValidatorSet } from '../../src/core/consensus/SqliteValidatorSet.js';
@@ -55,8 +55,9 @@ export function scheduledProposer(db: DatabaseSync, height: number, round = 0): 
 }
 
 /**
- * Set the payload's proposerId and vrfProof (as the scheduled proposer of
- * `round`, or `proposer`), and recompute its hash. Mutates and returns it.
+ * Set the payload's proposerId, proposerRound and vrfProof (as the scheduled
+ * proposer of `round`, or `proposer`; a block after round 0 also gets its
+ * parentSeed), and recompute its hash. Mutates and returns it.
  */
 export function proveTestBlock<P extends IncomingBlockPayload>(
   db: DatabaseSync,
@@ -70,11 +71,15 @@ export function proveTestBlock<P extends IncomingBlockPayload>(
 ): P {
   const parent = blockStore(db).findByNumber(payload.number - 1);
   if (!parent) throw new Error(`no block ${payload.number - 1} on this database`);
-  const proposerId = opts.proposer?.accountId ?? opts.proposerId ?? scheduledProposer(db, payload.number, opts.round ?? 0);
+  const round = opts.round ?? 0;
+  const proposerId = opts.proposer?.accountId ?? opts.proposerId ?? scheduledProposer(db, payload.number, round);
   const secret = opts.proposer?.vrfSecretKey ?? vrfKeys.get(proposerId);
   if (!secret) throw new Error(`no VRF secret key remembered for ${proposerId}`);
+  const parentSeed = blockSeed(parent);
   payload.proposerId = proposerId;
-  payload.vrfProof = proveBlockVrf(secret, chainDomainFor(db), payload.number, blockSeed(parent));
+  payload.proposerRound = round;
+  payload.vrfProof = proveBlockVrf(secret, chainDomainFor(db), payload.number, parentSeed);
+  payload.parentSeed = leavesNeutralSeed(round) ? parentSeed : null;
   payload.hash = computeBlockPayloadHash(payload);
   return payload;
 }

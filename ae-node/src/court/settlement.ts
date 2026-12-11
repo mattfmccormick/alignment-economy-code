@@ -35,7 +35,7 @@ import {
   releaseHeldStakes,
 } from './case-apply.js';
 import { frozenProblem, openCaseAgainst, OPEN_CASE_STATUSES } from './freeze.js';
-import { takeFromEscrow } from './jury.js';
+import { addJurorDebt, takeFromEscrow } from './jury.js';
 import {
   challengeFloor,
   creditEarned,
@@ -171,15 +171,16 @@ class Ledger {
  * has other pools or seats and goes back when nothing needs it (closeCase). A
  * juror whose revealed vote matches the verdict keeps its stake and gets an
  * equal share of what the others forfeit (a short seat gets no share). A juror
- * who voted the other way, or never revealed a vote, forfeits the seat's stake:
- * out of what is left of its escrow, then out of its earned (a short seat may
- * find the escrow already taken); a no-show also sits out
- * court.no_show_suspension_days. What a juror frozen by a case against it
- * forfeits goes to the fee pool instead of the winners: otherwise a frozen
- * juror could pass its points to friends on the jury by voting against them,
- * out of reach of the verdict that may take everything it holds. Shares are
- * rounded down; the leftover base units (and the whole pot when nobody
- * matched) are burned.
+ * who voted the other way, or never revealed a vote, forfeits the seat's
+ * stake: out of what is left of its escrow, then out of its earned (a short
+ * seat may find the escrow already taken), and whatever is still missing
+ * becomes its juror debt, paid into the fee pool out of what it receives later
+ * (jury.ts); a no-show also sits out court.no_show_suspension_days. What a
+ * juror frozen by a case against it forfeits goes to the fee pool instead of
+ * the winners: otherwise a frozen juror could pass its points to friends on
+ * the jury by voting against them, out of reach of the verdict that may take
+ * everything it holds. Shares are rounded down; the leftover base units (and
+ * the whole pot when nobody matched) are burned.
  */
 function settleJurors(db: DatabaseSync, c: CourtCaseRow, final: 'guilty' | 'innocent', ledger: Ledger, now: number): void {
   const matchVote = final === 'guilty' ? 'not_human' : 'human';
@@ -217,6 +218,7 @@ function settleJurors(db: DatabaseSync, c: CourtCaseRow, final: 'guilty' | 'inno
     if (s.vote === matchVote) continue;
     const fromEscrow = takeFromEscrow(db, s.accountId, s.stake);
     const forfeit = fromEscrow + takeEarned(db, s.accountId, s.stake - fromEscrow);
+    addJurorDebt(db, s.accountId, s.stake - forfeit);
     if (openCaseAgainst(db, s.accountId) !== null) ledger.fee(s.accountId, forfeit, `court:${c.id}:frozen-juror-forfeit:${s.round}`, now);
     else pot += forfeit;
   }

@@ -159,12 +159,12 @@ describe('court freeze: one rule, every lane', () => {
       ({ type: 'vouch_withdraw', voucherId, vouchId, timestamp: ts, signature: 'ee'.repeat(32) }) as never;
 
     const carolBefore = balances(nodes[0], carol);
-    for (const db of nodes) applyVouchOperation(db, withdraw(carol, 'v-carol', 10), getLatestBlock(db)!.timestamp);
+    for (const db of nodes) applyVouchOperation(db, withdraw(carol, 'v-carol', 10), getLatestBlock(db)!.timestamp, getLatestBlock(db)!.number + 1);
     assert.equal(balances(nodes[0], carol).earned, carolBefore.earned + carolBefore.locked, 'pulled out before any filing: stake back');
 
     const caseId = openCase(net, nodes);
     const daveBefore = balances(nodes[0], dave);
-    for (const db of nodes) applyVouchOperation(db, withdraw(dave, 'v-dave', 20), getLatestBlock(db)!.timestamp);
+    for (const db of nodes) applyVouchOperation(db, withdraw(dave, 'v-dave', 20), getLatestBlock(db)!.timestamp, getLatestBlock(db)!.number + 1);
     const daveAfter = balances(nodes[0], dave);
     assert.deepEqual(daveAfter, daveBefore, 'stake still locked');
     const vouch = nodes[0].prepare("SELECT is_active FROM vouches WHERE id = 'v-dave'").get() as { is_active: number };

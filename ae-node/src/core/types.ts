@@ -258,7 +258,11 @@ export interface Block {
    * next proposer and seeds jury draws. Every block after genesis carries both.
    */
   proposerId?: string | null;
+  /** The round the block was first proposed in (core/consensus/block-vrf.ts). */
+  proposerRound?: number | null;
   vrfProof?: string | null;
+  /** On a block first proposed after round 0 only: the seed its parent left. */
+  parentSeed?: string | null;
 }
 
 export interface RebaseEvent {

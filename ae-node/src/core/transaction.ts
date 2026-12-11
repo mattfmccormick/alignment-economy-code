@@ -17,7 +17,7 @@ import { runTransaction } from '../db/connection.js';
 import { NotFoundError, ValidationError, ForbiddenError, InsufficientBalanceError } from './errors.js';
 import { cycleStateStore } from './stores/SqliteCycleStateStore.js';
 import { logger } from '../node/logger.js';
-import { frozenProblem, isFrozen } from '../court/freeze.js';
+import { frozenProblem } from '../court/freeze.js';
 import { SqliteTransactionStore } from './stores/SqliteTransactionStore.js';
 import type { ITransactionStore } from './stores/ITransactionStore.js';
 import type { Transaction, PointType, ChangeType } from './types.js';
@@ -589,9 +589,8 @@ export function processTransaction(
 
   // WP v2 §9.3: escrowed accounts cannot send earned points. Daily
   // allocations (active/supportive/ambient) remain spendable.
-  if (isFrozen(db, sender.id) && input.pointType === 'earned') {
-    throw new ForbiddenError('Account is escrowed: earned-point transfers are frozen during court proceedings', 'ACCOUNT_ESCROWED');
-  }
+  const frozen = input.pointType === 'earned' ? frozenProblem(db, sender.id) : null;
+  if (frozen) throw new ForbiddenError(`Account is escrowed: ${frozen}`, 'ACCOUNT_ESCROWED');
 
   // Cycle phase guard: during the white paper's "blackout minute" (08:59-09:00 UTC,
   // i.e. between expire+rebase and advance+mint), no daily-point transactions can

@@ -8,7 +8,7 @@ import type {
   ValidatorRegistration,
 } from './IValidatorSet.js';
 import { getMinerByAccount } from '../../mining/registration.js';
-import { getCompositeAccuracy } from '../../mining/accuracy.js';
+import { getProposerAccuracy } from '../../mining/accuracy.js';
 
 function rowToValidator(row: Record<string, unknown>): ValidatorInfo {
   return {
@@ -126,17 +126,16 @@ export class SqliteValidatorSet implements IValidatorSet {
 
   /**
    * Accuracy-derived proposer weight for a validator (WP §8.4). Reads the
-   * validator's miner accuracy from committed on-chain state, so every node
-   * computes the same weight at the same height (deterministic). A validator
-   * with no miner record yet — or a brand-new miner — gets 100 (the same
-   * benefit-of-the-doubt `getCompositeAccuracy` gives new miners), so a fresh
-   * network behaves as equal-weight round-robin until accuracy diverges.
+   * validator's jury accuracy from consensus tables only (getProposerAccuracy),
+   * so every node computes the same weight at the same height. A validator
+   * with no miner record yet, or a miner with no jury record, gets 100, so a
+   * fresh network behaves as equal-weight round-robin until accuracy diverges.
    * Clamped to a minimum of 1 so a validator is never fully excluded and the
    * total weight is never zero.
    */
   private proposerWeightFor(accountId: string): bigint {
     const miner = getMinerByAccount(this.db, accountId);
-    const accuracy = miner ? getCompositeAccuracy(this.db, miner.id) : 100;
+    const accuracy = miner ? getProposerAccuracy(this.db, miner.id) : 100;
     return BigInt(Math.max(1, Math.round(accuracy)));
   }
 

@@ -16,7 +16,7 @@ import { commitBlockSideEffects } from '../mining/rewards.js';
 import { getNumberParam } from '../config/params.js';
 import { runTransaction } from '../db/connection.js';
 import { computeStateRoot, recordStateRoot } from './state-root.js';
-import { blockSeed, proveBlockVrf } from './consensus/block-vrf.js';
+import { blockSeed, blockVrfHashPart, leavesNeutralSeed, proveBlockVrf, type BlockVrf } from './consensus/block-vrf.js';
 import { chainDomainFor } from './consensus/chain-domain.js';
 import { ensureProposerRoster, recordProposerRoster } from './consensus/proposer-roster.js';
 
@@ -124,10 +124,12 @@ export function computeBlockHash(
   // lane's digest can stand in its place: signed court operations (schema
   // v30, court/court-operation.ts). null when none adds nothing.
   courtOperationsHash: string | null = null,
-  // Appended after the court lane, tagged "|vrf:": the proposer's account id
-  // and its ECVRF proof (schema v34, core/consensus/block-vrf.ts). null adds
-  // nothing, so a block without them (genesis) hashes exactly as before.
-  vrf: { proposerId: string; vrfProof: string } | null = null,
+  // Appended after the court lane, tagged "|vrf:": the proposer's account id,
+  // the round it first proposed the block in, its ECVRF proof, and for a block
+  // first proposed after round 0 the parent's seed (schema v34,
+  // core/consensus/block-vrf.ts). null adds nothing, so a block without them
+  // (genesis) hashes exactly as before.
+  vrf: BlockVrf | null = null,
 ): string {
   const certPart = prevCommitCertHash ?? '';
   const changesPart = validatorChangesHash ?? '';
@@ -140,7 +142,7 @@ export function computeBlockHash(
   const paramPart = paramChangesHash ?? '';
   const stateRootPart = parentStateRoot ? `|sr:${parentStateRoot}` : '';
   const courtPart = courtOperationsHash ? `|co:${courtOperationsHash}` : '';
-  const vrfPart = vrf ? `|vrf:${vrf.proposerId}:${vrf.vrfProof}` : '';
+  const vrfPart = blockVrfHashPart(vrf);
   return sha256(
     `${number}${previousHash}${timestamp}${merkleRoot}${day}${certPart}${changesPart}${registrationsPart}${vouchPart}${minerPart}${panelPart}${taggingPart}${evidencePart}${paramPart}${stateRootPart}${courtPart}${vrfPart}`,
   );
@@ -186,7 +188,7 @@ export function createBlockWithStore(
   txStore?: ITransactionStore,
   prevCommitCertHash: string | null = null,
   parentStateRoot: string | null = null,
-  vrf: { proposerId: string; vrfProof: string } | null = null,
+  vrf: BlockVrf | null = null,
 ): Block {
   const prev = store.findLatest();
   if (!prev) throw new Error('No genesis block found. Call createGenesisBlock first.');
@@ -221,7 +223,9 @@ export function createBlockWithStore(
     panelOperations: null,
     taggingOperations: null,
     proposerId: vrf?.proposerId ?? null,
+    proposerRound: vrf?.proposerRound ?? null,
     vrfProof: vrf?.vrfProof ?? null,
+    parentSeed: vrf?.parentSeed ?? null,
   };
 
   store.insert(block, /* isGenesis */ false);
@@ -256,16 +260,27 @@ export function createBlock(
   txIds: string[],
   rebaseEvent: RebaseEvent | null = null,
   prevCommitCertHash: string | null = null,
-  /** The proposer's account id and VRF secret key, to prove the block (core/consensus/block-vrf.ts). */
-  proposer: { accountId: string; vrfSecretKey: string } | null = null,
+  /**
+   * The proposer's account id and VRF secret key, to prove the block
+   * (core/consensus/block-vrf.ts), and the round it was scheduled for (0 when
+   * left out).
+   */
+  proposer: { accountId: string; vrfSecretKey: string; round?: number } | null = null,
 ): Block {
   // A block carries the state root of the state it builds on (core/state-root.ts),
   // so a chain built here syncs to other nodes under the same rules as a BFT one.
   const prev = getLatestBlock(db);
-  const vrf =
-    proposer && prev
-      ? { proposerId: proposer.accountId, vrfProof: proveBlockVrf(proposer.vrfSecretKey, chainDomainFor(db), prev.number + 1, blockSeed(prev)) }
-      : null;
+  let vrf: BlockVrf | null = null;
+  if (proposer && prev) {
+    const round = proposer.round ?? 0;
+    const parentSeed = blockSeed(prev);
+    vrf = {
+      proposerId: proposer.accountId,
+      proposerRound: round,
+      vrfProof: proveBlockVrf(proposer.vrfSecretKey, chainDomainFor(db), prev.number + 1, parentSeed),
+      parentSeed: leavesNeutralSeed(round) ? parentSeed : null,
+    };
+  }
   const block = createBlockWithStore(
     blockStore(db),
     day,

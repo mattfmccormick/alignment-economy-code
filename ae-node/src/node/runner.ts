@@ -482,6 +482,8 @@ export class AENodeRunner {
         accountId: this.config.bftLocalAccountId ?? null,
         consensusMode: 'bft',
         blockIntervalMs: this.config.blockIntervalMs,
+        // Deferred like getPeerCount: the producer starts after the API.
+        proposing: () => this.bftBlockProducer?.proposingStatus() ?? null,
       },
       // Deferred, same reason as txBroadcaster above: startApiServer runs before
       // startP2P, so this.p2pNode does not exist yet. Returns 0 until the P2P

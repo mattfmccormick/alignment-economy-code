@@ -248,4 +248,23 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
 // a quorum (court_validator_removals), and cannot deregister first. Pool ops
 // are capped at 20 a block, trial moves at 10; post lengths are stored
 // (court_arguments.text_chars).
-export const CHAIN_RULES_VERSION = '2026-12-09.15';
+// 2026-12-09.16 (court and proposers, fourth pass): a roster entry records
+// its seat's VRF and node keys, and a seat whose live keys differ (it left and
+// came back with new ones) has no proposer from that roster: re-keying in
+// block h-1 cannot change who can prove block h. A block carries the round it
+// was first proposed in (blocks.proposer_round, in the hash) and must name the
+// proposer scheduled for exactly that round, no later than the current one;
+// only a block first proposed in round 0 leaves its VRF output as seed, any
+// later round leaves sha256('ae-block-seed-neutral-v1|h|seed(h-1)') and
+// carries that parent seed (blocks.parent_seed, in the hash). Proposer weights
+// read jury accuracy only (miner_jury_service), never the legacy
+// miner_verification_assignments table, which the state root leaves out.
+// Court: every open seat needs a juror stake behind it, locked from earned at
+// the draw as far as earned goes; a losing seat's forfeit not covered by
+// escrow and earned becomes a debt (court_juror_escrow.owed), paid into the
+// fee pool first out of anything the miner receives, and while seats lack
+// backing or a debt is owed the miner's savings cannot leave it; a vouch
+// withdrawal that lowers a miner's score while a case is open is remembered
+// (court_score_drops), and pools of cases filed before it count the old score.
+// Schema v34 also drops v33's court_jury_pool.stake.
+export const CHAIN_RULES_VERSION = '2026-12-09.16';

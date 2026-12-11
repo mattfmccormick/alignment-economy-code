@@ -15,6 +15,7 @@ import {
   blockSeed,
   blockVrfAlpha,
   blockVrfProblem,
+  neutralSeed,
   proveBlockVrf,
 } from '../src/core/consensus/block-vrf.js';
 import { ecvrfVerify } from '../src/core/consensus/ecvrf.js';
@@ -23,7 +24,13 @@ import { selectProposer } from '../src/core/consensus/proposer-selection.js';
 import { computeCertHash } from '../src/core/consensus/commit-certificate.js';
 import { BFTConsensus } from '../src/core/consensus/BFTConsensus.js';
 import { BftBlockProducer } from '../src/core/consensus/BftBlockProducer.js';
-import { checkBlockContentIntegrity, payloadToBlock, validateIncomingBlock, type IncomingBlockPayload } from '../src/network/block-validator.js';
+import {
+  checkBlockContentIntegrity,
+  computeBlockPayloadHash,
+  payloadToBlock,
+  validateIncomingBlock,
+  type IncomingBlockPayload,
+} from '../src/network/block-validator.js';
 import { generateNodeIdentity } from '../src/network/node-identity.js';
 import { computeStateRoot } from '../src/core/state-root.js';
 import { makeValidator, freshValidatorDb, appendCertifiedBlock, type TestValidator } from './helpers/bft-chain.js';
@@ -130,16 +137,49 @@ describe('blockVrfProblem', () => {
     assert.match(String(blockVrfProblem(db, honest)), /not an active validator/);
   });
 
-  it("in a round, only a proposer scheduled for that round or an earlier one", () => {
-    const { db, set, local } = twoValidators();
+  it('in a round, only the proposer scheduled for the round the block names, and not before that round', () => {
+    const { db, set, local, remote } = twoValidators();
     // The first round `local` (not the round-0 proposer) is scheduled for.
     const seed = blockSeed(getLatestBlock(db)!);
     let r = 1;
     while (selectProposer(set.listActive(), 1, seed, r)!.accountId !== local.accountId) r++;
-    const byLocal = proveTestBlock(db, block1(db), { proposer: local });
-    assert.match(String(blockVrfProblem(db, byLocal, { round: r - 1 })), /not the scheduled proposer/);
+    const byLocal = proveTestBlock(db, block1(db), { round: r });
+    assert.equal(byLocal.proposerId, local.accountId);
+    assert.match(String(blockVrfProblem(db, byLocal, { round: r - 1 })), new RegExp(`first proposed in round ${r}, after round ${r - 1}`));
     assert.equal(blockVrfProblem(db, byLocal, { round: r }), null);
+    assert.equal(blockVrfProblem(db, byLocal, { round: r + 3 }), null, 'a later round may re-propose it');
     assert.equal(blockVrfProblem(db, byLocal), null, 'catch-up sync: the certificate already proves the vote');
+    // The same proposer claiming round 0, which it was not scheduled for.
+    const claimsZero = proveTestBlock(db, block1(db), { proposer: local });
+    assert.match(String(blockVrfProblem(db, claimsZero, { round: r })), /not the scheduled proposer of round 0/);
+    // The round-0 proposer claiming local's round.
+    const wrongRound = proveTestBlock(db, block1(db), { proposer: remote, round: r });
+    assert.match(String(blockVrfProblem(db, wrongRound, { round: r })), new RegExp(`not the scheduled proposer of round ${r}`));
+  });
+
+  it('a block first proposed after round 0 leaves the neutral seed, whoever proposed it', () => {
+    const { db, set, local, remote } = twoValidators();
+    const parentSeed = blockSeed(getLatestBlock(db)!);
+    const round0 = proveTestBlock(db, block1(db));
+    let r = 1;
+    while (selectProposer(set.listActive(), 1, parentSeed, r)!.accountId !== local.accountId) r++;
+    let q = 1;
+    while (selectProposer(set.listActive(), 1, parentSeed, q)!.accountId !== remote.accountId) q++;
+    const byLocal = proveTestBlock(db, block1(db), { round: r });
+    const byRemote = proveTestBlock(db, block1(db), { round: q });
+    assert.equal(byLocal.parentSeed, parentSeed);
+    assert.equal(blockSeed(byLocal), neutralSeed(1, parentSeed));
+    assert.equal(blockSeed(byRemote), blockSeed(byLocal), 'any later round, any proposer: the same seed');
+    assert.notEqual(blockSeed(round0), blockSeed(byLocal), 'round 0 leaves its VRF output');
+    // The parent seed it carries is checked against the parent, and is part of the hash.
+    const forged = { ...byLocal, parentSeed: 'ab'.repeat(32) };
+    forged.hash = computeBlockPayloadHash(forged);
+    assert.match(String(blockVrfProblem(db, forged, { round: r })), /parentSeed is not the seed block 0 left/);
+    assert.match(String(checkBlockContentIntegrity({ ...byLocal, parentSeed: 'ab'.repeat(32) }).error), /hash mismatch/i);
+    assert.match(String(checkBlockContentIntegrity({ ...byLocal, parentSeed: null }).error), /carries its parent's seed/);
+    assert.match(String(checkBlockContentIntegrity({ ...round0, parentSeed }).error), /only a block first proposed after round 0/);
+    assert.match(String(checkBlockContentIntegrity({ ...round0, proposerRound: -1 }).error), /proposerRound is not a round number/);
+    assert.match(String(checkBlockContentIntegrity({ ...round0, proposerRound: undefined }).error), /come together/);
   });
 
   it('the proof is part of the block hash', () => {
@@ -268,7 +308,8 @@ describe('the proof travels with the block', () => {
       assert.equal(entry.proposerId, v.accountId, `block ${h} names its proposer on the wire`);
       assert.equal(entry.vrfProof, getBlock(source.db, h)!.vrfProof);
       assert.equal(check(entry).valid, true, check(entry).error);
-      assert.match(String(check({ ...entry, vrfProof: undefined, proposerId: undefined }).error), /hash mismatch|carries no proposer VRF proof/i);
+      assert.match(String(check({ ...entry, vrfProof: undefined, proposerId: undefined }).error), /come together/i);
+      assert.match(String(check({ ...entry, vrfProof: undefined, proposerId: undefined, proposerRound: undefined }).error), /hash mismatch|carries no proposer VRF proof/i);
       // Stored as sync stores it (its state effects are not the point here).
       blockStore(follower.db).insert(payloadToBlock(entry), false);
       blockStore(follower.db).saveCommitCertificate(h, entry.commitCertificate!);
