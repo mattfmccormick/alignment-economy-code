@@ -40,6 +40,7 @@ import { frozenProblem } from '../../court/freeze.js';
 import { getNumberParam } from '../../config/params.js';
 import { startUnbonding, rebaseUnbonding } from './unbonding.js';
 import { canonicalHexToBytes } from '../hex.js';
+import { vrfPublicKeyProblem } from './ecvrf.js';
 
 // Minimum stake to become a validator: 100 points.
 //
@@ -100,7 +101,10 @@ export function checkValidatorRegistration(
   input: Omit<RegisterValidatorInput, 'now'>,
 ): string | null {
   if (!isHex32(input.nodePublicKey)) return 'nodePublicKey must be 32 bytes as 64 lower-case hex characters';
-  if (!isHex32(input.vrfPublicKey)) return 'vrfPublicKey must be 32 bytes as 64 lower-case hex characters';
+  // A real VRF key, not only 64 hex characters: a validator holding a key that
+  // is not a usable point could never prove a block (core/consensus/ecvrf.ts).
+  const vrfKey = vrfPublicKeyProblem(input.vrfPublicKey);
+  if (vrfKey) return vrfKey;
   if (typeof input.stake !== 'bigint' || input.stake < MIN_VALIDATOR_STAKE) {
     return `Validator stake ${input.stake} below minimum ${MIN_VALIDATOR_STAKE}`;
   }
@@ -240,6 +244,13 @@ export function checkValidatorDeregistration(db: DatabaseSync, accountId: string
   if (!validator.isActive) return `Validator is already deregistered: ${accountId}`;
   if (validatorSet.activeCount() <= 1) {
     return 'The last active validator cannot deregister; the chain would have nobody to sign blocks';
+  }
+  // Found not human, and kept seated only so the set stays above the
+  // liveness floor: the court removes it, and takes its bonded stake, as soon
+  // as that is safe (court/settlement.ts removeConvictedValidators). Leaving
+  // on its own would walk the stake out through unbonding.
+  if (db.prepare('SELECT 1 FROM court_validator_removals WHERE account_id = ?').get(accountId)) {
+    return 'The court found this validator not human; it is removed, and its stake taken, as soon as enough other validators are active';
   }
   const account = getAccount(db, accountId);
   if (!account) return `Account vanished: ${accountId}`;

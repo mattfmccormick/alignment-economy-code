@@ -19,6 +19,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
+import { proveTestBlock, testVrfPublicKey } from './helpers/block-vrf.js';
 import { initializeSchema } from '../src/db/schema.js';
 import { seedParams } from '../src/config/params.js';
 import { runTransaction } from '../src/db/connection.js';
@@ -86,7 +87,7 @@ function seatValidators(db: DatabaseSync, count: number): Handle[] {
     registerValidator(db, {
       accountId: a.account.id,
       nodePublicKey: identity.publicKey,
-      vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
+      vrfPublicKey: testVrfPublicKey(a.account.id),
       stake: pts(200),
       now: 1_700_000_000,
     });
@@ -346,11 +347,11 @@ describe('catch-up sync needs proof each block was finalized', () => {
     const genesis = db.prepare('SELECT hash FROM blocks WHERE number = 0').get() as { hash: string };
     const ts = Math.floor(Date.now() / 1000) - 30;
     const merkleRoot = computeMerkleRoot([]);
-    return {
+    return proveTestBlock(db, {
       number: 1, day: 1, timestamp: ts, previousHash: genesis.hash,
       hash: computeBlockHash(1, genesis.hash, ts, merkleRoot, 1, null),
       merkleRoot, transactionCount: 0, rebaseEvent: null, txIds: [], transactions: [],
-    };
+    });
   }
 
   function certFor(env: ReturnType<typeof setup>, b: IncomingBlockPayload): CommitCertificate {

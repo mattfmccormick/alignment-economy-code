@@ -8,6 +8,7 @@ import type { CourtOpVoteCommit, CourtOpVoteReveal, JuryVote } from './court-ope
 import { chainBinding } from './court-operation.js';
 import { getCourtCase } from './case-apply.js';
 import { computeVoteCommitment } from './vote-commitment.js';
+import { getAccount } from '../core/account.js';
 
 export interface SeatedJuror {
   jurorAccountId: string;
@@ -15,14 +16,23 @@ export interface SeatedJuror {
   seat: number;
   stake: bigint;
   seatedAt: number;
+  /** Could not post the full juror stake at seating (jury.ts). */
+  stakeShort: boolean;
 }
 
 export function seatedJurors(db: DatabaseSync, caseId: string, round: number): SeatedJuror[] {
   return (
     db
-      .prepare('SELECT juror_account_id, miner_id, seat, stake, seated_at FROM court_jurors WHERE case_id = ? AND round = ? ORDER BY seat')
-      .all(caseId, round) as Array<{ juror_account_id: string; miner_id: string; seat: number; stake: string; seated_at: number }>
-  ).map((r) => ({ jurorAccountId: r.juror_account_id, minerId: r.miner_id, seat: r.seat, stake: BigInt(r.stake), seatedAt: r.seated_at }));
+      .prepare('SELECT juror_account_id, miner_id, seat, stake, seated_at, stake_short FROM court_jurors WHERE case_id = ? AND round = ? ORDER BY seat')
+      .all(caseId, round) as Array<{ juror_account_id: string; miner_id: string; seat: number; stake: string; seated_at: number; stake_short: number }>
+  ).map((r) => ({
+    jurorAccountId: r.juror_account_id,
+    minerId: r.miner_id,
+    seat: r.seat,
+    stake: BigInt(r.stake),
+    seatedAt: r.seated_at,
+    stakeShort: r.stake_short === 1,
+  }));
 }
 
 export interface VoteRow {
@@ -51,9 +61,16 @@ function isSeated(db: DatabaseSync, caseId: string, round: number, accountId: st
   return Boolean(db.prepare('SELECT 1 FROM court_jurors WHERE case_id = ? AND round = ? AND juror_account_id = ?').get(caseId, round, accountId));
 }
 
+/** A closed account (found not human, say) has no say in another case, whatever seat it held. */
+function closedAccountProblem(db: DatabaseSync, accountId: string): string | null {
+  return getAccount(db, accountId)?.isActive === true ? null : 'a closed account cannot vote';
+}
+
 export function voteCommitProblem(db: DatabaseSync, op: CourtOpVoteCommit, now: number): string | null {
   const c = getCourtCase(db, op.caseId);
   if (!c) return 'case not found';
+  const closed = closedAccountProblem(db, op.accountId);
+  if (closed) return closed;
   if (c.status !== 'voting' || c.round !== op.round) return 'this case is not taking votes for that round';
   if (!isSeated(db, op.caseId, op.round, op.accountId)) return 'only a seated juror can vote';
   if (c.commitDeadline === null || now > c.commitDeadline) return 'the voting window has closed';
@@ -76,6 +93,8 @@ export function applyVoteCommit(db: DatabaseSync, op: CourtOpVoteCommit, now: nu
 export function voteRevealProblem(db: DatabaseSync, op: CourtOpVoteReveal, now: number): string | null {
   const c = getCourtCase(db, op.caseId);
   if (!c) return 'case not found';
+  const closed = closedAccountProblem(db, op.accountId);
+  if (closed) return closed;
   if (c.status !== 'revealing' || c.round !== op.round) return 'votes for that round are not being revealed now';
   if (c.revealDeadline === null || now > c.revealDeadline) return 'the reveal window has closed';
   const row = db

@@ -31,6 +31,7 @@ import { join } from 'node:path';
 import { generateKeyPair, deriveAccountId } from '../core/crypto.js';
 import { generateNodeIdentity } from '../network/node-identity.js';
 import { Ed25519VrfProvider } from '../core/consensus/Ed25519VrfProvider.js';
+import { vrfPublicKeyProblem } from '../core/consensus/ecvrf.js';
 import { MIN_VALIDATOR_STAKE } from '../core/consensus/registration.js';
 import { PRECISION } from '../core/constants.js';
 import {
@@ -320,6 +321,9 @@ export function buildGenesisSpecFromPublicKeys(opts: BuildGenesisSpecOptions): G
         throw new Error(`${label}.${field} must be 64 lower-case hex characters`);
       }
     }
+    // Refused here, before anyone shares the file, rather than when a node loads it.
+    const vrfKey = vrfPublicKeyProblem(v.vrfPublicKey);
+    if (vrfKey) throw new Error(`${label}: ${vrfKey}`);
     return validatorAccount(v, amounts);
   });
 

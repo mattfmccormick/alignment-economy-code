@@ -482,6 +482,8 @@ export class AENodeRunner {
         accountId: this.config.bftLocalAccountId ?? null,
         consensusMode: 'bft',
         blockIntervalMs: this.config.blockIntervalMs,
+        // Deferred like getPeerCount: the producer starts after the API.
+        proposing: () => this.bftBlockProducer?.proposingStatus() ?? null,
       },
       // Deferred, same reason as txBroadcaster above: startApiServer runs before
       // startP2P, so this.p2pNode does not exist yet. Returns 0 until the P2P
@@ -624,6 +626,11 @@ export class AENodeRunner {
             accountId: localAccountId,
             publicKey: this.nodeIdentity.publicKey,
             secretKey: this.nodeIdentity.secretKey,
+            // Proves each block this node proposes (core/consensus/block-vrf.ts).
+            // An active validator whose key is missing or does not match the
+            // registered vrfPublicKey votes but never proposes; as the only
+            // active validator it stops consensus once caught up (BftBlockProducer).
+            vrfSecretKey: this.nodeIdentity.vrf?.secretKey,
           }
         : undefined,
       day: state.currentDay,

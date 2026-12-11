@@ -32,6 +32,7 @@ import {
   type ParamChange,
 } from '../../src/core/consensus/param-change.js';
 import type { IncomingBlockPayload, WireTransaction } from '../../src/network/block-validator.js';
+import { proveTestBlock, rememberVrfKey } from './block-vrf.js';
 
 export interface Member {
   id: string;
@@ -61,6 +62,7 @@ export function stateChainNetwork(opts: {
     genesisTimestamp: opts.genesisTimestamp,
     protocolParams: { ...SMALL_NETWORK_PARAMS },
   });
+  for (const ks of set.keystores) rememberVrfKey(ks.accountId, ks.vrf.secretKey);
   const kp = generateKeyPair();
   const alice = { id: deriveAccountId(kp.publicKey), pub: kp.publicKey, priv: kp.privateKey };
   const raw = JSON.parse(JSON.stringify(set.spec)) as { accounts: unknown[] };
@@ -153,7 +155,8 @@ export function nextStateChainBlock(
     h(lanes.paramChanges, computeParamChangesHash),
     parentStateRoot,
   );
-  return {
+  // Named and VRF-proven by its round-0 proposer (helpers/block-vrf.ts).
+  return proveTestBlock(db, {
     number: head.number + 1,
     day: 1,
     timestamp,
@@ -169,7 +172,7 @@ export function nextStateChainBlock(
     parentStateTables,
     ...(parentCertificate ? { parentCertificate } : {}),
     ...lanes,
-  };
+  });
 }
 
 /**

@@ -87,6 +87,27 @@ describe('W3: accuracy-weighted proposer selection', () => {
     }
   });
 
+  it('proposer weights read consensus tables only: a stray legacy verification-assignment row changes nothing', () => {
+    // miner_verification_assignments is outside the state root, so a weight
+    // that read it could differ between nodes unnoticed, and so would the
+    // round-8 live draw (proposer-roster.ts).
+    const db = freshDb();
+    const acct = createAccount(db, 'individual', 1, 100);
+    registerMiner(db, acct.account.id, { id: 'miner-1', now: 1 });
+    const set = new SqliteValidatorSet(db);
+    set.insert({ accountId: acct.account.id, nodePublicKey: 'n1', vrfPublicKey: 'v1', stake: 100n, registeredAt: 0 });
+    const before = set.listActive()[0].proposerWeight;
+    for (let i = 0; i < 5; i++) {
+      db.prepare(
+        "INSERT INTO miner_verification_assignments (id, miner_id, panel_id, assigned_at, deadline, completed, missed) VALUES (?, 'miner-1', ?, 1, 2, 1, 1)",
+      ).run(`stray-${i}`, `panel-${i}`);
+    }
+    assert.equal(set.listActive()[0].proposerWeight, before);
+    // Jury accuracy (court settlement, a consensus table) still moves it.
+    db.prepare("INSERT INTO miner_jury_service (id, miner_id, case_id, called_at, voted, vote_matched_verdict) VALUES ('s-1', 'miner-1', 'case-1', 1, 1, 0)").run();
+    assert.equal(set.listActive()[0].proposerWeight, 1n);
+  });
+
   it('SqliteValidatorSet.listActive populates proposerWeight from accuracy', () => {
     const db = freshDb();
     const set = new SqliteValidatorSet(db);

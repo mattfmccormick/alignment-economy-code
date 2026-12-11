@@ -145,6 +145,12 @@ export interface LocalValidator {
   publicKey: string;
   /** Hex Ed25519 secret key (32 bytes). */
   secretKey: string;
+  /**
+   * Hex secret key (32 bytes) of the validator's registered vrfPublicKey. The
+   * block producer proves each block it proposes with it
+   * (core/consensus/block-vrf.ts); the round controller never reads it.
+   */
+  vrfSecretKey?: string;
 }
 
 export interface TimeoutConfig {
@@ -195,6 +201,14 @@ export interface RoundControllerConfig {
    */
   proposerSeed: string;
   /**
+   * Who proposes (height, round), or null when that round has no proposer.
+   * The node supplies the chain's rule (core/consensus/proposer-roster.ts
+   * scheduledProposer: a draw from the epoch's fixed roster). Without it,
+   * the draw is from the live active set with proposerSeed (unit tests that
+   * run consensus over an in-memory validator set).
+   */
+  proposerFor?: (height: number, round: number) => ValidatorInfo | null;
+  /**
    * Local validator credentials. Omit to run in follower mode (track
    * votes + commit when we see quorum, but never emit broadcast-vote /
    * broadcast-proposal).
@@ -202,11 +216,12 @@ export interface RoundControllerConfig {
   localValidator?: LocalValidator;
   /**
    * Called when local node is the proposer for this round. Returns the
-   * blockHash this controller should put up for vote. Required if you want
+   * blockHash this controller should put up for vote, or null when it cannot
+   * make one (it then prevotes NIL at once). Required if you want
    * the controller to emit broadcast-proposal — without it, even a
    * proposing validator just waits for the propose-timeout to fire NIL.
    */
-  blockProvider?: () => string;
+  blockProvider?: () => string | null;
   /** Timeout durations in ms. */
   timeouts?: Partial<TimeoutConfig>;
   /** Injectable clock (seconds) for deterministic tests. */
@@ -269,7 +284,7 @@ export interface RoundControllerConfig {
    * Returns invalid for missing content too — without content we can't
    * validate, so safer to vote NIL than to vote blind.
    */
-  validateBlockContent?: (blockHash: string) => { valid: boolean; error?: string };
+  validateBlockContent?: (blockHash: string, round: number) => { valid: boolean; error?: string };
 
   /**
    * The chain this round's votes and proposals are signed for (chainDomainFor
@@ -305,8 +320,9 @@ export class RoundController {
 
   private readonly validators: IValidatorSet;
   private readonly proposerSeed: string;
+  private readonly proposerFor: ((height: number, round: number) => ValidatorInfo | null) | undefined;
   private readonly localValidator: LocalValidator | undefined;
-  private readonly blockProvider: (() => string) | undefined;
+  private readonly blockProvider: (() => string | null) | undefined;
   private readonly timeouts: TimeoutConfig;
   private readonly nowSec: () => number;
 
@@ -322,7 +338,7 @@ export class RoundController {
   private readonly priorPolka: PolkaState | undefined;
   /** Content-level validation gate (Session 45). Optional. */
   private readonly validateBlockContent:
-    | ((blockHash: string) => { valid: boolean; error?: string })
+    | ((blockHash: string, round: number) => { valid: boolean; error?: string })
     | undefined;
   private readonly chainDomain: string | undefined;
   private readonly beforeSign: ((msg: SignedSlot) => boolean) | undefined;
@@ -332,6 +348,7 @@ export class RoundController {
     this.round = config.round;
     this.validators = config.validatorSet;
     this.proposerSeed = config.proposerSeed;
+    this.proposerFor = config.proposerFor;
     this.localValidator = config.localValidator;
     this.blockProvider = config.blockProvider;
     this.timeouts = { ...DEFAULT_TIMEOUTS, ...config.timeouts };
@@ -393,6 +410,7 @@ export class RoundController {
 
   /** Current proposer for this (height, round). */
   getExpectedProposer(): ValidatorInfo | null {
+    if (this.proposerFor) return this.proposerFor(this.height, this.round);
     return selectProposer(
       this.validators.listActive(),
       this.height,
@@ -431,8 +449,14 @@ export class RoundController {
     const actions: RoundAction[] = [];
 
     const proposer = this.getExpectedProposer();
+    if (proposer === null) {
+      // Nobody is scheduled for this round (proposer-roster.ts: the drawn
+      // roster entry has left the set). Every node works that out the same
+      // way, so there is no proposal to wait for: prevote NIL at once instead
+      // of sitting out the propose timeout, and the next round draws again.
+      return this.onProposeTimeout();
+    }
     if (
-      proposer &&
       this.localValidator &&
       proposer.accountId === this.localValidator.accountId &&
       proposer.nodePublicKey === this.localValidator.publicKey &&
@@ -440,6 +464,11 @@ export class RoundController {
     ) {
       // We're the proposer for this round — build, sign, broadcast.
       const blockHash = this.blockProvider();
+      if (blockHash === null) {
+        // Scheduled, but this node cannot make a block (BftBlockProducer: no
+        // VRF key matching its seat). No proposal will come: prevote NIL now.
+        return this.onProposeTimeout();
+      }
       if (!this.maySign('proposal', blockHash)) {
         // This key already signed something conflicting for this round
         // (before a restart). Wait like any other validator instead.
@@ -687,7 +716,7 @@ export class RoundController {
     // grounds (e.g., timestamp drift). Failed validation downgrades to
     // NIL. Missing validator → no gate, behave as before.
     if (effectiveHash !== null && this.validateBlockContent) {
-      const r = this.validateBlockContent(effectiveHash);
+      const r = this.validateBlockContent(effectiveHash, this.round);
       if (!r.valid) effectiveHash = null;
     }
 
@@ -748,7 +777,7 @@ export class RoundController {
     // we can't validate. NIL precommits don't form locks, so a locked
     // validator who downgrades here keeps their existing priorLock.
     if (effectiveHash !== null && this.validateBlockContent) {
-      const r = this.validateBlockContent(effectiveHash);
+      const r = this.validateBlockContent(effectiveHash, this.round);
       if (!r.valid) effectiveHash = null;
     }
 

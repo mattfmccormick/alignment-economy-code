@@ -41,6 +41,7 @@ import {
   type IncomingBlockPayload,
 } from '../src/network/block-validator.js';
 import { PRECISION } from '../src/core/constants.js';
+import { proveTestBlock } from './helpers/block-vrf.js';
 
 function freshDb(): DatabaseSync {
   const db = new DatabaseSync(':memory:');
@@ -57,6 +58,7 @@ function pts(n: number): bigint {
 interface ValidatorHandle {
   accountId: string;
   identity: NodeIdentity;
+  vrfSecretKey: string;
 }
 
 function setupValidators(count: number): {
@@ -73,13 +75,14 @@ function setupValidators(count: number): {
       acct.account.id,
     );
     const identity = generateNodeIdentity();
+    const vrf = Ed25519VrfProvider.generateKeyPair();
     registerValidator(db, {
       accountId: acct.account.id,
       nodePublicKey: identity.publicKey,
-      vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
+      vrfPublicKey: vrf.publicKey,
       stake: pts(200),
     });
-    validators.push({ accountId: acct.account.id, identity });
+    validators.push({ accountId: acct.account.id, identity, vrfSecretKey: vrf.secretKey });
   }
   return { db, set: new SqliteValidatorSet(db), validators };
 }
@@ -106,6 +109,8 @@ function buildPayload(
     txIds?: string[];
     timestamp?: number;
     parentCertificate?: CommitCertificate;
+    /** Names the block's proposer and carries its VRF proof (core/consensus/block-vrf.ts). */
+    proposer?: ValidatorHandle;
   } = {},
 ): IncomingBlockPayload {
   const prev = getLatestBlock(db);
@@ -122,7 +127,7 @@ function buildPayload(
     ? computeCertHash(opts.parentCertificate)
     : null;
   const hash = computeBlockHash(number, previousHash, timestamp, merkleRoot, day, prevCommitCertHash);
-  return {
+  const payload: IncomingBlockPayload = {
     number,
     day,
     timestamp,
@@ -136,6 +141,7 @@ function buildPayload(
     parentCertificate: opts.parentCertificate,
     prevCommitCertHash,
   };
+  return opts.proposer ? proveTestBlock(db, payload, { proposer: opts.proposer }) : payload;
 }
 
 describe('Phase 28: CommitCertificate-in-block integration', () => {
@@ -161,7 +167,7 @@ describe('Phase 28: CommitCertificate-in-block integration', () => {
       localAccountId: v.accountId,
       localNodePublicKey: v.identity.publicKey,
     });
-    const payload = buildPayload(db);
+    const payload = buildPayload(db, { proposer: env.validators[0] });
     const result = validateIncomingBlock(db, consensus, payload, v.accountId, v.identity.publicKey, {
       bftValidatorSet: env.set,
     });
@@ -182,7 +188,7 @@ describe('Phase 28: CommitCertificate-in-block integration', () => {
       localNodePublicKey: v.identity.publicKey,
     });
 
-    const payload = buildPayload(db); // number = 1 (parent = genesis)
+    const payload = buildPayload(db, { proposer: env.validators[0] }); // number = 1 (parent = genesis)
     const result = validateIncomingBlock(
       db,
       consensus,
@@ -216,7 +222,7 @@ describe('Phase 28: CommitCertificate-in-block integration', () => {
       precommits: env.validators.slice(0, 3).map((vv) => precommit(vv, 1, block1.hash, chainDomainFor(db))),
     };
 
-    const payload = buildPayload(db, { parentCertificate: cert });
+    const payload = buildPayload(db, { parentCertificate: cert, proposer: env.validators[0] });
     const result = validateIncomingBlock(
       db,
       consensus,
@@ -242,7 +248,7 @@ describe('Phase 28: CommitCertificate-in-block integration', () => {
       localNodePublicKey: v.identity.publicKey,
     });
 
-    const payload = buildPayload(db); // no parentCertificate
+    const payload = buildPayload(db, { proposer: env.validators[0] }); // no parentCertificate
     const result = validateIncomingBlock(
       db,
       consensus,
@@ -276,7 +282,7 @@ describe('Phase 28: CommitCertificate-in-block integration', () => {
       precommits: env.validators.slice(0, 3).map((vv) => precommit(vv, 99, block1.hash, chainDomainFor(db))),
     };
 
-    const payload = buildPayload(db, { parentCertificate: cert });
+    const payload = buildPayload(db, { parentCertificate: cert, proposer: env.validators[0] });
     const result = validateIncomingBlock(
       db,
       consensus,
@@ -312,7 +318,7 @@ describe('Phase 28: CommitCertificate-in-block integration', () => {
       precommits: env.validators.slice(0, 3).map((vv) => precommit(vv, 1, wrongHash, chainDomainFor(db))),
     };
 
-    const payload = buildPayload(db, { parentCertificate: cert });
+    const payload = buildPayload(db, { parentCertificate: cert, proposer: env.validators[0] });
     const result = validateIncomingBlock(
       db,
       consensus,
@@ -347,7 +353,7 @@ describe('Phase 28: CommitCertificate-in-block integration', () => {
       precommits: env.validators.slice(0, 2).map((vv) => precommit(vv, 1, block1.hash, chainDomainFor(db))),
     };
 
-    const payload = buildPayload(db, { parentCertificate: cert });
+    const payload = buildPayload(db, { parentCertificate: cert, proposer: env.validators[0] });
     const result = validateIncomingBlock(
       db,
       consensus,
@@ -392,7 +398,7 @@ describe('Phase 28: CommitCertificate-in-block integration', () => {
       precommits: validPrecommits,
     };
 
-    const payload = buildPayload(db, { parentCertificate: cert });
+    const payload = buildPayload(db, { parentCertificate: cert, proposer: env.validators[0] });
     const result = validateIncomingBlock(
       db,
       consensus,
@@ -440,7 +446,7 @@ describe('Phase 28: CommitCertificate-in-block integration', () => {
       ),
     };
 
-    const payload = buildPayload(db, { parentCertificate: cert });
+    const payload = buildPayload(db, { parentCertificate: cert, proposer: env.validators[0] });
 
     // Without skipCertTimestampWindow → fails because precommits are stale
     const failing = validateIncomingBlock(

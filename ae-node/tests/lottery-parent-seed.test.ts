@@ -9,6 +9,11 @@
 //   1. changing the CURRENT block's hash does not change the winner, and
 //   2. changing the PARENT block's hash can.
 // Both while staying fully deterministic (same inputs -> same winner).
+//
+// Since every block carries its proposer's VRF proof, the seed is the parent's
+// VRF output, not its hash (a proof can be re-randomized without changing its
+// output, so the parent's proposer could otherwise grind the parent hash with no
+// content change). A parent without a proof (hand-built here) seeds with its hash.
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -19,13 +24,15 @@ import { createAccount, updateBalance } from '../src/core/account.js';
 import { registerMiner, setMinerTier } from '../src/mining/registration.js';
 import { distributeFeesPublicLottery } from '../src/mining/rewards.js';
 import { PRECISION } from '../src/core/constants.js';
+import { proveBlockVrf } from '../src/core/consensus/block-vrf.js';
+import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js';
 
 function pts(n: number): bigint {
   return BigInt(Math.round(n * Number(PRECISION)));
 }
 
-/** A DB with a genesis block and a block 1 whose hash we control (the parent). */
-function dbWithParentHash(parentHash: string): DatabaseSync {
+/** A DB with a genesis block and a block 1 whose hash (and VRF proof) we control (the parent). */
+function dbWithParentHash(parentHash: string, vrfProof: string | null = null): DatabaseSync {
   const db = new DatabaseSync(':memory:');
   db.exec('PRAGMA foreign_keys = ON');
   initializeSchema(db);
@@ -37,9 +44,9 @@ function dbWithParentHash(parentHash: string): DatabaseSync {
   ).run();
   // block 1 = the parent of block 2, with a caller-controlled hash
   db.prepare(
-    `INSERT INTO blocks (number, day, timestamp, previous_hash, hash, merkle_root, transaction_count)
-     VALUES (1, 1, 1700000001, 'genesis', ?, 'm', 0)`,
-  ).run(parentHash);
+    `INSERT INTO blocks (number, day, timestamp, previous_hash, hash, merkle_root, transaction_count, proposer_id, vrf_proof)
+     VALUES (1, 1, 1700000001, 'genesis', ?, 'm', 0, ?, ?)`,
+  ).run(parentHash, vrfProof === null ? null : 'validator-1', vrfProof);
   return db;
 }
 
@@ -106,6 +113,28 @@ describe('fee lottery seeds on the parent hash (audit #17)', () => {
     );
     a.close();
     b.close();
+  });
+
+  it("seeds on the parent's VRF output: the parent's hash alone does not move the winner, its proof does", () => {
+    const key = Ed25519VrfProvider.generateKeyPair().secretKey;
+    const proofA = proveBlockVrf(key, 'test-domain', 1, 0, 'seed-a');
+    // Same proof, six different parent hashes (what a parent proposer grinding
+    // its block's hash, or re-randomizing its proof, could produce): one winner.
+    const sameProof = new Set<string>();
+    for (const parent of ['H-1', 'H-2', 'H-3', 'H-4', 'H-5', 'H-6']) {
+      const db = dbWithParentHash(parent, proofA);
+      sameProof.add(winnerAccountAt(db, makeTier2Miners(db, 5), 2, 'same-current-hash'));
+      db.close();
+    }
+    assert.equal(sameProof.size, 1, "the parent's hash must not pick the winner once the parent carries a VRF proof");
+    // Different outputs (proofs over different inputs) do move it.
+    const byProof = new Set<string>();
+    for (let i = 0; i < 6; i++) {
+      const db = dbWithParentHash('H-same', proveBlockVrf(key, 'test-domain', 1, 0, `seed-${i}`));
+      byProof.add(winnerAccountAt(db, makeTier2Miners(db, 5), 2, 'same-current-hash'));
+      db.close();
+    }
+    assert.ok(byProof.size > 1, "different VRF outputs should be able to select different winners");
   });
 
   it('the winner CAN change when the PARENT hash differs', () => {

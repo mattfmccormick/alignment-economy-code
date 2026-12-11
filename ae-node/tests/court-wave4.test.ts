@@ -27,7 +27,7 @@ import {
 } from '../src/court/court-operation.js';
 import { selectCourtOperationsForBlock } from '../src/court/admission.js';
 import { chainBinding, deriveCaseId } from '../src/court/court-operation.js';
-import { ARGUMENT_RETENTION_DAYS, getCourtCase, MAX_TEXT_CHARS_PER_PARTY, validateCourtOperationApplicable } from '../src/court/case-apply.js';
+import { ARGUMENT_RETENTION_DAYS, getCourtCase, JURY_SEED_BLOCKS, MAX_TEXT_CHARS_PER_PARTY, validateCourtOperationApplicable } from '../src/court/case-apply.js';
 import { courtArgumentContentHash } from '../src/court/argument-hash.js';
 import { eligibleJurors, jurySeed, MAX_JURY_DRAWS_PER_BLOCK } from '../src/court/jury.js';
 import { PRECISION } from '../src/core/constants.js';
@@ -203,7 +203,7 @@ describe('3. a freeze is never free', () => {
     assert.equal(validateCourtOperationApplicable(db2, op2, op2.timestamp), null);
   });
 
-  it('a dismissal costs the challenger the minimum stake and blocks refiling for the cooldown', () => {
+  it('a dismissal costs the challenger the minimum stake (into the fee pool) and blocks refiling for the cooldown', () => {
     const net = makeCourtNetwork({ jurors: 3 });
     const nodes = [openCourtNode(net), openCourtNode(net)];
     const alice = net.actor('alice').accountId;
@@ -212,11 +212,14 @@ describe('3. a freeze is never free', () => {
     const caseId = openOn(net, nodes);
     for (const db of nodes) db.exec("UPDATE miners SET is_active = 0 WHERE id LIKE 'miner-juror-%'");
     commitCourt(nodes, { advance: 120 });
-    advanceBlocks(nodes, 4);
+    advanceBlocks(nodes, JURY_SEED_BLOCKS + 1);
     assert.equal(caseRow(nodes[0], caseId).status, 'dismissed');
     const fee = 100n * PRECISION;
-    assert.equal(balances(nodes[0], alice).earned, before.alice.earned - fee);
-    assert.equal(balances(nodes[0], bob).earned, before.bob.earned + fee);
+    // alice is the only miner left: the fee pool pays her own fee back to her as
+    // a miner reward. What matters here is that the defendant gets nothing.
+    const aliceLoss = before.alice.earned - balances(nodes[0], alice).earned;
+    assert.ok(aliceLoss >= 0n && aliceLoss <= fee);
+    assert.equal(balances(nodes[0], bob).earned, before.bob.earned);
     for (const db of nodes) db.exec("UPDATE miners SET is_active = 1 WHERE id LIKE 'miner-juror-%'");
     const again = fileOp(net, nodes[0], 'alice', 'bob');
     assert.match(String(validateCourtOperationApplicable(nodes[0], again, again.timestamp)), /ended without a verdict recently/);
@@ -259,7 +262,7 @@ describe('5. the jury cannot be shaped after the seed is known', () => {
     commitCourt(nodes, { court: [net.sign(nodes[0], 'bob', { type: 'court_demand_trial', caseId })] });
     // Between the move and the draw, juror-1 vouches for bob.
     vouchRow(nodes, net, 'juror-1', 'bob');
-    advanceBlocks(nodes, 4);
+    advanceBlocks(nodes, JURY_SEED_BLOCKS + 1);
     const row = caseRow(nodes[0], caseId);
     assert.equal(row.status, 'voting', 'drawn from the snapshot, not dismissed');
     const seated = (nodes[0].prepare('SELECT juror_account_id FROM court_jurors WHERE case_id = ?').all(caseId) as Array<{ juror_account_id: string }>).map((r) => r.juror_account_id);
@@ -276,25 +279,30 @@ describe('5. the jury cannot be shaped after the seed is known', () => {
     // 18 more miners sign up after the move: with them the pool would be 21
     // (a jury of 7), and any of them could be drawn.
     for (const db of nodes) for (const n of late) registerMiner(db, net.actor(n).accountId, { id: `miner-${n}`, now: getLatestBlock(db)!.timestamp });
-    advanceBlocks(nodes, 4);
+    advanceBlocks(nodes, JURY_SEED_BLOCKS + 1);
     assert.equal(caseRow(nodes[0], caseId).status, 'voting');
     const seated = (nodes[0].prepare('SELECT juror_account_id FROM court_jurors WHERE case_id = ? ORDER BY juror_account_id').all(caseId) as Array<{ juror_account_id: string }>).map((r) => r.juror_account_id);
     assert.deepEqual(seated, ids(net, ['juror-1', 'juror-2', 'juror-3']).sort());
     assert.deepEqual(courtState(nodes[1]), courtState(nodes[0]));
   });
 
-  it('the seed is not the seed block alone: it also takes the sealed certificate of that block', () => {
+  it('the seed is the seed blocks\' VRF outputs alone: neither a seed block\'s hash nor the certificate sealed after it moves the jury', () => {
     const net = makeCourtNetwork({ jurors: 6 });
     const a = openCourtNode(net);
     const b = openCourtNode(net);
     const caseId = openOn(net, [a, b]);
     commitCourt([a, b], { court: [net.sign(a, 'bob', { type: 'court_demand_trial', caseId })] });
-    advanceBlocks([a, b], 3); // up to seed + 1: same blocks on both copies
+    advanceBlocks([a, b], JURY_SEED_BLOCKS); // up to the last seed block: same blocks on both copies
     const seedHeight = caseRow(a, caseId).jury_seed_height as number;
-    // The two copies differ only in the certificate sealed after the seed block.
-    a.prepare('UPDATE blocks SET prev_commit_cert_hash = ? WHERE number = ?').run('11'.repeat(32), seedHeight + 1);
-    b.prepare('UPDATE blocks SET prev_commit_cert_hash = ? WHERE number = ?').run('22'.repeat(32), seedHeight + 1);
-    assert.notEqual(jurySeed(a, getCourtCase(a, caseId)!, 1), jurySeed(b, getCourtCase(b, caseId)!, 1));
+    assert.equal(getLatestBlock(a)!.number, seedHeight);
+    assert.notEqual(jurySeed(a, getCourtCase(a, caseId)!, 1), null);
+    // The copies differ in everything about the seed block but its proof:
+    // its stored hash and the certificate a later block seals over it.
+    a.prepare('UPDATE blocks SET hash = ? WHERE number = ?').run('11'.repeat(32), seedHeight);
+    b.prepare('UPDATE blocks SET hash = ? WHERE number = ?').run('22'.repeat(32), seedHeight);
+    a.prepare('UPDATE blocks SET prev_commit_cert_hash = ? WHERE number = ?').run('33'.repeat(32), seedHeight);
+    b.prepare('UPDATE blocks SET prev_commit_cert_hash = ? WHERE number = ?').run('44'.repeat(32), seedHeight);
+    assert.equal(jurySeed(a, getCourtCase(a, caseId)!, 1), jurySeed(b, getCourtCase(b, caseId)!, 1));
   });
 });
 
@@ -308,7 +316,7 @@ describe('9. jury draws are capped per block', () => {
     const caseIds = files.map((f) => deriveCaseId(f, chainBinding(nodes[0])));
     commitCourt(nodes, { court: defendants.map((d, i) => net.sign(nodes[0], d, { type: 'court_demand_trial', caseId: caseIds[i] })) });
     const seated = () => caseIds.filter((id) => caseRow(nodes[0], id).status === 'voting').length;
-    advanceBlocks(nodes, 3);
+    advanceBlocks(nodes, JURY_SEED_BLOCKS);
     assert.equal(seated(), 0);
     commitCourt(nodes);
     assert.equal(seated(), MAX_JURY_DRAWS_PER_BLOCK);
@@ -474,7 +482,7 @@ describe('10. a guilty last validator', () => {
     commitCourt(nodes, { court: [op] });
     const caseId = deriveCaseId(op, chainBinding(nodes[0]));
     commitCourt(nodes, { advance: 120 }); // the response window closes
-    for (let i = 0; i < 5 && caseRow(nodes[0], caseId).status === 'jury_pending'; i++) commitCourt(nodes);
+    for (let i = 0; i < 24 && caseRow(nodes[0], caseId).status === 'jury_pending'; i++) commitCourt(nodes);
     const jury = (nodes[0].prepare('SELECT juror_account_id FROM court_jurors WHERE case_id = ?').all(caseId) as Array<{ juror_account_id: string }>).map(
       (r) => [...net.actors.values()].find((a) => a.accountId === r.juror_account_id)!.name,
     );
@@ -508,10 +516,11 @@ describe('11. a frozen challenger cannot pay anyone out of their stakes', () => 
     return { net, nodes, caseA, caseB, bob, bobBefore };
   }
 
-  it('the share owed to the defendant is held while the challenger is frozen, and taken if the challenger is found not human', () => {
+  it('the share owed to the defendant is held while the challenger is frozen, and paid first if the challenger is found not human', () => {
     const { net, nodes, caseB, bob, bobBefore } = setup();
     assert.equal(balances(nodes[0], bob).earned, bobBefore, 'nothing paid yet');
     const held = nodes[0].prepare('SELECT holder_id, recipient_id, amount FROM court_deferred_payouts').all() as Array<{ holder_id: string; recipient_id: string; amount: string }>;
+    const amount = BigInt(held[0].amount);
     assert.equal(held.length, 1);
     assert.equal(held[0].holder_id, net.actor('alice').accountId);
     assert.equal(held[0].recipient_id, bob);
@@ -520,7 +529,8 @@ describe('11. a frozen challenger cannot pay anyone out of their stakes', () => 
     vote(net, nodes, caseB, Object.fromEntries(jury.map((n) => [n, 'not_human' as const])));
     commitCourt(nodes, { advance: 120 });
     assert.equal(caseRow(nodes[0], caseB).final_verdict, 'guilty');
-    assert.equal(balances(nodes[0], bob).earned, bobBefore, 'the accomplice never collects');
+    // Another verdict awarded it: paid before alice's points are taken (wave 5, item 9).
+    assert.equal(balances(nodes[0], bob).earned, bobBefore + amount);
     assert.equal(nodes[0].prepare('SELECT COUNT(*) AS n FROM court_deferred_payouts').get()!.n, 0);
     assert.deepEqual(balances(nodes[0], net.actor('alice').accountId), { earned: 0n, locked: 0n });
     assert.deepEqual(courtState(nodes[1]), courtState(nodes[0]));
@@ -565,7 +575,7 @@ describe('6. open cases carry across a continuation genesis', () => {
     const caseB = openOn(net, [old], 'alice', 'carol');
     commitCourt([old], { court: [net.sign(old, 'carol', { type: 'court_demand_trial', caseId: caseB })] });
     const head = getLatestBlock(old)!;
-    assert.equal(caseRow(old, caseB).jury_seed_height, head.number + 2);
+    assert.equal(caseRow(old, caseB).jury_seed_height, head.number + JURY_SEED_BLOCKS);
     const filedA = caseRow(old, caseA).filed_height as number;
 
     const spec = validateGenesisSpec(
@@ -574,16 +584,22 @@ describe('6. open cases carry across a continuation genesis', () => {
     const nodes = [openContinuationNode(spec, old), openContinuationNode(spec, old)];
     for (const db of nodes) {
       assert.equal(caseRow(db, caseA).status, 'jury_pending');
-      assert.equal(caseRow(db, caseA).jury_seed_height, 2);
+      assert.equal(caseRow(db, caseA).jury_seed_height, JURY_SEED_BLOCKS);
       assert.equal(caseRow(db, caseA).filed_height, filedA - head.number);
-      assert.equal(caseRow(db, caseB).jury_seed_height, 2);
+      assert.equal(caseRow(db, caseB).jury_seed_height, JURY_SEED_BLOCKS);
       assert.equal(db.prepare('SELECT COUNT(*) AS n FROM court_votes WHERE case_id = ?').get(caseA)!.n, 0);
       assert.equal(db.prepare('SELECT COUNT(*) AS n FROM court_jurors WHERE case_id = ?').get(caseA)!.n, 0);
-      for (const n of jury) assert.equal(balances(db, net.actor(n).accountId).locked, lockedBefore.get(n)!, `${n}: stake back in full`);
+      // Stake back in full; what is still locked beyond that is its one escrow, kept for the pools now fixed (case B's, carried; case A's, new).
+      const escrow = (id: string) =>
+        BigInt((db.prepare('SELECT amount FROM court_juror_escrow WHERE account_id = ?').get(id) as { amount: string } | undefined)?.amount ?? '0');
+      for (const n of jury) {
+        const id = net.actor(n).accountId;
+        assert.equal(balances(db, id).locked, lockedBefore.get(n)! + escrow(id), `${n}: stake back in full`);
+      }
     }
     assert.deepEqual(courtState(nodes[1]), courtState(nodes[0]));
     // The new chain draws new juries for both, and their votes can be revealed.
-    advanceBlocks(nodes, 4);
+    advanceBlocks(nodes, JURY_SEED_BLOCKS + 1);
     for (const id of [caseA, caseB]) assert.equal(caseRow(nodes[0], id).status, 'voting');
     const newJury = jurorNames(net, nodes[0], caseA, 1);
     vote(net, nodes, caseA, Object.fromEntries(newJury.map((n) => [n, 'human' as const])));

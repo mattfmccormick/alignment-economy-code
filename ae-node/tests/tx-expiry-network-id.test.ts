@@ -31,6 +31,7 @@ import { generateNodeIdentity } from '../src/network/node-identity.js';
 import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js';
 import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
 import { registerValidator } from '../src/core/consensus/registration.js';
+import { proveTestBlock, testVrfPublicKey, vrfKeyOf } from './helpers/block-vrf.js';
 import { BftBlockProducer } from '../src/core/consensus/BftBlockProducer.js';
 import { PeerManager } from '../src/network/peer.js';
 import type { IncomingBlockPayload } from '../src/network/block-validator.js';
@@ -209,7 +210,7 @@ describe('payments expire', () => {
     registerValidator(db, {
       accountId: v.id,
       nodePublicKey: identity.publicKey,
-      vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
+      vrfPublicKey: testVrfPublicKey(v.id),
       stake: 200n * PRECISION,
     });
     createGenesisBlock(db);
@@ -218,7 +219,7 @@ describe('payments expire', () => {
       db,
       peerManager: pm,
       validatorSet: new SqliteValidatorSet(db),
-      localValidator: { accountId: v.id, publicKey: identity.publicKey, secretKey: identity.secretKey },
+      localValidator: { accountId: v.id, publicKey: identity.publicKey, secretKey: identity.secretKey, vrfSecretKey: vrfKeyOf(v.id) },
       day: 1,
     });
     producer.start();
@@ -244,7 +245,7 @@ describe('payments expire', () => {
       // certificate the way an honest proposer would.
       const parentCert = prev.number >= 1 ? blockStore(db).findCommitCertificate(prev.number) : null;
       const sealed = parentCert ? computeCertHash(parentCert) : null;
-      const payload: IncomingBlockPayload = {
+      const payload: IncomingBlockPayload = proveTestBlock(db, {
         number: prev.number + 1,
         day: 1,
         timestamp: ts,
@@ -256,7 +257,7 @@ describe('payments expire', () => {
         rebaseEvent: null,
         txIds: [staleTx.id],
         transactions: [staleTx],
-      };
+      });
       pm.emit('block:received', payload);
       const verdict = (producer as unknown as {
         validateStashedBlock: (h: string) => { valid: boolean; error?: string };

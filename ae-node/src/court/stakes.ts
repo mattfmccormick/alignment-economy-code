@@ -12,6 +12,7 @@ import { getAccount, updateBalance } from '../core/account.js';
 import { recordLog } from '../core/transaction.js';
 import { PRECISION } from '../core/constants.js';
 import { getNumberParam } from '../config/params.js';
+import { addToFeePool } from '../core/fee-pool.js';
 
 /** Whole or fractional display points to base units. */
 export function pointsToBase(points: number): bigint {
@@ -52,12 +53,36 @@ export function lockStake(db: DatabaseSync, accountId: string, amount: bigint, r
   recordLog(db, accountId, 'vouch_lock', 'earned', amount, a.earnedBalance, a.earnedBalance - amount, ref, now);
 }
 
-/** Take up to `amount` out of an account's locked balance (clamped, never negative). Returns what was taken. */
+/**
+ * The part of a locked balance the court may move: all of it, except for a
+ * validator found not human whose removal is still waiting
+ * (court_validator_removals). Its bonded stake stays locked, matching its
+ * validator record, until removeConvictedValidators takes it; no stake record
+ * of another case may reach into it.
+ */
+export function courtTakeable(db: DatabaseSync, accountId: string): bigint {
+  const a = getAccount(db, accountId);
+  if (!a) return 0n;
+  const pending = db
+    .prepare(
+      `SELECT v.stake FROM court_validator_removals r JOIN validators v ON v.account_id = r.account_id
+        WHERE r.account_id = ? AND v.is_active = 1`,
+    )
+    .get(accountId) as { stake: string } | undefined;
+  const bond = pending ? BigInt(pending.stake) : 0n;
+  return a.lockedBalance > bond ? a.lockedBalance - bond : 0n;
+}
+
+/**
+ * Take up to `amount` out of an account's locked balance (clamped to what the
+ * court may move, courtTakeable; never negative). Returns what was taken.
+ */
 export function takeLocked(db: DatabaseSync, accountId: string, amount: bigint): bigint {
   if (amount <= 0n) return 0n;
   const a = getAccount(db, accountId);
   if (!a) return 0n;
-  const take = amount > a.lockedBalance ? a.lockedBalance : amount;
+  const available = courtTakeable(db, accountId);
+  const take = amount > available ? available : amount;
   if (take > 0n) updateBalance(db, accountId, 'locked_balance', a.lockedBalance - take);
   return take;
 }
@@ -97,6 +122,18 @@ export function recordCourtBurn(db: DatabaseSync, accountId: string, amount: big
 }
 
 /**
+ * A court fee into the fee pool (the caller has already taken `amount` out of
+ * a balance). The fee pool pays miners, so the points stay in supply and no
+ * party (the defendant included) collects them: a friendly case filed and
+ * withdrawn over and over costs its filer the fee every time.
+ */
+export function sendCourtFeeToFeePool(db: DatabaseSync, accountId: string, amount: bigint, ref: string, now: number): void {
+  if (amount <= 0n) return;
+  addToFeePool(db, amount);
+  recordLog(db, accountId, 'court_fee_to_fee_pool', 'earned', amount, 0n, 0n, ref, now);
+}
+
+/**
  * Scale every open court stake by the daily rebase ratio. The stakes sit in
  * locked balances, which the rebase scales, so the records must move with them
  * or a later unlock would release more than is locked. Runs inside the rebase
@@ -129,4 +166,22 @@ export function rebaseCourtStakes(db: DatabaseSync, targetTotal: bigint, preReba
   }>;
   const updH = db.prepare('UPDATE court_held_stakes SET amount = ? WHERE case_id = ? AND vouch_id = ?');
   for (const h of held) updH.run(scale(h.amount), h.case_id, h.vouch_id);
+  // Payouts held back from a frozen challenger sit in the holder's locked
+  // balance too: unscaled, a later release would take more (or less) than its
+  // share of what is locked.
+  const deferred = db.prepare('SELECT id, amount FROM court_deferred_payouts ORDER BY id').all() as Array<{ id: string; amount: string }>;
+  const updD = db.prepare('UPDATE court_deferred_payouts SET amount = ? WHERE id = ?');
+  for (const d of deferred) updD.run(scale(d.amount), d.id);
+  // Juror escrow sits in the miners' locked balances the same way. One record
+  // per miner, so the rounding left locked when it goes back is at most one
+  // base unit per miner per rebase it was held through. Seats' backing
+  // (court_jurors.stake, scaled above) rounds down the same way, so the
+  // escrow still holds at least what its open seats back.
+  const escrow = db.prepare('SELECT account_id, stake, amount FROM court_juror_escrow ORDER BY account_id').all() as Array<{
+    account_id: string;
+    stake: string;
+    amount: string;
+  }>;
+  const updE = db.prepare('UPDATE court_juror_escrow SET stake = ?, amount = ? WHERE account_id = ?');
+  for (const e of escrow) updE.run(scale(e.stake), scale(e.amount), e.account_id);
 }

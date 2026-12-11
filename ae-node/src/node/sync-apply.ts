@@ -26,6 +26,7 @@ import {
   applyBlockParamChanges,
 } from '../core/consensus/apply-operations.js';
 import { checkParentStateRoot, recordStateRoot, StateRootMismatchError } from '../core/state-root.js';
+import { ensureProposerRoster, recordProposerRoster } from '../core/consensus/proposer-roster.js';
 import type { IValidatorSet } from '../core/consensus/IValidatorSet.js';
 import type { Block } from '../core/types.js';
 
@@ -59,6 +60,8 @@ export function applySyncedBlock(
   const parentCert = payload.parentCertificate;
 
   runTransaction(db, () => {
+    // As on the live commit path: a chain's first block records its starting roster.
+    ensureProposerRoster(db, block.number);
     // Registrations before the transactions, as on the live commit path: a
     // newly registered account can be paid inside the block that creates it.
     applyBlockAccountRegistrations(db, payload.accountRegistrations ?? [], block.timestamp, block.number);
@@ -132,6 +135,7 @@ export function applySyncedBlock(
     // the first replayed spend of minted points threw.
     applyChainDayCycle(db, block.timestamp);
     // Same point in the sequence as the live commit path.
+    recordProposerRoster(db, block.number);
     recordStateRoot(db, block.number);
   });
 

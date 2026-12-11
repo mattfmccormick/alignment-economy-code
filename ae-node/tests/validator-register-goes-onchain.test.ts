@@ -38,6 +38,10 @@ import { createApp } from '../src/api/server.js';
 import { signValidatorChangeRegister } from '../src/core/consensus/validator-change.js';
 import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
 import { PRECISION } from '../src/core/constants.js';
+import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js';
+
+/** A real VRF public key (registration refuses one that is not a usable point). */
+const VRF_PUBLIC_KEY = Ed25519VrfProvider.generateKeyPair().publicKey;
 
 const STAKE_DISPLAY = 500;
 const STAKE_FIXED = BigInt(STAKE_DISPLAY) * PRECISION;
@@ -97,7 +101,7 @@ describe('adding a validator goes on-chain', () => {
     const change = signValidatorChangeRegister({
       accountId: ctx.accountId,
       nodePublicKey: 'a'.repeat(64),
-      vrfPublicKey: 'b'.repeat(64),
+      vrfPublicKey: VRF_PUBLIC_KEY,
       stake: STAKE_FIXED.toString(),
       timestamp: Math.floor(Date.now() / 1000),
       accountPrivateKey: ctx.privateKey,
@@ -143,7 +147,7 @@ describe('adding a validator goes on-chain', () => {
     const payload = {
       stake: STAKE_DISPLAY,
       nodePublicKey: 'c'.repeat(64),
-      vrfPublicKey: 'd'.repeat(64),
+      vrfPublicKey: VRF_PUBLIC_KEY,
     };
     const { signedBody } = await import('./helpers/auth.js');
     const res = await fetch(`${ctx.base}/validators/register`, {
@@ -171,7 +175,7 @@ describe('adding a validator goes on-chain', () => {
     const change = signValidatorChangeRegister({
       accountId: ctx.accountId, // claims to be ctx
       nodePublicKey: 'a'.repeat(64),
-      vrfPublicKey: 'b'.repeat(64),
+      vrfPublicKey: VRF_PUBLIC_KEY,
       stake: STAKE_FIXED.toString(),
       timestamp: Math.floor(Date.now() / 1000),
       accountPrivateKey: other.privateKey, // but signed by someone else
@@ -200,7 +204,7 @@ describe('adding a validator goes on-chain', () => {
     const change = signValidatorChangeRegister({
       accountId: ctx.accountId,
       nodePublicKey: 'a'.repeat(64),
-      vrfPublicKey: 'b'.repeat(64),
+      vrfPublicKey: VRF_PUBLIC_KEY,
       stake: '1', // 1 base unit, far below the floor
       timestamp: Math.floor(Date.now() / 1000),
       accountPrivateKey: ctx.privateKey,

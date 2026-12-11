@@ -18,6 +18,8 @@ import { sha256 } from '../core/crypto.js';
 import { getAccount, deactivateAccount, updateBalance } from '../core/account.js';
 import { getMinerByAccount, deactivateMiner } from '../mining/registration.js';
 import { SqliteValidatorSet } from '../core/consensus/SqliteValidatorSet.js';
+import { MIN_ACTIVE_VALIDATORS_AFTER_REMOVAL } from '../core/consensus/validator-liveness.js';
+import type { CommitCertificate } from '../core/consensus/commit-certificate.js';
 import { getNumberParam } from '../config/params.js';
 import type { CourtOpAppeal } from './court-operation.js';
 import {
@@ -32,8 +34,20 @@ import {
   payFromStake,
   releaseHeldStakes,
 } from './case-apply.js';
-import { frozenProblem } from './freeze.js';
-import { challengeFloor, creditEarned, lockStake, percentOf, recordCourtBurn, stakeFor, takeLocked, unlockStake } from './stakes.js';
+import { frozenProblem, openCaseAgainst, OPEN_CASE_STATUSES } from './freeze.js';
+import { takeFromEscrow } from './jury.js';
+import {
+  challengeFloor,
+  creditEarned,
+  lockStake,
+  percentOf,
+  recordCourtBurn,
+  sendCourtFeeToFeePool,
+  stakeFor,
+  takeLocked,
+  unlockStake,
+  courtTakeable,
+} from './stakes.js';
 import { roundVotes, seatedJurors, tallyRound } from './votes.js';
 
 // ─── Appeal ────────────────────────────────────────────────────────────────
@@ -113,6 +127,7 @@ export function appealCannotSeat(db: DatabaseSync, c: CourtCaseRow, now: number,
 
 class Ledger {
   burned = 0n;
+  toFeePool = 0n;
   private readonly before = new Map<string, bigint>();
   constructor(private readonly db: DatabaseSync) {}
   touch(accountId: string): void {
@@ -125,6 +140,12 @@ class Ledger {
     this.burned += amount;
     recordCourtBurn(this.db, accountId, amount, ref, now);
   }
+  /** A court fee taken out of `accountId`'s balance into the fee pool. */
+  fee(accountId: string, amount: bigint, ref: string, now: number): void {
+    if (amount <= 0n) return;
+    this.toFeePool += amount;
+    sendCourtFeeToFeePool(this.db, accountId, amount, ref, now);
+  }
   check(caseId: string): void {
     let before = 0n;
     let after = 0n;
@@ -133,8 +154,10 @@ class Ledger {
       const a = getAccount(this.db, id);
       after += a ? a.earnedBalance + a.lockedBalance : 0n;
     }
-    if (before !== after + this.burned) {
-      throw new Error(`court conservation check failed for case ${caseId}: before ${before}, after ${after}, burned ${this.burned}`);
+    if (before !== after + this.burned + this.toFeePool) {
+      throw new Error(
+        `court conservation check failed for case ${caseId}: before ${before}, after ${after}, burned ${this.burned}, to fee pool ${this.toFeePool}`,
+      );
     }
   }
 }
@@ -142,22 +165,48 @@ class Ledger {
 // ─── Jurors ────────────────────────────────────────────────────────────────
 
 /**
- * Every juror of every round settles against the FINAL verdict: a juror whose
- * revealed vote matches it gets the stake back plus an equal share of what the
- * others forfeit; a juror who voted the other way, or never revealed a vote,
- * forfeits the stake, and a no-show also sits out court.no_show_suspension_days.
- * Shares are rounded down; the leftover base units (and the whole pot when
- * nobody matched) are burned.
+ * Every juror of every round settles against the FINAL verdict. A seat's stake
+ * sits in its juror's one escrow (jury.ts), which stays locked while the juror
+ * has other pools or seats and goes back when nothing needs it (closeCase). A
+ * juror whose revealed vote matches the verdict keeps its stake and gets an
+ * equal share of what the others forfeit (a short seat gets no share). A juror
+ * who voted the other way, or never revealed a vote, forfeits the seat's
+ * stake, which is the seat's own backing in its escrow (less than a full
+ * juror stake for a short seat, and never more: jury.ts); a no-show also sits
+ * out court.no_show_suspension_days. What a
+ * juror frozen by a case against it forfeits goes to the fee pool instead of
+ * the winners: otherwise a frozen juror could pass its points to friends on
+ * the jury by voting against them, out of reach of the verdict that may take
+ * everything it holds. Shares are rounded down; the leftover base units (and
+ * the whole pot when nobody matched) are burned.
  */
 function settleJurors(db: DatabaseSync, c: CourtCaseRow, final: 'guilty' | 'innocent', ledger: Ledger, now: number): void {
   const matchVote = final === 'guilty' ? 'not_human' : 'human';
-  type Seat = { round: number; accountId: string; minerId: string; stake: bigint; seatedAt: number; committed: boolean; vote: string | null };
+  type Seat = {
+    round: number;
+    accountId: string;
+    minerId: string;
+    stake: bigint;
+    seatedAt: number;
+    committed: boolean;
+    vote: string | null;
+    short: boolean;
+  };
   const seats: Seat[] = [];
   for (const round of [1, 2]) {
     const votes = new Map(roundVotes(db, c.id, round).map((v) => [v.jurorAccountId, v]));
     for (const j of seatedJurors(db, c.id, round)) {
       const v = votes.get(j.jurorAccountId);
-      seats.push({ round, accountId: j.jurorAccountId, minerId: j.minerId, stake: j.stake, seatedAt: j.seatedAt, committed: Boolean(v), vote: v?.vote ?? null });
+      seats.push({
+        round,
+        accountId: j.jurorAccountId,
+        minerId: j.minerId,
+        stake: j.stake,
+        seatedAt: j.seatedAt,
+        committed: Boolean(v),
+        vote: v?.vote ?? null,
+        short: j.stakeShort,
+      });
     }
   }
   for (const s of seats) ledger.touch(s.accountId);
@@ -165,14 +214,14 @@ function settleJurors(db: DatabaseSync, c: CourtCaseRow, final: 'guilty' | 'inno
   let pot = 0n;
   for (const s of seats) {
     if (s.vote === matchVote) continue;
-    pot += takeLocked(db, s.accountId, s.stake);
+    const forfeit = takeFromEscrow(db, s.accountId, s.stake);
+    if (openCaseAgainst(db, s.accountId) !== null) ledger.fee(s.accountId, forfeit, `court:${c.id}:frozen-juror-forfeit:${s.round}`, now);
+    else pot += forfeit;
   }
-  const share = winners.length > 0 ? pot / BigInt(winners.length) : 0n;
-  for (const w of winners) {
-    unlockStake(db, w.accountId, w.stake, `court:${c.id}:juror-stake-return:${w.round}`, now);
-    creditEarned(db, w.accountId, share, 'jury_reward', `court:${c.id}:juror-reward:${w.round}`, now);
-  }
-  const leftover = pot - share * BigInt(winners.length);
+  const sharers = winners.filter((w) => !w.short);
+  const share = sharers.length > 0 ? pot / BigInt(sharers.length) : 0n;
+  for (const w of sharers) creditEarned(db, w.accountId, share, 'jury_reward', `court:${c.id}:juror-reward:${w.round}`, now);
+  const leftover = pot - share * BigInt(sharers.length);
   if (leftover > 0n) ledger.burn(c.defendantId, leftover, `court:${c.id}:juror-pot-burn`, now);
 
   const duty = db.prepare(
@@ -185,7 +234,7 @@ function settleJurors(db: DatabaseSync, c: CourtCaseRow, final: 'guilty' | 'inno
   for (const s of seats) {
     const matched = s.vote === matchVote;
     const noShow = s.vote === null;
-    duty.run(c.id, s.round, s.accountId, s.minerId, s.committed ? 1 : 0, noShow ? 0 : 1, s.vote, matched ? 1 : 0, noShow ? 1 : 0, s.stake.toString(), matched ? share.toString() : '0', now);
+    duty.run(c.id, s.round, s.accountId, s.minerId, s.committed ? 1 : 0, noShow ? 0 : 1, s.vote, matched ? 1 : 0, noShow ? 1 : 0, s.stake.toString(), matched && !s.short ? share.toString() : '0', now);
     service.run(
       sha256(`court.jury-service.v1|${c.id}|${s.round}|${s.minerId}`).slice(0, 40),
       s.minerId,
@@ -200,8 +249,32 @@ function settleJurors(db: DatabaseSync, c: CourtCaseRow, final: 'guilty' | 'inno
 // ─── Settlement ────────────────────────────────────────────────────────────
 
 /**
- * Guilty: the defendant's account closes; its miner and validator roles end
- * (the last active validator excepted: it stays, its bonded stake locked);
+ * A guilty verdict took everything the defendant held, including the stakes
+ * it had posted in its other open cases. Settle those records by the guilty
+ * rules: its challenger and appeal stakes, its seats' juror stakes (the seats
+ * stay, with nothing at risk and no share; a closed account cannot vote), its
+ * juror escrow, and voucher stakes of its own held by other cases all go to
+ * zero. Those cases then go on as if it had posted nothing.
+ */
+function clearConvictedStakeRecords(db: DatabaseSync, accountId: string, caseId: string): void {
+  const open = OPEN_CASE_STATUSES.map((s) => `'${s}'`).join(', ');
+  db.prepare(
+    `UPDATE court_cases SET challenger_stake = '0', appeal_stake = '0' WHERE challenger_id = ? AND id <> ? AND status IN (${open})`,
+  ).run(accountId, caseId);
+  db.prepare(
+    `UPDATE court_jurors SET stake = '0', stake_short = 1
+      WHERE juror_account_id = ? AND case_id <> ? AND case_id IN (SELECT id FROM court_cases WHERE status IN (${open}))`,
+  ).run(accountId, caseId);
+  db.prepare('DELETE FROM court_juror_escrow WHERE account_id = ?').run(accountId);
+  db.prepare('DELETE FROM court_held_stakes WHERE account_id = ?').run(accountId);
+}
+
+/**
+ * Guilty: payouts the defendant owes from its own earlier cases (held while it
+ * was frozen) go to their recipients first, since another verdict awarded them;
+ * then the defendant's account closes; its miner role ends, and a validator
+ * seat ends through removeConvictedValidators (which takes the bonded stake),
+ * at once unless that would shrink the set below the liveness floor;
  * every other point it holds (earned and locked, stakes included) is taken: the
  * challenger gets court.bounty_percent of it plus its own stakes back, the rest
  * is burned, and so are the stakes of everyone who vouched for it (held ones
@@ -225,19 +298,20 @@ export function settleCase(db: DatabaseSync, c: CourtCaseRow, final: 'guilty' | 
   const challengerStakes = c.challengerStake + c.appealStake;
 
   if (final === 'guilty') {
-    // Payouts held from the defendant's own stakes are in its locked balance,
-    // taken below with everything else.
-    endDeferredPayouts(db, c.defendantId, false, now);
+    // Payouts held from the defendant's own stakes were awarded by other
+    // verdicts: pay them first, then take what is left.
+    endDeferredPayouts(db, c.defendantId, true, now);
     const d = getAccount(db, c.defendantId)!;
-    // The last active validator cannot be removed (nobody would be left to
-    // sign blocks), so it stays in the set, and its bonded stake stays locked
-    // with it: the validator row and the balance keep agreeing, and once
-    // another validator joins it can leave through the normal deregistration
-    // and unbonding. Everything else it holds is taken.
-    const vs = new SqliteValidatorSet(db);
-    const validator = vs.findByAccountId(c.defendantId);
-    const removable = Boolean(validator?.isActive) && vs.activeCount() > 1;
-    const bonded = validator?.isActive && !removable ? (validator.stake < d.lockedBalance ? validator.stake : d.lockedBalance) : 0n;
+    // An active validator's seat is not ended here. Its bonded stake stays
+    // locked with it (the validator row and the balance keep agreeing), and it
+    // is written to court_validator_removals: removeConvictedValidators, run
+    // later in the same block, removes it and takes the bonded stake as soon
+    // as that leaves the set no smaller than the liveness rule's floor (and,
+    // when the block seals a certificate, still able to reach a quorum),
+    // often in this very block. Until then it keeps signing and may not
+    // deregister (registration.ts). Everything else it holds is taken now.
+    const validator = new SqliteValidatorSet(db).findByAccountId(c.defendantId);
+    const bonded = validator?.isActive ? (validator.stake < d.lockedBalance ? validator.stake : d.lockedBalance) : 0n;
     const total = d.earnedBalance + d.lockedBalance - bonded;
     updateBalance(db, c.defendantId, 'earned_balance', 0n);
     updateBalance(db, c.defendantId, 'locked_balance', bonded);
@@ -253,15 +327,18 @@ export function settleCase(db: DatabaseSync, c: CourtCaseRow, final: 'guilty' | 
     db.prepare('DELETE FROM court_held_stakes WHERE case_id = ?').run(c.id);
     // Vouches the defendant gave end with it (their stakes were in its locked balance, taken above).
     db.prepare('UPDATE vouches SET is_active = 0, withdrawn_at = ? WHERE voucher_id = ? AND is_active = 1').run(now, c.defendantId);
+    // So did every court stake it had posted elsewhere: zero their records, or
+    // its other cases would later pay out of (or unlock) points that are gone,
+    // reaching into a still-seated validator's bond.
+    clearConvictedStakeRecords(db, c.defendantId, c.id);
     deactivateAccount(db, c.defendantId);
     const miner = getMinerByAccount(db, c.defendantId);
     if (miner?.isActive) deactivateMiner(db, miner.id, 'court: found not human', now);
-    if (removable) {
-      vs.markInactive(c.defendantId, now);
-      db.prepare('DELETE FROM validator_liveness WHERE account_id = ?').run(c.defendantId);
+    if (validator?.isActive) {
+      db.prepare('INSERT OR REPLACE INTO court_validator_removals (account_id, case_id, found_at) VALUES (?, ?, ?)').run(c.defendantId, c.id, now);
     }
   } else {
-    const locked = getAccount(db, c.challengerId)?.lockedBalance ?? 0n;
+    const locked = courtTakeable(db, c.challengerId);
     const forfeited = challengerStakes < locked ? challengerStakes : locked;
     const share = getNumberParam(db, 'court.forfeited_challenger_def_share');
     // Paid now, or held while the challenger is frozen (case-apply.ts payFromStake).
@@ -280,11 +357,13 @@ export function settleCase(db: DatabaseSync, c: CourtCaseRow, final: 'guilty' | 
 
 /**
  * Dismiss a case whose first jury could not be seated. Not free for the
- * challenger: like a withdrawal, the minimum stake goes to the defendant for
- * the freeze, the rest comes back, and the same challenger may not refile
- * against the same defendant for court.refile_cooldown_days (case-apply.ts).
- * Otherwise anyone could freeze an account again and again on a network too
- * small to seat a jury. Jurors' and vouchers' stakes come back.
+ * challenger: like a withdrawal, the minimum stake goes into the fee pool, the
+ * rest comes back, and the same challenger may not refile against the same
+ * defendant for court.refile_cooldown_days (case-apply.ts). Otherwise anyone
+ * could freeze an account again and again on a network too small to seat a
+ * jury. The fee goes to the fee pool, not the defendant: a dismissal is nobody's
+ * win, and a defendant paid for it would gain from shrinking the pool.
+ * Jurors' and vouchers' stakes come back.
  */
 export function dismissCase(db: DatabaseSync, c: CourtCaseRow, reason: string, now: number, height: number): void {
   const ledger = new Ledger(db);
@@ -292,18 +371,92 @@ export function dismissCase(db: DatabaseSync, c: CourtCaseRow, reason: string, n
   ledger.touch(c.defendantId);
   const stakes = c.challengerStake + c.appealStake;
   const floor = challengeFloor(db);
-  const fee = payFromStake(db, c.id, 'dismissal-fee', c.challengerId, c.defendantId, floor < stakes ? floor : stakes, now);
+  const fee = takeLocked(db, c.challengerId, floor < stakes ? floor : stakes);
+  ledger.fee(c.challengerId, fee, `court:${c.id}:dismissal-fee`, now);
   unlockStake(db, c.challengerId, stakes - fee, `court:${c.id}:dismissed`, now);
-  for (const round of [1, 2]) {
-    for (const j of seatedJurors(db, c.id, round)) {
-      ledger.touch(j.jurorAccountId);
-      unlockStake(db, j.jurorAccountId, j.stake, `court:${c.id}:dismissed-juror:${round}`, now);
-    }
-  }
+  // Jurors keep their stakes: their escrow goes back in closeCase once
+  // nothing else needs it.
+  for (const round of [1, 2]) for (const j of seatedJurors(db, c.id, round)) ledger.touch(j.jurorAccountId);
   for (const h of heldStakes(db, c.id)) ledger.touch(h.accountId);
   releaseHeldStakes(db, c.id, now);
   for (const p of deferredPayoutsHeldBy(db, c.defendantId)) ledger.touch(p.recipientId);
   endDeferredPayouts(db, c.defendantId, true, now);
   closeCase(db, c.id, 'dismissed', 'dismissed', reason, now, height);
   ledger.check(c.id);
+}
+
+// ─── A validator found not human ───────────────────────────────────────────
+
+/**
+ * May a validator found not human leave the active set in this block?
+ * Removal must never cost the chain its ability to make blocks, so two rules,
+ * both read from chain data only:
+ *  - the set keeps at least MIN_ACTIVE_VALIDATORS_AFTER_REMOVAL validators,
+ *    the floor the liveness rule (validator-liveness.ts) keeps for offline
+ *    removal, so a court case cannot shrink the set further than going
+ *    offline can; and
+ *  - when the block seals its parent's certificate, the validators who signed
+ *    it, the convicted one left out, still make a quorum of the smaller set.
+ *    Unlike an offline validator, a convicted one may be signing every block:
+ *    with another validator offline, taking it out could leave too few
+ *    signers, and the chain would stop.
+ */
+function convictedRemovalIsSafe(vs: SqliteValidatorSet, accountId: string, parentCertificate: CommitCertificate | null | undefined): boolean {
+  const remaining = vs.activeCount() - 1;
+  if (remaining < MIN_ACTIVE_VALIDATORS_AFTER_REMOVAL) return false;
+  if (!parentCertificate) return true;
+  const active = new Set(vs.listActive().map((v) => v.accountId));
+  const signers = new Set<string>();
+  for (const vote of parentCertificate.precommits ?? []) {
+    const id = vote?.validatorAccountId;
+    if (vote?.blockHash === parentCertificate.blockHash && typeof id === 'string' && id !== accountId && active.has(id)) signers.add(id);
+  }
+  return signers.size >= Math.floor((2 * remaining) / 3) + 1;
+}
+
+/**
+ * Finish the verdict on every validator the court found not human
+ * (court_validator_removals), as soon as convictedRemovalIsSafe allows it, or
+ * once it has left the active set some other way (offline or slashed). Its
+ * account is already closed, so everything still in it (the bonded stake,
+ * locked or unbonding, and anything paid in since) is taken by the guilty
+ * rules: court.bounty_percent to the case's challenger, the rest burned. Runs
+ * every block after the court sweep (so usually in the verdict's own block),
+ * on every node alike. Returns how many were finished.
+ */
+export function removeConvictedValidators(db: DatabaseSync, now: number, parentCertificate?: CommitCertificate | null): number {
+  const rows = db.prepare('SELECT account_id, case_id FROM court_validator_removals ORDER BY account_id').all() as Array<{
+    account_id: string;
+    case_id: string;
+  }>;
+  if (rows.length === 0) return 0;
+  const vs = new SqliteValidatorSet(db);
+  let removed = 0;
+  for (const row of rows) {
+    const v = vs.findByAccountId(row.account_id);
+    if (v?.isActive && !convictedRemovalIsSafe(vs, row.account_id, parentCertificate)) continue; // keeps its seat for now
+    const ledger = new Ledger(db);
+    ledger.touch(row.account_id);
+    const c = getCourtCase(db, row.case_id);
+    if (c) ledger.touch(c.challengerId);
+    const acct = getAccount(db, row.account_id);
+    const taken = (acct?.earnedBalance ?? 0n) + (acct?.lockedBalance ?? 0n);
+    if (acct) {
+      updateBalance(db, row.account_id, 'earned_balance', 0n);
+      updateBalance(db, row.account_id, 'locked_balance', 0n);
+    }
+    // Unbonding records are claims on the locked balance just taken.
+    db.prepare('DELETE FROM validator_unbonding WHERE account_id = ?').run(row.account_id);
+    const bounty = c ? percentOf(taken, getNumberParam(db, 'court.bounty_percent')) : 0n;
+    if (c) creditEarned(db, c.challengerId, bounty, 'bounty', `court:${row.case_id}:validator-stake-bounty`, now);
+    ledger.burn(row.account_id, taken - bounty, `court:${row.case_id}:validator-stake-burn`, now);
+    if (v?.isActive) {
+      vs.markInactive(row.account_id, now);
+      db.prepare('DELETE FROM validator_liveness WHERE account_id = ?').run(row.account_id);
+    }
+    db.prepare('DELETE FROM court_validator_removals WHERE account_id = ?').run(row.account_id);
+    ledger.check(row.case_id);
+    removed++;
+  }
+  return removed;
 }

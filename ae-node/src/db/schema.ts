@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { courtArgumentContentHash } from '../court/argument-hash.js';
 
-export const SCHEMA_VERSION = 32;
+export const SCHEMA_VERSION = 34;
 
 // Evidence files an applicant uploads for a verification panel do NOT live in
 // this database (schema v28). They sit in a separate evidence database next to
@@ -119,8 +119,17 @@ export const COURT_TABLES = `
     juror_account_id TEXT NOT NULL,
     miner_id TEXT NOT NULL,
     seat INTEGER NOT NULL,
+    -- The seat's backing: its own part of the juror's escrow (court/jury.ts),
+    -- at most one juror stake. What it forfeits if it loses.
     stake TEXT NOT NULL,
     seated_at INTEGER NOT NULL,
+    -- 1 when the seat is short (schema v34, court/jury.ts): its backing was
+    -- less than a full juror stake when it was drawn (the juror's other open
+    -- seats held its escrow, or a losing seat had taken from it, and its earned
+    -- could not make up the rest), or a guilty verdict in its own case took
+    -- the escrow (stake '0'; a closed account cannot vote). A short seat takes
+    -- no share of what others forfeit; losing, it forfeits only its backing.
+    stake_short INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (case_id, round, juror_account_id)
   );
   CREATE TABLE IF NOT EXISTS court_votes (
@@ -148,6 +157,10 @@ export const COURT_TABLES = `
     -- sha256 over text, attachments and offers (schema v32): the state root
     -- hashes this instead of the long text (court/case-apply.ts).
     content_hash TEXT NOT NULL DEFAULT '',
+    -- The text's length in UTF-16 code units (schema v34). The per-party
+    -- character limit reads this, never the text, which the state root does
+    -- not cover.
+    text_chars INTEGER NOT NULL DEFAULT 0,
     UNIQUE (case_id, seq)
   );
   CREATE TABLE IF NOT EXISTS court_held_stakes (
@@ -173,8 +186,10 @@ export const COURT_TABLES = `
     recorded_at INTEGER NOT NULL,
     PRIMARY KEY (case_id, round, juror_account_id)
   );
-  -- Who had an active vouch either way with a party at the filing block
-  -- (schema v32). The jury pool leaves them out; vouches made or pulled later
+  -- Who had an active vouch FOR the challenger or the defendant at the filing
+  -- block (schema v32; since v34 a party's own vouches for others do not
+  -- count), and who reviewed the panel that set the defendant's score (v34).
+  -- The jury pool leaves them out; vouches and panels made or ended later
   -- change nothing. Deleted when the case closes.
   CREATE TABLE IF NOT EXISTS court_case_conflicts (
     case_id TEXT NOT NULL,
@@ -183,13 +198,35 @@ export const COURT_TABLES = `
   );
   -- The eligible pool of a case's jury round, fixed in the block that moves the
   -- case to trial, before the seed is known (schema v32). The draw reads only
-  -- this; it is deleted once the draw has run.
+  -- this; it is deleted once the draw has run. Members' stakes are in their
+  -- one escrow each (court_juror_escrow).
   CREATE TABLE IF NOT EXISTS court_jury_pool (
     case_id TEXT NOT NULL,
     round INTEGER NOT NULL,
     juror_account_id TEXT NOT NULL,
     miner_id TEXT NOT NULL,
     PRIMARY KEY (case_id, round, juror_account_id)
+  );
+  -- An account's percent-human score just before its first change in a block
+  -- (a vouch withdrawal, a review panel's verdict), written while any case is
+  -- open (schema v34). A case's jury pool counts a miner whose score was at
+  -- the minimum at the filing (court/jury.ts), so pulling a vouch cannot
+  -- strike a chosen miner from a case already filed. Rows older than every
+  -- open case's filing are deleted.
+  CREATE TABLE IF NOT EXISTS court_score_history (
+    account_id TEXT NOT NULL,
+    height INTEGER NOT NULL,
+    score_before INTEGER NOT NULL,
+    PRIMARY KEY (account_id, height)
+  );
+  -- One juror escrow per miner (schema v34), shared by every pending pool it
+  -- is in and every open seat it holds (court/jury.ts): stake is its juror
+  -- stake per seat, fixed when the escrow was locked; amount is what is
+  -- locked, at least the backing of every open seat (court_jurors.stake).
+  CREATE TABLE IF NOT EXISTS court_juror_escrow (
+    account_id TEXT PRIMARY KEY,
+    stake TEXT NOT NULL,
+    amount TEXT NOT NULL
   );
   -- Payouts held back from the stakes of a challenger who is frozen (a
   -- defendant in another case) when their own case ends (schema v32). The
@@ -204,6 +241,14 @@ export const COURT_TABLES = `
     amount TEXT NOT NULL,
     kind TEXT NOT NULL,
     created_at INTEGER NOT NULL
+  );
+  -- A validator found not human while it was the last active validator (schema
+  -- v34). It keeps its seat until another validator is active; then the court
+  -- sweep removes it and takes its bonded stake by the guilty rules.
+  CREATE TABLE IF NOT EXISTS court_validator_removals (
+    account_id TEXT PRIMARY KEY,
+    case_id TEXT NOT NULL,
+    found_at INTEGER NOT NULL
   );
   -- This node's queue (schema v32 shape). source: 'local' (this node's API) or
   -- 'peer:<key>' (gossip, by the sender's authenticated key), for per-source
@@ -412,7 +457,18 @@ const TABLES = `
     -- Signed court operations carried by THIS block (schema v30). JSON-encoded
     -- CourtOperation[] (court/court-operation.ts). NULL when none. Folded into
     -- the block hash, appended after the state root.
-    court_operations TEXT
+    court_operations TEXT,
+    -- The validator that proposed THIS block, the round it first proposed it
+    -- in, and its ECVRF proof over the parent's seed (schema v34,
+    -- core/consensus/block-vrf.ts); a block first proposed after round 0 also
+    -- carries its parent's seed. All folded into the block hash. The block's
+    -- seed (the proof's output for round 0, else a neutral seed derived from
+    -- parent_seed) picks the next proposer and seeds jury draws. NULL on
+    -- genesis.
+    proposer_id TEXT,
+    vrf_proof TEXT,
+    proposer_round INTEGER,
+    parent_seed TEXT
   );
 
   CREATE TABLE IF NOT EXISTS rebase_events (
@@ -837,6 +893,15 @@ ${REQUEST_NONCES_TABLE}
     account_id TEXT PRIMARY KEY,
     last_signed_height INTEGER NOT NULL,
     last_signed_at INTEGER NOT NULL
+  );
+
+  -- The proposer roster in force from each epoch boundary (schema v34,
+  -- core/consensus/proposer-roster.ts): the active validators and their
+  -- proposer weights after that block, as JSON [[accountId, weight], ...].
+  -- Proposers of an epoch are drawn from the roster of two epochs earlier.
+  CREATE TABLE IF NOT EXISTS proposer_rosters (
+    height INTEGER PRIMARY KEY,
+    roster TEXT NOT NULL
   );
 
   CREATE TABLE IF NOT EXISTS pending_validator_changes (
@@ -1532,5 +1597,39 @@ function runMigrations(db: DatabaseSync, from: number, _to: number): void {
       }
     }
     db.exec(COURT_TABLES);
+  }
+  if (from < 34) {
+    // Court re-fix, from v32 (what main shipped). v33 was only ever on a
+    // development branch; a v33 database is brought to the same shape here,
+    // but one holding blocks is refused anyway by the chain rules check
+    // (core/network-id.ts), so no v33 chain state is carried over. Each post's
+    // length is stored (and hashed), so the per-party limit never reads the
+    // text; new tables court_validator_removals and court_juror_escrow (from
+    // COURT_TABLES) and proposer_rosters; blocks name their proposer, the
+    // round it was first proposed in, its VRF proof and (after round 0) its
+    // parent's seed; a seat can be short of its stake. A pool's members keep
+    // their stakes in their escrow, so v33's court_jury_pool.stake goes. New
+    // table court_score_history (from COURT_TABLES).
+    const argCols = db.prepare('PRAGMA table_info(court_arguments)').all() as Array<{ name: string }>;
+    if (argCols.length > 0 && !argCols.some((c) => c.name === 'text_chars')) {
+      db.exec('ALTER TABLE court_arguments ADD COLUMN text_chars INTEGER NOT NULL DEFAULT 0');
+      const fill = db.prepare('UPDATE court_arguments SET text_chars = ? WHERE id = ?');
+      for (const r of db.prepare('SELECT id, text FROM court_arguments').all() as Array<{ id: string; text: string }>) {
+        fill.run(r.text.length, r.id);
+      }
+    }
+    const blockCols = db.prepare('PRAGMA table_info(blocks)').all() as Array<{ name: string }>;
+    if (!blockCols.some((c) => c.name === 'proposer_id')) db.exec('ALTER TABLE blocks ADD COLUMN proposer_id TEXT');
+    if (!blockCols.some((c) => c.name === 'vrf_proof')) db.exec('ALTER TABLE blocks ADD COLUMN vrf_proof TEXT');
+    if (!blockCols.some((c) => c.name === 'proposer_round')) db.exec('ALTER TABLE blocks ADD COLUMN proposer_round INTEGER');
+    if (!blockCols.some((c) => c.name === 'parent_seed')) db.exec('ALTER TABLE blocks ADD COLUMN parent_seed TEXT');
+    const jurorCols = db.prepare('PRAGMA table_info(court_jurors)').all() as Array<{ name: string }>;
+    if (jurorCols.length > 0 && !jurorCols.some((c) => c.name === 'stake_short')) {
+      db.exec('ALTER TABLE court_jurors ADD COLUMN stake_short INTEGER NOT NULL DEFAULT 0');
+    }
+    const poolCols = db.prepare('PRAGMA table_info(court_jury_pool)').all() as Array<{ name: string }>;
+    if (poolCols.some((c) => c.name === 'stake')) db.exec('ALTER TABLE court_jury_pool DROP COLUMN stake');
+    db.exec(COURT_TABLES);
+    db.exec('CREATE TABLE IF NOT EXISTS proposer_rosters (height INTEGER PRIMARY KEY, roster TEXT NOT NULL)');
   }
 }

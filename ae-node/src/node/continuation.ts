@@ -40,9 +40,10 @@
 // What is carried: everything in the state root (balances, verification
 // scores, vouches, miners, panels, products, spaces, open tags, params,
 // validators, jail, unbonding stakes, replay counters, and the on-chain court:
-// cases, jurors, sealed votes, arguments, held stakes). Two height-keyed
-// records start empty instead: validator liveness, and the list of double-sign
-// offenses already punished (applied_evidence). That list names offenses by
+// cases, jurors, sealed votes, arguments, held stakes). Three height-keyed
+// records start empty instead: validator liveness, the proposer rosters (the
+// new chain's first block records the set it starts with), and the list of
+// double-sign offenses already punished (applied_evidence). That list names offenses by
 // height, the new chain counts heights from 0 again, and a carried entry would
 // stop a real double-sign at the same height on the new chain from ever being
 // punished. An old-chain offense cannot be brought on the new chain anyway:
@@ -78,6 +79,8 @@ import { carryCourtIntoContinuation } from '../court/continuation.js';
 import { getLatestBlock } from '../core/block.js';
 import { CHAIN_RULES_VERSION, readStoredNetworkId, setNetworkId } from '../core/network-id.js';
 import { canonicalHexToBytes } from '../core/hex.js';
+import { vrfPublicKeyProblem } from '../core/consensus/ecvrf.js';
+import { blockVrfProblem } from '../core/consensus/block-vrf.js';
 import { SqliteValidatorSet } from '../core/consensus/SqliteValidatorSet.js';
 import { getAccount, updateBalance } from '../core/account.js';
 import { recordLog } from '../core/transaction.js';
@@ -215,6 +218,12 @@ export function validateContinuation(raw: unknown, newNetworkId: string): Contin
       throw new Error(
         `continuation.validators[${i}].vrfPublicKey must be 64 lower-case hex characters ` +
           '(a validator whose key is spelled otherwise could never vote; drop it from the list)',
+      );
+    }
+    const vrfKey = vrfPublicKeyProblem(x.vrfPublicKey);
+    if (vrfKey) {
+      throw new Error(
+        `continuation.validators[${i}]: ${vrfKey} (a validator with such a key could never prove a block; drop it from the list)`,
       );
     }
     if (typeof x.stake !== 'string' || !/^[0-9]+$/.test(x.stake)) {
@@ -703,6 +712,11 @@ function replayPreviousBlock(
           `that database holds for that height, so nothing proves the chain committed it. Do not trust this file.`,
       );
     }
+    // As catch-up sync: the proposer it names was scheduled up to the round it committed in.
+    const schedule = blockVrfProblem(copy, payload, { round: cert!.round, validatorSet: set });
+    if (schedule) {
+      fail(`block ${height} in the file does not follow that database's proposer schedule (${schedule}). Do not trust this file.`);
+    }
     try {
       applySyncedBlock(copy, payload, set);
     } catch (err) {
@@ -1007,6 +1021,10 @@ export function importContinuationState(db: DatabaseSync, c: ContinuationSpec, g
   // (votes name their chain, and pre-genesis votes are refused).
   db.exec('DELETE FROM validator_liveness');
   db.exec('DELETE FROM applied_evidence');
+  // The proposer roster is keyed by height too. This chain's first block
+  // records the set it starts with (after the drops above) as its roster
+  // (core/consensus/proposer-roster.ts).
+  db.exec('DELETE FROM proposer_rosters');
   db.prepare('UPDATE validator_jail SET jailed_at_height = 0, jailed_until_height = jailed_until_height - ?').run(
     c.previous.height,
   );

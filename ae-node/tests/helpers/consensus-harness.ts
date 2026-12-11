@@ -30,9 +30,11 @@ import type { IncomingBlockPayload } from '../../src/network/block-validator.js'
 import type { PeerManager } from '../../src/network/peer.js';
 import { createAccount } from '../../src/core/account.js';
 import { registerValidator } from '../../src/core/consensus/registration.js';
-import { selectProposer } from '../../src/core/consensus/proposer-selection.js';
+import { scheduledProposer } from '../../src/core/consensus/proposer-roster.js';
 import { PRECISION } from '../../src/core/constants.js';
 import type { TestValidator } from './bft-chain.js';
+import { proveTestBlock } from './block-vrf.js';
+import { blockSeed } from '../../src/core/consensus/block-vrf.js';
 
 /** A clock that only moves when the test says so. */
 export class ManualClock implements IBftClock {
@@ -175,10 +177,19 @@ export function certificateByAll(
  * A well-formed candidate for height `number` on top of `previousHash`,
  * sealing `parentCertificate` when given. `day` varies the hash, so a test can
  * mint as many distinct blocks as it likes.
+ *
+ * `proveOn`: name the block's proposer and carry its VRF proof, as every
+ * block after genesis must (helpers/block-vrf.ts). The database holds the
+ * parent; the proposer is the one scheduled for `round` (default 0), or
+ * `proposerId` (a validator whose VRF key the helpers remember). Left out,
+ * the block carries no proof (and a vote gate refuses it).
  */
 export function candidatePayload(opts: {
   number: number;
   previousHash: string;
+  proveOn?: DatabaseSync;
+  round?: number;
+  proposerId?: string;
   parentCertificate?: CommitCertificate;
   day?: number;
   timestamp?: number;
@@ -190,7 +201,7 @@ export function candidatePayload(opts: {
   const merkleRoot = computeMerkleRoot([]);
   const prevCommitCertHash = opts.parentCertificate ? computeCertHash(opts.parentCertificate) : null;
   const parentStateRoot = opts.parentStateRoot ?? null;
-  return {
+  const payload: IncomingBlockPayload = {
     number: opts.number,
     day,
     timestamp,
@@ -221,6 +232,7 @@ export function candidatePayload(opts: {
     prevCommitCertHash,
     ...(opts.parentCertificate ? { parentCertificate: opts.parentCertificate } : {}),
   };
+  return opts.proveOn ? proveTestBlock(opts.proveOn, payload, { round: opts.round, proposerId: opts.proposerId }) : payload;
 }
 
 /** Register `v` as a further validator (funded, 100% human) in this database. */
@@ -246,16 +258,18 @@ export function splitProposer(
   a: TestValidator,
   b: TestValidator,
 ): { local: TestValidator; remote: TestValidator } {
-  const seed = getLatestBlock(db)!.hash;
-  const p = selectProposer(set.listActive(), 1, seed, 0)!;
+  const seed = blockSeed(getLatestBlock(db)!);
+  const p = scheduledProposer(db, set, 1, seed, 0)!;
   return p.accountId === a.accountId ? { local: b, remote: a } : { local: a, remote: b };
 }
 
 /**
  * The honest next block on this database's head (sealing the head's
- * certificate past block 1, and carrying the root of the head's state).
+ * certificate past block 1, carrying the root of the head's state, and proven
+ * by the proposer scheduled for `round`; `round` null: no proof, for a node
+ * whose validator keys the test helpers do not hold).
  */
-export function nextBlockOn(db: DatabaseSync, day = 1): IncomingBlockPayload {
+export function nextBlockOn(db: DatabaseSync, day = 1, round: number | null = 0): IncomingBlockPayload {
   const head = getLatestBlock(db)!;
   const parentCertificate =
     head.number >= 1 ? (blockStore(db).findCommitCertificate(head.number) ?? undefined) : undefined;
@@ -265,5 +279,6 @@ export function nextBlockOn(db: DatabaseSync, day = 1): IncomingBlockPayload {
     parentCertificate,
     day,
     parentStateRoot: computeStateRoot(db),
+    ...(round === null ? {} : { proveOn: db, round }),
   });
 }

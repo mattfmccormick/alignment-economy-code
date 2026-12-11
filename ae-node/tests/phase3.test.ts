@@ -42,7 +42,7 @@ function chainMiner(db: DatabaseSync): Created {
 /** Apply a signed panel_create the way a committed block does; returns the panel id. */
 function openPanel(db: DatabaseSync, applicant: Created): string {
   const op = signPanelCreate({ domain: chainDomain(db), accountId: applicant.account.id, timestamp: BLOCK_TS, accountPrivateKey: applicant.privateKey });
-  applyPanelOperation(db, op, BLOCK_TS);
+  applyPanelOperation(db, op, BLOCK_TS, 1);
   return derivePanelId(op, chainDomain(db));
 }
 
@@ -50,7 +50,7 @@ function scorePanel(db: DatabaseSync, miner: Created, panelId: string, score: nu
   const op = signPanelScore({ domain: chainDomain(db),
     accountId: miner.account.id, panelId, score, timestamp: BLOCK_TS + 1, accountPrivateKey: miner.privateKey,
   });
-  applyPanelOperation(db, op, BLOCK_TS + 1);
+  applyPanelOperation(db, op, BLOCK_TS + 1, 1);
 }
 
 describe('Phase 3: Proof of Human', () => {

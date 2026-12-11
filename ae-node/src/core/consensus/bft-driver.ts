@@ -17,7 +17,7 @@
 // the actual PeerManager is a thin adapter step that doesn't add new
 // state-machine code.
 
-import type { IValidatorSet } from './IValidatorSet.js';
+import type { IValidatorSet, ValidatorInfo } from './IValidatorSet.js';
 import type { Vote } from './votes.js';
 import type { Proposal } from './proposal.js';
 import type { CommitCertificate } from './commit-certificate.js';
@@ -133,6 +133,14 @@ export interface BftDriverConfig {
    */
   proposerSeedFor: (height: number) => string;
   /**
+   * Who proposes (height, round), or null when that round has no proposer.
+   * The node supplies the chain's rule (core/consensus/proposer-roster.ts
+   * scheduledProposer: a draw from the epoch's fixed roster). Without it,
+   * the draw is from the live active set with proposerSeed (unit tests that
+   * run consensus over an in-memory validator set).
+   */
+  proposerFor?: (height: number, round: number) => ValidatorInfo | null;
+  /**
    * Local validator credentials. Omit for follower-only mode (track
    * commits, never propose or vote).
    */
@@ -146,7 +154,7 @@ export interface BftDriverConfig {
   // height, if any. A locked proposer must re-propose its lock rather than mint
   // a fresh block, or the height can deadlock (audit #1). Undefined when not
   // locked.
-  blockProviderFor?: (height: number, round: number, lockedHash?: string) => string;
+  blockProviderFor?: (height: number, round: number, lockedHash?: string) => string | null;
   /**
    * Optional content-validation gate (Session 45). Forwarded to each
    * round's RoundController. When set, validators downgrade to NIL on
@@ -154,7 +162,7 @@ export interface BftDriverConfig {
    * locally — closes the Session 44 gap where RoundController votes
    * blind on hashes without inspecting content.
    */
-  validateBlockContent?: (blockHash: string) => { valid: boolean; error?: string };
+  validateBlockContent?: (blockHash: string, round: number) => { valid: boolean; error?: string };
   /**
    * Session 54: delay first round start by this many ms after start().
    * Why this exists: when two validators boot at slightly different
@@ -393,6 +401,16 @@ export class BftDriver {
     }
   }
 
+  /**
+   * Start again after stop(), at the current height (advanceToHeight keeps it
+   * current while stopped). The transport handlers stay registered from start().
+   */
+  resume(): void {
+    if (this.running) return;
+    this.running = true;
+    this.startRound();
+  }
+
   /** Stop. Cancels timers, leaves transport handlers registered (transport owns its own teardown). */
   stop(): void {
     this.running = false;
@@ -539,6 +557,7 @@ export class BftDriver {
       height: this.currentHeight,
       round: this.currentRound,
       proposerSeed: this.config.proposerSeedFor(this.currentHeight),
+      proposerFor: this.config.proposerFor,
       localValidator: this.config.localValidator,
       blockProvider: this.config.blockProviderFor
         ? () =>
@@ -736,8 +755,8 @@ export class BftDriver {
    * Pin a buffered proposal's block once it checks out: a valid signature for
    * this chain from the proposer selected for its height and round. Only the
    * first such proposal per (height, round) is pinned, and only when the
-   * proposer can be worked out (the seed for that height, its parent's hash,
-   * is known), so a flood cannot pin anything. See bufferedProposalPins.
+   * proposer can be worked out (the seed for that height, the VRF output its
+   * parent block left, is known), so a flood cannot pin anything. See bufferedProposalPins.
    */
   private pinBufferedProposal(p: Proposal): void {
     try {
@@ -747,7 +766,9 @@ export class BftDriver {
       if (!verifyProposal(p, { nowSec: this.config.nowSec?.(), chainDomain: this.config.chainDomain })) return;
       const seed = this.config.proposerSeedFor(p.height);
       if (!seed) return;
-      const expected = selectProposer(this.config.validatorSet.listActive(), p.height, seed, p.round);
+      const expected = this.config.proposerFor
+        ? this.config.proposerFor(p.height, p.round)
+        : selectProposer(this.config.validatorSet.listActive(), p.height, seed, p.round);
       if (!expected || expected.accountId !== p.proposerAccountId || expected.nodePublicKey !== p.proposerPublicKey) return;
       this.bufferedProposalPins.set(p, p.blockHash);
     } catch {
@@ -938,6 +959,9 @@ export class BftDriver {
           ? `; still locked on ${this.currentLock.blockHash.slice(0, 10)}… — if this repeats every round the height is deadlocked`
           : ' (no lock)'),
     );
+    // A round nobody was scheduled to propose (proposer-roster.ts) failed
+    // because of the draw, not because of anything a retry would repeat.
+    const noProposer = this.controller !== null && this.controller.getExpectedProposer() === null;
     this.config.onRoundFailed?.(this.currentHeight, this.currentRound);
     if (!this.running) return;
     // Same height, round+1
@@ -945,7 +969,10 @@ export class BftDriver {
     // A round that fails inside its own start (a solo validator that cannot
     // vote for its own proposal) would otherwise retry in a tight loop. Hold
     // it for one prevote timeout, which is what the round waited before a
-    // validator evaluated its own vote.
-    this.startNextRound(this.computeRoundTimeouts().prevote);
+    // validator evaluated its own vote. Not after a round with no proposer:
+    // the next round draws again, and from PROPOSER_LIVE_ROUND on it always
+    // draws an active validator, so that loop is bounded and holding it would
+    // put back the wait the immediate NIL prevote removed.
+    this.startNextRound(noProposer ? 0 : this.computeRoundTimeouts().prevote);
   }
 }

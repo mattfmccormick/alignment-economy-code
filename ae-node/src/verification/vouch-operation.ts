@@ -37,6 +37,7 @@ import { getPolicy } from './policy.js';
 import { getAccount } from '../core/account.js';
 import { frozenProblem, openCaseAgainst } from '../court/freeze.js';
 import { holdVouchStake } from '../court/case-apply.js';
+import { recordScoreChange } from '../court/jury.js';
 
 export interface VouchOpCreate {
   type: 'vouch_create';
@@ -184,6 +185,7 @@ export function applyVouchOperation(
   db: DatabaseSync,
   op: VouchOperation,
   blockTimestampSec: number,
+  height: number,
 ): void {
   const verif = verificationStore(db);
   if (op.type === 'vouch_create') {
@@ -204,6 +206,7 @@ export function applyVouchOperation(
     // but its stake stays locked with the case and goes with the verdict
     // (court/case-apply.ts holdVouchStake). Pulling out cannot dodge a verdict.
     const vouch = verif.findActiveVouchById(op.vouchId)!;
+    const scoreBefore = getAccount(db, vouch.vouchedId)?.percentHuman ?? 0;
     const caseId = openCaseAgainst(db, vouch.vouchedId);
     if (caseId) {
       withdrawVouch(db, op.vouchId, blockTimestampSec, { keepLocked: true });
@@ -211,6 +214,8 @@ export function applyVouchOperation(
     } else {
       withdrawVouch(db, op.vouchId, blockTimestampSec);
     }
+    // Open cases count the score as it stood at their filing.
+    recordScoreChange(db, vouch.vouchedId, scoreBefore, height);
   }
 }
 

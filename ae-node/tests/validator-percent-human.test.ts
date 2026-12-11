@@ -28,6 +28,7 @@ import { validateGenesisSpec } from '../src/node/genesis-config.js';
 import { createApp } from '../src/api/server.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
 import { makeNetwork, openNode, commitOnAll, GENESIS_TS } from './helpers/lane-chain.js';
+import { testVrfPublicKey } from './helpers/block-vrf.js';
 
 function candidate(dbs: DatabaseSync[], percentHuman: number) {
   const kp = generateKeyPair();
@@ -37,11 +38,13 @@ function candidate(dbs: DatabaseSync[], percentHuman: number) {
       'INSERT INTO accounts (id, public_key, type, percent_human, joined_day, created_at, earned_balance) VALUES (?, ?, ?, ?, ?, ?, ?)',
     ).run(id, kp.publicKey, 'individual', percentHuman, 0, 0, (1000n * PRECISION).toString());
   }
+  // Remembered, since once seated it may be scheduled to propose (helpers/block-vrf.ts).
+  const vrfPublicKey = testVrfPublicKey(id);
   const register = (timestamp: number) =>
     signValidatorChangeRegister({
       accountId: id,
       nodePublicKey: generateNodeIdentity().publicKey,
-      vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
+      vrfPublicKey,
       stake: (200n * PRECISION).toString(),
       timestamp,
       accountPrivateKey: kp.privateKey,

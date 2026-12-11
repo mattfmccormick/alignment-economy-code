@@ -31,6 +31,7 @@ import { createBlock } from '../src/core/block.js';
 import { runTransaction } from '../src/db/connection.js';
 import { PRECISION } from '../src/core/constants.js';
 import { makeValidator, freshValidatorDb, type TestValidator, type ValidatorDb } from './helpers/bft-chain.js';
+import { blockSeed } from '../src/core/consensus/block-vrf.js';
 import {
   ManualClock,
   BusPeer,
@@ -52,6 +53,7 @@ const asLocal = (v: TestValidator) => ({
   accountId: v.accountId,
   publicKey: v.identity.publicKey,
   secretKey: v.identity.secretKey,
+  vrfSecretKey: v.vrfSecretKey,
 });
 
 class RecordingTransport implements IBftTransport {
@@ -114,9 +116,9 @@ function syncBlocks(
   }
 }
 
-/** The proposer at (height, round 0), seeded by the parent block's hash as the producer does. */
+/** The proposer at (height, round 0), seeded by the parent block's VRF output as the producer does. */
 function proposerAt(set: IValidatorSet, db: DatabaseSync, height: number): string {
-  return selectProposer(set.listActive(), height, getBlock(db, height - 1)!.hash, 0)!.accountId;
+  return selectProposer(set.listActive(), height, blockSeed(getBlock(db, height - 1)!), 0)!.accountId;
 }
 
 describe('BftDriver.advanceToHeight', () => {

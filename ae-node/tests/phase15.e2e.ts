@@ -44,6 +44,7 @@ import {
   computeBlockHash,
   computeMerkleRoot,
   getLatestBlock,
+  blockStore,
 } from '../src/core/block.js';
 import { BFTConsensus } from '../src/core/consensus/BFTConsensus.js';
 import { makeValidator, freshValidatorDb, type TestValidator } from './helpers/bft-chain.js';
@@ -55,9 +56,11 @@ import { computeStateRoot } from '../src/core/state-root.js';
 import { ManualClock, candidatePayload } from './helpers/consensus-harness.js';
 import { generateNodeIdentity } from '../src/network/node-identity.js';
 import {
+  computeBlockPayloadHash,
   validateIncomingBlock,
   type IncomingBlockPayload,
 } from '../src/network/block-validator.js';
+import { proveTestBlock } from './helpers/block-vrf.js';
 import { waitForCondition } from './helpers/wait.js';
 
 function freshDb(): DatabaseSync {
@@ -105,7 +108,7 @@ function buildPayload(
     signature: '',
     timestamp,
   }));
-  return {
+  const payload: IncomingBlockPayload = {
     number,
     day,
     timestamp,
@@ -117,6 +120,8 @@ function buildPayload(
     txIds,
     transactions,
   };
+  // Named and VRF-proven by its scheduled proposer, when its parent is here to prove over.
+  return blockStore(db).findByNumber(number - 1) ? proveTestBlock(db, payload) : payload;
 }
 
 function createWsServer(): Promise<{ server: Server; wss: WebSocketServer; port: number }> {
@@ -295,7 +300,7 @@ describe('Phase 15: Independent block validation', () => {
     const payload = buildPayload(db);
     // Tamper previousHash to fork; rebuild hash so the hash check would still pass
     payload.previousHash = 'f'.repeat(64);
-    payload.hash = computeBlockHash(payload.number, payload.previousHash, payload.timestamp, payload.merkleRoot, payload.day);
+    payload.hash = computeBlockPayloadHash(payload);
 
     const result = validateIncomingBlock(db, consensus, payload, v.accountId, v.identity.publicKey, {
       bftValidatorSet: set,

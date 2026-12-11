@@ -14,13 +14,30 @@
 //                       (payments apply before court operations in a block)
 //   - validator stake   core/consensus/registration.ts (route and chain lane)
 //   - vouches           verification/vouch-operation.ts and vouching.ts
-//   - court stakes      court/case-apply.ts: a frozen account cannot file, post
-//                       an appeal stake or sit on a jury
+//   - court stakes      court/case-apply.ts: a frozen account cannot file or
+//                       post an appeal stake
 //   - inheritance       core/inheritance.ts
+//   - panels            verification/panel-operation.ts: no new review request,
+//                       and an open one takes no more scores (the case judges
+//                       the score as it stood at filing)
+//
+// Juror seats never freeze savings. A miner seated more times than its
+// escrow backs has the rest locked from its earned at the draw, as far as it
+// goes, and a seat short of a full stake risks only what backs it
+// (court/jury.ts). A miner that parks its savings before it is drawn so risks
+// less on extra seats (about one stake less per such juror in a colluding
+// jury), which nobody can do to someone else. Freezing savings for what
+// extra seats lacked was tried and removed: a flood of cheap filings could
+// seat every miner many times and so freeze everyone's savings.
 //
 // What stays allowed, because the value stays in the account: deregistering as
 // a validator and pulling back vouches the account itself gave (both unlock
 // into earned, which is frozen). Points the account RECEIVES are never blocked.
+// A frozen miner also stays in jury pools (court/jury.ts): its juror stake goes
+// into escrow like anyone's, and what it forfeits as a losing juror goes to the
+// fee pool (court/settlement.ts), never to jurors it could pick by voting
+// against them. Leaving frozen miners out let an ally strike honest jurors with
+// cheap filings.
 //
 // The rule reads chain tables only (court_cases), so every node gives the same
 // answer for the same block.

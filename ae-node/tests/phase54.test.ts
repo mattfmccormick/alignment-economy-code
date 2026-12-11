@@ -41,6 +41,7 @@ import { initializeSchema } from '../src/db/schema.js';
 import { seedParams } from '../src/config/params.js';
 import { createAccount } from '../src/core/account.js';
 import { generateNodeIdentity, type NodeIdentity } from '../src/network/node-identity.js';
+import { proveTestBlock, testVrfPublicKey, vrfKeyOf } from './helpers/block-vrf.js';
 import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js';
 import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
 import {
@@ -288,7 +289,7 @@ describe('Phase 54: On-chain validator changes', () => {
     registerValidator(db, {
       accountId: local.account.id,
       nodePublicKey: identity.publicKey,
-      vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
+      vrfPublicKey: testVrfPublicKey(local.account.id),
       stake: pts(200),
     });
     // Candidate validator who signs a register change in the next block
@@ -323,7 +324,8 @@ describe('Phase 54: On-chain validator changes', () => {
       null, // prevCommitCertHash
       validatorChangesHash,
     );
-    return {
+    // Named and VRF-proven by its scheduled proposer (core/consensus/block-vrf.ts).
+    return proveTestBlock(db, {
       number: prev.number + 1,
       day: 1,
       timestamp,
@@ -335,7 +337,7 @@ describe('Phase 54: On-chain validator changes', () => {
       txIds: [],
       transactions: [],
       validatorChanges,
-    };
+    });
   }
 
   it('validateIncomingBlock rejects payload whose validatorChange signature does not verify', () => {
@@ -536,6 +538,7 @@ describe('Phase 54: On-chain validator changes', () => {
         accountId: env.accountId,
         publicKey: env.identity.publicKey,
         secretKey: env.identity.secretKey,
+        vrfSecretKey: vrfKeyOf(env.accountId),
       },
       day: 1,
       pendingValidatorChanges: () => {

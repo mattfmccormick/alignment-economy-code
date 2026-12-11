@@ -2,8 +2,8 @@
 //
 // A chain with three validators, alice, a payment, a vouch, a miner and a
 // parameter change is exported at its head. These tests pin that importing
-// the file reproduces every registered table (only liveness and the record of
-// punished double-signs restart), that dropping a validator unlocks its stake,
+// the file reproduces every registered table (only liveness, the proposer
+// rosters and the record of punished double-signs restart), that dropping a validator unlocks its stake,
 // that every tampering the operator could do by accident or on purpose is
 // refused, and that the new chain runs.
 //
@@ -37,6 +37,7 @@ import type { CommitCertificate } from '../src/core/consensus/commit-certificate
 import { signVouchCreate } from '../src/verification/vouch-operation.js';
 import { signMinerRegister } from '../src/mining/miner-operation.js';
 import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
+import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js';
 import { recordStateRoot } from '../src/core/state-root.js';
 import { evidenceProblem } from '../src/core/consensus/equivocation-evidence.js';
 import { signVote } from '../src/core/consensus/votes.js';
@@ -136,16 +137,18 @@ function forgedExport(edit: () => void): ContinuationGenesisSpec {
 }
 
 describe('continuation genesis', () => {
-  it('reproduces every registered table, only liveness restarting', () => {
+  it('reproduces every registered table, only liveness and the proposer rosters restarting', () => {
     const spec = viaFile(exportAt());
     const fresh = openStateChainNode(spec, anchoredTo());
     const before = computeStateTableDigests(source);
     const after = computeStateTableDigests(fresh);
     for (const table of Object.keys(before)) {
-      if (table === 'validator_liveness') continue;
+      if (table === 'validator_liveness' || table === 'proposer_rosters') continue;
       assert.equal(after[table], before[table], `${table} carried exactly`);
     }
     assert.equal((fresh.prepare('SELECT COUNT(*) AS n FROM validator_liveness').get() as { n: number }).n, 0);
+    // Keyed by old-chain heights: the new chain's first block records the set it starts with.
+    assert.equal((fresh.prepare('SELECT COUNT(*) AS n FROM proposer_rosters').get() as { n: number }).n, 0);
 
     // The things an operator would check by hand.
     assert.equal(getAccount(fresh, alice.id)!.earnedBalance, getAccount(source, alice.id)!.earnedBalance);
@@ -236,7 +239,7 @@ describe('continuation genesis', () => {
       r.continuation.validators.push({
         accountId: alice.id,
         nodePublicKey: 'ab'.repeat(32),
-        vrfPublicKey: 'cd'.repeat(32),
+        vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
         stake: '1',
       });
     });
@@ -405,7 +408,7 @@ describe("continuation genesis: the stopped chain's database is the trust anchor
           .prepare(
             "INSERT INTO validators (account_id, node_public_key, vrf_public_key, stake, is_active, registered_at) VALUES (?, ?, ?, '1', 1, 0)",
           )
-          .run(alice.id, 'ef'.repeat(32), 'fe'.repeat(32));
+          .run(alice.id, 'ef'.repeat(32), Ed25519VrfProvider.generateKeyPair().publicKey);
       }),
     );
     assert.ok(forged.continuation!.validators.some((v) => v.accountId === alice.id), 'alice made herself a validator');

@@ -67,6 +67,7 @@ import {
   consensusState,
   doubleVote,
 } from './helpers/lane-chain.js';
+import { testVrfPublicKey } from './helpers/block-vrf.js';
 
 type Draft = Omit<ParamChange, 'approvals'>;
 
@@ -297,7 +298,8 @@ describe('protocol param changes on-chain', () => {
     const register = signValidatorChangeRegister({
       accountId: richId,
       nodePublicKey: generateNodeIdentity().publicKey,
-      vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
+      // Remembered: with this stake it proposes most of the blocks that follow.
+      vrfPublicKey: testVrfPublicKey(richId),
       stake: (10_000n * PRECISION).toString(),
       timestamp: 1_790_000_010,
       accountPrivateKey: rich.privateKey,

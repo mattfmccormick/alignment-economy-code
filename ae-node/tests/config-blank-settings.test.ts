@@ -122,7 +122,10 @@ describe('a blank setting reads as not set', () => {
       bftStartupDelayMs: 60_000,
     });
     applySoloNetworkDefaults(config);
-    Object.assign(config, { evidenceDbPath: '', nodeKeyPath: '' });
+    // A blank node key path means a fresh key file next to the database, which
+    // does not hold the solo validator's keys: run as an observer (a seated
+    // validator without its VRF key cannot propose, core/consensus/block-vrf.ts).
+    Object.assign(config, { evidenceDbPath: '', nodeKeyPath: '', bftLocalAccountId: undefined });
     const runner = new AENodeRunner(config);
     try {
       runner.start();

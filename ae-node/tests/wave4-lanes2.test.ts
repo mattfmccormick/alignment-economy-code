@@ -546,7 +546,7 @@ describe("the proposer judges queued work at the block's timestamp (finding 6)",
       db: chain.db,
       peerManager: new PeerManager(v.identity, v.accountId, 'lanes2-timestamp'),
       validatorSet: chain.set,
-      localValidator: { accountId: v.accountId, publicKey: v.identity.publicKey, secretKey: v.identity.secretKey },
+      localValidator: { accountId: v.accountId, publicKey: v.identity.publicKey, secretKey: v.identity.secretKey, vrfSecretKey: v.vrfSecretKey },
       day: 1,
       pendingAccountRegistrations: (ts) => {
         seen.regs = ts;
@@ -558,10 +558,10 @@ describe("the proposer judges queued work at the block's timestamp (finding 6)",
       },
     });
     const p = producer as unknown as {
-      buildCandidateBlock(height: number): string;
+      buildCandidateBlock(height: number, round: number): string;
       stash: Map<string, { payload: IncomingBlockPayload }>;
     };
-    const hash = p.buildCandidateBlock(1);
+    const hash = p.buildCandidateBlock(1, 0);
     const ts = p.stash.get(hash)!.payload.timestamp;
     assert.equal(typeof ts, 'number');
     assert.equal(seen.regs, ts);

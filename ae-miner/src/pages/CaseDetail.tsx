@@ -427,7 +427,7 @@ function RespondBody({
     return (
       <p className="text-xs text-teal">
         {isChallenger ? 'You withdrew the case here.' : 'The challenger withdrew the case here.'} {pointsText(p.minChallengeStake)} points
-        of the stake went to the defendant and their freeze lifted.
+        of the stake went to the network&apos;s fee pool and the defendant&apos;s freeze lifted.
       </p>
     );
   }
@@ -457,7 +457,7 @@ function RespondBody({
             {busy === 'withdraw' ? 'Withdrawing…' : 'Withdraw the case'}
           </button>
           <p className="text-[11px] text-muted mt-1.5">
-            {pointsText(p.minChallengeStake)} points of your stake go to the defendant, the rest comes back, and you can&apos;t refile against
+            {pointsText(p.minChallengeStake)} points of your stake go to the network&apos;s fee pool, the rest comes back, and you can&apos;t refile against
             them for {daysText(p.refileCooldownDays)}. Not while a case against your own account is open.
           </p>
         </div>
@@ -504,8 +504,8 @@ function JuryBody({ state, progress, jury, me }: { state: StepState; progress: C
   if (progress.endedEarly === 'dismissed' && state === 'now') {
     return (
       <p className="text-xs text-teal">
-        No jury could be seated, so the case was dismissed and the freeze lifted. The challenger paid the defendant{' '}
-        {pointsText(p.minChallengeStake)} points and every other stake went back. This was not a verdict: the same challenger can
+        No jury could be seated, so the case was dismissed and the freeze lifted. The challenger paid{' '}
+        {pointsText(p.minChallengeStake)} points into the network&apos;s fee pool and every other stake went back. This was not a verdict: the same challenger can
         file again after {daysText(p.refileCooldownDays)}, and anyone else can file now.
       </p>
     );

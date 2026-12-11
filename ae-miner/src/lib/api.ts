@@ -761,7 +761,7 @@ export const api = {
     sendCourtOp(signer, '/court/challenges', { type: 'court_file', ...f }),
 
   // Drop a case during arbitration (challenger only). The minimum stake goes
-  // to the defendant, the rest comes back.
+  // to the network's fee pool, the rest comes back.
   withdrawCase: (caseId: string, signer: Signer) =>
     sendCourtOp(signer, `/court/cases/${caseId}/withdraw`, { type: 'court_withdraw', caseId }),
 

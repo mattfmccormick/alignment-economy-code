@@ -7,6 +7,7 @@ import { getFeePool, distributeFromFeePool } from '../core/fee-pool.js';
 import { sha256 } from '../core/crypto.js';
 import { getActiveMiners } from './registration.js';
 import { blockStore } from '../core/block.js';
+import { blockSeed } from '../core/consensus/block-vrf.js';
 import type { FeeDistribution } from './types.js';
 
 const SHARE_SCALE = 10000n;
@@ -92,19 +93,21 @@ export function distributeFeesPublicLottery(
       perTier2Baseline = tier2Baseline / BigInt(tier2Count);
       const tier2Remainder = tier2Baseline - perTier2Baseline * BigInt(tier2Count);
 
-      // Lottery seed: the PARENT block's hash, not this block's (audit #17).
+      // Lottery seed: the seed the PARENT block left, its proposer's VRF
+      // output (core/consensus/block-vrf.ts; the genesis hash for block 1).
       //
-      // This block's hash is chosen by the proposer, who can grind its content
-      // and timestamp to make itself win whenever it also runs a tier-2 miner -
-      // a self-deal on every block it proposes. The parent hash is committed
-      // history the current proposer cannot alter for this block, and it is
-      // identical on every node, so the draw stays deterministic while no longer
-      // being the proposer's to fix. (Full unbiasability - a VRF over a
-      // chain-anchored seed, via selectLotteryWinner - is the deeper fix; this
-      // removes the same-block self-deal at no determinism cost.) tier2Miners is
-      // already ordered by account_id, so the tie-break is deterministic too.
-      const parent = blockNumber > 1 ? blockStore(db).findByNumber(blockNumber - 1) : null;
-      const lotterySeed = parent?.hash ?? blockHash;
+      // Not this block's hash (audit #17): its proposer chooses it, grinding
+      // content and timestamp until a tier-2 miner of its own wins. Not the
+      // parent's hash either: the parent's proposer could grind that the same
+      // way, and with no content change at all, since an ECVRF proof can be
+      // re-randomized without changing its output (proofs are malleable,
+      // outputs are not). The parent's VRF output is one value per key and
+      // input, so nobody can choose it; its proposer can only withhold the
+      // block (see block-vrf.ts). Identical on every node, so the draw stays
+      // deterministic. tier2Miners is already ordered by account_id, so the
+      // tie-break is deterministic too.
+      const parent = blockNumber >= 1 ? blockStore(db).findByNumber(blockNumber - 1) : null;
+      const lotterySeed = parent ? blockSeed(parent) : blockHash;
 
       let winningHash = '';
       for (const miner of tier2Miners) {

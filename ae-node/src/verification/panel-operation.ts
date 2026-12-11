@@ -110,12 +110,14 @@
 import { DatabaseSync } from 'node:sqlite';
 import { sha256, sign, verify } from '../core/crypto.js';
 import { getAccount, updatePercentHuman } from '../core/account.js';
+import { recordScoreChange } from '../court/jury.js';
 import { chainDomain, chainOpSigningBytes, derivedIdSeed, type ChainDomain } from '../core/chain-domain.js';
 import { getActiveMiners, getMinerByAccount } from '../mining/registration.js';
 import { getNumberParam } from '../config/params.js';
 import { verificationStore } from './panel.js';
 import { isLoopbackEvidenceHost, isValidEvidenceHostUrl } from './evidence-host.js';
 import { EVIDENCE_MAX_FILES, PANEL_OP_MAX_AGE_SEC, PANEL_OP_MAX_FUTURE_SEC } from './evidence-files.js';
+import { openCaseAgainst } from '../court/freeze.js';
 
 export interface PanelOpCreate {
   type: 'panel_create';
@@ -464,6 +466,13 @@ function panelLaneRuleProblem(db: DatabaseSync, op: PanelOperation, atSec: numbe
     const acct = getAccount(db, op.accountId);
     if (!acct) return `account not found: ${op.accountId}`;
     if (acct.type !== 'individual') return 'only individual accounts can be verified';
+    // Not while a court case against the account is open: the case judges the
+    // score as it stood at filing, and the reviewers of the panel that set it
+    // were recorded then (court/jury.ts panelConflicts).
+    const caseId = openCaseAgainst(db, op.accountId);
+    if (caseId !== null) {
+      return `account ${op.accountId} is frozen by court case ${caseId}: it cannot ask for a new review panel until the case closes`;
+    }
     const panels = verif.findPanelsByAccount(op.accountId);
     const open = panels.find((p) => isPanelOpenAt(p, atSec));
     if (open) return 'you already have a review open; withdraw it first to start a new one';
@@ -505,6 +514,12 @@ function panelLaneRuleProblem(db: DatabaseSync, op: PanelOperation, atSec: numbe
   if (!isPanelOpenAt(panel, atSec)) return 'this review is closed';
   // Nobody scores their own panel.
   if (panel.accountId === op.accountId) return 'cannot score your own verification panel';
+  // Nor a panel whose applicant a court case has frozen: completing mid-case
+  // would rewrite the score the case judges (as it stood at filing), the same
+  // reason a frozen account cannot open one. The applicant may withdraw it;
+  // otherwise it expires at its deadline.
+  const frozenBy = openCaseAgainst(db, panel.accountId);
+  if (frozenBy !== null) return `the applicant is frozen by court case ${frozenBy}: this review takes no scores until the case closes`;
   const miner = getMinerByAccount(db, op.accountId);
   if (!miner) return 'signer is not an active miner';
   // One score per miner per panel: a miner cannot inflate the review count
@@ -535,6 +550,7 @@ export function applyPanelOperation(
   db: DatabaseSync,
   op: PanelOperation,
   blockTimestampSec: number,
+  height: number,
 ): string | null {
   // Block validation already refused a malformed op; this keeps apply safe if
   // a caller skips that (tests, a future path) and is a pure function of the op.
@@ -613,7 +629,10 @@ export function applyPanelOperation(
       return op.panelId;
     }
     verif.completePanel(op.panelId, blockTimestampSec, median);
+    const before = getAccount(db, panel.accountId)?.percentHuman ?? 0;
     updatePercentHuman(db, panel.accountId, median);
+    // Open cases count the score as it stood at their filing (court/jury.ts).
+    recordScoreChange(db, panel.accountId, before, height);
     return op.panelId;
   }
   return null;

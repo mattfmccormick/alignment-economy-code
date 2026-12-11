@@ -215,4 +215,70 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
 // a malformed proposal outright. Validator registration (API,
 // on-chain lane, genesis) and a continuation's validator list take only
 // lower-case hex keys.
-export const CHAIN_RULES_VERSION = '2026-12-09.14';
+// 2026-12-09.15 (court, third pass; planned as .13, numbered after .14 so the
+// newest is the highest): every block after genesis names its
+// proposer and carries its ECVRF proof (RFC 9381, edwards25519-SHA512-TAI) over
+// the parent's seed, both folded into the block hash (schema v34 columns
+// blocks.proposer_id and vrf_proof). Validators vote NIL on a block without a
+// proof that verifies against the proposer's registered VRF key, or naming a
+// proposer not scheduled for the current round or an earlier one; catch-up
+// sync (and a continuation's block H) refuses one. VRF public keys must be
+// valid, torsion-free, non-small-order points at registration, genesis and
+// continuation. The proof's output is the block's seed: proposers are drawn
+// from the parent's seed instead of its hash, out of a roster fixed per
+// 16-block epoch from the set two epochs back (proposer_rosters, consensus
+// state; a drawn validator no longer active means an immediate NIL round; from
+// round 8 of a height the draw is from the live active set), and the miner
+// lottery is seeded by the parent's seed too. The jury seed hashes the outputs
+// of the 16 blocks after the move (ae.court.jury.v4), drawn the block after
+// them. Court: only vouches FOR a party, and the reviewers of the panel that
+// set the defendant's score, exclude jurors, both recorded at filing; a
+// frozen account cannot open a review panel and its open panel takes no more
+// scores; each miner has one juror escrow (court_juror_escrow), locked when it
+// first enters a pool and shared by all its pools and seats, a seat it does not
+// cover sits short (no share; losing, it forfeits from escrow then earned);
+// frozen miners stay in pools and what a frozen juror forfeits goes to the fee
+// pool; a
+// guilty verdict zeroes the defendant's stakes in its other open cases, no
+// court take reaches below the bond of a convicted validator waiting for
+// removal, and a closed account cannot vote; dismissal and withdrawal fees go
+// to the fee pool; held payouts are rebased and paid to their recipient
+// before a guilty holder's stake is taken; a convicted validator leaves
+// (stake taken) once at least three others remain and the others still make
+// a quorum (court_validator_removals), and cannot deregister first. Pool ops
+// are capped at 20 a block, trial moves at 10; post lengths are stored
+// (court_arguments.text_chars).
+// 2026-12-09.16 (court and proposers, fourth pass): a roster entry records
+// its seat's VRF and node keys, and a seat whose live keys differ (it left and
+// came back with new ones) has no proposer from that roster: re-keying in
+// block h-1 cannot change who can prove block h. A block carries the round it
+// was first proposed in (blocks.proposer_round, in the hash) and must name the
+// proposer scheduled for exactly that round, no later than the current one;
+// only a block first proposed in round 0 leaves its VRF output as seed, any
+// later round leaves sha256('ae-block-seed-neutral-v1|h|seed(h-1)') and
+// carries that parent seed (blocks.parent_seed, in the hash). Proposer weights
+// read jury accuracy only (miner_jury_service), never the legacy
+// miner_verification_assignments table, which the state root leaves out.
+// Court: every open seat needs a juror stake behind it, locked from earned at
+// the draw as far as earned goes; a losing seat's forfeit not covered by
+// escrow and earned becomes a debt (court_juror_escrow.owed), paid into the
+// fee pool first out of anything the miner receives, and while seats lack
+// backing or a debt is owed the miner's savings cannot leave it; a vouch
+// withdrawal that lowers a miner's score while a case is open is remembered
+// (court_score_drops), and pools of cases filed before it count the old score.
+// Schema v34 also drops v33's court_jury_pool.stake. (Never shipped: .17
+// replaces its debt, savings hold and score drops.)
+// 2026-12-09.17 (court and proposers, fifth pass): the block VRF input names
+// the round the block was first proposed in (ae-block-vrf-v2|domain|h|round|
+// seed(h-1)), so a proof made for a later round cannot back a round-0 claim.
+// Court: no juror debt and no savings hold for juror seats. Each seat records
+// its own backing as its stake (court_jurors.stake): what of the escrow the
+// miner's other open seats do not hold, topped up from earned at the draw as
+// far as earned goes, at most one juror stake; a seat backed by less sits
+// short and, losing, forfeits exactly its backing (court_juror_escrow has no
+// owed column, and no block sweeps shortfalls). A case's pool counts a miner
+// whose score was at the minimum at the filing: every score change on chain
+// (vouch withdrawal, review panel verdict) while a case is open records the
+// score before the account's first change in that block
+// (court_score_history, replacing court_score_drops).
+export const CHAIN_RULES_VERSION = '2026-12-09.17';

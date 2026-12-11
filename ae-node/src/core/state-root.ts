@@ -268,8 +268,17 @@ export const STATE_TABLES: readonly StateTableSpec[] = [
       'Written when a panel completes in block apply; derived from verification_panels, but a divergence here ' +
       'would change which panel operations apply, so it is hashed too.',
   },
+  {
+    table: 'proposer_rosters',
+    columns: ['height', 'roster'],
+    orderBy: ['height'],
+    why:
+      'Which validators, with what weights, each epoch draws its block proposers from (core/consensus/proposer-roster.ts). ' +
+      'Written and pruned only by block apply, from chain tables.',
+  },
   // The on-chain court (schema v30): cases, parties, jurors, sealed votes,
-  // arguments, held voucher stakes, juror duty and miner jury service.
+  // arguments, held voucher stakes, juror duty and miner jury service. Kept
+  // last, as one block.
   ...COURT_CONSENSUS_TABLES,
 ];
 

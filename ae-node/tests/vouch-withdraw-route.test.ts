@@ -132,7 +132,7 @@ describe('POST /miners/vouches/:id/withdraw', () => {
     // Nothing moved yet.
     assert.ok(getAccount(db, voucher.accountId)!.lockedBalance > 0n);
 
-    applyVouchOperation(db, op, ts); // stand in for the committed block
+    applyVouchOperation(db, op, ts, 1); // stand in for the committed block
 
     assert.equal(getAccount(db, voucher.accountId)!.lockedBalance, 0n);
     assert.equal(getAccount(db, vouched.accountId)!.percentHuman, 30);

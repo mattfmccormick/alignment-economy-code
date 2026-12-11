@@ -47,6 +47,7 @@ import {
   getLatestBlock,
 } from '../src/core/block.js';
 import { generateNodeIdentity, type NodeIdentity } from '../src/network/node-identity.js';
+import { proveTestBlock, testVrfPublicKey } from './helpers/block-vrf.js';
 import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js';
 import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
 import { registerValidator } from '../src/core/consensus/registration.js';
@@ -99,7 +100,7 @@ function setupValidators(count: number): {
     registerValidator(db, {
       accountId: acct.account.id,
       nodePublicKey: identity.publicKey,
-      vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
+      vrfPublicKey: testVrfPublicKey(acct.account.id),
       stake: pts(200),
     });
     validators.push({ accountId: acct.account.id, identity });
@@ -374,6 +375,7 @@ describe('Phase 45: Cert-in-block-hash promotion', () => {
       parentCertificate: cert,
       prevCommitCertHash: certHash,
     };
+    proveTestBlock(env.db, payload, { proposerId: env.validators[0].accountId });
 
     const consensus = new BFTConsensus({
       validatorSet: env.set,

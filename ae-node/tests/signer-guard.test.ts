@@ -75,6 +75,7 @@ const asLocal = (v: TestValidator) => ({
   accountId: v.accountId,
   publicKey: v.identity.publicKey,
   secretKey: v.identity.secretKey,
+  vrfSecretKey: v.vrfSecretKey,
 });
 
 const X = 'aa'.repeat(32);

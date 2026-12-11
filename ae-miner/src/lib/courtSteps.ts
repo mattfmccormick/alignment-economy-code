@@ -74,7 +74,7 @@ export function courtSteps(p: CourtParams = DEFAULT_COURT_PARAMS): CourtStep[] {
         `3 to 11 verified people are drawn at random from a block that did not exist yet when the jury was called, more as the network grows. Each is at least ${percentText(p.jurorMinPercentHuman)} human and gets one seat.`,
         'Neither side can sit, nor anyone who had a vouch with either side when the case was filed, nor anyone whose own savings are frozen by a case.',
         `Each juror stakes ${percentText(p.jurorStakePercent)} of their own savings (at least ${pointsText(p.minJurorStake)} points) to sit.`,
-        `A case can only be filed when at least 3 people could sit. If a jury still can't be seated, it is dismissed: the challenger pays the defendant ${pointsText(p.minChallengeStake)} points, every other stake goes back, and the challenger can refile after ${daysText(p.refileCooldownDays)}.`,
+        `A case can only be filed when at least 3 people could sit. If a jury still can't be seated, it is dismissed: the challenger pays ${pointsText(p.minChallengeStake)} points into the network's fee pool, every other stake goes back, and the challenger can refile after ${daysText(p.refileCooldownDays)}.`,
       ],
       forYou: {
         challenger: "You can't pick the jury. The list is public once it's seated.",

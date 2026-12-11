@@ -560,7 +560,7 @@ describe('panel evidence: retention', () => {
     assert.equal(r.status, 400);
     assert.equal(evidenceRowCount(db, 'panel_id = ?', panelId), 1);
     // Applied anyway (a block carrying it from elsewhere), it is a no-op.
-    applyPanelOperation(db, op, nowSec());
+    applyPanelOperation(db, op, nowSec(), 1);
     assert.equal(verificationStore(db).findPanelById(panelId)!.status, 'pending');
   });
 
@@ -636,9 +636,9 @@ describe('panel lane: evidence commitment shape', () => {
     const db = freshDb();
     const alice = person(db);
     const op = signPanelCreate({ domain: chainDomain(db), accountId: alice.id, timestamp: 1_700_000_000, accountPrivateKey: alice.privateKey });
-    applyPanelOperation(db, { ...op, extra: 1 } as any, 1_700_000_000);
+    applyPanelOperation(db, { ...op, extra: 1 } as any, 1_700_000_000, 1);
     assert.equal(verificationStore(db).findPanelById(derivePanelId(op, chainDomain(db))), null);
-    applyPanelOperation(db, op, 1_700_000_000);
+    applyPanelOperation(db, op, 1_700_000_000, 1);
     assert.ok(verificationStore(db).findPanelById(derivePanelId(op, chainDomain(db))));
   });
 

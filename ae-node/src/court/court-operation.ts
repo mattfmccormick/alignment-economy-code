@@ -125,6 +125,17 @@ export const MAX_ATTACHMENTS = 10;
 export const MAX_ARGUMENTS_PER_PARTY = 50;
 /** Court operations one block may carry. */
 export const MAX_COURT_OPS_PER_BLOCK = 200;
+/**
+ * Of those, operations that read every miner to apply (a filing checks the
+ * jury pool; a trial demand and an appeal fix it): at most this many a block.
+ */
+export const MAX_COURT_POOL_OPS_PER_BLOCK = 20;
+
+/** Does applying this operation read every miner (see MAX_COURT_POOL_OPS_PER_BLOCK)? */
+export function isCourtPoolOperation(op: { type?: unknown } | null | undefined): boolean {
+  const t = op?.type;
+  return t === 'court_file' || t === 'court_demand_trial' || t === 'court_appeal';
+}
 /** Operations this node keeps queued at most, and per account. */
 export const MAX_PENDING_COURT_OPS = 2000;
 export const MAX_PENDING_COURT_OPS_PER_ACCOUNT = 20;

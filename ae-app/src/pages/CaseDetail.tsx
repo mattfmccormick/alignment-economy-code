@@ -393,7 +393,7 @@ function RespondBody({
   if (progress.endedEarly === 'withdrawn') {
     return (
       <p className="text-xs text-teal">
-        The challenger dropped the case here. The freeze lifted and {pointsText(p.minChallengeStake)} of their points went to the defendant.
+        The challenger dropped the case here. The freeze lifted and {pointsText(p.minChallengeStake)} of their points went to the network&apos;s fee pool.
       </p>
     );
   }
@@ -474,8 +474,8 @@ function JuryBody({ state, progress, jury }: { state: StepState; progress: CaseP
   if (progress.endedEarly === 'dismissed' && state === 'now') {
     return (
       <p className="text-xs text-teal">
-        No jury could be seated, so the case was dismissed and the freeze lifted. The challenger paid the defendant{' '}
-        {pointsText(p.minChallengeStake)} points and every other stake went back. This was not a verdict: the same challenger
+        No jury could be seated, so the case was dismissed and the freeze lifted. The challenger paid{' '}
+        {pointsText(p.minChallengeStake)} points into the network&apos;s fee pool and every other stake went back. This was not a verdict: the same challenger
         can file again after {daysText(p.refileCooldownDays)}, and anyone else can file now.
       </p>
     );

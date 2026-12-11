@@ -14,12 +14,21 @@ import { dirname } from 'node:path';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { verifyEd25519 } from '../core/ed25519-strict.js';
 import { canonicalHexToBytes } from '../core/hex.js';
+import { ecvrfPublicKey } from '../core/consensus/ecvrf.js';
+import { logger } from '../node/logger.js';
 
 export interface NodeIdentity {
   /** Hex-encoded Ed25519 public key. 32 bytes. Acts as the node's network identity. */
   publicKey: string;
   /** Hex-encoded Ed25519 secret key. 32 bytes. Never sent over the wire. */
   secretKey: string;
+  /**
+   * The validator's VRF key pair (genesis keystores and setup-validator write
+   * it into the same file). Its secret proves every block this node proposes
+   * (core/consensus/block-vrf.ts); its public key is the registered
+   * vrfPublicKey. Absent on an observer's key file.
+   */
+  vrf?: { publicKey: string; secretKey: string };
 }
 
 function hexToBytes(hex: string): Uint8Array {
@@ -63,6 +72,20 @@ export function loadOrCreateNodeIdentity(path: string): NodeIdentity {
     if (bytesToHex(ed25519.getPublicKey(secret)) !== parsed.publicKey) {
       throw new Error(`Node identity at ${path} is malformed: its publicKey is not the key its secretKey makes`);
     }
+    // The VRF key pair, when present, is checked too: a secret that is not 64
+    // lower-case hex characters, or a public key it does not make, could never
+    // prove a block. It is dropped (with an error in the log) rather than
+    // refused: an observer never uses it, and a validator without a usable one
+    // is handled where the node starts consensus (BftBlockProducer: it votes
+    // but never proposes, and as a network's sole validator stops consensus
+    // once it has caught up with the network).
+    if (parsed.vrf !== undefined) {
+      const problem = vrfPairProblem(parsed.vrf);
+      if (problem) {
+        logger.error('node', `Node identity at ${path}: ${problem}. The VRF key pair is ignored; this node cannot propose blocks as a validator until it is fixed.`);
+        delete parsed.vrf;
+      }
+    }
     return parsed;
   }
 
@@ -70,6 +93,17 @@ export function loadOrCreateNodeIdentity(path: string): NodeIdentity {
   const id = generateNodeIdentity();
   writeFileSync(path, JSON.stringify(id, null, 2), { mode: 0o600 });
   return id;
+}
+
+/** What is wrong with a key file's VRF pair, or null when it is usable. */
+function vrfPairProblem(vrf: unknown): string | null {
+  const v = vrf as { publicKey?: unknown; secretKey?: unknown } | null;
+  const secret = v && typeof v.secretKey === 'string' ? canonicalHexToBytes(v.secretKey, 32) : null;
+  if (!v || typeof v.publicKey !== 'string' || canonicalHexToBytes(v.publicKey, 32) === null || secret === null) {
+    return 'vrf.publicKey and vrf.secretKey must each be 64 lower-case hex characters';
+  }
+  if (bytesToHex(ecvrfPublicKey(secret)) !== v.publicKey) return 'its vrf.publicKey is not the key its vrf.secretKey makes';
+  return null;
 }
 
 /** Sign a payload with the node's secret key. Used for handshake + every gossip msg. */

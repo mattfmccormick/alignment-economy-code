@@ -29,7 +29,7 @@
 // height, another clock, a validator set this node does not hold yet): only
 // the first kind may count against the peer that sent it.
 
-import type { IValidatorSet } from './IValidatorSet.js';
+import type { IValidatorSet, ValidatorInfo } from './IValidatorSet.js';
 import {
   DEFAULT_CHAIN_DOMAIN,
   canonicalVoteBytes,
@@ -80,6 +80,8 @@ export interface ConsensusGossipGateConfig {
   currentRound: () => number;
   /** Seed for proposer selection at a height ('' when unknown: the parent is not held yet). */
   proposerSeedFor?: (height: number) => string;
+  /** Who proposes (height, round) under the chain's rule (proposer-roster.ts); see BftDriverConfig.proposerFor. */
+  proposerFor?: (height: number, round: number) => ValidatorInfo | null;
   /**
    * Validators admissible at `height` besides the live active set: the set
    * recorded for a decided height, or the ones the block being decided
@@ -164,7 +166,7 @@ export class ConsensusGossipGate {
     );
     if (!sig.ok) return refuse(!sig.cached, 'signature does not verify');
     if (!this.fresh(proposal.timestamp)) return refuse(false, 'outside the replay window by this node\'s clock');
-    // At the height being decided the seed (the parent's hash) is known and
+    // At the height being decided the seed (the parent's VRF output) is known and
     // so is the validator set, so only the selected proposer's proposal is
     // news. Further ahead this node cannot tell yet; membership has to do.
     let expectedProposer = false;
@@ -228,7 +230,9 @@ export class ConsensusGossipGate {
     const key = `${height}:${round}:${seed}`;
     const cached = this.expectedProposers.get(key);
     if (cached !== undefined) return cached;
-    const p = selectProposer(this.config.validatorSet.listActive(), height, seed, round);
+    const p = this.config.proposerFor
+      ? this.config.proposerFor(height, round)
+      : selectProposer(this.config.validatorSet.listActive(), height, seed, round);
     const value = p ? `${p.accountId}|${p.nodePublicKey}` : '';
     if (this.expectedProposers.size >= ConsensusGossipGate.MAX_PROPOSER_ENTRIES) this.expectedProposers.clear();
     this.expectedProposers.set(key, value);

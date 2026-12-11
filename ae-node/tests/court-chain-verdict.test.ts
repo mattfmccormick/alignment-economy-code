@@ -40,7 +40,9 @@ function appeal(net: CourtNetwork, nodes: DatabaseSync[], by: string, caseId: st
 
 describe('verdict and settlement', () => {
   it('guilty: nothing moves in the appeal window; then the account closes, its validator role ends, the challenger gets 20% plus its stake, the rest burns, supply is conserved', () => {
-    const net = makeCourtNetwork({ jurors: 4, validators: 3 });
+    // Four validators: removing one leaves the liveness floor of three
+    // (a smaller set keeps the convicted seat for now; court-wave5.test.ts).
+    const net = makeCourtNetwork({ jurors: 4, validators: 4 });
     const nodes = [openCourtNode(net), openCourtNode(net), openCourtNode(net)];
     const v3 = net.set.keystores[2].accountId;
     const alice = net.actor('alice').accountId;
@@ -167,7 +169,7 @@ describe('verdict and settlement', () => {
     assert.ok(appealStake > 0n);
     assert.equal(balances(nodes[0], alice).locked - beforeAppeal.locked, appealStake);
     // 4 jurors, 3 already sat: no fresh jury of 3.
-    for (let i = 0; i < 4 && caseRow(nodes[0], caseId).status === 'jury_pending'; i++) commitCourt(nodes);
+    for (let i = 0; i < 24 && caseRow(nodes[0], caseId).status === 'jury_pending'; i++) commitCourt(nodes);
     const row = caseRow(nodes[0], caseId);
     assert.equal(row.status, 'settled');
     assert.equal(row.final_verdict, 'innocent');
@@ -192,7 +194,7 @@ describe('verdict and settlement', () => {
     const caseId = fileCase(net, nodes, 10);
     // dave pulls out after the filing: held with the case.
     for (const db of nodes) {
-      applyVouchOperation(db, { type: 'vouch_withdraw', voucherId: dave, vouchId: 'v-dave', timestamp: 1, signature: 'ab'.repeat(32) } as never as VouchOperation, getLatestBlock(db)!.timestamp);
+      applyVouchOperation(db, { type: 'vouch_withdraw', voucherId: dave, vouchId: 'v-dave', timestamp: 1, signature: 'ab'.repeat(32) } as never as VouchOperation, getLatestBlock(db)!.timestamp, getLatestBlock(db)!.number + 1);
     }
     const jury = seatJury(net, nodes, caseId);
     vote(net, nodes, caseId, allVote(jury, 'not_human'));
@@ -214,7 +216,7 @@ describe('verdict and settlement', () => {
     createVouch(nodes[0], dave, bob, 10, { id: 'v-dave', now: 1 });
     const daveBefore = balances(nodes[0], dave);
     const caseId = fileCase(net, nodes, 10);
-    applyVouchOperation(nodes[0], { type: 'vouch_withdraw', voucherId: dave, vouchId: 'v-dave', timestamp: 1, signature: 'ab'.repeat(32) } as never as VouchOperation, getLatestBlock(nodes[0])!.timestamp);
+    applyVouchOperation(nodes[0], { type: 'vouch_withdraw', voucherId: dave, vouchId: 'v-dave', timestamp: 1, signature: 'ab'.repeat(32) } as never as VouchOperation, getLatestBlock(nodes[0])!.timestamp, getLatestBlock(nodes[0])!.number + 1);
     const jury = seatJury(net, nodes, caseId);
     vote(net, nodes, caseId, allVote(jury, 'human'));
     commitCourt(nodes, { advance: 120 });

@@ -593,7 +593,7 @@ function openReviewWithFile(db: DatabaseSync, store: EvidenceStore, who: Party, 
   const op = signPanelCreate({ domain, accountId: who.id, timestamp: ts, accountPrivateKey: who.priv, evidenceHashes: [hash], evidenceHost: HOST });
   const panelId = derivePanelId(op, domain);
   attachDraftsToPanel(store, who.id, [hash], panelId, ts, ts);
-  applyPanelOperation(db, op, ts);
+  applyPanelOperation(db, op, ts, 1);
   return { hash, panelId };
 }
 

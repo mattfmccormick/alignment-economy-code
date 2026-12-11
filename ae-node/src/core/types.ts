@@ -81,6 +81,9 @@ export type ChangeType =
   // the fee pool (slashing.ts). Not a burn: the points stay in supply and go
   // to miners, so it is kept apart from court_burn for supply audits.
   | 'slash_to_fee_pool'
+  // A court fee (a withdrawal, or a case no jury could be seated for) paid
+  // into the fee pool. Stays in supply, like slash_to_fee_pool.
+  | 'court_fee_to_fee_pool'
   | 'court_compensation'
   | 'jury_reward'
   | 'fee_distribution';
@@ -247,6 +250,19 @@ export interface Block {
    * evidence. Optional and null/absent when none.
    */
   courtOperations?: CourtOperation[] | null;
+
+  /**
+   * The validator that proposed this block and its ECVRF proof over the seed
+   * the parent block left (schema v34, core/consensus/block-vrf.ts). Folded
+   * into the hash; the proof's output is this block's seed, which picks the
+   * next proposer and seeds jury draws. Every block after genesis carries both.
+   */
+  proposerId?: string | null;
+  /** The round the block was first proposed in (core/consensus/block-vrf.ts). */
+  proposerRound?: number | null;
+  vrfProof?: string | null;
+  /** On a block first proposed after round 0 only: the seed its parent left. */
+  parentSeed?: string | null;
 }
 
 export interface RebaseEvent {

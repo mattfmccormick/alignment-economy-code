@@ -56,6 +56,7 @@ import { signVote } from '../src/core/consensus/votes.js';
 import { VoteSet } from '../src/core/consensus/vote-aggregator.js';
 import { buildCommitCertificate } from '../src/core/consensus/commit-certificate.js';
 import { chainDomainFor } from '../src/core/consensus/chain-domain.js';
+import type { Block } from '../src/core/types.js';
 import { chainDomain as chainDomainOf } from '../src/core/chain-domain.js';
 
 function freshDb(): DatabaseSync {
@@ -110,9 +111,14 @@ describe('Phase 38: BFT catch-up sync', () => {
     // ── Validator setup: same single validator registered in both DBs ──
     const validatorIdentity = generateNodeIdentity();
     const validatorAccountId = 'val-bft-sync';
-    const vrfPublicKey = Ed25519VrfProvider.generateKeyPair().publicKey;
+    // Every block after genesis carries its proposer's VRF proof, so keep the
+    // secret half to prove block 1 with.
+    const vrfKeys = Ed25519VrfProvider.generateKeyPair();
+    const vrfPublicKey = vrfKeys.publicKey;
 
-    function setupDb(): { db: DatabaseSync; set: SqliteValidatorSet } {
+    // The follower starts from the source's genesis block (a genesis made on
+    // its own would carry a different timestamp once a second ticks over).
+    function setupDb(genesis?: Block): { db: DatabaseSync; set: SqliteValidatorSet } {
       const db = freshDb();
       const acct = createAccount(db, 'individual', 1, 100);
       db.prepare('UPDATE accounts SET id = ? WHERE id = ?').run(
@@ -129,7 +135,8 @@ describe('Phase 38: BFT catch-up sync', () => {
         vrfPublicKey,
         stake: pts(200),
       });
-      createGenesisBlock(db);
+      if (genesis) blockStore(db).insert(genesis, /* isGenesis */ true);
+      else createGenesisBlock(db);
       return { db, set: new SqliteValidatorSet(db) };
     }
 
@@ -171,7 +178,10 @@ describe('Phase 38: BFT catch-up sync', () => {
       timestamp: txTimestamp,
       signature: txSig,
     });
-    const block1 = createBlock(source.db, 1, [txResult.transaction.id]);
+    const block1 = createBlock(source.db, 1, [txResult.transaction.id], null, null, {
+      accountId: validatorAccountId,
+      vrfSecretKey: vrfKeys.secretKey,
+    });
     assert.equal(block1.number, 1);
     // A syncing node only accepts a block that comes with proof it was
     // finalized: a commit certificate it can check against its own validator
@@ -196,7 +206,7 @@ describe('Phase 38: BFT catch-up sync', () => {
     blockStore(source.db).saveCommitCertificate(1, cert1);
 
     // ── FOLLOWER: starts at genesis only, has the same accounts ───────
-    const follower = setupDb();
+    const follower = setupDb(blockStore(source.db).findByNumber(0)!);
     dbs.push(follower.db);
     createAccount(follower.db, 'individual', 1, 100, senderKeys.publicKey);
     createAccount(follower.db, 'individual', 1, 100, receiverKeys.publicKey);

@@ -18,7 +18,7 @@
 
 import { BftDriver, RealClock, type IBftClock } from './bft-driver.js';
 import { PeerManagerBftTransport } from './PeerManagerBftTransport.js';
-import type { IValidatorSet } from './IValidatorSet.js';
+import type { IValidatorSet, ValidatorInfo } from './IValidatorSet.js';
 import type { LocalValidator, TimeoutConfig } from './round-controller.js';
 import type { CommitCertificate } from './commit-certificate.js';
 import type { EquivocationEvidence } from './vote-aggregator.js';
@@ -35,8 +35,10 @@ export interface BftRuntimeConfig {
   initialHeight: number;
   /** Per-height seed for proposer selection (typically previous block hash). */
   proposerSeedFor: (height: number) => string;
+  /** Who proposes (height, round) under the chain's rule (proposer-roster.ts); see BftDriverConfig.proposerFor. */
+  proposerFor?: (height: number, round: number) => ValidatorInfo | null;
   /** When local is the proposer, returns the blockHash to put up for vote. */
-  blockProviderFor: (height: number, round: number, lockedHash?: string) => string;
+  blockProviderFor: (height: number, round: number, lockedHash?: string) => string | null;
   /**
    * Optional content-validation gate (Session 45). Forwarded to the
    * driver and on to each round's RoundController. Without it the
@@ -44,7 +46,7 @@ export interface BftRuntimeConfig {
    * to NIL whenever the local view of a hash's content fails to
    * validate.
    */
-  validateBlockContent?: (blockHash: string) => { valid: boolean; error?: string };
+  validateBlockContent?: (blockHash: string, round: number) => { valid: boolean; error?: string };
   /** Called when consensus commits a block. */
   onCommit: (
     height: number,
@@ -103,6 +105,7 @@ export class BftRuntime {
       currentHeight: () => this.driver.getCurrentHeight(),
       currentRound: () => this.driver.getCurrentRound(),
       proposerSeedFor: config.proposerSeedFor,
+      proposerFor: config.proposerFor,
       extraSigners: config.extraSigners,
       chainDomain: config.chainDomain,
     });
@@ -118,6 +121,7 @@ export class BftRuntime {
       validatorSet: config.validatorSet,
       initialHeight: config.initialHeight,
       proposerSeedFor: config.proposerSeedFor,
+      proposerFor: config.proposerFor,
       localValidator: config.localValidator,
       blockProviderFor: config.blockProviderFor,
       validateBlockContent: config.validateBlockContent,
@@ -139,6 +143,11 @@ export class BftRuntime {
 
   stop(): void {
     this.driver.stop();
+  }
+
+  /** Start again after stop() (see BftDriver.resume). */
+  resume(): void {
+    this.driver.resume();
   }
 
   getCurrentHeight(): number {

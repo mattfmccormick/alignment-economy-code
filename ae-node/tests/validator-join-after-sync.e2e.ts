@@ -28,8 +28,7 @@ import http from 'http';
 import { AENodeRunner } from '../src/node/runner.js';
 import { buildGenesisSet, writeGenesisSet } from '../src/node/genesis-init.js';
 import { generateKeyPair, deriveAccountId } from '../src/core/crypto.js';
-import { generateNodeIdentity } from '../src/network/node-identity.js';
-import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js';
+import { validatorNodeIdentity } from './helpers/block-vrf.js';
 import { signValidatorChangeRegister } from '../src/core/consensus/validator-change.js';
 import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
 import { blockStore, getLatestBlock } from '../src/core/block.js';
@@ -154,7 +153,8 @@ describe('A validator that joins after syncing votes once registered', () => {
     );
 
     // ── The candidate boots late, empty, and catches up ─────────────────
-    const candidateNode = generateNodeIdentity();
+    // Its key file holds the VRF key pair it registers, to prove the blocks it proposes.
+    const candidateNode = validatorNodeIdentity();
     const c = new AENodeRunner(config(dirFor('candidate', candidateNode), candidateAccountId, specPath, [v1, v2]));
     runners.push(c);
     c.start();
@@ -172,7 +172,7 @@ describe('A validator that joins after syncing votes once registered', () => {
     );
 
     // ── It registers through validator-1's API ──────────────────────────
-    const vrf = Ed25519VrfProvider.generateKeyPair();
+    const vrf = candidateNode.vrf;
     const change = signValidatorChangeRegister({
       accountId: candidateAccountId,
       nodePublicKey: candidateNode.publicKey,

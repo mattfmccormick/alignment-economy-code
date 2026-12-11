@@ -82,6 +82,7 @@ import {
   type TaggingOperation,
 } from '../tagging/tagging-operation.js';
 import { chainDomain } from '../core/chain-domain.js';
+import { blockVrfOf, blockVrfProblem, blockVrfShapeProblem } from '../core/consensus/block-vrf.js';
 import {
   computeAccountRegistrationsHash,
   type AccountRegistration,
@@ -110,6 +111,8 @@ import {
   verifyCourtOperation,
   MAX_COURT_LANE_BYTES,
   MAX_COURT_OPS_PER_BLOCK,
+  MAX_COURT_POOL_OPS_PER_BLOCK,
+  isCourtPoolOperation,
   type CourtOperation,
 } from '../court/court-operation.js';
 
@@ -264,6 +267,16 @@ export interface IncomingBlockPayload {
    * apply, where a misfit skips.
    */
   courtOperations?: CourtOperation[];
+  /**
+   * The proposer and its ECVRF proof (schema v34, core/consensus/block-vrf.ts).
+   * Shape and hash checked here; whether the proof verifies against the
+   * proposer's registered key needs local state and is checked by the vote
+   * gate and catch-up sync (blockVrfProblem).
+   */
+  proposerId?: string | null;
+  proposerRound?: number | null;
+  vrfProof?: string | null;
+  parentSeed?: string | null;
 }
 
 export interface ValidationResult {
@@ -515,6 +528,12 @@ export function validateIncomingBlock(
   // 9. Every operation's signature, checked against its signer's key.
   const opSigs = checkBlockOperationSignatures(db, payload);
   if (!opSigs.valid) return opSigs;
+
+  // 10. The proposer's VRF proof over the parent's seed, against the key the
+  //     proposer registered (core/consensus/block-vrf.ts). Without it a block
+  //     leaves no seed, so the chain refuses it.
+  const vrfProblem = blockVrfProblem(db, payload, { validatorSet: opts.bftValidatorSet });
+  if (vrfProblem) return { valid: false, error: vrfProblem };
 
   return { valid: true };
 }
@@ -788,6 +807,10 @@ export function payloadToBlock(payload: IncomingBlockPayload): Block {
     paramChanges: payload.paramChanges && payload.paramChanges.length > 0 ? payload.paramChanges : null,
     parentStateRoot: typeof payload.parentStateRoot === 'string' ? payload.parentStateRoot : null,
     courtOperations: payload.courtOperations && payload.courtOperations.length > 0 ? payload.courtOperations : null,
+    proposerId: typeof payload.proposerId === 'string' ? payload.proposerId : null,
+    proposerRound: typeof payload.proposerRound === 'number' ? payload.proposerRound : null,
+    vrfProof: typeof payload.vrfProof === 'string' ? payload.vrfProof : null,
+    parentSeed: typeof payload.parentSeed === 'string' ? payload.parentSeed : null,
   };
 }
 
@@ -882,7 +905,11 @@ function courtLaneProblem(payload: IncomingBlockPayload): string | null {
   const keys = new Set<string>();
   const defendants = new Set<string>();
   let bytes = 0;
+  let poolOps = 0;
   for (const op of ops) {
+    if (isCourtPoolOperation(op) && ++poolOps > MAX_COURT_POOL_OPS_PER_BLOCK) {
+      return `courtOperations carries more than ${MAX_COURT_POOL_OPS_PER_BLOCK} filings, trial demands and appeals`;
+    }
     // One operation once, however its signature is written (court-operation.ts courtOpContentKey).
     const key = courtOpContentKey(op);
     if (keys.has(key)) return 'courtOperations repeats an operation';
@@ -976,26 +1003,13 @@ function checkOperationListShapes(payload: IncomingBlockPayload): ValidationResu
   return { valid: true };
 }
 
-function checkBlockContentIntegrityInner(
-  payload: IncomingBlockPayload,
-  opts: { allowMissingTxIds?: boolean; allowMissingTransactions?: boolean },
-): ValidationResult {
-  // 4. Hash integrity. prevCommitCertHash (Session 39, cert-in-block-hash
-  // promotion) folds the parent commit cert into the block hash. For
-  // for block 1 and genesis the field is treated as null
-  // when missing — empty-string concatenation produces the same hash as
-  // the legacy form. Cert/hash cross-check happens in step 8 below.
-  //
-  // validatorChangesHash (Session 52) folds THIS block's validator
-  // changes into the hash. We re-derive it from payload.validatorChanges
-  // so the producer can't lie about which changes were committed —
-  // any swap, drop, or reorder breaks the hash and rejects the block.
-  //
-  // accountRegistrationsHash does the same for the accounts joining in this
-  // block. Re-derived from the payload for the same reason: without it a
-  // producer could drop a registration from the list it ships while keeping
-  // the hash, and receivers would commit a block whose transactions later
-  // reference an account they were never told about.
+/**
+ * The hash a block payload's contents commit to: the header fields, the hash
+ * of every operation lane, the parent state root, and the proposer with its
+ * VRF proof (core/block.ts computeBlockHash). Shapes are the caller's job
+ * (checkBlockContentIntegrity checks them first).
+ */
+export function computeBlockPayloadHash(payload: IncomingBlockPayload): string {
   const claimedCertHash = payload.prevCommitCertHash ?? null;
   const validatorChangesHash =
     payload.validatorChanges && payload.validatorChanges.length > 0
@@ -1027,17 +1041,11 @@ function checkBlockContentIntegrityInner(
     payload.evidence && payload.evidence.length > 0 ? computeEvidenceListHash(payload.evidence) : null;
   const paramChangesHash =
     payload.paramChanges && payload.paramChanges.length > 0 ? computeParamChangesHash(payload.paramChanges) : null;
-  // The parent state root is a hash input, so it must be exactly a root's
-  // shape: 64 lowercase hex characters (or absent). Whether it is the RIGHT
-  // root needs local state and is checked by the vote gate, the commit path
-  // and catch-up sync (core/state-root.ts checkParentStateRoot).
   const parentStateRoot = payload.parentStateRoot ?? null;
-  if (parentStateRoot !== null && (typeof parentStateRoot !== 'string' || !/^[0-9a-f]{64}$/.test(parentStateRoot))) {
-    return { valid: false, error: 'parentStateRoot is not a 64-character lowercase hex digest' };
-  }
   const courtOperationsHash =
     payload.courtOperations && payload.courtOperations.length > 0 ? computeCourtOperationsHash(payload.courtOperations) : null;
-  const expectedHash = computeBlockHash(
+  const vrf = blockVrfOf(payload);
+  return computeBlockHash(
     payload.number,
     payload.previousHash,
     payload.timestamp,
@@ -1054,7 +1062,44 @@ function checkBlockContentIntegrityInner(
     paramChangesHash,
     parentStateRoot,
     courtOperationsHash,
+    vrf,
   );
+}
+
+function checkBlockContentIntegrityInner(
+  payload: IncomingBlockPayload,
+  opts: { allowMissingTxIds?: boolean; allowMissingTransactions?: boolean },
+): ValidationResult {
+  // 4. Hash integrity. prevCommitCertHash (Session 39, cert-in-block-hash
+  // promotion) folds the parent commit cert into the block hash. For
+  // for block 1 and genesis the field is treated as null
+  // when missing — empty-string concatenation produces the same hash as
+  // the legacy form. Cert/hash cross-check happens in step 8 below.
+  //
+  // validatorChangesHash (Session 52) folds THIS block's validator
+  // changes into the hash. We re-derive it from payload.validatorChanges
+  // so the producer can't lie about which changes were committed —
+  // any swap, drop, or reorder breaks the hash and rejects the block.
+  //
+  // accountRegistrationsHash does the same for the accounts joining in this
+  // block. Re-derived from the payload for the same reason: without it a
+  // producer could drop a registration from the list it ships while keeping
+  // the hash, and receivers would commit a block whose transactions later
+  // reference an account they were never told about.
+  //
+  // The parent state root is a hash input, so it must be exactly a root's
+  // shape: 64 lowercase hex characters (or absent). Whether it is the RIGHT
+  // root needs local state and is checked by the vote gate, the commit path
+  // and catch-up sync (core/state-root.ts checkParentStateRoot).
+  const parentStateRoot = payload.parentStateRoot ?? null;
+  if (parentStateRoot !== null && (typeof parentStateRoot !== 'string' || !/^[0-9a-f]{64}$/.test(parentStateRoot))) {
+    return { valid: false, error: 'parentStateRoot is not a 64-character lowercase hex digest' };
+  }
+  // Proposer and VRF proof: exactly their shapes (or both absent), since they
+  // are hash input.
+  const vrfShape = blockVrfShapeProblem(payload);
+  if (vrfShape) return { valid: false, error: vrfShape };
+  const expectedHash = computeBlockPayloadHash(payload);
   if (payload.hash !== expectedHash) {
     return {
       valid: false,

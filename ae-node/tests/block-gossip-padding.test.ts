@@ -179,7 +179,7 @@ describe('gossip strips the fields nobody reads before it digests, hands on or r
       db,
       peerManager: peer.asPeerManager(),
       validatorSet: set,
-      localValidator: { accountId: v.accountId, publicKey: v.identity.publicKey, secretKey: v.identity.secretKey },
+      localValidator: { accountId: v.accountId, publicKey: v.identity.publicKey, secretKey: v.identity.secretKey, vrfSecretKey: v.vrfSecretKey },
       day: 1,
       clock,
       startupDelayMs: 0,

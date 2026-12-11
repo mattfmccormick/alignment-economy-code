@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { AENodeRunner } from '../src/node/runner.js';
-import { generateNodeIdentity } from '../src/network/node-identity.js';
+import { generateNodeIdentity, type NodeIdentity } from '../src/network/node-identity.js';
 import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js';
 import { DatabaseSync } from 'node:sqlite';
 import { initializeSchema } from '../src/db/schema.js';
@@ -34,7 +34,7 @@ function pts(n: number): bigint {
  * whose nodePublicKey matches the supplied identity. Returns the dbPath
  * + accountId so the runner can boot against it.
  */
-function setupValidatorDb(identity: ReturnType<typeof generateNodeIdentity>): {
+function setupValidatorDb(identity: NodeIdentity): {
   dir: string;
   dbPath: string;
   accountId: string;
@@ -59,7 +59,7 @@ function setupValidatorDb(identity: ReturnType<typeof generateNodeIdentity>): {
   registerValidator(db, {
     accountId,
     nodePublicKey: identity.publicKey,
-    vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
+    vrfPublicKey: identity.vrf?.publicKey ?? Ed25519VrfProvider.generateKeyPair().publicKey,
     stake: pts(200),
   });
   createGenesisBlock(db);
@@ -99,7 +99,8 @@ describe('Phase 33: Runner-level BFT integration', () => {
   });
 
   it('a validator node boots and starts a BftBlockProducer', () => {
-    const id = generateNodeIdentity();
+    // The key file holds the VRF key pair too: it proves the blocks this node proposes.
+    const id = { ...generateNodeIdentity(), vrf: Ed25519VrfProvider.generateKeyPair() };
     const setup = setupValidatorDb(id);
     tempDirs.push(setup.dir);
 
@@ -127,7 +128,8 @@ describe('Phase 33: Runner-level BFT integration', () => {
   });
 
   it('a node with no bftLocalAccountId starts as an observer', () => {
-    const id = generateNodeIdentity();
+    // The key file holds the VRF key pair too: it proves the blocks this node proposes.
+    const id = { ...generateNodeIdentity(), vrf: Ed25519VrfProvider.generateKeyPair() };
     const setup = setupValidatorDb(id);
     tempDirs.push(setup.dir);
 
@@ -146,7 +148,8 @@ describe('Phase 33: Runner-level BFT integration', () => {
   });
 
   it('nodeId that differs from bftLocalAccountId is refused', () => {
-    const id = generateNodeIdentity();
+    // The key file holds the VRF key pair too: it proves the blocks this node proposes.
+    const id = { ...generateNodeIdentity(), vrf: Ed25519VrfProvider.generateKeyPair() };
     const setup = setupValidatorDb(id);
     tempDirs.push(setup.dir);
     const nodeKeyPath = join(setup.dir, 'node-key.json');
@@ -174,7 +177,8 @@ describe('Phase 33: Runner-level BFT integration', () => {
   });
 
   it('stop() tears down the BFT producer', () => {
-    const id = generateNodeIdentity();
+    // The key file holds the VRF key pair too: it proves the blocks this node proposes.
+    const id = { ...generateNodeIdentity(), vrf: Ed25519VrfProvider.generateKeyPair() };
     const setup = setupValidatorDb(id);
     tempDirs.push(setup.dir);
 

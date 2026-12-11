@@ -25,9 +25,11 @@ import { claimInheritance } from '../src/core/inheritance.js';
 import { checkBlockContentIntegrity, type WireTransaction } from '../src/network/block-validator.js';
 import { computeBlockHash, computeMerkleRoot, getLatestBlock } from '../src/core/block.js';
 import { chainBinding, computeCourtOperationsHash, deriveCaseId, type CourtOpFile } from '../src/court/court-operation.js';
-import { validateCourtOperationApplicable, getCourtCase } from '../src/court/case-apply.js';
+import { validateCourtOperationApplicable, getCourtCase, JURY_SEED_BLOCKS } from '../src/court/case-apply.js';
+import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js';
 import { eligibleJurors } from '../src/court/jury.js';
 import { isFrozen } from '../src/court/freeze.js';
+import { getFeePool } from '../src/core/fee-pool.js';
 import {
   makeCourtNetwork,
   openCourtNode,
@@ -127,7 +129,7 @@ describe('court freeze: one rule, every lane', () => {
     const db = openCourtNode(net);
     const ts = getLatestBlock(db)!.timestamp + 10;
     const change = {
-      type: 'register', accountId: net.actor('bob').accountId, nodePublicKey: 'aa'.repeat(32), vrfPublicKey: 'bb'.repeat(32),
+      type: 'register', accountId: net.actor('bob').accountId, nodePublicKey: 'aa'.repeat(32), vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
       stake: pts(1000).toString(), timestamp: ts, signature: 'cc'.repeat(32),
     } as never;
     assert.equal(validateValidatorChangeApplicable(db, change, ts), null);
@@ -157,12 +159,12 @@ describe('court freeze: one rule, every lane', () => {
       ({ type: 'vouch_withdraw', voucherId, vouchId, timestamp: ts, signature: 'ee'.repeat(32) }) as never;
 
     const carolBefore = balances(nodes[0], carol);
-    for (const db of nodes) applyVouchOperation(db, withdraw(carol, 'v-carol', 10), getLatestBlock(db)!.timestamp);
+    for (const db of nodes) applyVouchOperation(db, withdraw(carol, 'v-carol', 10), getLatestBlock(db)!.timestamp, getLatestBlock(db)!.number + 1);
     assert.equal(balances(nodes[0], carol).earned, carolBefore.earned + carolBefore.locked, 'pulled out before any filing: stake back');
 
     const caseId = openCase(net, nodes);
     const daveBefore = balances(nodes[0], dave);
-    for (const db of nodes) applyVouchOperation(db, withdraw(dave, 'v-dave', 20), getLatestBlock(db)!.timestamp);
+    for (const db of nodes) applyVouchOperation(db, withdraw(dave, 'v-dave', 20), getLatestBlock(db)!.timestamp, getLatestBlock(db)!.number + 1);
     const daveAfter = balances(nodes[0], dave);
     assert.deepEqual(daveAfter, daveBefore, 'stake still locked');
     const vouch = nodes[0].prepare("SELECT is_active FROM vouches WHERE id = 'v-dave'").get() as { is_active: number };
@@ -172,7 +174,7 @@ describe('court freeze: one rule, every lane', () => {
     assert.deepEqual(courtState(nodes[1]), courtState(nodes[0]));
   });
 
-  it('court stakes: a defendant cannot file a case, and cannot sit on a jury', () => {
+  it('court stakes: a defendant cannot file a case, but stays in jury pools (its stake goes into escrow like any member)', () => {
     const net = makeCourtNetwork();
     const nodes = [openCourtNode(net)];
     const bobCase = openCase(net, nodes, 'alice', 'bob');
@@ -181,9 +183,10 @@ describe('court freeze: one rule, every lane', () => {
     // A frozen miner cannot file.
     const byJuror = file(net, nodes[0], 'juror-1', 'juror-2');
     assert.match(String(validateCourtOperationApplicable(nodes[0], byJuror, byJuror.timestamp)), /frozen by court case/);
-    // And is left out of every jury pool.
+    // It is NOT left out of jury pools: leaving frozen miners out let an ally
+    // strike honest jurors with cheap filings (court/jury.ts).
     const pool = eligibleJurors(nodes[0], getCourtCase(nodes[0], bobCase)!, getLatestBlock(nodes[0])!.timestamp).map((j) => j.accountId);
-    assert.ok(!pool.includes(net.actor('juror-1').accountId));
+    assert.ok(pool.includes(net.actor('juror-1').accountId));
     assert.ok(pool.includes(net.actor('juror-2').accountId));
   });
 
@@ -194,20 +197,21 @@ describe('court freeze: one rule, every lane', () => {
     assert.throws(() => claimInheritance(db, net.actor('bob').accountId, 1, []), /frozen by court case/);
   });
 
-  it('a freeze cannot last forever: with nobody left to judge, the case is dismissed (the challenger pays the minimum stake)', () => {
+  it('a freeze cannot last forever: with nobody left to judge, the case is dismissed (the challenger pays the minimum stake into the fee pool)', () => {
     const net = makeCourtNetwork({ jurors: 3 });
     const nodes = [openCourtNode(net), openCourtNode(net)];
     const alice = net.actor('alice').accountId;
     const bob = net.actor('bob').accountId;
     const aliceBefore = balances(nodes[0], alice);
     const bobBefore = balances(nodes[0], bob);
+    const poolBefore = getFeePool(nodes[0]).totalAccumulated;
     const caseId = openCase(net, nodes);
     assert.notDeepEqual(balances(nodes[0], alice), aliceBefore);
     // The three possible jurors stop mining before the case reaches a jury.
     for (const db of nodes) db.exec("UPDATE miners SET is_active = 0 WHERE id LIKE 'miner-juror-%'");
     commitCourt(nodes, { advance: 120 }); // response window closes
     assert.equal(caseRow(nodes[0], caseId).status, 'jury_pending');
-    advanceBlocks(nodes, 4);
+    advanceBlocks(nodes, JURY_SEED_BLOCKS + 1);
     for (const db of nodes) {
       const row = caseRow(db, caseId);
       assert.equal(row.status, 'dismissed');
@@ -215,9 +219,14 @@ describe('court freeze: one rule, every lane', () => {
       assert.equal(isFrozen(db, bob), false);
     }
     const fee = pts(100); // court.min_challenge_stake_points in the test genesis
-    assert.equal(balances(nodes[0], alice).earned, aliceBefore.earned - fee);
+    // alice is the only miner left, so the fee pool pays her own fee back to her
+    // as a miner reward; what matters here is where the fee went.
+    const aliceLoss = aliceBefore.earned - balances(nodes[0], alice).earned;
+    assert.ok(aliceLoss >= 0n && aliceLoss <= fee);
     assert.equal(balances(nodes[0], alice).locked, aliceBefore.locked);
-    assert.equal(balances(nodes[0], bob).earned, bobBefore.earned + fee);
+    // The fee goes to the fee pool, not the defendant.
+    assert.equal(balances(nodes[0], bob).earned, bobBefore.earned);
+    assert.equal(getFeePool(nodes[0]).totalAccumulated - poolBefore, fee);
     assert.deepEqual(courtState(nodes[1]), courtState(nodes[0]));
   });
 });
@@ -242,13 +251,14 @@ describe('filing and arbitration', () => {
     assert.equal(validateCourtOperationApplicable(db, tooBig, tooBig.timestamp), null, '100% of earned is coverable');
   });
 
-  it('withdrawing costs the minimum stake (paid to the defendant), returns the rest, and blocks refiling for a while', () => {
+  it('withdrawing costs the minimum stake (paid into the fee pool, not to the defendant), returns the rest, and blocks refiling for a while', () => {
     const net = makeCourtNetwork();
     const nodes = [openCourtNode(net), openCourtNode(net)];
     const [alice, bob] = [net.actor('alice').accountId, net.actor('bob').accountId];
     const aliceBefore = balances(nodes[0], alice);
     const bobBefore = balances(nodes[0], bob);
     const caseId = openCase(net, nodes);
+    const poolBefore = getFeePool(nodes[0]).totalAccumulated;
     // Only the challenger may withdraw.
     const byBob = net.sign(nodes[0], 'bob', { type: 'court_withdraw', caseId });
     assert.match(String(validateCourtOperationApplicable(nodes[0], byBob, byBob.timestamp)), /only the challenger/);
@@ -259,8 +269,10 @@ describe('filing and arbitration', () => {
     }
     const aliceAfter = balances(nodes[0], alice);
     assert.equal(aliceAfter.locked, aliceBefore.locked);
-    assert.equal(aliceBefore.earned - aliceAfter.earned, pts(100));
-    assert.equal(balances(nodes[0], bob).earned - bobBefore.earned, pts(100));
+    // alice is a miner, so the fee pool hands her a share of her own fee back.
+    assert.ok(aliceBefore.earned - aliceAfter.earned > 0n && aliceBefore.earned - aliceAfter.earned <= pts(100));
+    assert.equal(balances(nodes[0], bob).earned, bobBefore.earned);
+    assert.equal(getFeePool(nodes[0]).totalAccumulated - poolBefore, pts(100));
     // Refile cooldown (30 days by default).
     const again = file(net, nodes[0]);
     assert.match(String(validateCourtOperationApplicable(nodes[0], again, again.timestamp)), /ended without a verdict recently/);
@@ -280,7 +292,7 @@ describe('filing and arbitration', () => {
       const row = caseRow(db, caseId);
       assert.equal(row.status, 'jury_pending');
       assert.equal(row.trial_demanded, 1);
-      assert.equal(row.jury_seed_height, p.number + 2);
+      assert.equal(row.jury_seed_height, p.number + JURY_SEED_BLOCKS);
     }
     // Withdrawal is over once the case leaves arbitration.
     const late = net.sign(nodes[0], 'alice', { type: 'court_withdraw', caseId });
