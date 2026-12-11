@@ -247,11 +247,14 @@ describe('Phase 35: Multi-runner end-to-end BFT', () => {
 
     // Discovery + handshake takes a moment. PeerDiscovery in AENode
     // auto-connects to seedNodes; handshake completes asynchronously.
-    // Poll until A has 1 peer (B) connected.
+    // Poll until each side has the other connected. The handshake can finish
+    // on A a moment before B records it, so waiting on A alone and then
+    // asserting B raced (an occasional "B must see A as peer").
     const meshDeadline = Date.now() + 5_000;
     while (
       Date.now() < meshDeadline &&
-      runnerA.getP2PNode().peerManager.getPeerCount() < 1
+      (runnerA.getP2PNode().peerManager.getPeerCount() < 1 ||
+        runnerB.getP2PNode().peerManager.getPeerCount() < 1)
     ) {
       await wait(50);
     }
