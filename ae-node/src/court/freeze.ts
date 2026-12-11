@@ -17,16 +17,18 @@
 //   - court stakes      court/case-apply.ts: a frozen account cannot file or
 //                       post an appeal stake
 //   - inheritance       core/inheritance.ts
-//   - panels            verification/panel-operation.ts: no new review request
-//                       (the case judges the score as it stood at filing)
+//   - panels            verification/panel-operation.ts: no new review request,
+//                       and an open one takes no more scores (the case judges
+//                       the score as it stood at filing)
 //
 // What stays allowed, because the value stays in the account: deregistering as
 // a validator and pulling back vouches the account itself gave (both unlock
 // into earned, which is frozen). Points the account RECEIVES are never blocked.
 // A frozen miner also stays in jury pools (court/jury.ts): its juror stake goes
-// into escrow like anyone's, and a lost stake goes to the jurors who voted with
-// the verdict, never to anyone the account picks. Leaving frozen miners out let
-// an ally strike honest jurors with cheap filings.
+// into escrow like anyone's, and what it forfeits as a losing juror goes to the
+// fee pool (court/settlement.ts), never to jurors it could pick by voting
+// against them. Leaving frozen miners out let an ally strike honest jurors with
+// cheap filings.
 //
 // The rule reads chain tables only (court_cases), so every node gives the same
 // answer for the same block.

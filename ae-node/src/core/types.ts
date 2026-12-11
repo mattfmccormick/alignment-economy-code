@@ -253,7 +253,7 @@ export interface Block {
 
   /**
    * The validator that proposed this block and its ECVRF proof over the seed
-   * the parent block left (schema v33, core/consensus/block-vrf.ts). Folded
+   * the parent block left (schema v34, core/consensus/block-vrf.ts). Folded
    * into the hash; the proof's output is this block's seed, which picks the
    * next proposer and seeds jury draws. Every block after genesis carries both.
    */

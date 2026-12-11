@@ -40,7 +40,7 @@ import { frozenProblem, openCaseAgainst } from './freeze.js';
 import { challengeFloor, courtTakeable, creditEarned, lockStake, sendCourtFeeToFeePool, stakeFor, takeLocked, unlockStake } from './stakes.js';
 import { applyVoteCommit, applyVoteReveal, voteCommitProblem, voteRevealProblem } from './votes.js';
 import { applyAppeal, appealProblem } from './settlement.js';
-import { MIN_JURY, prospectivePoolSize, recordCaseConflicts, releaseJuryPool, snapshotJuryPool } from './jury.js';
+import { MIN_JURY, prospectivePoolSize, recordCaseConflicts, releaseIdleEscrow, releaseJuryPool, snapshotJuryPool } from './jury.js';
 import { courtArgumentContentHash } from './argument-hash.js';
 
 /**
@@ -359,7 +359,11 @@ export function endDeferredPayouts(db: DatabaseSync, holderId: string, release: 
   db.prepare('DELETE FROM court_deferred_payouts WHERE holder_id = ?').run(holderId);
 }
 
-/** Close a case for good. Its working rows go with it: filing-time conflicts, and any pool snapshot (escrow returned). */
+/**
+ * Close a case for good. Its working rows go with it: filing-time conflicts
+ * and any pool snapshot. Its jurors' and pool members' escrow goes back when
+ * nothing else needs it (court/jury.ts).
+ */
 export function closeCase(
   db: DatabaseSync,
   caseId: string,
@@ -374,12 +378,17 @@ export function closeCase(
   ).run(status, outcome, reason, now, height, caseId);
   db.prepare('DELETE FROM court_case_conflicts WHERE case_id = ?').run(caseId);
   releaseJuryPool(db, caseId, now);
+  for (const r of db.prepare('SELECT DISTINCT juror_account_id FROM court_jurors WHERE case_id = ? ORDER BY juror_account_id').all(caseId) as Array<{
+    juror_account_id: string;
+  }>) {
+    releaseIdleEscrow(db, r.juror_account_id, `court:${caseId}:juror-escrow-return`, now);
+  }
 }
 
 /**
  * Move a case to trial: the jury is drawn with a seed from the next
  * JURY_SEED_BLOCKS blocks, none of which exists yet, out of the pool fixed
- * here, in this block, with every member's stake in escrow (court/jury.ts).
+ * here, in this block, with every member's stake in its escrow (court/jury.ts).
  */
 export function moveToJury(db: DatabaseSync, caseId: string, height: number, now: number): void {
   db.prepare("UPDATE court_cases SET status = 'jury_pending', jury_seed_height = ? WHERE id = ?").run(height + JURY_SEED_BLOCKS, caseId);

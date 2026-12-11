@@ -218,7 +218,7 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
 // 2026-12-09.15 (court, third pass; planned as .13, numbered after .14 so the
 // newest is the highest): every block after genesis names its
 // proposer and carries its ECVRF proof (RFC 9381, edwards25519-SHA512-TAI) over
-// the parent's seed, both folded into the block hash (schema v33 columns
+// the parent's seed, both folded into the block hash (schema v34 columns
 // blocks.proposer_id and vrf_proof). Validators vote NIL on a block without a
 // proof that verifies against the proposer's registered VRF key, or naming a
 // proposer not scheduled for the current round or an earlier one; catch-up
@@ -227,14 +227,18 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
 // continuation. The proof's output is the block's seed: proposers are drawn
 // from the parent's seed instead of its hash, out of a roster fixed per
 // 16-block epoch from the set two epochs back (proposer_rosters, consensus
-// state; a drawn validator no longer active means a NIL round), and the miner
+// state; a drawn validator no longer active means an immediate NIL round; from
+// round 8 of a height the draw is from the live active set), and the miner
 // lottery is seeded by the parent's seed too. The jury seed hashes the outputs
 // of the 16 blocks after the move (ae.court.jury.v4), drawn the block after
 // them. Court: only vouches FOR a party, and the reviewers of the panel that
 // set the defendant's score, exclude jurors, both recorded at filing; a
-// frozen account cannot open a review panel; every pool member's juror stake
-// goes into escrow when the pool is fixed (court_jury_pool.stake), the drawn
-// keep it, the rest get it back at the draw; frozen miners stay in pools; a
+// frozen account cannot open a review panel and its open panel takes no more
+// scores; each miner has one juror escrow (court_juror_escrow), locked when it
+// first enters a pool and shared by all its pools and seats, a seat it does not
+// cover sits short (no share; losing, it forfeits from escrow then earned);
+// frozen miners stay in pools and what a frozen juror forfeits goes to the fee
+// pool; a
 // guilty verdict zeroes the defendant's stakes in its other open cases, no
 // court take reaches below the bond of a convicted validator waiting for
 // removal, and a closed account cannot vote; dismissal and withdrawal fees go

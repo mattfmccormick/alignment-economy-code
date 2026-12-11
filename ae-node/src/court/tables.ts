@@ -122,15 +122,13 @@ export const COURT_CONSENSUS_TABLES: readonly StateTableSpec[] = [
     orderBy: ['case_id', 'account_id'],
     why:
       'Who had an active vouch for the challenger or the defendant, or reviewed the panel that set the score of the defendant, ' +
-      'score, at the filing block; the jury pool leaves them out (schema v32).',
+      'at the filing block; the jury pool leaves them out (schema v32).',
   },
   {
     table: 'court_jury_pool',
-    columns: ['case_id', 'round', 'juror_account_id', 'miner_id', 'stake'],
+    columns: ['case_id', 'round', 'juror_account_id', 'miner_id'],
     orderBy: ['case_id', 'round', 'juror_account_id'],
-    why:
-      'The pool a jury round is drawn from, fixed before the seed is known (schema v32), with the juror stake each ' +
-      'member put in escrow when it was fixed (schema v33).',
+    why: 'The pool a jury round is drawn from, fixed before the seed is known (schema v32).',
   },
   {
     table: 'court_deferred_payouts',
@@ -142,7 +140,13 @@ export const COURT_CONSENSUS_TABLES: readonly StateTableSpec[] = [
     table: 'court_validator_removals',
     columns: ['account_id', 'case_id', 'found_at'],
     orderBy: ['account_id'],
-    why: 'A last validator found not human: removed, and its bonded stake taken, once another validator is active (schema v33).',
+    why: 'A last validator found not human: removed, and its bonded stake taken, once another validator is active (schema v34).',
+  },
+  {
+    table: 'court_juror_escrow',
+    columns: ['account_id', 'stake', 'amount'],
+    orderBy: ['account_id'],
+    why: 'Each miner\'s one juror escrow, shared by its pending pools and open seats (schema v34).',
   },
 ];
 

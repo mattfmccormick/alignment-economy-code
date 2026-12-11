@@ -636,8 +636,9 @@ export class AENodeRunner {
             publicKey: this.nodeIdentity.publicKey,
             secretKey: this.nodeIdentity.secretKey,
             // Proves each block this node proposes (core/consensus/block-vrf.ts).
-            // The producer refuses to start an active validator whose key is
-            // missing or does not match the registered vrfPublicKey.
+            // An active validator whose key is missing or does not match the
+            // registered vrfPublicKey votes but never proposes; as the only
+            // active validator it refuses to start (BftBlockProducer).
             vrfSecretKey: this.nodeIdentity.vrf?.secretKey,
           }
         : undefined,

@@ -125,7 +125,7 @@ export function computeBlockHash(
   // v30, court/court-operation.ts). null when none adds nothing.
   courtOperationsHash: string | null = null,
   // Appended after the court lane, tagged "|vrf:": the proposer's account id
-  // and its ECVRF proof (schema v33, core/consensus/block-vrf.ts). null adds
+  // and its ECVRF proof (schema v34, core/consensus/block-vrf.ts). null adds
   // nothing, so a block without them (genesis) hashes exactly as before.
   vrf: { proposerId: string; vrfProof: string } | null = null,
 ): string {

@@ -34,7 +34,8 @@ import {
   payFromStake,
   releaseHeldStakes,
 } from './case-apply.js';
-import { frozenProblem, OPEN_CASE_STATUSES } from './freeze.js';
+import { frozenProblem, openCaseAgainst, OPEN_CASE_STATUSES } from './freeze.js';
+import { takeFromEscrow } from './jury.js';
 import {
   challengeFloor,
   creditEarned,
@@ -43,6 +44,7 @@ import {
   recordCourtBurn,
   sendCourtFeeToFeePool,
   stakeFor,
+  takeEarned,
   takeLocked,
   unlockStake,
   courtTakeable,
@@ -164,13 +166,20 @@ class Ledger {
 // ─── Jurors ────────────────────────────────────────────────────────────────
 
 /**
- * Every juror of every round settles against the FINAL verdict: a juror whose
- * revealed vote matches it gets the stake back plus an equal share of what the
- * others forfeit (a juror seated short of the full stake gets its stake back
- * and no share: nothing at risk, nothing earned); a juror who voted the other way, or never revealed a vote,
- * forfeits the stake, and a no-show also sits out court.no_show_suspension_days.
- * Shares are rounded down; the leftover base units (and the whole pot when
- * nobody matched) are burned.
+ * Every juror of every round settles against the FINAL verdict. A seat's stake
+ * sits in its juror's one escrow (jury.ts), which stays locked while the juror
+ * has other pools or seats and goes back when nothing needs it (closeCase). A
+ * juror whose revealed vote matches the verdict keeps its stake and gets an
+ * equal share of what the others forfeit (a short seat gets no share). A juror
+ * who voted the other way, or never revealed a vote, forfeits the seat's stake:
+ * out of what is left of its escrow, then out of its earned (a short seat may
+ * find the escrow already taken); a no-show also sits out
+ * court.no_show_suspension_days. What a juror frozen by a case against it
+ * forfeits goes to the fee pool instead of the winners: otherwise a frozen
+ * juror could pass its points to friends on the jury by voting against them,
+ * out of reach of the verdict that may take everything it holds. Shares are
+ * rounded down; the leftover base units (and the whole pot when nobody
+ * matched) are burned.
  */
 function settleJurors(db: DatabaseSync, c: CourtCaseRow, final: 'guilty' | 'innocent', ledger: Ledger, now: number): void {
   const matchVote = final === 'guilty' ? 'not_human' : 'human';
@@ -206,14 +215,14 @@ function settleJurors(db: DatabaseSync, c: CourtCaseRow, final: 'guilty' | 'inno
   let pot = 0n;
   for (const s of seats) {
     if (s.vote === matchVote) continue;
-    pot += takeLocked(db, s.accountId, s.stake);
+    const fromEscrow = takeFromEscrow(db, s.accountId, s.stake);
+    const forfeit = fromEscrow + takeEarned(db, s.accountId, s.stake - fromEscrow);
+    if (openCaseAgainst(db, s.accountId) !== null) ledger.fee(s.accountId, forfeit, `court:${c.id}:frozen-juror-forfeit:${s.round}`, now);
+    else pot += forfeit;
   }
   const sharers = winners.filter((w) => !w.short);
   const share = sharers.length > 0 ? pot / BigInt(sharers.length) : 0n;
-  for (const w of winners) {
-    unlockStake(db, w.accountId, w.stake, `court:${c.id}:juror-stake-return:${w.round}`, now);
-    if (!w.short) creditEarned(db, w.accountId, share, 'jury_reward', `court:${c.id}:juror-reward:${w.round}`, now);
-  }
+  for (const w of sharers) creditEarned(db, w.accountId, share, 'jury_reward', `court:${c.id}:juror-reward:${w.round}`, now);
   const leftover = pot - share * BigInt(sharers.length);
   if (leftover > 0n) ledger.burn(c.defendantId, leftover, `court:${c.id}:juror-pot-burn`, now);
 
@@ -246,8 +255,8 @@ function settleJurors(db: DatabaseSync, c: CourtCaseRow, final: 'guilty' | 'inno
  * it had posted in its other open cases. Settle those records by the guilty
  * rules: its challenger and appeal stakes, its seats' juror stakes (the seats
  * stay, with nothing at risk and no share; a closed account cannot vote), its
- * jury pool escrow, and voucher stakes of its own held by other cases all go
- * to zero. Those cases then go on as if it had posted nothing.
+ * juror escrow, and voucher stakes of its own held by other cases all go to
+ * zero. Those cases then go on as if it had posted nothing.
  */
 function clearConvictedStakeRecords(db: DatabaseSync, accountId: string, caseId: string): void {
   const open = OPEN_CASE_STATUSES.map((s) => `'${s}'`).join(', ');
@@ -258,7 +267,7 @@ function clearConvictedStakeRecords(db: DatabaseSync, accountId: string, caseId:
     `UPDATE court_jurors SET stake = '0', stake_short = 1
       WHERE juror_account_id = ? AND case_id <> ? AND case_id IN (SELECT id FROM court_cases WHERE status IN (${open}))`,
   ).run(accountId, caseId);
-  db.prepare("UPDATE court_jury_pool SET stake = '0' WHERE juror_account_id = ?").run(accountId);
+  db.prepare('DELETE FROM court_juror_escrow WHERE account_id = ?').run(accountId);
   db.prepare('DELETE FROM court_held_stakes WHERE account_id = ?').run(accountId);
 }
 
@@ -367,12 +376,9 @@ export function dismissCase(db: DatabaseSync, c: CourtCaseRow, reason: string, n
   const fee = takeLocked(db, c.challengerId, floor < stakes ? floor : stakes);
   ledger.fee(c.challengerId, fee, `court:${c.id}:dismissal-fee`, now);
   unlockStake(db, c.challengerId, stakes - fee, `court:${c.id}:dismissed`, now);
-  for (const round of [1, 2]) {
-    for (const j of seatedJurors(db, c.id, round)) {
-      ledger.touch(j.jurorAccountId);
-      unlockStake(db, j.jurorAccountId, j.stake, `court:${c.id}:dismissed-juror:${round}`, now);
-    }
-  }
+  // Jurors keep their stakes: their escrow goes back in closeCase once
+  // nothing else needs it.
+  for (const round of [1, 2]) for (const j of seatedJurors(db, c.id, round)) ledger.touch(j.jurorAccountId);
   for (const h of heldStakes(db, c.id)) ledger.touch(h.accountId);
   releaseHeldStakes(db, c.id, now);
   for (const p of deferredPayoutsHeldBy(db, c.defendantId)) ledger.touch(p.recipientId);

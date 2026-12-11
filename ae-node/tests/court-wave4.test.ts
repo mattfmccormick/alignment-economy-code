@@ -589,9 +589,9 @@ describe('6. open cases carry across a continuation genesis', () => {
       assert.equal(caseRow(db, caseB).jury_seed_height, JURY_SEED_BLOCKS);
       assert.equal(db.prepare('SELECT COUNT(*) AS n FROM court_votes WHERE case_id = ?').get(caseA)!.n, 0);
       assert.equal(db.prepare('SELECT COUNT(*) AS n FROM court_jurors WHERE case_id = ?').get(caseA)!.n, 0);
-      // Stake back in full; what is still locked beyond that is escrow for the pools now fixed (case B's, carried; case A's, new).
+      // Stake back in full; what is still locked beyond that is its one escrow, kept for the pools now fixed (case B's, carried; case A's, new).
       const escrow = (id: string) =>
-        (db.prepare('SELECT stake FROM court_jury_pool WHERE juror_account_id = ?').all(id) as Array<{ stake: string }>).reduce((s, r) => s + BigInt(r.stake), 0n);
+        BigInt((db.prepare('SELECT amount FROM court_juror_escrow WHERE account_id = ?').get(id) as { amount: string } | undefined)?.amount ?? '0');
       for (const n of jury) {
         const id = net.actor(n).accountId;
         assert.equal(balances(db, id).locked, lockedBefore.get(n)! + escrow(id), `${n}: stake back in full`);

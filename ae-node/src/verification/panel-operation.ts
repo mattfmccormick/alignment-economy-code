@@ -513,6 +513,12 @@ function panelLaneRuleProblem(db: DatabaseSync, op: PanelOperation, atSec: numbe
   if (!isPanelOpenAt(panel, atSec)) return 'this review is closed';
   // Nobody scores their own panel.
   if (panel.accountId === op.accountId) return 'cannot score your own verification panel';
+  // Nor a panel whose applicant a court case has frozen: completing mid-case
+  // would rewrite the score the case judges (as it stood at filing), the same
+  // reason a frozen account cannot open one. The applicant may withdraw it;
+  // otherwise it expires at its deadline.
+  const frozenBy = openCaseAgainst(db, panel.accountId);
+  if (frozenBy !== null) return `the applicant is frozen by court case ${frozenBy}: this review takes no scores until the case closes`;
   const miner = getMinerByAccount(db, op.accountId);
   if (!miner) return 'signer is not an active miner';
   // One score per miner per panel: a miner cannot inflate the review count

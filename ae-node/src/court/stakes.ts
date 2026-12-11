@@ -87,6 +87,16 @@ export function takeLocked(db: DatabaseSync, accountId: string, amount: bigint):
   return take;
 }
 
+/** Take up to `amount` out of an account's earned balance (never below zero). Returns what was taken. */
+export function takeEarned(db: DatabaseSync, accountId: string, amount: bigint): bigint {
+  if (amount <= 0n) return 0n;
+  const a = getAccount(db, accountId);
+  if (!a) return 0n;
+  const take = amount > a.earnedBalance ? a.earnedBalance : amount;
+  if (take > 0n) updateBalance(db, accountId, 'earned_balance', a.earnedBalance - take);
+  return take;
+}
+
 /** Add to an account's earned balance. */
 export function creditEarned(
   db: DatabaseSync,
@@ -172,10 +182,14 @@ export function rebaseCourtStakes(db: DatabaseSync, targetTotal: bigint, preReba
   const deferred = db.prepare('SELECT id, amount FROM court_deferred_payouts ORDER BY id').all() as Array<{ id: string; amount: string }>;
   const updD = db.prepare('UPDATE court_deferred_payouts SET amount = ? WHERE id = ?');
   for (const d of deferred) updD.run(scale(d.amount), d.id);
-  // Jury pool escrow sits in the members' locked balances the same way.
-  const pool = db
-    .prepare('SELECT case_id, round, juror_account_id, stake FROM court_jury_pool ORDER BY case_id, round, juror_account_id')
-    .all() as Array<{ case_id: string; round: number; juror_account_id: string; stake: string }>;
-  const updP = db.prepare('UPDATE court_jury_pool SET stake = ? WHERE case_id = ? AND round = ? AND juror_account_id = ?');
-  for (const p of pool) updP.run(scale(p.stake), p.case_id, p.round, p.juror_account_id);
+  // Juror escrow sits in the miners' locked balances the same way. One record
+  // per miner, so the rounding left locked when it goes back is at most one
+  // base unit per miner per rebase it was held through.
+  const escrow = db.prepare('SELECT account_id, stake, amount FROM court_juror_escrow ORDER BY account_id').all() as Array<{
+    account_id: string;
+    stake: string;
+    amount: string;
+  }>;
+  const updE = db.prepare('UPDATE court_juror_escrow SET stake = ?, amount = ? WHERE account_id = ?');
+  for (const e of escrow) updE.run(scale(e.stake), scale(e.amount), e.account_id);
 }

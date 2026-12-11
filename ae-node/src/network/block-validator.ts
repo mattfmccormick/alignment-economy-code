@@ -268,7 +268,7 @@ export interface IncomingBlockPayload {
    */
   courtOperations?: CourtOperation[];
   /**
-   * The proposer and its ECVRF proof (schema v33, core/consensus/block-vrf.ts).
+   * The proposer and its ECVRF proof (schema v34, core/consensus/block-vrf.ts).
    * Shape and hash checked here; whether the proof verifies against the
    * proposer's registered key needs local state and is checked by the vote
    * gate and catch-up sync (blockVrfProblem).
