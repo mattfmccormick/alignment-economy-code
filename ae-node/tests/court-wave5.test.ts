@@ -872,6 +872,42 @@ describe('13. one juror escrow per miner (third review C1, C2, C3)', () => {
     assert.deepEqual(cols, ['account_id', 'stake', 'amount'], 'there is no debt column');
   });
 
+  it('as a flood of cases closes, the escrow gives back all it holds beyond what open seats and pending pools need (final review E1)', () => {
+    // Before, the escrow went back only once its miner was in no pool and held
+    // no seat: one more filing kept all ten stakes locked, and a steady trickle
+    // of overlapping filings kept them locked for good.
+    const N = 10;
+    const defs = Array.from({ length: N + 1 }, (_, i) => `s${i}`);
+    const net = makeCourtNetwork({ jurors: 3, extra: defs, protocolParams: { 'court.max_appeals': 0, 'court.court_voting_days': 3000 / 86_400, 'court.vote_reveal_days': 3000 / 86_400 } });
+    const db = openCourtNode(net);
+    const nodes = [db];
+    const j1 = net.actor('juror-1').accountId;
+    const files = defs.slice(0, N).map((d) => fileOp(net, db, 'alice', d));
+    commitCourt(nodes, { court: files });
+    const b = chainBinding(db);
+    const cases = files.map((f) => deriveCaseId(f, b));
+    commitCourt(nodes, { court: defs.slice(0, N).map((d, i) => net.sign(db, d, { type: 'court_demand_trial', caseId: cases[i] })) });
+    for (let i = 0; i < 40 && cases.some((c) => caseRow(db, c).status === 'jury_pending'); i++) commitCourt(nodes);
+    const stake = BigInt(escrowOf(db, j1)!.stake);
+    assert.equal(escrowOf(db, j1)!.amount, (BigInt(N) * stake).toString(), 'a stake behind each of its ten seats');
+    // One more case, whose pool holds juror-1 while the flood is decided.
+    const fx = fileOp(net, db, 'alice', defs[N]);
+    commitCourt(nodes, { court: [fx] });
+    const cx = deriveCaseId(fx, chainBinding(db));
+    commitCourt(nodes, { court: [net.sign(db, defs[N], { type: 'court_demand_trial', caseId: cx })] });
+    const lockedBefore = balances(db, j1).locked;
+    const J = ['juror-1', 'juror-2', 'juror-3'];
+    commitCourt(nodes, { court: cases.flatMap((c) => J.map((n) => commitOp(net, db, n, c, 1, 'not_human'))) });
+    for (let i = 0; i < 3 && cases.some((c) => caseRow(db, c).status === 'voting'); i++) commitCourt(nodes, { advance: 10 });
+    commitCourt(nodes, { court: cases.flatMap((c) => J.map((n) => revealOp(net, db, n, c, 1, 'not_human'))) });
+    for (let i = 0; i < 6 && cases.some((c) => caseRow(db, c).status !== 'settled'); i++) commitCourt(nodes, { advance: 10 });
+    for (const c of cases) assert.equal(caseRow(db, c).final_verdict, 'guilty', 'juror-1 won every seat');
+    assert.equal(caseRow(db, cx).status, 'jury_pending');
+    assert.ok(db.prepare('SELECT 1 FROM court_jury_pool WHERE case_id = ? AND juror_account_id = ?').get(cx, j1), 'still in the pending pool');
+    assert.equal(escrowOf(db, j1)!.amount, stake.toString(), 'one stake stays for that pool');
+    assert.equal(lockedBefore - balances(db, j1).locked, BigInt(N - 1) * stake, 'the other nine went back to earned');
+  });
+
   it("a frozen juror's forfeit goes to the fee pool, not to the jurors who outvoted it", () => {
     // Before, a juror frozen by a case against it (which may take everything it
     // holds) could pass its stake to friends on a jury by voting against them.

@@ -281,4 +281,8 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
 // (vouch withdrawal, review panel verdict) while a case is open records the
 // score before the account's first change in that block
 // (court_score_history, replacing court_score_drops).
-export const CHAIN_RULES_VERSION = '2026-12-09.17';
+// 2026-12-09.18 (court, final pass): whenever a seat closes or a pool
+// membership ends, a juror escrow gives back what it holds beyond the backing
+// of the miner's open seats (or one juror stake while it is in a pending
+// pool), not only once the miner needs nothing.
+export const CHAIN_RULES_VERSION = '2026-12-09.18';

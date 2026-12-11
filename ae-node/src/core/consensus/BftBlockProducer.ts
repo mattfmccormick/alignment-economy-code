@@ -1196,7 +1196,7 @@ export class BftBlockProducer {
         );
         logger.error('bft', `FATAL: ${err.message} Consensus is stopping.`);
         this.syncConflictHalted = true;
-        this.runtime.stop();
+        this.runtime.failStop();
         this.onApplyFailed?.(awaited.height, awaited.hash, err);
         return;
       }
@@ -1222,7 +1222,7 @@ export class BftBlockProducer {
       // Same fail-stop the driver applies to a block it cannot apply: the
       // content is here and still will not apply, so local state disagrees.
       this.awaitingContent = null;
-      this.runtime.stop();
+      this.runtime.failStop();
       this.onApplyFailed?.(awaited.height, awaited.hash, err);
       return false;
     }
@@ -1822,11 +1822,15 @@ export class BftBlockProducer {
   private checkProposing(height: number): void {
     if (this.shutDown) return;
     const problem = this.proposingProblem(this.validatorSet);
-    if (!problem?.fatal && this.proposingStopped && !this.syncConflictHalted) {
+    if (!problem?.fatal && this.proposingStopped) {
       this.proposingStopped = false;
-      // Logged at the level of the stop, so whoever saw one sees the other.
-      logger.error('bft', `Resuming consensus after block ${height}: this validator ${problem ? 'is no longer the only active one' : 'can propose again'}.`);
-      this.runtime.resume();
+      // Never after a fail-stop (a certified block that would not apply):
+      // that halt is final.
+      if (!this.syncConflictHalted && !this.runtime.isFailStopped()) {
+        // Logged at the level of the stop, so whoever saw one sees the other.
+        logger.error('bft', `Resuming consensus after block ${height}: this validator ${problem ? 'is no longer the only active one' : 'can propose again'}.`);
+        this.runtime.resume();
+      }
     }
     if (!problem) {
       this.proposingWarnedAt = null;
@@ -1849,7 +1853,13 @@ export class BftBlockProducer {
     }
   }
 
-  /** Does a connected peer report a chain longer than this node's? (Not at the network head.) */
+  /**
+   * Does a connected peer report a chain longer than this node's? (Not at the
+   * network head.) A peer's reported height also moves when it gossips a
+   * candidate block (network/sync.ts records the candidate's parent height),
+   * so any peer can keep a keyless sole validator "behind" and running empty
+   * rounds instead of stopping. No safety impact: it still never proposes.
+   */
   private peerAhead(): boolean {
     const pm = this.peerManager as { getConnectedPeers?: () => Array<{ blockHeight: number }> };
     if (typeof pm.getConnectedPeers !== 'function') return false;
