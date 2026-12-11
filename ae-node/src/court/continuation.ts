@@ -15,8 +15,8 @@
 //   never be revealed: its juror would be punished as a no-show for nothing.
 //   A case whose jury is voting or revealing goes back to a fresh jury round on
 //   the new chain: that round's jurors lose nothing and leave no service record
-//   (their escrow goes back in full unless the new pool or another case needs
-//   it), its sealed votes are deleted, and a new jury is drawn from a pool
+//   (what their escrow holds beyond what the new pool or another case needs
+//   goes back), its sealed votes are deleted, and a new jury is drawn from a pool
 //   fixed now, with a fresh seed. Earlier rounds (already revealed
 //   and tallied) are kept.
 //
@@ -25,7 +25,7 @@
 
 import type { DatabaseSync } from 'node:sqlite';
 import { getCourtCase, JURY_SEED_BLOCKS } from './case-apply.js';
-import { releaseIdleEscrow, snapshotJuryPool } from './jury.js';
+import { releaseSpareEscrow, snapshotJuryPool } from './jury.js';
 import { seatedJurors } from './votes.js';
 
 export function carryCourtIntoContinuation(db: DatabaseSync, previousHeight: number, genesisTimestamp: number): void {
@@ -46,8 +46,8 @@ export function carryCourtIntoContinuation(db: DatabaseSync, previousHeight: num
       "UPDATE court_cases SET status = 'jury_pending', jury_seed_height = ?, seated_at = NULL, commit_deadline = NULL, reveal_deadline = NULL WHERE id = ?",
     ).run(JURY_SEED_BLOCKS, id);
     snapshotJuryPool(db, getCourtCase(db, id)!, c.round, genesisTimestamp);
-    // The dropped round's jurors keep their escrow if the new pool (or
-    // anything else) needs it; otherwise it goes back in full.
-    for (const a of dropped) releaseIdleEscrow(db, a, `court:${id}:juror-stake-returned-at-continuation:${c.round}`, genesisTimestamp);
+    // The dropped round's jurors keep what of their escrow the new pool (or
+    // anything else) needs; the rest goes back.
+    for (const a of dropped) releaseSpareEscrow(db, a, `court:${id}:juror-stake-returned-at-continuation:${c.round}`, genesisTimestamp);
   }
 }

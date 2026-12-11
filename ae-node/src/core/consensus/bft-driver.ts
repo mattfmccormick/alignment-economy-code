@@ -310,6 +310,18 @@ export class BftDriver {
    */
   private pacingTimer: TimerId | null = null;
   private running = false;
+  /**
+   * Set by a fail-stop (a certified block this node could not apply, see
+   * onCommit and failStop): local state disagrees with the network, so
+   * nothing may start consensus again in this process. resume() refuses.
+   */
+  private failStopped = false;
+  /**
+   * The block-interval pause advanceToHeight computed while stopped (it
+   * schedules no timer then); resume() waits it out before round 0, as a
+   * running driver would have. At most one block interval.
+   */
+  private pauseOnResumeMs = 0;
   /** True while startRound() is on the stack. See startNextRound. */
   private startingRound = false;
   /**
@@ -406,9 +418,33 @@ export class BftDriver {
    * current while stopped). The transport handlers stay registered from start().
    */
   resume(): void {
-    if (this.running) return;
+    if (this.running || this.failStopped) return;
     this.running = true;
-    this.startRound();
+    const delay = this.pauseOnResumeMs;
+    this.pauseOnResumeMs = 0;
+    if (delay <= 0) {
+      this.startRound();
+      return;
+    }
+    this.pacingTimer = this.config.clock.setTimeout(() => {
+      this.pacingTimer = null;
+      if (this.running) this.startRound();
+    }, delay);
+  }
+
+  /**
+   * Stop for good: a certified block this node holds will not apply, so its
+   * state disagrees with the network (onCommit, and the late-content path in
+   * BftBlockProducer). resume() refuses afterwards.
+   */
+  failStop(): void {
+    this.failStopped = true;
+    this.stop();
+  }
+
+  /** Did a fail-stop end consensus in this process? */
+  isFailStopped(): boolean {
+    return this.failStopped;
   }
 
   /** Stop. Cancels timers, leaves transport handlers registered (transport owns its own teardown). */
@@ -487,7 +523,11 @@ export class BftDriver {
     for (const p of [...this.bufferedProposalPins.keys()]) {
       if (p.height < height) this.bufferedProposalPins.delete(p);
     }
-    if (!this.running) return;
+    if (!this.running) {
+      // resume() waits this out (see pauseOnResumeMs).
+      this.pauseOnResumeMs = delay;
+      return;
+    }
     // Still inside the startup delay: that timer starts the round, at the new height.
     if (this.startupTimer !== null) return;
     this.pacingTimer = this.config.clock.setTimeout(() => {
@@ -914,7 +954,7 @@ export class BftDriver {
         );
         return;
       }
-      this.stop();
+      this.failStop();
       this.config.onApplyFailed?.(this.currentHeight, blockHash, err);
       return;
     }

@@ -166,8 +166,8 @@ class Ledger {
 
 /**
  * Every juror of every round settles against the FINAL verdict. A seat's stake
- * sits in its juror's one escrow (jury.ts), which stays locked while the juror
- * has other pools or seats and goes back when nothing needs it (closeCase). A
+ * sits in its juror's one escrow (jury.ts); once the case closes, what the
+ * escrow holds beyond its other seats' and pools' need goes back (closeCase). A
  * juror whose revealed vote matches the verdict keeps its stake and gets an
  * equal share of what the others forfeit (a short seat gets no share). A juror
  * who voted the other way, or never revealed a vote, forfeits the seat's
@@ -374,8 +374,8 @@ export function dismissCase(db: DatabaseSync, c: CourtCaseRow, reason: string, n
   const fee = takeLocked(db, c.challengerId, floor < stakes ? floor : stakes);
   ledger.fee(c.challengerId, fee, `court:${c.id}:dismissal-fee`, now);
   unlockStake(db, c.challengerId, stakes - fee, `court:${c.id}:dismissed`, now);
-  // Jurors keep their stakes: their escrow goes back in closeCase once
-  // nothing else needs it.
+  // Jurors keep their stakes: closeCase gives back what their escrow holds
+  // beyond what their other seats and pools need.
   for (const round of [1, 2]) for (const j of seatedJurors(db, c.id, round)) ledger.touch(j.jurorAccountId);
   for (const h of heldStakes(db, c.id)) ledger.touch(h.accountId);
   releaseHeldStakes(db, c.id, now);

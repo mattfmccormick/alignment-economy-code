@@ -225,6 +225,27 @@ describe('first copy wins in the candidate stash', () => {
     assert.equal(getLatestBlock(db)!.hash, honest.hash);
     assert.deepEqual(failures, []);
   });
+
+  it('late content of a certified block that still will not apply stops consensus for good: nothing can resume it (final review E2)', () => {
+    // Before, this path stopped the driver like any stop, so the no-proposer
+    // resume (BftBlockProducer.checkProposing) could have started it again.
+    const { db, peer, producer, local, remote, failures, dom } = setup({ observer: true });
+    const { honest } = paymentBlock(db);
+    producer.start();
+    peer.deliverProposal(proposalFrom(remote, 1, 0, honest.hash, dom));
+    for (const v of [local, remote]) peer.deliverVote(voteFrom(v, 'prevote', 1, 0, honest.hash, dom));
+    for (const v of [local, remote]) peer.deliverVote(voteFrom(v, 'precommit', 1, 0, honest.hash, dom));
+    assert.equal(producer.isAwaitingContent(), true);
+    (producer as unknown as { applyCommittedBlock: () => void }).applyCommittedBlock = () => {
+      throw new Error('local state disagrees');
+    };
+    peer.deliverBlock(honest, 'relay', generateNodeIdentity().publicKey);
+    assert.equal(failures.length, 1, 'reported as a halt');
+    const runtime = (producer as unknown as { runtime: { isFailStopped: () => boolean; resume: () => void; driver: { running: boolean } } }).runtime;
+    assert.equal(runtime.isFailStopped(), true);
+    runtime.resume();
+    assert.equal(runtime.driver.running, false, 'resume() refuses');
+  });
 });
 
 /** An observer at head 1 (certified by both validators), ready for block 2 candidates. */
@@ -319,6 +340,7 @@ describe('consensus and catch-up sync agree on the chain', () => {
     producer.syncToChainHead(); // the runner calls this after every sync batch
     assert.equal(producer.getConsensusHeight(), 1, 'and stays stopped');
     assert.equal(failures.length, 1);
+    assert.equal((producer as unknown as { runtime: { isFailStopped: () => boolean } }).runtime.isFailStopped(), true, 'for good (final review E2)');
   });
 
   it('after sync applies one block, the next round waits only what is left of the block interval', () => {

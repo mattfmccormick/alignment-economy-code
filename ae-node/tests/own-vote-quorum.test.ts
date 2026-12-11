@@ -379,4 +379,21 @@ describe('own vote completes the quorum: driver does not recurse', () => {
     assert.deepEqual(failed, [0, 1]);
     driver.stop();
   });
+
+  it('resumed after a stop, it still waits out the block-interval pause advanceToHeight computed while stopped (final review E3)', () => {
+    // Before, advanceToHeight on a stopped driver dropped the pause it computed
+    // and resume() started round 0 at once, ahead of the validators pausing.
+    const { driver, clock, commits } = soloDriver({ blockIntervalMs: 1000 });
+    driver.start();
+    assert.deepEqual(commits, [1]);
+    driver.stop();
+    driver.advanceToHeight(3, 600); // block 2 arrived by another path; 600 ms of its pause are left
+    driver.resume();
+    assert.deepEqual(commits, [1], 'no round at once');
+    clock.tick(599);
+    assert.deepEqual(commits, [1], 'still pausing');
+    clock.tick(1);
+    assert.deepEqual(commits, [1, 3], 'round 0 of height 3 after the pause');
+    driver.stop();
+  });
 });

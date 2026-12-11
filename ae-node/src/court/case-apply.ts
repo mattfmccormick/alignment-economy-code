@@ -40,7 +40,7 @@ import { frozenProblem, openCaseAgainst } from './freeze.js';
 import { challengeFloor, courtTakeable, creditEarned, lockStake, sendCourtFeeToFeePool, stakeFor, takeLocked, unlockStake } from './stakes.js';
 import { applyVoteCommit, applyVoteReveal, voteCommitProblem, voteRevealProblem } from './votes.js';
 import { applyAppeal, appealProblem } from './settlement.js';
-import { MIN_JURY, prospectivePoolSize, recordCaseConflicts, releaseIdleEscrow, releaseJuryPool, snapshotJuryPool } from './jury.js';
+import { MIN_JURY, prospectivePoolSize, recordCaseConflicts, releaseSpareEscrow, releaseJuryPool, snapshotJuryPool } from './jury.js';
 import { courtArgumentContentHash } from './argument-hash.js';
 
 /**
@@ -361,8 +361,8 @@ export function endDeferredPayouts(db: DatabaseSync, holderId: string, release: 
 
 /**
  * Close a case for good. Its working rows go with it: filing-time conflicts
- * and any pool snapshot. Its jurors' and pool members' escrow goes back when
- * nothing else needs it (court/jury.ts).
+ * and any pool snapshot. What its jurors' and pool members' escrow holds
+ * beyond what their other seats and pools need goes back (court/jury.ts).
  */
 export function closeCase(
   db: DatabaseSync,
@@ -381,7 +381,7 @@ export function closeCase(
   for (const r of db.prepare('SELECT DISTINCT juror_account_id FROM court_jurors WHERE case_id = ? ORDER BY juror_account_id').all(caseId) as Array<{
     juror_account_id: string;
   }>) {
-    releaseIdleEscrow(db, r.juror_account_id, `court:${caseId}:juror-escrow-return`, now);
+    releaseSpareEscrow(db, r.juror_account_id, `court:${caseId}:juror-escrow-return`, now);
   }
 }
 

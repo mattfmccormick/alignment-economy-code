@@ -22,8 +22,10 @@
 // trial never changes who can cover the stake for another (a pool escrowing
 // every member separately let a sock case moved to trial in the same block
 // leave honest miners below the floor for the real one, so only the rich
-// accomplices were left to draw). The escrow goes back when the miner is in no
-// pending pool and holds no open seat.
+// accomplices were left to draw). Whenever a seat closes or a pool membership
+// ends, what the escrow holds beyond the backing of the miner's open seats
+// (or one stake, while it is in a pending pool) goes back to earned, and all
+// of it once nothing needs it.
 // Each seat is backed by its own part of the escrow, recorded as the seat's
 // stake (court_jurors.stake): the escrow locked at pool entry backs one seat,
 // and a miner drawn while its other open seats hold all of it (or whose
@@ -212,17 +214,29 @@ export function openSeatCount(db: DatabaseSync, accountId: string): number {
 }
 
 /**
- * Give a miner its escrow back once nothing needs it: it is in no pending pool
- * and holds no open seat. Every place that ends a pool membership or a seat
- * calls this (with the block timestamp).
+ * Give back what a miner's escrow holds beyond what it still needs: the
+ * backing of its open seats, or one juror stake while it is in any pending
+ * pool, whichever is more; all of it, and the record, once it needs nothing.
+ * Every place that ends a pool membership or a seat calls this (with the
+ * block timestamp), so a trickle of overlapping cases cannot keep savings
+ * locked that no seat or pool needs. The escrow still holds the backing of
+ * every open seat; what goes back moves from locked to earned in the same
+ * account.
  */
-export function releaseIdleEscrow(db: DatabaseSync, accountId: string, ref: string, now: number): void {
+export function releaseSpareEscrow(db: DatabaseSync, accountId: string, ref: string, now: number): void {
   const escrow = jurorEscrow(db, accountId);
   if (!escrow) return;
-  if (db.prepare('SELECT 1 FROM court_jury_pool WHERE juror_account_id = ? LIMIT 1').get(accountId)) return;
-  if (openSeatCount(db, accountId) > 0) return;
-  unlockStake(db, accountId, escrow.amount, ref, now);
-  db.prepare('DELETE FROM court_juror_escrow WHERE account_id = ?').run(accountId);
+  const inPool = db.prepare('SELECT 1 FROM court_jury_pool WHERE juror_account_id = ? LIMIT 1').get(accountId) !== undefined;
+  if (!inPool && openSeatCount(db, accountId) === 0) {
+    unlockStake(db, accountId, escrow.amount, ref, now);
+    db.prepare('DELETE FROM court_juror_escrow WHERE account_id = ?').run(accountId);
+    return;
+  }
+  const held = backingHeld(db, accountId);
+  const need = inPool && escrow.stake > held ? escrow.stake : held;
+  if (escrow.amount <= need) return;
+  unlockStake(db, accountId, escrow.amount - need, ref, now);
+  writeEscrow(db, accountId, need);
 }
 
 /** Take up to `amount` out of a miner's escrow (and its locked balance): a losing seat's backing. Returns what was taken. */
@@ -401,7 +415,7 @@ export function snapshotJuryPool(db: DatabaseSync, c: CourtCaseRow, round: numbe
     insert.run(c.id, round, j.accountId, j.minerId);
     if (j.lock > 0n) enterPoolEscrow(db, j, `court:${c.id}:juror-escrow:${round}`, now);
   }
-  for (const m of before) releaseIdleEscrow(db, m.accountId, `court:${c.id}:juror-escrow-return:${round}`, now);
+  for (const m of before) releaseSpareEscrow(db, m.accountId, `court:${c.id}:juror-escrow-return:${round}`, now);
   return pool.length;
 }
 
@@ -429,7 +443,7 @@ export function poolSnapshot(db: DatabaseSync, caseId: string, round: number): P
 
 /**
  * Delete a case's pool rows, one round's (`round` given) or every round's,
- * and give back the escrow of every member nothing else needs. Used when a
+ * and give back what each member's escrow holds beyond what else needs it. Used when a
  * case closes with a pool still fixed, and when a draw cannot fill its seats.
  */
 export function releaseJuryPool(db: DatabaseSync, caseId: string, now: number, round?: number): void {
@@ -437,7 +451,7 @@ export function releaseJuryPool(db: DatabaseSync, caseId: string, now: number, r
   for (const r of rounds) {
     const members = poolSnapshot(db, caseId, r);
     db.prepare('DELETE FROM court_jury_pool WHERE case_id = ? AND round = ?').run(caseId, r);
-    for (const m of members) releaseIdleEscrow(db, m.accountId, `court:${caseId}:juror-escrow-return:${r}`, now);
+    for (const m of members) releaseSpareEscrow(db, m.accountId, `court:${caseId}:juror-escrow-return:${r}`, now);
   }
 }
 
@@ -488,8 +502,8 @@ export function drawJury(db: DatabaseSync, c: CourtCaseRow, now: number, forcedS
   // juror's escrow the other open seats do not hold, topped up from earned now
   // as far as earned goes, at most one juror stake. Less than a full stake
   // sits short; a juror with no escrow (a guilty verdict elsewhere took it)
-  // sits with nothing at risk. Everyone else keeps its escrow only while
-  // something else needs it.
+  // sits with nothing at risk. Everyone else keeps only what of its escrow
+  // something else needs.
   order.forEach(({ j }, i) => {
     if (i >= size) return;
     const seat = backNewSeat(db, j.accountId, `court:${c.id}:juror-escrow:${c.round}`, now);
@@ -498,7 +512,7 @@ export function drawJury(db: DatabaseSync, c: CourtCaseRow, now: number, forcedS
     insert.run(c.id, c.round, j.accountId, j.minerId, i, backing.toString(), now, covered ? 0 : 1);
   });
   db.prepare('DELETE FROM court_jury_pool WHERE case_id = ? AND round = ?').run(c.id, c.round);
-  order.slice(size).forEach(({ j }) => releaseIdleEscrow(db, j.accountId, `court:${c.id}:juror-escrow-return:${c.round}`, now));
+  order.slice(size).forEach(({ j }) => releaseSpareEscrow(db, j.accountId, `court:${c.id}:juror-escrow-return:${c.round}`, now));
   db.prepare("UPDATE court_cases SET status = 'voting', seated_at = ?, commit_deadline = ?, reveal_deadline = NULL WHERE id = ?").run(
     now,
     now + daysToSec(db, 'court.court_voting_days'),

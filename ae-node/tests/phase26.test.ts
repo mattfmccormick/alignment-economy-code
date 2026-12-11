@@ -360,6 +360,14 @@ describe('Phase 26: BFT driver', () => {
     assert.equal(transport.proposalsOut.length, proposalsAtHalt);
     assert.equal(driver.getCurrentHeight(), 1);
 
+    // Nothing starts it again (final review E2): resume() refuses after a
+    // fail-stop, so the no-proposer resume in BftBlockProducer cannot undo it.
+    assert.equal(driver.isFailStopped(), true);
+    driver.resume();
+    clock.tick(60_000);
+    assert.equal(transport.proposalsOut.length, proposalsAtHalt, 'no round runs after resume()');
+    assert.equal(commitAttempts, 1);
+
     driver.stop();
   });
 

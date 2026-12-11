@@ -145,9 +145,19 @@ export class BftRuntime {
     this.driver.stop();
   }
 
-  /** Start again after stop() (see BftDriver.resume). */
+  /** Start again after stop() (see BftDriver.resume); never after a fail-stop. */
   resume(): void {
     this.driver.resume();
+  }
+
+  /** Stop for good: a certified block will not apply (see BftDriver.failStop). */
+  failStop(): void {
+    this.driver.failStop();
+  }
+
+  /** Did a fail-stop end consensus in this process? */
+  isFailStopped(): boolean {
+    return this.driver.isFailStopped();
   }
 
   getCurrentHeight(): number {
