@@ -78,7 +78,7 @@ export function proveTestBlock<P extends IncomingBlockPayload>(
   const parentSeed = blockSeed(parent);
   payload.proposerId = proposerId;
   payload.proposerRound = round;
-  payload.vrfProof = proveBlockVrf(secret, chainDomainFor(db), payload.number, parentSeed);
+  payload.vrfProof = proveBlockVrf(secret, chainDomainFor(db), payload.number, round, parentSeed);
   payload.parentSeed = leavesNeutralSeed(round) ? parentSeed : null;
   payload.hash = computeBlockPayloadHash(payload);
   return payload;

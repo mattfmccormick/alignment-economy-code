@@ -35,7 +35,7 @@ import {
   releaseHeldStakes,
 } from './case-apply.js';
 import { frozenProblem, openCaseAgainst, OPEN_CASE_STATUSES } from './freeze.js';
-import { addJurorDebt, takeFromEscrow } from './jury.js';
+import { takeFromEscrow } from './jury.js';
 import {
   challengeFloor,
   creditEarned,
@@ -44,7 +44,6 @@ import {
   recordCourtBurn,
   sendCourtFeeToFeePool,
   stakeFor,
-  takeEarned,
   takeLocked,
   unlockStake,
   courtTakeable,
@@ -172,10 +171,9 @@ class Ledger {
  * juror whose revealed vote matches the verdict keeps its stake and gets an
  * equal share of what the others forfeit (a short seat gets no share). A juror
  * who voted the other way, or never revealed a vote, forfeits the seat's
- * stake: out of what is left of its escrow, then out of its earned (a short
- * seat may find the escrow already taken), and whatever is still missing
- * becomes its juror debt, paid into the fee pool out of what it receives later
- * (jury.ts); a no-show also sits out court.no_show_suspension_days. What a
+ * stake, which is the seat's own backing in its escrow (less than a full
+ * juror stake for a short seat, and never more: jury.ts); a no-show also sits
+ * out court.no_show_suspension_days. What a
  * juror frozen by a case against it forfeits goes to the fee pool instead of
  * the winners: otherwise a frozen juror could pass its points to friends on
  * the jury by voting against them, out of reach of the verdict that may take
@@ -216,9 +214,7 @@ function settleJurors(db: DatabaseSync, c: CourtCaseRow, final: 'guilty' | 'inno
   let pot = 0n;
   for (const s of seats) {
     if (s.vote === matchVote) continue;
-    const fromEscrow = takeFromEscrow(db, s.accountId, s.stake);
-    const forfeit = fromEscrow + takeEarned(db, s.accountId, s.stake - fromEscrow);
-    addJurorDebt(db, s.accountId, s.stake - forfeit);
+    const forfeit = takeFromEscrow(db, s.accountId, s.stake);
     if (openCaseAgainst(db, s.accountId) !== null) ledger.fee(s.accountId, forfeit, `court:${c.id}:frozen-juror-forfeit:${s.round}`, now);
     else pot += forfeit;
   }

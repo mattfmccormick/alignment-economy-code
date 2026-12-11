@@ -266,5 +266,19 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
 // backing or a debt is owed the miner's savings cannot leave it; a vouch
 // withdrawal that lowers a miner's score while a case is open is remembered
 // (court_score_drops), and pools of cases filed before it count the old score.
-// Schema v34 also drops v33's court_jury_pool.stake.
-export const CHAIN_RULES_VERSION = '2026-12-09.16';
+// Schema v34 also drops v33's court_jury_pool.stake. (Never shipped: .17
+// replaces its debt, savings hold and score drops.)
+// 2026-12-09.17 (court and proposers, fifth pass): the block VRF input names
+// the round the block was first proposed in (ae-block-vrf-v2|domain|h|round|
+// seed(h-1)), so a proof made for a later round cannot back a round-0 claim.
+// Court: no juror debt and no savings hold for juror seats. Each seat records
+// its own backing as its stake (court_jurors.stake): what of the escrow the
+// miner's other open seats do not hold, topped up from earned at the draw as
+// far as earned goes, at most one juror stake; a seat backed by less sits
+// short and, losing, forfeits exactly its backing (court_juror_escrow has no
+// owed column, and no block sweeps shortfalls). A case's pool counts a miner
+// whose score was at the minimum at the filing: every score change on chain
+// (vouch withdrawal, review panel verdict) while a case is open records the
+// score before the account's first change in that block
+// (court_score_history, replacing court_score_drops).
+export const CHAIN_RULES_VERSION = '2026-12-09.17';

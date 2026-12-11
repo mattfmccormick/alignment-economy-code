@@ -32,7 +32,7 @@ export function carryCourtIntoContinuation(db: DatabaseSync, previousHeight: num
   const h = previousHeight;
   db.prepare('UPDATE court_cases SET filed_height = filed_height - ?, closed_height = closed_height - ? ').run(h, h);
   db.prepare('UPDATE court_arguments SET height = height - ?').run(h);
-  db.prepare('UPDATE court_score_drops SET height = height - ?').run(h);
+  db.prepare('UPDATE court_score_history SET height = height - ?').run(h);
   db.prepare("UPDATE court_cases SET jury_seed_height = ? WHERE status = 'jury_pending'").run(JURY_SEED_BLOCKS);
   db.prepare("UPDATE court_cases SET jury_seed_height = jury_seed_height - ? WHERE status <> 'jury_pending' AND jury_seed_height IS NOT NULL").run(h);
 

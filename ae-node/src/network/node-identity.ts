@@ -77,8 +77,8 @@ export function loadOrCreateNodeIdentity(path: string): NodeIdentity {
     // prove a block. It is dropped (with an error in the log) rather than
     // refused: an observer never uses it, and a validator without a usable one
     // is handled where the node starts consensus (BftBlockProducer: it votes
-    // but never proposes, and only refuses to start as a network's sole
-    // validator).
+    // but never proposes, and as a network's sole validator stops consensus
+    // once it has caught up with the network).
     if (parsed.vrf !== undefined) {
       const problem = vrfPairProblem(parsed.vrf);
       if (problem) {

@@ -76,7 +76,7 @@ describe('the block seed', () => {
     const genesis = getLatestBlock(db)!;
     const beta = ecvrfVerify(
       hexToBytes(remote.vrfPublicKey),
-      blockVrfAlpha(chainDomainFor(db), 1, blockSeed(genesis)),
+      blockVrfAlpha(chainDomainFor(db), 1, 0, blockSeed(genesis)),
       hexToBytes(payload.vrfProof!),
     );
     assert.ok(beta, 'the proof verifies against the registered key');
@@ -106,6 +106,21 @@ describe('the block seed', () => {
 });
 
 describe('blockVrfProblem', () => {
+  it('a proof published in a later round cannot claim round 0 (fifth review D2)', () => {
+    // Before, the proof did not cover the round: the round-0 proposer's proof
+    // from a block it proposed in a later round let anyone build a fresh block
+    // claiming round 0, leaving that proposer's output as the seed.
+    const { db, remote } = twoValidators();
+    const honest = proveTestBlock(db, block1(db));
+    const genesisSeed = blockSeed(getLatestBlock(db)!);
+    const laterRoundProof = proveBlockVrf(remote.vrfSecretKey, chainDomainFor(db), 1, 3, genesisSeed);
+    const claim = { ...honest, proposerRound: 0, vrfProof: laterRoundProof, parentSeed: null };
+    for (const round of [1, 3, 9]) {
+      assert.match(String(blockVrfProblem(db, claim, { round })), /does not verify/, `voted on in round ${round}`);
+    }
+    assert.equal(blockVrfProblem(db, honest, { round: 3 }), null, 'the real round-0 proof still passes in a later round (a re-proposal)');
+  });
+
   it('accepts the honest proof and refuses every other', () => {
     const { db, local, remote } = twoValidators();
     const honest = proveTestBlock(db, block1(db));
@@ -119,12 +134,13 @@ describe('blockVrfProblem', () => {
     const forged = proveTestBlock(db, block1(db), { proposer: { accountId: remote.accountId, vrfSecretKey: local.vrfSecretKey } });
     assert.match(String(blockVrfProblem(db, forged)), /does not verify/);
 
-    // The proposer's own key, but over the wrong input: another height, chain, or parent seed.
+    // The proposer's own key, but over the wrong input: another height, round, chain, or parent seed.
     const genesisSeed = blockSeed(getLatestBlock(db)!);
     for (const proof of [
-      proveBlockVrf(remote.vrfSecretKey, chainDomainFor(db), 2, genesisSeed),
-      proveBlockVrf(remote.vrfSecretKey, 'another-chain/00', 1, genesisSeed),
-      proveBlockVrf(remote.vrfSecretKey, chainDomainFor(db), 1, 'ab'.repeat(32)),
+      proveBlockVrf(remote.vrfSecretKey, chainDomainFor(db), 2, 0, genesisSeed),
+      proveBlockVrf(remote.vrfSecretKey, chainDomainFor(db), 1, 1, genesisSeed),
+      proveBlockVrf(remote.vrfSecretKey, 'another-chain/00', 1, 0, genesisSeed),
+      proveBlockVrf(remote.vrfSecretKey, chainDomainFor(db), 1, 0, 'ab'.repeat(32)),
     ]) {
       assert.match(String(blockVrfProblem(db, { ...honest, vrfProof: proof })), /does not verify/);
     }

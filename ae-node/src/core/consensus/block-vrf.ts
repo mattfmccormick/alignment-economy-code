@@ -1,11 +1,11 @@
 // The block seed: every block after genesis names the round it was first
 // proposed in and carries its proposer's ECVRF proof (core/consensus/ecvrf.ts,
-// RFC 9381) over the seed its parent left. A block first proposed in round 0
+// RFC 9381) over that round and the seed its parent left. A block first proposed in round 0
 // leaves that proof's output as its seed; a block first proposed in any later
 // round leaves a neutral seed derived from its parent's, which nobody chooses.
 //
-//     alpha(h)  = "ae-block-vrf-v1" | chain domain | h | seed(h-1)
-//     proof(h)  = ECVRF_prove(proposer's VRF secret key, alpha(h))   in the block, folded into its hash
+//     alpha(h)  = "ae-block-vrf-v2" | chain domain | h | r | seed(h-1)   r: the round it was first proposed in
+//     proof(h)  = ECVRF_prove(proposer's VRF secret key, alpha(h))       in the block, folded into its hash
 //     seed(h)   = first 32 bytes of ECVRF_proof_to_hash(proof(h))    hex, first proposed in round 0
 //     seed(h)   = SHA-256("ae-block-seed-neutral-v1" | h | seed(h-1)) hex, first proposed in a later round
 //     seed(0)   = the genesis hash
@@ -41,11 +41,23 @@
 // round it let pass, up to one per round; with only round 0 counted, every
 // later round leaves the same neutral seed.
 //
+// The proof covers the round, so a proof a validator makes when it proposes
+// in a later round (published in that block) can never stand in for a round-0
+// proof: without that, any later proposer could have built a fresh block
+// claiming round 0 with it and so chosen that validator's output as the seed.
+//
 // What is left (bias by withholding), one bit per height: the seed of h is
 // either the round-0 proposer's output or the neutral seed. The round-0
 // proposer learns its output first and can refuse to propose (the height then
 // gets the neutral seed); a later round may re-propose the round-0 block
-// (Tendermint locking), which keeps its output. A group holding a third of the
+// (Tendermint locking), which keeps its output. And once a round-0 block has
+// been published and its round failed, its proof is public: any later
+// proposer may build a fresh block that claims round 0 with that proof (the
+// proof binds the height, round and parent seed, not the block's contents),
+// so the proposers of later rounds can still pick between the two seeds.
+// Removing that needs a proof-of-lock rule (a later round may claim round 0
+// only by re-proposing a block that gathered a round-0 polka), which these
+// rules do not have. A group holding a third of the
 // validators can make round 0 fail at every height, so it picks one of the two
 // at every height; a smaller group only at heights where it holds round 0.
 // Both values are known before the choice (the neutral seed to everyone, its
@@ -77,7 +89,7 @@ import { chainDomainFor } from './chain-domain.js';
 import { scheduledProposer } from './proposer-roster.js';
 import { sha256 } from '../crypto.js';
 
-export const BLOCK_VRF_TAG = 'ae-block-vrf-v1';
+export const BLOCK_VRF_TAG = 'ae-block-vrf-v2';
 
 /** Tag of the seed a block first proposed after round 0 leaves. */
 export const BLOCK_NEUTRAL_SEED_TAG = 'ae-block-seed-neutral-v1';
@@ -170,9 +182,9 @@ function proofOutput(proofHex: string): Uint8Array | null {
   return pi ? ecvrfProofToHash(pi) : null;
 }
 
-/** The input the proposer of block `height` proves over. */
-export function blockVrfAlpha(chainDomain: string, height: number, parentSeed: string): Uint8Array {
-  return new TextEncoder().encode(`${BLOCK_VRF_TAG}|${chainDomain}|${height}|${parentSeed}`);
+/** The input the proposer of block `height`, first proposed in `round`, proves over. */
+export function blockVrfAlpha(chainDomain: string, height: number, round: number, parentSeed: string): Uint8Array {
+  return new TextEncoder().encode(`${BLOCK_VRF_TAG}|${chainDomain}|${height}|${round}|${parentSeed}`);
 }
 
 /** The seed block `height - 1` left on this database, or null when that block is missing. */
@@ -181,11 +193,11 @@ export function parentSeedFor(db: DatabaseSync, height: number): string | null {
   return parent ? blockSeed(parent) : null;
 }
 
-/** Prove block `height` (proposer side). */
-export function proveBlockVrf(vrfSecretKeyHex: string, chainDomain: string, height: number, parentSeed: string): string {
+/** Prove block `height`, first proposed in `round` (proposer side). */
+export function proveBlockVrf(vrfSecretKeyHex: string, chainDomain: string, height: number, round: number, parentSeed: string): string {
   const sk = canonicalHexToBytes(vrfSecretKeyHex, 32);
   if (!sk) throw new Error('VRF secret key must be 32 bytes of lower-case hex');
-  return bytesToHex(ecvrfProve(sk, blockVrfAlpha(chainDomain, height, parentSeed)));
+  return bytesToHex(ecvrfProve(sk, blockVrfAlpha(chainDomain, height, round, parentSeed)));
 }
 
 /** The VRF public key this secret key makes, or null when the secret is not 32 bytes of lower-case hex. */
@@ -209,8 +221,10 @@ export function vrfKeyMatches(vrfSecretKeyHex: string, vrfPublicKeyHex: string):
  * being registered again with this key file's keys, and will learn the new
  * keys as it syncs; or this is a standby machine for the seat). Otherwise the
  * node cannot propose (BftBlockProducer votes but never proposes), and
- * `fatal` says it must not start at all: it is the only active validator, so
- * no block could ever be made.
+ * `fatal` says it is the only active validator, so no block could ever be
+ * made: once it has caught up with the network (nothing it syncs could still
+ * change that), it stops consensus. While catching up it only warns, since
+ * the state it replays may be older than its key file.
  */
 export function vrfKeyStartProblem(
   seat: { isActive: boolean; vrfPublicKey: string; nodePublicKey: string; accountId: string } | null,
@@ -229,8 +243,8 @@ export function vrfKeyStartProblem(
   const message =
     `This node runs as validator ${seat.accountId}, but ${what}, so it cannot prove a block. ` +
     (fatal
-      ? 'It is the only active validator, so no block could ever be made: it does not run consensus. Restore the key file ' +
-        'this validator was set up with and restart.'
+      ? 'It is the only active validator, so no block could ever be made: once it has caught up with the network it stops ' +
+        'consensus. Restore the key file this validator was set up with and restart.'
       : 'It will vote but never propose: every round that draws it fails, and the other validators wait out a propose ' +
         'timeout each time. Restore the key file this validator was set up with and restart, or register this validator ' +
         'again with the keys in this key file (it proposes again once a proposer roster holds them, one or two epochs later).');
@@ -317,7 +331,7 @@ export function blockVrfProblem(
   }
   const pk = canonicalHexToBytes(proposer.vrfPublicKey, 32);
   const pi = canonicalHexToBytes(vrf.vrfProof, ECVRF_PROOF_BYTES)!;
-  if (!pk || !ecvrfVerify(pk, blockVrfAlpha(chainDomainFor(db), payload.number, parentSeed), pi)) {
+  if (!pk || !ecvrfVerify(pk, blockVrfAlpha(chainDomainFor(db), payload.number, vrf.proposerRound, parentSeed), pi)) {
     return `block ${payload.number}: the VRF proof does not verify against ${vrf.proposerId}'s registered VRF key`;
   }
   return null;

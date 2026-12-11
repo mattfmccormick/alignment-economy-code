@@ -171,13 +171,30 @@ describe('a node checks its own VRF key', () => {
   const provide = (p: BftBlockProducer, h: number) =>
     (p as unknown as { provideBlock: (h: number, r: number) => string | null }).provideBlock(h, 0);
 
-  it('the only active validator refuses to start without its VRF key, saying what to do', () => {
+  it('the only active validator without its VRF key starts (its database may be behind) and stops consensus at the head when drawn, saying what to do', async () => {
     const v = makeValidator('validator-1');
     const { db, set } = freshValidatorDb(v);
-    const start = (vrfSecretKey: string | undefined) => producerFor(db, set, { ...asLocalValidator(v), vrfSecretKey });
-    assert.throws(() => start(undefined), /no usable VRF key pair.*only active validator.*Restore the key file/s);
-    assert.throws(() => start(Ed25519VrfProvider.generateKeyPair().secretKey), /not the one registered for that seat.*only active validator/s);
-    const ok = start(v.vrfSecretKey);
+    const errors = captureErrors();
+    try {
+      for (const [key, what] of [[undefined, /no usable VRF key pair/], [Ed25519VrfProvider.generateKeyPair().secretKey, /not the one registered for that seat/]] as const) {
+        const p = producerFor(db, set, { ...asLocalValidator(v), vrfSecretKey: key });
+        try {
+          assert.equal(p.proposingStatus()!.stopped, false, 'it starts');
+          assert.equal(provide(p, 1), null, 'drawn, it has nothing to offer');
+          await new Promise((r) => setImmediate(r));
+          const s = p.proposingStatus()!;
+          assert.deepEqual([s.canPropose, s.stopped], [false, true], 'no peer is ahead: it stops');
+          assert.match(String(s.problem), what);
+          assert.match(String(s.problem), /only active validator.*caught up.*Restore the key file/s);
+        } finally {
+          p.stop();
+        }
+      }
+      assert.equal(errors.count(/STOPPING CONSENSUS/), 2);
+    } finally {
+      errors.restore();
+    }
+    const ok = producerFor(db, set, asLocalValidator(v));
     ok.stop();
     // A node running an account with no seat (an observer) needs no VRF key.
     const observer = new BftBlockProducer({
@@ -332,6 +349,51 @@ describe('a node checks its own VRF key', () => {
       assert.equal(errors.count(/STOPPING CONSENSUS after block 1/), 1);
       p.syncToChainHead();
       assert.equal(errors.count(/STOPPING CONSENSUS/), 1, 'said once');
+      // The other validator comes back: consensus runs again.
+      db.prepare('UPDATE validators SET is_active = 1 WHERE account_id = ?').run(v2.accountId);
+      createBlock(db, 1, [], null, null, { accountId: v2.accountId, vrfSecretKey: v2.vrfSecretKey });
+      p.syncToChainHead();
+      assert.deepEqual(p.proposingStatus(), { canPropose: false, problem: p.proposingStatus()!.problem, stopped: false });
+      assert.equal((p as unknown as { runtime: { driver: { running: boolean } } }).runtime.driver.running, true, 'consensus runs again');
+      assert.equal(errors.count(/Resuming consensus after block 2/), 1);
+    } finally {
+      errors.restore();
+      p.stop();
+    }
+  });
+
+  it('replaying an old state where it was the only validator, with the key file it registered later: warns while a peer is ahead, never stops, and proposes once synced (fifth review D3)', () => {
+    // Before, a database rebuilt from genesis refused to start, and one behind
+    // stopped consensus for good during catch-up.
+    const v1 = makeValidator('validator-1');
+    const { db, set } = freshValidatorDb(v1);
+    const newKey = Ed25519VrfProvider.generateKeyPair();
+    const peer = new BusPeer();
+    let peerHeight = 5;
+    (peer as unknown as { getConnectedPeers: () => Array<{ blockHeight: number }> }).getConnectedPeers = () => [{ blockHeight: peerHeight }];
+    const errors = captureErrors();
+    const p = new BftBlockProducer({
+      db,
+      peerManager: peer.asPeerManager(),
+      validatorSet: set,
+      localValidator: { ...asLocalValidator(v1), vrfSecretKey: newKey.secretKey },
+      day: 1,
+      clock: new ManualClock(),
+      startupDelayMs: 0,
+    });
+    try {
+      p.start();
+      // Sync: block 1 as the old chain made it (the old key), then block 2, which registered the new key.
+      createBlock(db, 1, [], null, null, { accountId: v1.accountId, vrfSecretKey: v1.vrfSecretKey });
+      p.syncToChainHead();
+      assert.deepEqual([p.proposingStatus()!.canPropose, p.proposingStatus()!.stopped], [false, false], 'behind: it only warns');
+      assert.ok(errors.count(/only active validator.*once it has caught up/s) >= 1, 'it says so');
+      db.prepare('UPDATE validators SET vrf_public_key = ? WHERE account_id = ?').run(newKey.publicKey, v1.accountId);
+      createBlock(db, 1, [], null, null, { accountId: v1.accountId, vrfSecretKey: v1.vrfSecretKey });
+      peerHeight = 2;
+      p.syncToChainHead();
+      assert.deepEqual(p.proposingStatus(), { canPropose: true, problem: null, stopped: false });
+      assert.equal(errors.count(/STOPPING CONSENSUS/), 0);
     } finally {
       errors.restore();
       p.stop();

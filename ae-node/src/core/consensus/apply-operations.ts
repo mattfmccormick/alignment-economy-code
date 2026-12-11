@@ -65,7 +65,7 @@ import {
 import type { CourtOperation } from '../../court/court-operation.js';
 import { applyCourtOperation, pruneClosedCaseArguments } from '../../court/case-apply.js';
 import { newCourtSweepBudget, openCaseIdsInOrder, stepCourtCase } from '../../court/sweep.js';
-import { collectJurorShortfalls, pruneScoreDrops } from '../../court/jury.js';
+import { pruneScoreHistory } from '../../court/jury.js';
 import { removeConvictedValidators } from '../../court/settlement.js';
 import { isCourtPoolOperation, MAX_COURT_POOL_OPS_PER_BLOCK } from '../../court/court-operation.js';
 
@@ -237,9 +237,6 @@ export interface BlockOperations {
  *      record and the release of that record can never both apply in one
  *      block), but last reads plainly: nothing is released in the block that
  *      could still have slashed it.
- *   9. juror stake shortfalls (court/jury.ts): what miners' juror seats lack
- *      or owe is taken from the earned they hold now, after everything this
- *      block paid or released to them.
  *
  * Protocol parameter changes are not here: they go through
  * applyBlockParamChanges after the block's fee distribution.
@@ -291,7 +288,7 @@ export function applyBlockOperations(
     const overCap = isCreate && ++panelCreates > MAX_PANEL_CREATES_PER_BLOCK;
     applyOrSkip(db, 'panel', () => shortRef(op), height, () => {
       if (overCap) throw new Error(`past the cap of ${MAX_PANEL_CREATES_PER_BLOCK} verification requests per block`);
-      const closed = applyPanelOperation(db, op, blockTimestampSec);
+      const closed = applyPanelOperation(db, op, blockTimestampSec, height);
       if (closed) closedPanels.push(closed);
     });
   }
@@ -312,7 +309,7 @@ export function applyBlockOperations(
     );
   }
   applyOrSkip(db, 'court', 'court argument pruning', height, () => pruneClosedCaseArguments(db, blockTimestampSec));
-  applyOrSkip(db, 'court', 'court score drop pruning', height, () => pruneScoreDrops(db));
+  applyOrSkip(db, 'court', 'court score history pruning', height, () => pruneScoreHistory(db));
   // A validator found not human leaves the set once that is safe (after this
   // block's validator changes, so a validator joining here counts; before
   // liveness, which reads the set this leaves).
@@ -328,9 +325,6 @@ export function applyBlockOperations(
   applyOrSkip(db, 'validator_unbonding', 'unbonding release', height, () =>
     releaseMaturedUnbonding(db, height, blockTimestampSec),
   );
-  // Last: juror stakes that fall short take the earned their miners now hold,
-  // including what this block paid them or released to them (court/jury.ts).
-  applyOrSkip(db, 'court', 'juror stake shortfalls', height, () => collectJurorShortfalls(db, blockTimestampSec, height));
 }
 
 /**

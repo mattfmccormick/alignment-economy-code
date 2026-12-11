@@ -17,7 +17,7 @@ import { NotFoundError, ValidationError, InsufficientBalanceError } from '../cor
 import { getPolicy } from './policy.js';
 import { verificationStore } from './panel.js';
 import type { Vouch } from './types.js';
-import { frozenProblem } from '../court/freeze.js';
+import { isFrozen } from '../court/freeze.js';
 
 export function getActiveVouchesForAccount(db: DatabaseSync, accountId: string): Vouch[] {
   return verificationStore(db).findActiveVouchesForAccount(accountId);
@@ -51,8 +51,9 @@ export function createVouch(
   if (!vouched) throw new NotFoundError(`Vouched account not found: ${vouchedId}`);
 
   if (voucherId === vouchedId) throw new ValidationError('Cannot vouch for yourself', 'SELF_VOUCH');
-  const frozen = frozenProblem(db, voucherId);
-  if (frozen) throw new ValidationError(`Cannot create vouches: ${frozen}`, 'ACCOUNT_ESCROWED');
+  if (isFrozen(db, voucherId)) {
+    throw new ValidationError('Cannot create vouches while the account is escrowed (frozen by a court case)', 'ACCOUNT_ESCROWED');
+  }
 
   if (stakePercent <= 0 || stakePercent > 100) {
     throw new ValidationError(`stakePercent must be between 0 (exclusive) and 100 (inclusive), got ${stakePercent}`, 'INVALID_STAKE_PERCENT');

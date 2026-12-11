@@ -21,11 +21,14 @@
 //                       and an open one takes no more scores (the case judges
 //                       the score as it stood at filing)
 //
-// The same lanes hold a miner's savings while its juror stakes fall short
-// (court/jury.ts): its open seats lack the stakes behind them, or a losing
-// seat left a debt. Every block then takes the earned it holds for what is
-// missing, so a short seat cannot be turned into a free vote by moving the
-// savings out after the draw.
+// Juror seats never freeze savings. A miner seated more times than its
+// escrow backs has the rest locked from its earned at the draw, as far as it
+// goes, and a seat short of a full stake risks only what backs it
+// (court/jury.ts). A miner that parks its savings before it is drawn so risks
+// less on extra seats (about one stake less per such juror in a colluding
+// jury), which nobody can do to someone else. Freezing savings for what
+// extra seats lacked was tried and removed: a flood of cheap filings could
+// seat every miner many times and so freeze everyone's savings.
 //
 // What stays allowed, because the value stays in the account: deregistering as
 // a validator and pulling back vouches the account itself gave (both unlock
@@ -36,8 +39,8 @@
 // against them. Leaving frozen miners out let an ally strike honest jurors with
 // cheap filings.
 //
-// The rule reads chain tables only (court_cases, court_juror_escrow,
-// court_jurors), so every node gives the same answer for the same block.
+// The rule reads chain tables only (court_cases), so every node gives the same
+// answer for the same block.
 
 import type { DatabaseSync } from 'node:sqlite';
 
@@ -59,37 +62,10 @@ export function isFrozen(db: DatabaseSync, accountId: string): boolean {
   return openCaseAgainst(db, accountId) !== null;
 }
 
-/**
- * What a miner's juror stakes lack: the stakes its open seats need beyond what
- * its escrow holds, plus what losing seats left it owing (court/jury.ts).
- * Zero for anyone else.
- */
-export function jurorShortfall(db: DatabaseSync, accountId: string): bigint {
-  const e = db.prepare('SELECT stake, amount, owed FROM court_juror_escrow WHERE account_id = ?').get(accountId) as
-    | { stake: string; amount: string; owed: string }
-    | undefined;
-  if (!e) return 0n;
-  const seats = (
-    db
-      .prepare(
-        `SELECT COUNT(*) AS n FROM court_jurors j JOIN court_cases c ON c.id = j.case_id
-          WHERE j.juror_account_id = ? AND c.status IN (${OPEN_LIST})`,
-      )
-      .get(accountId) as { n: number }
-  ).n;
-  const lacking = BigInt(e.stake) * BigInt(seats) - BigInt(e.amount);
-  return (lacking > 0n ? lacking : 0n) + BigInt(e.owed);
-}
-
-/**
- * The reason an outflow of savings from this account is refused, or null:
- * frozen by a case against it, or holding juror seats whose stakes fall short.
- */
+/** The reason an outflow from this account is refused, or null when it is not frozen. */
 export function frozenProblem(db: DatabaseSync, accountId: string): string | null {
   const caseId = openCaseAgainst(db, accountId);
-  if (caseId !== null) return `account ${accountId} is frozen by court case ${caseId}: its savings cannot leave until the case closes`;
-  if (jurorShortfall(db, accountId) > 0n) {
-    return `account ${accountId} owes juror stakes: its savings cannot leave until they are covered (each block takes what it receives for them)`;
-  }
-  return null;
+  return caseId === null
+    ? null
+    : `account ${accountId} is frozen by court case ${caseId}: its savings cannot leave until the case closes`;
 }

@@ -401,6 +401,16 @@ export class BftDriver {
     }
   }
 
+  /**
+   * Start again after stop(), at the current height (advanceToHeight keeps it
+   * current while stopped). The transport handlers stay registered from start().
+   */
+  resume(): void {
+    if (this.running) return;
+    this.running = true;
+    this.startRound();
+  }
+
   /** Stop. Cancels timers, leaves transport handlers registered (transport owns its own teardown). */
   stop(): void {
     this.running = false;

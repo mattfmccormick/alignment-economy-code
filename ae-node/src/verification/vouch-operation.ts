@@ -37,7 +37,7 @@ import { getPolicy } from './policy.js';
 import { getAccount } from '../core/account.js';
 import { frozenProblem, openCaseAgainst } from '../court/freeze.js';
 import { holdVouchStake } from '../court/case-apply.js';
-import { recordScoreDrop } from '../court/jury.js';
+import { recordScoreChange } from '../court/jury.js';
 
 export interface VouchOpCreate {
   type: 'vouch_create';
@@ -214,8 +214,8 @@ export function applyVouchOperation(
     } else {
       withdrawVouch(db, op.vouchId, blockTimestampSec);
     }
-    // A miner it lowers keeps its old score in the pools of open cases.
-    recordScoreDrop(db, vouch.vouchedId, scoreBefore, height);
+    // Open cases count the score as it stood at their filing.
+    recordScoreChange(db, vouch.vouchedId, scoreBefore, height);
   }
 }
 

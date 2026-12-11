@@ -76,7 +76,7 @@ function vrfPayload(db: DatabaseSync, height: number, id: string, secret: string
     number: height,
     proposerId: id,
     proposerRound: round,
-    vrfProof: proveBlockVrf(secret, chainDomainFor(db), height, parentSeed),
+    vrfProof: proveBlockVrf(secret, chainDomainFor(db), height, round, parentSeed),
     parentSeed: round > 0 ? parentSeed : null,
   };
 }

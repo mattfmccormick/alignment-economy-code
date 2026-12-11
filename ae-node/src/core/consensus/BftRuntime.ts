@@ -145,6 +145,11 @@ export class BftRuntime {
     this.driver.stop();
   }
 
+  /** Start again after stop() (see BftDriver.resume). */
+  resume(): void {
+    this.driver.resume();
+  }
+
   getCurrentHeight(): number {
     return this.driver.getCurrentHeight();
   }

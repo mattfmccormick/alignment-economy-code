@@ -59,7 +59,7 @@ function openPanel(db: DatabaseSync, applicant: ReturnType<typeof createAccount>
   const op = signPanelCreate({ domain: chainDomain(db),
     accountId: applicant.account.id, timestamp: BLOCK_TS, accountPrivateKey: applicant.privateKey,
   });
-  applyPanelOperation(db, op, BLOCK_TS);
+  applyPanelOperation(db, op, BLOCK_TS, 1);
   return derivePanelId(op, chainDomain(db));
 }
 
@@ -91,7 +91,7 @@ describe('verification panels: scores are whole, and final', () => {
     // The real damage was downstream: BigInt() on a non-integer throws, so the
     // account could never spend daily points again. Even if such an op reached
     // apply, the median is rounded before it is written.
-    applyPanelOperation(db, fractional, BLOCK_TS + 1);
+    applyPanelOperation(db, fractional, BLOCK_TS + 1, 1);
     const pH = getAccount(db, applicant.account.id)!.percentHuman;
     assert.ok(Number.isInteger(pH), `percentHuman must stay an integer, got ${pH}`);
     assert.doesNotThrow(() => BigInt(pH));
@@ -107,7 +107,7 @@ describe('verification panels: scores are whole, and final', () => {
     // Four active miners, panel_size 3: the target snapshotted at creation is 3.
     const panelId = openPanel(db, applicant);
 
-    for (const m of [a, b, c]) applyPanelOperation(db, scoreOp(m, panelId, 80), BLOCK_TS + 1);
+    for (const m of [a, b, c]) applyPanelOperation(db, scoreOp(m, panelId, 80), BLOCK_TS + 1, 1);
     const done = verificationStore(db).findPanelById(panelId)!;
     assert.equal(done.status, 'complete');
     assert.equal(done.medianScore, 80);
@@ -115,7 +115,7 @@ describe('verification panels: scores are whole, and final', () => {
     const settled = getAccount(db, applicant.account.id)!.percentHuman;
     const lateOp = scoreOp(late, panelId, 10);
     assert.equal(validatePanelOperationApplicable(db, lateOp), 'panel already complete');
-    applyPanelOperation(db, lateOp, BLOCK_TS + 2);
+    applyPanelOperation(db, lateOp, BLOCK_TS + 2, 1);
 
     assert.equal(
       getAccount(db, applicant.account.id)!.percentHuman,
@@ -134,8 +134,8 @@ describe('verification panels: scores are whole, and final', () => {
     const b = miner(db, 2, 5_000);
     const panelId = openPanel(db, applicant);
 
-    applyPanelOperation(db, scoreOp(a, panelId, 70), BLOCK_TS + 1);
-    applyPanelOperation(db, scoreOp(b, panelId, 75), BLOCK_TS + 1);
+    applyPanelOperation(db, scoreOp(a, panelId, 70), BLOCK_TS + 1, 1);
+    applyPanelOperation(db, scoreOp(b, panelId, 75), BLOCK_TS + 1, 1);
 
     const done = verificationStore(db).findPanelById(panelId)!;
     assert.equal(done.status, 'complete');

@@ -82,8 +82,8 @@ describe('panel operation determinism across nodes', () => {
       accountPrivateKey: applicant.priv,
     });
     const panelId = derivePanelId(create, PURE_DOMAIN);
-    applyPanelOperation(a, create, 1_700_000_100);
-    applyPanelOperation(b, create, 1_700_000_100);
+    applyPanelOperation(a, create, 1_700_000_100, 1);
+    applyPanelOperation(b, create, 1_700_000_100, 1);
 
     // Three miners score 60, 80, 70 → median 70. Target = min(panel_size=3, 3) = 3.
     const scores: Array<[Party, number]> = [
@@ -99,8 +99,8 @@ describe('panel operation determinism across nodes', () => {
         timestamp: 1_700_000_200 + s,
         accountPrivateKey: m.priv,
       });
-      applyPanelOperation(a, op, 1_700_000_300);
-      applyPanelOperation(b, op, 1_700_000_300);
+      applyPanelOperation(a, op, 1_700_000_300, 1);
+      applyPanelOperation(b, op, 1_700_000_300, 1);
     }
 
     const panelA = verificationStore(a).findPanelById(panelId)!;
@@ -132,7 +132,7 @@ describe('panel operation determinism across nodes', () => {
       accountPrivateKey: applicant.priv,
     });
     const panelId = derivePanelId(create, chainDomain(db));
-    applyPanelOperation(db, create, 1_700_000_100);
+    applyPanelOperation(db, create, 1_700_000_100, 1);
 
     // Two of three scores in: still open, percentHuman untouched (started at 0).
     for (const [i, m] of [m1, m2].entries()) {
@@ -143,7 +143,7 @@ describe('panel operation determinism across nodes', () => {
         timestamp: 1_700_000_200 + i,
         accountPrivateKey: m.priv,
       });
-      applyPanelOperation(db, op, 1_700_000_300);
+      applyPanelOperation(db, op, 1_700_000_300, 1);
     }
     assert.equal(verificationStore(db).findPanelById(panelId)!.status, 'in_progress');
     assert.equal(getAccount(db, applicant.id)!.percentHuman, 0);
@@ -156,7 +156,7 @@ describe('panel operation determinism across nodes', () => {
       timestamp: 1_700_000_250,
       accountPrivateKey: m3.priv,
     });
-    applyPanelOperation(db, last, 1_700_000_300);
+    applyPanelOperation(db, last, 1_700_000_300, 1);
     assert.equal(verificationStore(db).findPanelById(panelId)!.status, 'complete');
     assert.equal(getAccount(db, applicant.id)!.percentHuman, 50);
 
@@ -175,7 +175,7 @@ describe('panel operation determinism across nodes', () => {
       accountPrivateKey: applicant.priv,
     });
     const panelId = derivePanelId(create, chainDomain(db));
-    applyPanelOperation(db, create, 1_700_000_100);
+    applyPanelOperation(db, create, 1_700_000_100, 1);
 
     const op = signPanelScore({ domain: chainDomain(db),
       accountId: m1.id,
@@ -184,13 +184,13 @@ describe('panel operation determinism across nodes', () => {
       timestamp: 1_700_000_200,
       accountPrivateKey: m1.priv,
     });
-    applyPanelOperation(db, op, 1_700_000_300);
+    applyPanelOperation(db, op, 1_700_000_300, 1);
     // Target 1 → completes on the first score.
     assert.equal(verificationStore(db).findPanelById(panelId)!.medianScore, 42);
     assert.equal(getAccount(db, applicant.id)!.percentHuman, 42);
 
     // Re-delivery: no new review, median unchanged.
-    applyPanelOperation(db, op, 1_700_000_300);
+    applyPanelOperation(db, op, 1_700_000_300, 1);
     assert.equal(verificationStore(db).findScoresByPanel(panelId).length, 1);
 
     // A DIFFERENT score op from the same miner (new signature) must not add a
@@ -202,7 +202,7 @@ describe('panel operation determinism across nodes', () => {
       timestamp: 1_700_000_400,
       accountPrivateKey: m1.priv,
     });
-    applyPanelOperation(db, op2, 1_700_000_500);
+    applyPanelOperation(db, op2, 1_700_000_500, 1);
     assert.equal(verificationStore(db).findScoresByPanel(panelId).length, 1);
     assert.equal(getAccount(db, applicant.id)!.percentHuman, 42);
 
@@ -222,7 +222,7 @@ describe('panel operation determinism across nodes', () => {
       accountPrivateKey: applicant.priv,
     });
     const panelId = derivePanelId(create, chainDomain(db));
-    applyPanelOperation(db, create, 1_700_000_100);
+    applyPanelOperation(db, create, 1_700_000_100, 1);
 
     // A non-miner cannot score.
     const bySomeoneElse = signPanelScore({ domain: chainDomain(db),

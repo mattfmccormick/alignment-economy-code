@@ -110,6 +110,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { sha256, sign, verify } from '../core/crypto.js';
 import { getAccount, updatePercentHuman } from '../core/account.js';
+import { recordScoreChange } from '../court/jury.js';
 import { chainDomain, chainOpSigningBytes, derivedIdSeed, type ChainDomain } from '../core/chain-domain.js';
 import { getActiveMiners, getMinerByAccount } from '../mining/registration.js';
 import { getNumberParam } from '../config/params.js';
@@ -549,6 +550,7 @@ export function applyPanelOperation(
   db: DatabaseSync,
   op: PanelOperation,
   blockTimestampSec: number,
+  height: number,
 ): string | null {
   // Block validation already refused a malformed op; this keeps apply safe if
   // a caller skips that (tests, a future path) and is a pure function of the op.
@@ -627,7 +629,10 @@ export function applyPanelOperation(
       return op.panelId;
     }
     verif.completePanel(op.panelId, blockTimestampSec, median);
+    const before = getAccount(db, panel.accountId)?.percentHuman ?? 0;
     updatePercentHuman(db, panel.accountId, median);
+    // Open cases count the score as it stood at their filing (court/jury.ts).
+    recordScoreChange(db, panel.accountId, before, height);
     return op.panelId;
   }
   return null;

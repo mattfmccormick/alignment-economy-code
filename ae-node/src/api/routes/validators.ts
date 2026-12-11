@@ -36,7 +36,7 @@ import {
 } from '../../core/consensus/validator-change.js';
 import { getAccount } from '../../core/account.js';
 import { chainDomain } from '../../core/chain-domain.js';
-import { frozenProblem } from '../../court/freeze.js';
+import { isFrozen } from '../../court/freeze.js';
 import { listUnbonding, unbondingReleaseHeight } from '../../core/consensus/unbonding.js';
 import { PRECISION } from '../../core/constants.js';
 
@@ -48,7 +48,7 @@ import { PRECISION } from '../../core/constants.js';
 // the chain.
 const FROZEN_ACCOUNT_ERROR = {
   code: 'ACCOUNT_ESCROWED',
-  message: 'An account under court challenge, or owing juror stakes, cannot stake as a validator until that is resolved',
+  message: 'An account under court challenge cannot stake as a validator until its case is resolved',
 };
 
 function serialize(v: ValidatorInfo): Record<string, unknown> {
@@ -110,7 +110,7 @@ export function validatorRoutes(db: DatabaseSync, opts: ValidatorRouteOptions = 
       const accountId = req.accountId!;
       const { stake, nodePublicKey, vrfPublicKey } = req.body.payload ?? {};
 
-      if (frozenProblem(db, accountId)) {
+      if (isFrozen(db, accountId)) {
         res.status(403).json({ success: false, error: FROZEN_ACCOUNT_ERROR });
         return;
       }
@@ -254,7 +254,7 @@ export function validatorRoutes(db: DatabaseSync, opts: ValidatorRouteOptions = 
         });
         return;
       }
-      if (frozenProblem(db, account.id)) {
+      if (isFrozen(db, account.id)) {
         res.status(403).json({ success: false, error: FROZEN_ACCOUNT_ERROR });
         return;
       }

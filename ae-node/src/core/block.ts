@@ -277,7 +277,7 @@ export function createBlock(
     vrf = {
       proposerId: proposer.accountId,
       proposerRound: round,
-      vrfProof: proveBlockVrf(proposer.vrfSecretKey, chainDomainFor(db), prev.number + 1, parentSeed),
+      vrfProof: proveBlockVrf(proposer.vrfSecretKey, chainDomainFor(db), prev.number + 1, round, parentSeed),
       parentSeed: leavesNeutralSeed(round) ? parentSeed : null,
     };
   }

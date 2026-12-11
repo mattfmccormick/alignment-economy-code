@@ -144,15 +144,15 @@ export const COURT_CONSENSUS_TABLES: readonly StateTableSpec[] = [
   },
   {
     table: 'court_juror_escrow',
-    columns: ['account_id', 'stake', 'amount', 'owed'],
+    columns: ['account_id', 'stake', 'amount'],
     orderBy: ['account_id'],
-    why: 'Each miner\'s one juror escrow, shared by its pending pools and open seats, and what losing seats left it owing (schema v34).',
+    why: 'Each miner\'s one juror escrow, shared by its pending pools and open seats (schema v34).',
   },
   {
-    table: 'court_score_drops',
+    table: 'court_score_history',
     columns: ['account_id', 'height', 'score_before'],
     orderBy: ['account_id', 'height'],
-    why: "A miner's score before a vouch withdrawal lowered it while a case was open; pools of cases filed before then count the old score (schema v34).",
+    why: "An account's score before its first change in a block while a case was open; a case's pool counts the score at its filing (schema v34).",
   },
 ];
 

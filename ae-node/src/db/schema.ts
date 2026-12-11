@@ -119,14 +119,16 @@ export const COURT_TABLES = `
     juror_account_id TEXT NOT NULL,
     miner_id TEXT NOT NULL,
     seat INTEGER NOT NULL,
+    -- The seat's backing: its own part of the juror's escrow (court/jury.ts),
+    -- at most one juror stake. What it forfeits if it loses.
     stake TEXT NOT NULL,
     seated_at INTEGER NOT NULL,
-    -- 1 when the seat is short (schema v34, court/jury.ts): the juror's escrow
-    -- did not cover it when it was drawn (the juror already held another open
-    -- seat, or a losing seat had taken from the escrow), or a guilty verdict in
-    -- its own case took the escrow (stake '0'; a closed account cannot vote).
-    -- A short seat takes no share of what others forfeit; losing, it still
-    -- forfeits its stake (from the escrow, then from earned).
+    -- 1 when the seat is short (schema v34, court/jury.ts): its backing was
+    -- less than a full juror stake when it was drawn (the juror's other open
+    -- seats held its escrow, or a losing seat had taken from it, and its earned
+    -- could not make up the rest), or a guilty verdict in its own case took
+    -- the escrow (stake '0'; a closed account cannot vote). A short seat takes
+    -- no share of what others forfeit; losing, it forfeits only its backing.
     stake_short INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (case_id, round, juror_account_id)
   );
@@ -205,13 +207,13 @@ export const COURT_TABLES = `
     miner_id TEXT NOT NULL,
     PRIMARY KEY (case_id, round, juror_account_id)
   );
-  -- A miner's percent-human score just before a vouch withdrawal lowered it,
-  -- written in the block of the withdrawal while any case is open (schema
-  -- v34). A case's jury pool counts a miner whose score fell this way at or
-  -- after the filing at the score it had before (court/jury.ts), so pulling
-  -- a vouch cannot strike a chosen miner from a case already filed. Rows older
-  -- than every open case's filing are deleted.
-  CREATE TABLE IF NOT EXISTS court_score_drops (
+  -- An account's percent-human score just before its first change in a block
+  -- (a vouch withdrawal, a review panel's verdict), written while any case is
+  -- open (schema v34). A case's jury pool counts a miner whose score was at
+  -- the minimum at the filing (court/jury.ts), so pulling a vouch cannot
+  -- strike a chosen miner from a case already filed. Rows older than every
+  -- open case's filing are deleted.
+  CREATE TABLE IF NOT EXISTS court_score_history (
     account_id TEXT NOT NULL,
     height INTEGER NOT NULL,
     score_before INTEGER NOT NULL,
@@ -220,14 +222,11 @@ export const COURT_TABLES = `
   -- One juror escrow per miner (schema v34), shared by every pending pool it
   -- is in and every open seat it holds (court/jury.ts): stake is its juror
   -- stake per seat, fixed when the escrow was locked; amount is what is
-  -- locked (a stake for each open seat it could back, less what losing seats
-  -- took); owed is what losing seats could not take yet, paid first from what
-  -- the miner receives.
+  -- locked, at least the backing of every open seat (court_jurors.stake).
   CREATE TABLE IF NOT EXISTS court_juror_escrow (
     account_id TEXT PRIMARY KEY,
     stake TEXT NOT NULL,
-    amount TEXT NOT NULL,
-    owed TEXT NOT NULL DEFAULT '0'
+    amount TEXT NOT NULL
   );
   -- Payouts held back from the stakes of a challenger who is frozen (a
   -- defendant in another case) when their own case ends (schema v32). The
@@ -1610,7 +1609,7 @@ function runMigrations(db: DatabaseSync, from: number, _to: number): void {
     // round it was first proposed in, its VRF proof and (after round 0) its
     // parent's seed; a seat can be short of its stake. A pool's members keep
     // their stakes in their escrow, so v33's court_jury_pool.stake goes. New
-    // table court_score_drops (from COURT_TABLES).
+    // table court_score_history (from COURT_TABLES).
     const argCols = db.prepare('PRAGMA table_info(court_arguments)').all() as Array<{ name: string }>;
     if (argCols.length > 0 && !argCols.some((c) => c.name === 'text_chars')) {
       db.exec('ALTER TABLE court_arguments ADD COLUMN text_chars INTEGER NOT NULL DEFAULT 0');
@@ -1630,10 +1629,6 @@ function runMigrations(db: DatabaseSync, from: number, _to: number): void {
     }
     const poolCols = db.prepare('PRAGMA table_info(court_jury_pool)').all() as Array<{ name: string }>;
     if (poolCols.some((c) => c.name === 'stake')) db.exec('ALTER TABLE court_jury_pool DROP COLUMN stake');
-    const escrowCols = db.prepare('PRAGMA table_info(court_juror_escrow)').all() as Array<{ name: string }>;
-    if (escrowCols.length > 0 && !escrowCols.some((c) => c.name === 'owed')) {
-      db.exec("ALTER TABLE court_juror_escrow ADD COLUMN owed TEXT NOT NULL DEFAULT '0'");
-    }
     db.exec(COURT_TABLES);
     db.exec('CREATE TABLE IF NOT EXISTS proposer_rosters (height INTEGER PRIMARY KEY, roster TEXT NOT NULL)');
   }

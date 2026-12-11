@@ -117,7 +117,7 @@ describe('fee lottery seeds on the parent hash (audit #17)', () => {
 
   it("seeds on the parent's VRF output: the parent's hash alone does not move the winner, its proof does", () => {
     const key = Ed25519VrfProvider.generateKeyPair().secretKey;
-    const proofA = proveBlockVrf(key, 'test-domain', 1, 'seed-a');
+    const proofA = proveBlockVrf(key, 'test-domain', 1, 0, 'seed-a');
     // Same proof, six different parent hashes (what a parent proposer grinding
     // its block's hash, or re-randomizing its proof, could produce): one winner.
     const sameProof = new Set<string>();
@@ -130,7 +130,7 @@ describe('fee lottery seeds on the parent hash (audit #17)', () => {
     // Different outputs (proofs over different inputs) do move it.
     const byProof = new Set<string>();
     for (let i = 0; i < 6; i++) {
-      const db = dbWithParentHash('H-same', proveBlockVrf(key, 'test-domain', 1, `seed-${i}`));
+      const db = dbWithParentHash('H-same', proveBlockVrf(key, 'test-domain', 1, 0, `seed-${i}`));
       byProof.add(winnerAccountAt(db, makeTier2Miners(db, 5), 2, 'same-current-hash'));
       db.close();
     }

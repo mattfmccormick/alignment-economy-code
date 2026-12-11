@@ -591,6 +591,8 @@ export class BftBlockProducer {
   private proposingWarnedAt: number | null = null;
   /** Set when checkProposing stopped consensus: the only active validator cannot propose. */
   private proposingStopped = false;
+  /** Set by stop(): nothing may start consensus again (checkProposing). */
+  private shutDown = false;
   private incomingBlockHandler:
     | ((data: unknown, senderId?: unknown, senderPublicKey?: unknown, relay?: unknown) => void)
     | null = null;
@@ -633,10 +635,11 @@ export class BftBlockProducer {
     // (core/consensus/block-vrf.ts). Without its VRF key, or with one that
     // does not match its seat, it votes but never proposes (provideBlock),
     // which the other validators carry. As the only active validator it
-    // would make no block at all, so it refuses to start, saying what to fix.
-    // Checked again after every block (checkProposing).
+    // would make no block at all, so it stops consensus, saying what to fix,
+    // but only at the network head: this database may be behind a chain that
+    // has since registered the keys in this key file (checkProposing). At
+    // boot it only says so and lets catch-up sync run.
     const problem = this.proposingProblem(config.validatorSet);
-    if (problem?.fatal) throw new Error(problem.message);
     if (problem) {
       logger.error('bft', problem.message);
       this.proposingWarnedAt = initialHeight - 1;
@@ -716,6 +719,7 @@ export class BftBlockProducer {
   }
 
   start(): void {
+    this.shutDown = false;
     // Subscribe to incoming block content so non-proposer nodes also
     // populate their stash.
     //
@@ -904,6 +908,7 @@ export class BftBlockProducer {
   }
 
   stop(): void {
+    this.shutDown = true;
     this.runtime.stop();
     if (this.incomingBlockHandler) {
       this.peerManager.off('block:received', this.incomingBlockHandler);
@@ -1506,6 +1511,9 @@ export class BftBlockProducer {
     const local = this.localValidator;
     if (local && !canProveForSeat(this.validatorSet.findByAccountId(local.accountId), local.vrfSecretKey)) {
       logger.error('bft', `drawn to propose block ${height} round ${round} but has no VRF key matching its seat: proposing nothing`);
+      // Running live rounds at the head: if it is the only active validator,
+      // stop now (after this round's callback returns, not inside it).
+      if (this.proposingProblem(this.validatorSet)?.fatal) queueMicrotask(() => this.checkProposing(height - 1));
       return null;
     }
     return this.buildCandidateBlock(height, round);
@@ -1546,7 +1554,7 @@ export class BftBlockProducer {
       return {
         proposerId: local.accountId,
         proposerRound: round,
-        vrfProof: proveBlockVrf(local.vrfSecretKey, chainDomainFor(this.db), height, parentSeed),
+        vrfProof: proveBlockVrf(local.vrfSecretKey, chainDomainFor(this.db), height, round, parentSeed),
         parentSeed: leavesNeutralSeed(round) ? parentSeed : null,
       };
     } catch (err) {
@@ -1798,22 +1806,34 @@ export class BftBlockProducer {
   }
 
   /**
-   * After every block this node applies (live, or by catch-up sync): a
-   * validator that cannot propose says so again once an epoch while it lasts
-   * (every round that draws it fails after the others wait out a propose
-   * timeout, and it is never removed for being offline, since it votes); and
-   * one that has become the only active validator stops consensus, since no
-   * block could be made, the rule it starts by. Reads chain state and this
-   * node's key file only.
+   * After every block this node applies (live, or by catch-up sync), and when
+   * it is drawn to propose without a key: a validator that cannot propose says
+   * so again once an epoch while it lasts (every round that draws it fails
+   * after the others wait out a propose timeout, and it is never removed for
+   * being offline, since it votes). One that is the only active validator
+   * stops consensus, since no block could be made, but only at the network
+   * head: while a connected peer is ahead, the chain still to sync may have
+   * registered this key file's keys (a database rebuilt from genesis replays
+   * every old state), so it only warns. When the problem clears (a synced
+   * block registered the keys, or another validator became active),
+   * consensus starts again. Reads chain state, peers' reported heights and
+   * this node's key file only.
    */
   private checkProposing(height: number): void {
+    if (this.shutDown) return;
     const problem = this.proposingProblem(this.validatorSet);
+    if (!problem?.fatal && this.proposingStopped && !this.syncConflictHalted) {
+      this.proposingStopped = false;
+      // Logged at the level of the stop, so whoever saw one sees the other.
+      logger.error('bft', `Resuming consensus after block ${height}: this validator ${problem ? 'is no longer the only active one' : 'can propose again'}.`);
+      this.runtime.resume();
+    }
     if (!problem) {
       this.proposingWarnedAt = null;
       return;
     }
-    if (problem.fatal) {
-      if (this.proposingStopped) return;
+    if (problem.fatal && this.proposingStopped) return;
+    if (problem.fatal && !this.peerAhead()) {
       this.proposingStopped = true;
       logger.error('bft', `STOPPING CONSENSUS after block ${height}: ${problem.message}`);
       this.runtime.stop();
@@ -1821,8 +1841,20 @@ export class BftBlockProducer {
     }
     if (this.proposingWarnedAt === null || height - this.proposingWarnedAt >= PROPOSER_EPOCH_BLOCKS) {
       this.proposingWarnedAt = height;
-      logger.error('bft', `Still unable to propose at block ${height}. ${problem.message}`);
+      logger.error(
+        'bft',
+        `Still unable to propose at block ${height}. ${problem.message}` +
+          (problem.fatal ? ' (Not stopping while a peer is ahead: the blocks still to sync may change this.)' : ''),
+      );
     }
+  }
+
+  /** Does a connected peer report a chain longer than this node's? (Not at the network head.) */
+  private peerAhead(): boolean {
+    const pm = this.peerManager as { getConnectedPeers?: () => Array<{ blockHeight: number }> };
+    if (typeof pm.getConnectedPeers !== 'function') return false;
+    const head = getLatestBlock(this.db)?.number ?? 0;
+    return pm.getConnectedPeers().some((p) => p.blockHeight > head);
   }
 
   private onCommit(height: number, hash: string, cert: CommitCertificate): void {
