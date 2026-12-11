@@ -62,6 +62,22 @@ function freshDb(): DatabaseSync {
   return db;
 }
 
+// The authority and follower databases must share one genesis block, because
+// every signature binds to the genesis hash. createGenesisBlock stamps
+// Date.now(), so the clock is pinned while each one is made; otherwise a second
+// ticking over between the two gives two different chains and the follower
+// refuses the signature ("Replay: invalid signature").
+const GENESIS_NOW = Date.now();
+function makeGenesis(db: DatabaseSync): void {
+  const realNow = Date.now;
+  Date.now = () => GENESIS_NOW;
+  try {
+    createGenesisBlock(db);
+  } finally {
+    Date.now = realNow;
+  }
+}
+
 function pts(n: number): bigint {
   return BigInt(Math.round(n * Number(PRECISION)));
 }
@@ -182,7 +198,7 @@ describe('Phase 17: Transaction replay during sync', () => {
 
   it('replayTransaction reproduces sender + recipient balances on follower', () => {
     const dbAuth = freshDb();
-    createGenesisBlock(dbAuth);
+    makeGenesis(dbAuth);
 
     const sender = createAccount(dbAuth, 'individual', 1, 100);
     const receiver = createAccount(dbAuth, 'individual', 1, 100);
@@ -197,7 +213,7 @@ describe('Phase 17: Transaction replay during sync', () => {
 
     // Follower starts with the same account snapshot but no transactions
     const dbFol = freshDb();
-    createGenesisBlock(dbFol);
+    makeGenesis(dbFol);
     mirrorAccount(dbFol, dbAuth, sender.account.id);
     mirrorAccount(dbFol, dbAuth, receiver.account.id);
     // Reset balances on follower to PRE-tx state (mirror copied post-tx)
@@ -247,7 +263,7 @@ describe('Phase 17: Transaction replay during sync', () => {
 
   it('replayTransaction is idempotent (gossip-then-block race)', () => {
     const dbAuth = freshDb();
-    createGenesisBlock(dbAuth);
+    makeGenesis(dbAuth);
 
     const sender = createAccount(dbAuth, 'individual', 1, 100);
     const receiver = createAccount(dbAuth, 'individual', 1, 100);
@@ -259,7 +275,7 @@ describe('Phase 17: Transaction replay during sync', () => {
     const tx = transactionStore(dbAuth).findTransactionById(txMeta.id)!;
 
     const dbFol = freshDb();
-    createGenesisBlock(dbFol);
+    makeGenesis(dbFol);
     mirrorAccount(dbFol, dbAuth, sender.account.id);
     mirrorAccount(dbFol, dbAuth, receiver.account.id);
     dbFol.prepare('UPDATE accounts SET active_balance = ?, earned_balance = 0 WHERE id = ?').run(
