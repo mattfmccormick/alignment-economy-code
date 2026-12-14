@@ -30,7 +30,7 @@ let db: DatabaseSync;
 
 function makeAccount(): string {
   const { publicKey } = generateKeyPair();
-  return createAccount(db, 'individual', publicKey, 1).account.id;
+  return createAccount(db, 'individual', publicKey, 100).account.id;
 }
 
 describe('vouching: locked_balance is shared, not owned', () => {

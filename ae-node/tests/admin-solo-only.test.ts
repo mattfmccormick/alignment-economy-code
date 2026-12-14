@@ -44,7 +44,7 @@ async function advanceDay(
   peers = 0,
 ): Promise<{ status: number; body: { success: boolean; error?: { code: string; message: string } } }> {
   const app = createApp(db, {
-    nodeIdentity: { accountId: localAccountId, consensusMode: 'bft', blockIntervalMs: 1000 },
+    nodeIdentity: { accountId: () => localAccountId, consensusMode: 'bft', blockIntervalMs: 1000 },
     getPeerCount: () => peers,
   });
   const server: Server = createServer(app);

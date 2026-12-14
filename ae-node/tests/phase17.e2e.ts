@@ -177,7 +177,6 @@ function follower() {
   const chain = freshValidatorDb(v);
   const consensus = new BFTConsensus({
     validatorSet: chain.set,
-    localAccountId: 'follower',
     localNodePublicKey: generateNodeIdentity().publicKey,
   });
   return { db: chain.db, set: chain.set, consensus, v };
@@ -458,7 +457,6 @@ describe('Phase 17: Transaction replay during sync', () => {
     const authIdentity = v.identity;
     const authConsensus = new BFTConsensus({
       validatorSet: source.set,
-      localAccountId: v.accountId,
       localNodePublicKey: v.identity.publicKey,
     });
     const authPeers = new PeerManager(authIdentity, v.accountId, 'replay-sync-gen');

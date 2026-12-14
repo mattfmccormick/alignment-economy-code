@@ -32,7 +32,7 @@
 //   7. The block hash itself depends on the cert hash: change the cert
 //      hash you commit, the block hash changes.
 
-import { describe, it, beforeEach } from 'node:test';
+import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { initializeSchema } from '../src/db/schema.js';
@@ -44,11 +44,9 @@ import {
   blockStore,
   computeBlockHash,
   computeMerkleRoot,
-  getLatestBlock,
 } from '../src/core/block.js';
 import { generateNodeIdentity, type NodeIdentity } from '../src/network/node-identity.js';
 import { proveTestBlock, testVrfPublicKey } from './helpers/block-vrf.js';
-import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js';
 import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
 import { registerValidator } from '../src/core/consensus/registration.js';
 import { signVote } from '../src/core/consensus/votes.js';
@@ -101,7 +99,6 @@ function setupValidators(count: number): {
       accountId: acct.account.id,
       nodePublicKey: identity.publicKey,
       vrfPublicKey: testVrfPublicKey(acct.account.id),
-      stake: pts(200),
     });
     validators.push({ accountId: acct.account.id, identity });
   }
@@ -287,7 +284,6 @@ describe('Phase 45: Cert-in-block-hash promotion', () => {
 
     const consensus = new BFTConsensus({
       validatorSet: env.set,
-      localAccountId: env.validators[0].accountId,
       localNodePublicKey: env.validators[0].identity.publicKey,
     });
 
@@ -334,7 +330,6 @@ describe('Phase 45: Cert-in-block-hash promotion', () => {
 
     const consensus = new BFTConsensus({
       validatorSet: env.set,
-      localAccountId: env.validators[0].accountId,
       localNodePublicKey: env.validators[0].identity.publicKey,
     });
     const result = validateIncomingBlock(
@@ -379,7 +374,6 @@ describe('Phase 45: Cert-in-block-hash promotion', () => {
 
     const consensus = new BFTConsensus({
       validatorSet: env.set,
-      localAccountId: env.validators[0].accountId,
       localNodePublicKey: env.validators[0].identity.publicKey,
     });
     const result = validateIncomingBlock(
@@ -437,7 +431,6 @@ describe('Phase 45: Cert-in-block-hash promotion', () => {
 
     const consensus = new BFTConsensus({
       validatorSet: env.set,
-      localAccountId: env.validators[0].accountId,
       localNodePublicKey: env.validators[0].identity.publicKey,
     });
     const result = validateIncomingBlock(

@@ -39,8 +39,8 @@ function checkAdminAuth(req: { headers: Record<string, unknown> }, res: { status
 }
 
 export interface AdminRouteOptions {
-  /** The account this node validates as (null or unset: an observer). */
-  localAccountId?: string | null;
+  /** The account this computer is enrolled for right now (null or unset: none). */
+  localAccountId?: () => string | null;
   /** How many P2P peers this node has right now. Unset: none (a hand-built app). */
   getPeerCount?: () => number;
 }
@@ -57,7 +57,7 @@ export interface AdminRouteOptions {
  */
 function soloOnlyProblem(db: DatabaseSync, opts: AdminRouteOptions): string | null {
   const active = new SqliteValidatorSet(db).listActive();
-  const onlyValidator = !!opts.localAccountId && active.length === 1 && active[0].accountId === opts.localAccountId;
+  const onlyValidator = active.length === 1 && active[0].accountId === (opts.localAccountId?.() ?? null);
   if (!onlyValidator) {
     return (
       'This works only on a private chain where this node is the one and only validator. On this chain the day ' +

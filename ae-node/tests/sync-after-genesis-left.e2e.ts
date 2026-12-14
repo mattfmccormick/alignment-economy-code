@@ -18,8 +18,8 @@
 //   blocks 3-5   certified by validator-next
 // The only peer online is validator-next. The validator change is applied
 // to both databases by the test at the same height, the way the chain
-// applies a validator change carried in block 2 (phase57 covers carrying it
-// on chain); what is under test here is the sync path's trust decisions.
+// applies a change carried in block 2 (any-computer-off covers computers going
+// on and off duty on chain); what is under test here is the sync path's trust decisions.
 
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -31,7 +31,7 @@ import { createAccount } from '../src/core/account.js';
 import { blockStore, createBlock, getLatestBlock } from '../src/core/block.js';
 import { computeCertHash } from '../src/core/consensus/commit-certificate.js';
 import { BFTConsensus } from '../src/core/consensus/BFTConsensus.js';
-import { registerValidator, deregisterValidator } from '../src/core/consensus/registration.js';
+import { registerValidator } from '../src/core/consensus/registration.js';
 import { PeerManager } from '../src/network/peer.js';
 import { ChainSync } from '../src/network/sync.js';
 import { generateNodeIdentity } from '../src/network/node-identity.js';
@@ -64,10 +64,9 @@ function handOver(db: DatabaseSync, next: TestValidator, genesis: TestValidator)
     accountId: next.accountId,
     nodePublicKey: next.identity.publicKey,
     vrfPublicKey: next.vrfPublicKey,
-    stake: pts(200),
     now: 1_000,
   });
-  deregisterValidator(db, { accountId: genesis.accountId, now: 1_000 });
+  db.prepare('UPDATE validators SET is_active = 0 WHERE account_id = ?').run(genesis.accountId);
 }
 
 /**
@@ -152,7 +151,6 @@ describe('Item 5: a new node syncs after every genesis validator has left', () =
     peerSets.push(sourcePeers);
     const sourceConsensus = new BFTConsensus({
       validatorSet: source.set,
-      localAccountId: next.accountId,
       localNodePublicKey: next.identity.publicKey,
     });
     void new ChainSync(source.db, sourcePeers, sourceConsensus, source.set);

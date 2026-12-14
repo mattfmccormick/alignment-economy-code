@@ -5,11 +5,11 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { createBlock, getBlock, getLatestBlock } from '../src/core/block.js';
 import { blockSeed, blockVrfProblem, neutralSeed, proveBlockVrf } from '../src/core/consensus/block-vrf.js';
 import { chainDomainFor } from '../src/core/consensus/chain-domain.js';
-import { applyValidatorChange, type ValidatorChange } from '../src/core/consensus/validator-change.js';
 import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js';
 import {
   PROPOSER_EPOCH_BLOCKS,
@@ -27,7 +27,7 @@ import { makeValidator, freshValidatorDb } from './helpers/bft-chain.js';
 import { addValidator } from './helpers/consensus-harness.js';
 import { rememberVrfKey, scheduledProposer, vrfKeyOf } from './helpers/block-vrf.js';
 
-const ROUNDS = 8;
+const SEEDS = 8;
 
 function chain(validators = 4): { db: DatabaseSync; set: SqliteValidatorSet } {
   const vs = Array.from({ length: validators }, (_, i) => makeValidator(`validator-${i + 1}`));
@@ -45,16 +45,20 @@ function grow(db: DatabaseSync, n = 1): void {
   }
 }
 
-/** Who is scheduled for `height` in rounds 0..ROUNDS-1 (null: no proposer that round). Head must be height - 1. */
-function schedule(db: DatabaseSync, set: SqliteValidatorSet, height: number): Array<string | null> {
+/** The seed block `height - 1` left, and others it could have left, to see more than one draw. */
+function seeds(db: DatabaseSync, height: number): string[] {
   const seed = blockSeed(getBlock(db, height - 1)!);
-  return Array.from({ length: ROUNDS }, (_, r) => scheduledOn(db, set, height, seed, r)?.accountId ?? null);
+  return Array.from({ length: SEEDS }, (_, i) => (i === 0 ? seed : createHash('sha256').update(`${seed}-${i}`).digest('hex')));
+}
+
+/** Who proposes `height` in round 0 under each of `seeds` (null: nobody). Head must be height - 1. */
+function schedule(db: DatabaseSync, set: SqliteValidatorSet, height: number): Array<string | null> {
+  return seeds(db, height).map((seed) => scheduledOn(db, set, height, seed, 0)?.accountId ?? null);
 }
 
 /** The same draw over the live set (the rule before rosters), for comparison. */
 function liveSchedule(db: DatabaseSync, set: SqliteValidatorSet, height: number): Array<string | null> {
-  const seed = blockSeed(getBlock(db, height - 1)!);
-  return Array.from({ length: ROUNDS }, (_, r) => drawFromRoster(rosterOf(set.listActive()), height, seed, r));
+  return seeds(db, height).map((seed) => drawFromRoster(rosterOf(set.listActive()), height, seed, 0));
 }
 
 /** Append blocks, each proven by the proposer of the first round that has one. */
@@ -108,7 +112,7 @@ describe('the proposer roster', () => {
     }
   });
 
-  it('nothing block h-1 does changes the proposer of h: not a validator registration, an accuracy change, or its timestamp', () => {
+  it('nothing block h-1 does changes the proposer of h: not a new validator, an accuracy change, or its timestamp', () => {
     const { db, set } = chain(4);
     const H = 2 * PROPOSER_EPOCH_BLOCKS + 8; // roster from the end of block PROPOSER_EPOCH_BLOCKS
     grow(db, H - 2);
@@ -116,12 +120,13 @@ describe('the proposer roster', () => {
     const block = () => createBlock(db, 1, [], null, null, { accountId: h1Proposer, vrfSecretKey: vrfKeyOf(h1Proposer)! });
     const variants: Record<string, () => void> = {
       'a plain block': () => {},
-      'a validator registration': () => addValidator(db, makeValidator('validator-new')),
+      'a new validator': () => addValidator(db, makeValidator('validator-new')),
       'an accuracy change': () => {
         // validator-2 loses every jury vote it cast: its proposer weight drops from 100 to 1.
-        registerMiner(db, 'validator-2', { id: 'miner-validator-2', now: getLatestBlock(db)!.timestamp });
+        registerMiner(db, 'validator-2', { now: getLatestBlock(db)!.timestamp });
+        const miner = (db.prepare("SELECT id FROM miners WHERE account_id = 'validator-2'").get() as { id: string }).id;
         for (let i = 0; i < 20; i++) {
-          db.prepare("INSERT INTO miner_jury_service (id, miner_id, case_id, called_at, voted, vote_matched_verdict) VALUES (?, 'miner-validator-2', ?, 1, 1, 0)").run(`s-${i}`, `case-${i}`);
+          db.prepare("INSERT INTO miner_jury_service (id, miner_id, case_id, called_at, voted, vote_matched_verdict) VALUES (?, ?, ?, 1, 1, 0)").run(`s-${i}`, miner, `case-${i}`);
         }
       },
       'another timestamp': () => db.prepare('UPDATE blocks SET timestamp = timestamp + 7 WHERE number = ?').run(H - 1),
@@ -137,10 +142,10 @@ describe('the proposer roster', () => {
       ]),
     );
     const plain = results['a plain block'];
-    assert.ok(plain.scheduled.every((p) => p !== null), 'every round has a proposer');
+    assert.ok(plain.scheduled.every((p) => p !== null), 'there is always a proposer');
     for (const [name, r] of Object.entries(results)) assert.deepEqual(r.scheduled, plain.scheduled, name);
     // The same changes do move a draw over the live set (what the roster prevents).
-    assert.notDeepEqual(results['a validator registration'].live, plain.live);
+    assert.notDeepEqual(results['a new validator'].live, plain.live);
     assert.notDeepEqual(results['an accuracy change'].live, plain.live);
   });
 
@@ -148,7 +153,6 @@ describe('the proposer roster', () => {
     const { db, set } = chain(3);
     grow(db, 5);
     addValidator(db, makeValidator('validator-new'));
-    db.prepare('UPDATE validators SET stake = ? WHERE account_id = ?').run((10n ** 30n).toString(), 'validator-new');
     const firstIn = rosterHeightFor(2 * PROPOSER_EPOCH_BLOCKS + 1) + PROPOSER_EPOCH_BLOCKS + 1; // first height whose roster was written after it joined
     let drawnBefore = false;
     while (getLatestBlock(db)!.number + 1 < firstIn) {
@@ -161,7 +165,7 @@ describe('the proposer roster', () => {
     assert.ok(proposerRosterFor(db, set, firstIn).some((e) => e.accountId === 'validator-new'));
   });
 
-  it('a drawn validator that is no longer active has no proposal that round; other rounds still draw from the same roster', () => {
+  it('a drawn validator that is no longer active has no proposal in round 0; the next round draws from the live set', () => {
     const { db, set } = chain(4);
     grow(db, 3);
     const h = 4;
@@ -169,39 +173,32 @@ describe('the proposer roster', () => {
     const gone = before[0]!;
     db.prepare('UPDATE validators SET is_active = 0 WHERE account_id = ?').run(gone);
     const after = schedule(db, set, h);
-    for (let r = 0; r < ROUNDS; r++) assert.equal(after[r], before[r] === gone ? null : before[r], `round ${r}`);
+    for (let i = 0; i < SEEDS; i++) assert.equal(after[i], before[i] === gone ? null : before[i], `seed ${i}`);
     assert.equal(after[0], null);
+    const next = scheduledOn(db, set, h, seeds(db, h)[0], PROPOSER_LIVE_ROUND);
+    assert.ok(next?.isActive && next.accountId !== gone);
   });
 
-  it('a seat registered again with new keys in block h-1 cannot propose h from the roster, with either key', () => {
-    // One block can carry "deregister M" then "register M" with a VRF key its
-    // proposer ground against the seed that block leaves. The roster holds the
-    // keys, so M's roster turns at h have no proposer instead of a chosen seed.
+  it('a seat with new keys since the roster was fixed cannot propose h from the roster, with either key', () => {
+    // A person may enroll another computer, with a VRF key picked against the
+    // seed a block leaves (if they are quick). The roster holds the
+    // keys, so M's turn at h has no proposer instead of a chosen seed.
     const { db, set } = chain(6);
     grow(db, 2 * PROPOSER_EPOCH_BLOCKS + 10);
     const h = getLatestBlock(db)!.number + 1;
     const before = schedule(db, set, h);
-    const m = before.find((p) => p !== null)!;
-    const mRounds = before.flatMap((p, r) => (p === m ? [r] : []));
+    const m = before[0]!;
     const old = set.findByAccountId(m)!;
     const oldSecret = vrfKeyOf(m)!;
     const fresh = Ed25519VrfProvider.generateKeyPair();
-    const ts = getLatestBlock(db)!.timestamp;
-    applyValidatorChange(db, { type: 'deregister', accountId: m, timestamp: ts } as ValidatorChange, ts, h - 1);
-    applyValidatorChange(
-      db,
-      { type: 'register', accountId: m, nodePublicKey: old.nodePublicKey, vrfPublicKey: fresh.publicKey, stake: old.stake.toString(), timestamp: ts + 1 } as ValidatorChange,
-      ts,
-      h - 1,
-    );
+    db.prepare('UPDATE validators SET vrf_public_key = ? WHERE account_id = ?').run(fresh.publicKey, m);
     const now = set.findByAccountId(m)!;
     assert.equal(now.isActive, true);
     assert.notEqual(now.vrfPublicKey, old.vrfPublicKey, 'the seat was re-keyed');
     const after = schedule(db, set, h);
-    for (let r = 0; r < ROUNDS; r++) assert.equal(after[r], before[r] === m ? null : before[r], `round ${r}`);
-    for (const r of mRounds) {
-      assert.match(String(blockVrfProblem(db, vrfPayload(db, h, m, fresh.secretKey, r), { round: r })), /not the scheduled proposer/);
-      assert.match(String(blockVrfProblem(db, vrfPayload(db, h, m, oldSecret, r), { round: r })), /not the scheduled proposer/);
+    for (let i = 0; i < SEEDS; i++) assert.equal(after[i], before[i] === m ? null : before[i], `seed ${i}`);
+    for (const secret of [fresh.secretKey, oldSecret]) {
+      assert.match(String(blockVrfProblem(db, vrfPayload(db, h, m, secret, 0), { round: 0 })), /not the scheduled proposer/);
     }
     // Once a roster holds the new keys (one or two epochs on), M proposes again with them.
     rememberVrfKey(m, fresh.secretKey);
@@ -210,19 +207,17 @@ describe('the proposer roster', () => {
     let found = false;
     for (let i = 0; i < 4 * PROPOSER_EPOCH_BLOCKS && !found; i++) {
       const next = getLatestBlock(db)!.number + 1;
-      const r = schedule(db, set, next).indexOf(m);
-      if (r >= 0) {
-        assert.equal(blockVrfProblem(db, vrfPayload(db, next, m, fresh.secretKey, r), { round: r }), null);
+      if (schedule(db, set, next)[0] === m) {
+        assert.equal(blockVrfProblem(db, vrfPayload(db, next, m, fresh.secretKey, 0), { round: 0 }), null);
         found = true;
       } else growAnyRound(db, set, 1);
     }
     assert.ok(found, 'M was drawn again');
   });
 
-  it('a seat added or re-keyed in block h-1 and drawn from round 8 on leaves the neutral seed: its key changes nothing', () => {
+  it('a seat added or re-keyed in block h-1 and drawn after round 0 leaves the neutral seed: its key changes nothing', () => {
     // From PROPOSER_LIVE_ROUND the draw covers the set block h-1 left, so a
-    // coalition could add a seat with a ground VRF key and fail the earlier
-    // rounds. Such a block leaves H(tag | h | seed(h-1)), whatever its key.
+    // coalition could add a seat with a ground VRF key and fail round 0. Such a block leaves H(tag | h | seed(h-1)), whatever its key.
     const { db, set } = chain(6);
     grow(db, 2 * PROPOSER_EPOCH_BLOCKS + 10);
     const h = getLatestBlock(db)!.number + 1;

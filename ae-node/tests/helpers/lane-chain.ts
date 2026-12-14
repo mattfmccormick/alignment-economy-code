@@ -11,8 +11,8 @@
 // the validator set, operation lanes, fee distribution, parameter changes,
 // and (when asked) the day cycle.
 //
-// A parent certificate given in the lanes feeds the liveness lane only; it is
-// not folded into the hash here (no test needs a real one).
+// A parent certificate given in the lanes feeds the settling of the seats only
+// (core/consensus/seats.ts); it is not folded into the hash here.
 
 import { DatabaseSync } from 'node:sqlite';
 import { initializeSchema } from '../../src/db/schema.js';
@@ -54,8 +54,6 @@ export interface MakeNetworkOptions {
   validators?: number;
   networkId?: string;
   protocolParams?: Record<string, unknown>;
-  /** Per-validator stake in display points; defaults to 200 each. */
-  stakes?: number[];
 }
 
 export function makeNetwork(opts: MakeNetworkOptions = {}): BuildGenesisSetResult {
@@ -65,15 +63,9 @@ export function makeNetwork(opts: MakeNetworkOptions = {}): BuildGenesisSetResul
     validatorCount: count,
     names: Array.from({ length: count }, (_, i) => `validator-${i + 1}`),
     initialEarnedDisplay: 5000,
-    stakeDisplay: 200,
     genesisTimestamp: GENESIS_TS,
     protocolParams: opts.protocolParams,
   });
-  if (opts.stakes) {
-    opts.stakes.forEach((s, i) => {
-      set.spec.accounts[i].validator!.stake = (BigInt(s) * 100_000_000n).toString();
-    });
-  }
   // Votes sign over the chain they belong to (network id and genesis hash).
   // Stamp it on each keystore so doubleVote signs for this network, copies
   // made with {...ks} included.
@@ -110,7 +102,7 @@ export interface Lanes {
   minerOperations?: MinerOperation[];
   panelOperations?: PanelOperation[];
   taggingOperations?: TaggingOperation[];
-  /** Fed to the liveness lane only (not hashed). */
+  /** Who signed the parent: fed to settleSeats only (not hashed). */
   parentCertificate?: CommitCertificate;
   /** Block timestamp; defaults to the parent's plus 10 seconds. */
   timestamp?: number;
@@ -186,7 +178,7 @@ export function applyPayload(db: DatabaseSync, payload: IncomingBlockPayload, op
   runTransaction(db, () => {
     const store = blockStore(db);
     store.insert(block, false);
-    store.saveValidatorSnapshot(block.number, new SqliteValidatorSet(db).listAll());
+    store.saveValidatorSnapshot(block.number, new SqliteValidatorSet(db).listActive());
     applyBlockOperations(
       db,
       {
@@ -242,14 +234,13 @@ export function doubleVote(
 export function consensusState(db: DatabaseSync): unknown {
   return {
     accounts: db.prepare('SELECT id, earned_balance, locked_balance FROM accounts ORDER BY id').all(),
-    validators: db.prepare('SELECT account_id, stake, is_active FROM validators ORDER BY account_id').all(),
+    validators: db.prepare('SELECT * FROM validators ORDER BY account_id').all(),
     params: db.prepare('SELECT key, value, updated_at, updated_by FROM protocol_params ORDER BY key').all(),
     paramChanges: db
       .prepare('SELECT key, old_value, new_value, updated_at, block_number, proposal_id FROM protocol_param_changes ORDER BY id')
       .all(),
     evidence: db.prepare('SELECT * FROM applied_evidence ORDER BY evidence_hash').all(),
     jail: db.prepare('SELECT * FROM validator_jail ORDER BY account_id').all(),
-    unbonding: db.prepare('SELECT * FROM validator_unbonding ORDER BY account_id, started_height, reason').all(),
     feePool: db.prepare('SELECT current_balance FROM fee_pool WHERE id = 1').get(),
   };
 }

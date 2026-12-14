@@ -149,7 +149,7 @@ describe('gossip strips the fields nobody reads before it digests, hands on or r
     const real = candidatePayload({ number: 1, previousHash: 'cd'.repeat(32) });
     deliver({
       ...real,
-      parentValidatorSnapshot: Array(200).fill({ accountId: 'x'.repeat(128), stake: '1' }),
+      parentValidatorSnapshot: Array(200).fill({ accountId: 'x'.repeat(128) }),
       commitCertificate: { padding: 'y'.repeat(50_000) },
       proposalRound: 'z'.repeat(50_000),
     });

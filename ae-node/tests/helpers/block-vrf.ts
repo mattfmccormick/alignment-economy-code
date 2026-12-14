@@ -5,7 +5,7 @@
 // makeNetwork) remember their VRF secret keys here, so a test can prove a
 // payload as whichever validator is scheduled to propose it:
 //
-//   const payload = proveTestBlock(db, candidatePayload({...}));   // round-0 proposer
+//   const payload = proveTestBlock(db, candidatePayload({...}));   // the first round that has a proposer
 //   proveTestBlock(db, payload, { round: 1 });                     // round-1 proposer
 //   proveTestBlock(db, payload, { proposer: v });                  // a given validator
 //   proveTestBlock(db, payload, { proposerId: id });               // one registered with testVrfPublicKey(id)
@@ -55,8 +55,19 @@ export function scheduledProposer(db: DatabaseSync, height: number, round = 0): 
 }
 
 /**
+ * The first round of `height` with a proposer. Round 0 unless the one drawn
+ * went off duty since the roster was fixed (core/consensus/proposer-roster.ts).
+ */
+export function firstRoundWithProposer(db: DatabaseSync, height: number): number {
+  const seed = blockSeed(blockStore(db).findByNumber(height - 1)!);
+  const set = new SqliteValidatorSet(db);
+  for (let round = 0; round < 64; round++) if (scheduledOn(db, set, height, seed, round)) return round;
+  return 0;
+}
+
+/**
  * Set the payload's proposerId, proposerRound and vrfProof (as the scheduled
- * proposer of `round`, or `proposer`; a block after round 0 also gets its
+ * proposer of `round`, by default the first that has one, or `proposer`; a block after round 0 also gets its
  * parentSeed), and recompute its hash. Mutates and returns it.
  */
 export function proveTestBlock<P extends IncomingBlockPayload>(
@@ -71,8 +82,9 @@ export function proveTestBlock<P extends IncomingBlockPayload>(
 ): P {
   const parent = blockStore(db).findByNumber(payload.number - 1);
   if (!parent) throw new Error(`no block ${payload.number - 1} on this database`);
-  const round = opts.round ?? 0;
-  const proposerId = opts.proposer?.accountId ?? opts.proposerId ?? scheduledProposer(db, payload.number, round);
+  const named = opts.proposer?.accountId ?? opts.proposerId;
+  const round = opts.round ?? (named ? 0 : firstRoundWithProposer(db, payload.number));
+  const proposerId = named ?? scheduledProposer(db, payload.number, round);
   const secret = opts.proposer?.vrfSecretKey ?? vrfKeys.get(proposerId);
   if (!secret) throw new Error(`no VRF secret key remembered for ${proposerId}`);
   const parentSeed = blockSeed(parent);

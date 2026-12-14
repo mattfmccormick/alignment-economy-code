@@ -10,7 +10,7 @@ import { PRECISION } from '../src/core/constants.js';
 import { updateBalance, updatePercentHuman } from '../src/core/account.js';
 import { createVouch } from '../src/verification/vouching.js';
 import { chainBinding, deriveCaseId } from '../src/court/court-operation.js';
-import { getCourtCase, JURY_SEED_BLOCKS } from '../src/court/case-apply.js';
+import { getCourtCase, JURY_SEED_BLOCKS, JURY_SEED_MAX_BLOCKS } from '../src/court/case-apply.js';
 import { eligibleJurors, jurySeed, jurySizeFor } from '../src/court/jury.js';
 import { getBlock, getLatestBlock } from '../src/core/block.js';
 import { blockSeed } from '../src/core/consensus/block-vrf.js';
@@ -150,6 +150,41 @@ describe('jury draw', () => {
     // Blocks outside the window do not count.
     db.prepare('UPDATE blocks SET vrf_proof = ? WHERE number = ?').run(getBlock(db, moveHeight + 1)!.vrfProof!, moveHeight);
     assert.equal(jurySeed(db, c, 1), seed);
+  });
+
+  it('blocks whose seed anyone can compute do not count: the draw waits for enough of the others', () => {
+    const net = makeCourtNetwork({ jurors: 6 });
+    const nodes = [openCourtNode(net), openCourtNode(net)];
+    const caseId = openCase(net, nodes);
+    demandTrial(net, nodes, caseId);
+    // As after the voting passed to other computers: first proposed in a later round.
+    const laterRound = () => {
+      commitCourt(nodes);
+      for (const db of nodes) {
+        db.prepare('UPDATE blocks SET proposer_round = 1, parent_seed = ? WHERE number = ?').run('ab'.repeat(32), getLatestBlock(db)!.number);
+      }
+    };
+    for (let i = 0; i < JURY_SEED_BLOCKS + 4; i++) laterRound();
+    assert.equal(caseRow(nodes[0], caseId).status, 'jury_pending');
+    for (let i = 0; i < JURY_SEED_BLOCKS; i++) commitCourt(nodes);
+    assert.equal(caseRow(nodes[0], caseId).status, 'jury_pending');
+    commitCourt(nodes);
+    assert.equal(jurors(nodes[0], caseId).length, 3);
+    assert.deepEqual(jurors(nodes[1], caseId), jurors(nodes[0], caseId));
+  });
+
+  it('does not wait for ever: after JURY_SEED_MAX_BLOCKS it draws with what there is', () => {
+    const net = makeCourtNetwork({ jurors: 6 });
+    const db = openCourtNode(net);
+    const caseId = openCase(net, [db]);
+    demandTrial(net, [db], caseId);
+    for (let i = 0; i < JURY_SEED_MAX_BLOCKS; i++) {
+      commitCourt([db]);
+      db.prepare('UPDATE blocks SET proposer_round = 1, parent_seed = ? WHERE number = ?').run('ab'.repeat(32), getLatestBlock(db)!.number);
+    }
+    assert.equal(caseRow(db, caseId).status, 'jury_pending');
+    commitCourt([db]);
+    assert.equal(jurors(db, caseId).length, 3);
   });
 
   it('seats 7 once 21 are eligible, and locks each juror stake', () => {

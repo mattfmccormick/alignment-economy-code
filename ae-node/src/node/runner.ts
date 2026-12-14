@@ -49,7 +49,7 @@ import {
   enqueueEvidence,
   type EquivocationEvidence,
 } from '../core/consensus/equivocation-evidence.js';
-import type { IValidatorSet } from '../core/consensus/IValidatorSet.js';
+import type { IValidatorSet, ValidatorInfo } from '../core/consensus/IValidatorSet.js';
 import { eventBus } from '../api/websocket.js';
 import { StateRootMismatchError } from '../core/state-root.js';
 import { applySyncedBlock } from './sync-apply.js';
@@ -80,6 +80,7 @@ import {
   useEvidenceStore,
 } from '../verification/evidence-files.js';
 import type { AENodeConfig } from './config.js';
+import { SeatDuty, SIGN_OFF_TIMEOUT_MS, fallenBehind, type SignOffResult } from './seat-duty.js';
 
 /** How often every node re-checks its account registration queue. */
 const REGISTRATION_QUEUE_CHECK_MS = 60_000;
@@ -87,6 +88,17 @@ const REGISTRATION_QUEUE_CHECK_MS = 60_000;
 /** How often the node notes the time (noteTime), and the gap that means the computer was asleep. */
 const CLOCK_CHECK_MS = 5_000;
 const ASLEEP_AFTER_SEC = 30;
+
+/** How long to sign off when the window was closed: less than the five seconds Windows gives. */
+const WINDOW_CLOSED_TIMEOUT_MS = 4_000;
+
+const SIGNED_OFF: Record<SignOffResult, string> = {
+  off: 'The network carries on without this computer. It goes back on duty by itself when you start it again.',
+  'not-on-duty': 'This computer was not on duty, so nothing depends on it.',
+  'only-one': 'This is the only computer keeping the record, so the network pauses until it is back.',
+  alone: 'This computer is not connected to any other, so it could not say that it is leaving.',
+  timeout: 'No other computer took over in time. If this was the only one keeping the record, the network pauses until it is back.',
+};
 
 export class AENodeRunner {
   private config: AENodeConfig;
@@ -97,8 +109,12 @@ export class AENodeRunner {
   private nodeIdentity!: NodeIdentity;
   /** Where the node key lives; the validator's signing record sits next to it. */
   private nodeKeyPath = '';
-  /** The double-sign guard for this validator's key (undefined on an observer). */
+  /** The double-sign guard for this computer's key. */
   private signerGuard: SignerGuard | undefined;
+  /** Puts this computer on duty and takes it off (seat-duty.ts). */
+  private seatDuty: SeatDuty | null = null;
+  /** Set once a shutdown was asked for (registerSignalHandlers). */
+  private shuttingDown = false;
   private apiServer: ReturnType<typeof startServer> | null = null;
   /** Validator-set view, constructed once in startP2P. */
   private bftValidatorSet: IValidatorSet | null = null;
@@ -154,12 +170,6 @@ export class AENodeRunner {
     logger.info('node', '========================================');
     logger.info('node', 'Alignment Economy Node starting...');
     logger.info('node', `Node ID: ${this.config.nodeId}`);
-    logger.info(
-      'node',
-      this.config.bftLocalAccountId
-        ? `Consensus: BFT, validating as ${this.config.bftLocalAccountId}`
-        : 'Consensus: BFT, observer (follows the chain, does not vote)',
-    );
     logger.info('node', '========================================');
 
     // 1. Initialize database
@@ -184,6 +194,10 @@ export class AENodeRunner {
 
     // 6. Start the BFT consensus loop
     this.startBftBlockProducer();
+
+    // 6b. Go on duty once caught up, if a miner registered on this computer.
+    this.startSeatDuty();
+    this.checkConfiguredAccount();
 
     // 7. Re-check the account registration and panel queues once a minute, so
     // nothing waits in them forever (a node that never proposes never drains
@@ -393,10 +407,12 @@ export class AENodeRunner {
   }
 
   /**
-   * The double-sign guard over this validator's signing record, kept next to
+   * The double-sign guard over this computer's signing record, kept next to
    * the key (not in the chain database: wiping the database to resync must not
    * forget it). It stops a restarted validator signing a second, different
-   * vote for a round it already voted in, which is slashed. The file names
+   * vote for a round it already voted in, which bars its owner from duty for a
+   * month. Every node opens one: any computer may come on duty while it runs
+   * (core/consensus/seats.ts). The file names
    * must not end in .json: tools scan key folders for *.json key files.
    *
    * A record ahead of this database (it was deleted or replaced, the record
@@ -408,9 +424,7 @@ export class AENodeRunner {
    * missing, out of sequence, or silently rolled back: exact, whatever this
    * database holds, and the node never waits on the others.
    */
-  private openSignerGuard(): SignerGuard | undefined {
-    const localAccountId = this.config.bftLocalAccountId;
-    if (!localAccountId) return undefined;
+  private openSignerGuard(): SignerGuard {
     const recordPath = `${this.nodeKeyPath}.last-signed`;
     const store = new FileSignerStateStore(recordPath, {
       chainDomain: chainDomainFor(this.db),
@@ -428,7 +442,7 @@ export class AENodeRunner {
     const ahead = signerRecordAheadOfChain({
       lastHeight: guard.lastSignedHeight(),
       headHeight,
-      onlyValidator: active.length === 1 && active[0].accountId === localAccountId,
+      onlyValidator: active.length === 1 && active[0].nodePublicKey === this.nodeIdentity.publicKey,
       soloNetwork,
       recordFiles: FileSignerStateStore.filesFor(recordPath),
     });
@@ -489,11 +503,20 @@ export class AENodeRunner {
       },
       txBroadcaster,
       accountBroadcaster,
-      // Validator changes must ride a block. The legacy direct-write routes
-      // would change only this node's validator set.
-      validatorDirectWrites: false,
+      validatorChangeBroadcaster: (change) => {
+        this.p2pNode?.broadcastValidatorChange(change);
+        this.bftBlockProducer?.hurry();
+      },
+      seat: {
+        status: () => this.seatDuty?.status() ?? null,
+        consent: (accountId) => {
+          if (!this.seatDuty) throw new Error('This node is still starting');
+          return this.seatDuty.consent(accountId);
+        },
+      },
       nodeIdentity: {
-        accountId: this.config.bftLocalAccountId ?? null,
+        // Whose computer this is, as the chain has it right now.
+        accountId: () => this.localSeat()?.accountId ?? null,
         consensusMode: 'bft',
         blockIntervalMs: this.config.blockIntervalMs,
         // Deferred like getPeerCount: the producer starts after the API.
@@ -540,7 +563,6 @@ export class AENodeRunner {
       maxPeers: this.config.maxPeers,
       identity: this.nodeIdentity,
       validatorSet,
-      localAccountId: this.config.bftLocalAccountId,
       // Next to the database it belongs to. A private chain knows no other node.
       knownPeersPath:
         this.config.dbPath === ':memory:' || this.config.soloNetwork ? undefined : `${this.config.dbPath}.known-peers`,
@@ -571,6 +593,7 @@ export class AENodeRunner {
           // behind keeps running rounds for a height the network has left and
           // never votes again (BftBlockProducer.syncToChainHead).
           this.bftBlockProducer?.syncToChainHead();
+          this.seatDuty?.tick();
           logger.info(
             'blocks',
             `Synced historical block ${block.number} (${(payload.transactions ?? []).length} txs replayed, ` +
@@ -605,31 +628,28 @@ export class AENodeRunner {
     // is only a candidate, and announcing every one (junk included) showed
     // clients blocks that never made it into the chain.
 
+    // A duty message from another computer: it may be one that wants to leave and
+    // waits for this one to take over.
+    this.p2pNode.peerManager.on('validator_change:queued', () => {
+      this.seatDuty?.tick();
+      this.bftBlockProducer?.hurry();
+    });
+
     this.p2pNode.start();
     logger.info('p2p', `P2P node listening on port ${this.config.p2pPort}`);
   }
 
   /**
    * Spawn a BftBlockProducer that drives propose/prevote/precommit rounds.
-   * Runs on every node regardless of whether it is the current proposer:
-   * only the elected proposer for each round builds a block, validators
-   * vote, and an observer (no bftLocalAccountId) just follows the rounds and
-   * commits what the network certifies.
+   * Runs on every node: only the elected proposer for each round builds a
+   * block, computers on duty vote, and the others follow the rounds and commit
+   * what the network certifies. Which of them this one is, it asks the chain
+   * at every height (localValidator below).
    */
   private startBftBlockProducer(): void {
     if (!this.bftValidatorSet) {
       throw new Error('bftValidatorSet not initialized; check startP2P order');
     }
-    const localAccountId = this.config.bftLocalAccountId;
-    if (localAccountId && this.config.nodeId !== localAccountId) {
-      // The wire-envelope senderId is config.nodeId; consensus.validateBlockProducer
-      // looks up the validator by that string. If they don't match, every
-      // gossiped block fails validation and the sender gets banned.
-      throw new Error(
-        `nodeId must equal bftLocalAccountId (got nodeId='${this.config.nodeId}', bftLocalAccountId='${localAccountId}')`,
-      );
-    }
-
     const state = getCycleState(this.db);
     const chainDomain = chainDomainFor(this.db);
     const signerGuard = this.signerGuard;
@@ -640,24 +660,24 @@ export class AENodeRunner {
       chainDomain,
       signerGuard,
       // Next to the signing record, and like it not a .json file (openSignerGuard).
-      lockedBlockStore: signerGuard
-        ? new FileLockedBlockStore(`${this.nodeKeyPath}.locked-block`, {
-            chainDomain,
-            publicKey: this.nodeIdentity.publicKey,
-          })
-        : undefined,
-      localValidator: localAccountId
-        ? {
-            accountId: localAccountId,
-            publicKey: this.nodeIdentity.publicKey,
-            secretKey: this.nodeIdentity.secretKey,
-            // Proves each block this node proposes (core/consensus/block-vrf.ts).
-            // An active validator whose key is missing or does not match the
-            // registered vrfPublicKey votes but never proposes; as the only
-            // active validator it stops consensus once caught up (BftBlockProducer).
-            vrfSecretKey: this.nodeIdentity.vrf?.secretKey,
-          }
-        : undefined,
+      lockedBlockStore: new FileLockedBlockStore(`${this.nodeKeyPath}.locked-block`, {
+        chainDomain,
+        publicKey: this.nodeIdentity.publicKey,
+      }),
+      localValidator: () => {
+        const seat = this.localSeat();
+        if (!seat?.isActive) return undefined;
+        return {
+          accountId: seat.accountId,
+          publicKey: this.nodeIdentity.publicKey,
+          secretKey: this.nodeIdentity.secretKey,
+          // Proves each block this node proposes (core/consensus/block-vrf.ts).
+          // A voter whose key is missing or does not match the enrolled
+          // vrfPublicKey votes but never proposes; as the only one voting it
+          // stops consensus once caught up (BftBlockProducer).
+          vrfSecretKey: this.nodeIdentity.vrf?.secretKey,
+        };
+      },
       day: state.currentDay,
       // Session 49: drain the local pending-changes queue into each
       // candidate block. Other operators don't have entries in our
@@ -791,6 +811,7 @@ export class AENodeRunner {
           'blocks',
           `BFT committed block ${block.number} (${block.transactionCount} txs)`,
         );
+        this.seatDuty?.tick();
       },
       // Consensus fail-stopped: the network certified a block this node could
       // not apply. The driver has already halted and will not advance the
@@ -828,6 +849,63 @@ export class AENodeRunner {
     });
     this.bftBlockProducer.start();
     logger.info('blocks', 'BFT consensus loop started');
+  }
+
+  /** The seat this computer is enrolled for, as the chain has it right now. */
+  private localSeat(): ValidatorInfo | null {
+    return this.bftValidatorSet?.findByNodePublicKey(this.nodeIdentity.publicKey) ?? null;
+  }
+
+  /**
+   * Settings may name the account this node keeps the record for. Which one it
+   * is, the chain says; a setting that says something else is most likely a key
+   * file left behind or the wrong path, so say it.
+   */
+  private checkConfiguredAccount(): void {
+    const named = this.config.bftLocalAccountId;
+    if (!named) return;
+    const seat = this.bftValidatorSet?.findByAccountId(named);
+    if (!seat || seat.nodePublicKey === this.nodeIdentity.publicKey) return;
+    logger.warn(
+      'duty',
+      `The settings say this computer keeps the record for account ${named}, but the chain has another computer ` +
+        `for it (node key ${seat.nodePublicKey.slice(0, 16)}…, this one is ${this.nodeIdentity.publicKey.slice(0, 16)}…). ` +
+        `Check nodeKeyPath (${this.nodeKeyPath}), or register this computer in the miner app.`,
+    );
+  }
+
+  private startSeatDuty(): void {
+    const peers = () => this.p2pNode.peerManager.getConnectedPeers();
+    this.seatDuty = new SeatDuty(this.db, this.nodeIdentity, {
+      peers: () => this.p2pNode.peerManager.getPeerCount(),
+      behind: () => this.isBehind(),
+      hasBlock: (nodePublicKeys, height) => peers().some((p) => p.blockHeight >= height && nodePublicKeys.includes(p.publicKey)),
+      halted: () => this.isHalted(),
+      broadcast: (change) => this.p2pNode.broadcastValidatorChange(change),
+      hurry: () => this.bftBlockProducer?.hurry(),
+    });
+    this.seatDuty.start();
+  }
+
+  /** Is there more of the chain than this node has? (seat-duty.ts, fallenBehind) */
+  private isBehind(): boolean {
+    const head = getLatestBlock(this.db);
+    return fallenBehind({
+      height: head?.number ?? 0,
+      headAgeMs: Date.now() - (head?.timestamp ?? 0) * 1000,
+      blockIntervalMs: this.config.blockIntervalMs,
+      syncing: this.p2pNode?.getStatus().isSyncing ?? false,
+      claimed: this.p2pNode?.peerManager.getConnectedPeers().map((p) => p.blockHeight) ?? [],
+    });
+  }
+
+  /** Did this node stop following the chain? */
+  private isHalted(): boolean {
+    return (
+      this.consensusHalt !== null ||
+      this.syncStoppedForStateRoot ||
+      (this.bftBlockProducer?.proposingStatus()?.stopped ?? false)
+    );
   }
 
   /**
@@ -884,19 +962,14 @@ export class AENodeRunner {
 
   /** What GET /status needs to say whether the chain is moving (api/chain-progress.ts). */
   private chainActivity(): ChainActivity {
-    const height = this.noteTime();
+    this.noteTime();
     return {
       startedAt: this.clock.awakeSince,
       lastBlockSeenAt: this.lastBlockSeenAt,
       grewAt: this.clock.grewAt,
       peers: this.p2pNode?.peerManager.getPeerCount() ?? 0,
-      behind:
-        (this.p2pNode?.getStatus().isSyncing ?? false) ||
-        (this.p2pNode?.peerManager.getConnectedPeers().some((p) => p.blockHeight > height) ?? false),
-      halted:
-        this.consensusHalt !== null ||
-        this.syncStoppedForStateRoot ||
-        (this.bftBlockProducer?.proposingStatus()?.stopped ?? false),
+      behind: this.isBehind(),
+      halted: this.isHalted(),
       quorum: this.bftBlockProducer?.getQuorumStatus() ?? null,
     };
   }
@@ -928,15 +1001,51 @@ export class AENodeRunner {
     }
   }
 
+  /**
+   * Shut down on request: first take this computer off duty, so that the others
+   * carry on without it (SeatDuty.signOff), then stop. Asked a second time, it
+   * stops at once. Closing the window is SIGHUP on Windows, which ends the
+   * program about five seconds later whatever it does; somebody who closes it
+   * after Ctrl+C wants it gone, not the handover broken off.
+   */
   private registerSignalHandlers(): void {
-    const shutdown = () => {
-      logger.info('node', 'Shutting down...');
-      this.stop();
-      process.exit(0);
+    // The window, or the app that started this node, may be gone, and a log line
+    // must not end the program before it has handed over.
+    process.stdout.on('error', () => {});
+    process.stderr.on('error', () => {});
+    const shutdown = (signal: NodeJS.Signals) => {
+      if (this.shuttingDown) {
+        if (signal === 'SIGHUP') return;
+        this.stop();
+        process.exit(0);
+      }
+      this.shuttingDown = true;
+      logger.info('node', 'Shutting down: telling the other computers first (press Ctrl+C again to stop at once)...');
+      void this.shutdown(signal === 'SIGHUP' ? WINDOW_CLOSED_TIMEOUT_MS : SIGN_OFF_TIMEOUT_MS).finally(() => process.exit(0));
     };
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'] as const) process.on(signal, shutdown);
+    // The desktop apps ask this way (electron/main.cjs): Windows has no signal one program can send another.
+    process.on('message', (m) => {
+      if (m === 'shutdown') shutdown('SIGTERM');
+    });
+    // The app that started this node crashed or was ended: nobody is left to stop it.
+    process.on('disconnect', () => {
+      if (!this.shuttingDown) shutdown('SIGTERM');
+    });
+    process.channel?.unref(); // listening must not keep a program alive that is done
+  }
 
-    process.on('SIGINT', shutdown);
-    process.on('SIGTERM', shutdown);
+  /** Take this computer off duty, then stop. Returns how going off went. */
+  async shutdown(timeoutMs: number = SIGN_OFF_TIMEOUT_MS): Promise<SignOffResult> {
+    let result: SignOffResult = 'not-on-duty';
+    try {
+      result = (await this.seatDuty?.signOff(timeoutMs)) ?? result;
+      logger.info('node', SIGNED_OFF[result]);
+    } catch (err) {
+      logger.warn('node', `Could not sign off: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    this.stop();
+    return result;
   }
 
   stop(): void {
@@ -948,6 +1057,7 @@ export class AENodeRunner {
       clearInterval(this.clockTimer);
       this.clockTimer = null;
     }
+    this.seatDuty?.stop();
     if (this.bftBlockProducer) {
       this.bftBlockProducer.stop();
       this.bftBlockProducer = null;

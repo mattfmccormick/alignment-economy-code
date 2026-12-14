@@ -28,22 +28,22 @@ function emptyDb(): DatabaseSync {
 const count = (db: DatabaseSync, table: string) => (db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
 
 describe('applying a genesis spec is all or nothing', () => {
-  it('a failure part way through (the last validator cannot stake) leaves an empty database', () => {
+  it('a failure part way through (the last validator may not be on duty) leaves an empty database', () => {
     const { spec } = stateChainNetwork({
       networkId: 'ae-test-genesis-atomic',
       genesisTimestamp: Math.floor(Date.now() / 1000) - 600,
       validatorCount: 3,
     });
-    // Built in memory, past the file checks: the third validator stakes more
-    // than it holds, so registering it fails after the block, the params, the
+    // Built in memory, past the file checks: the third validator is not
+    // verified, so seating it fails after the block, the params, the
     // accounts and the first two validators were written.
     const broken = JSON.parse(JSON.stringify(spec)) as GenesisSpec;
     const third = broken.accounts.filter((a) => a.validator)[2];
-    third.validator!.stake = (BigInt(third.earnedBalance) + 1n).toString();
+    third.percentHuman = 10;
 
     const db = emptyDb();
     const emptyRoot = computeStateRoot(db);
-    assert.throws(() => applyGenesisSpec(db, broken), /Insufficient earned balance to stake/);
+    assert.throws(() => applyGenesisSpec(db, broken), /percent-human score is 10/);
     assert.equal(getLatestBlock(db), null, 'no genesis block left behind');
     assert.equal(count(db, 'accounts'), 0);
     assert.equal(count(db, 'validators'), 0);

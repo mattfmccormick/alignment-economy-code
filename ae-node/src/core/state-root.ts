@@ -146,35 +146,33 @@ export const STATE_TABLES: readonly StateTableSpec[] = [
       'account_id',
       'node_public_key',
       'vrf_public_key',
-      'stake',
       'is_active',
       'registered_at',
       'deregistered_at',
-      'bonded_height',
-      'double_sign_slashed',
+      'seated_height',
+      'last_signed_height',
+      'duty_seq',
+      'ready_height',
+      'present_since',
+      'leaving',
+      'off_height',
     ],
     orderBy: ['account_id'],
     why:
-      'Who signs blocks, with what keys and stake. bonded_height (the block that seated the validator) and ' +
-      'double_sign_slashed (this seat was already slashed) decide what a double-sign slash takes.',
-  },
-  {
-    table: 'validator_liveness',
-    columns: ['account_id', 'last_signed_height', 'last_signed_at'],
-    orderBy: ['account_id'],
-    why: 'Decides offline removal. Written from parent certificates and block timestamps.',
+      'Whose computer is enrolled, with what keys, and which of them vote, stand by or are off ' +
+      '(core/consensus/seats.ts). Written only while applying blocks.',
   },
   {
     table: 'validator_jail',
     columns: ['account_id', 'jailed_at_height', 'jailed_until_height', 'reason'],
     orderBy: ['account_id'],
-    why: 'Who may not register as a validator again yet.',
+    why: 'Whose computer may not go on duty again yet (double-signing).',
   },
   {
     table: 'applied_evidence',
-    columns: ['evidence_hash', 'validator_account_id', 'evidence_height', 'block_number', 'slashed_amount', 'removed'],
+    columns: ['evidence_hash', 'validator_account_id', 'evidence_height', 'block_number'],
     orderBy: ['evidence_hash'],
-    why: 'Double-sign offenses already punished; stops one offense being slashed twice.',
+    why: 'Double-sign offenses already punished; stops one offense being punished twice.',
   },
   {
     table: 'signed_op_sequence',
@@ -250,14 +248,6 @@ export const STATE_TABLES: readonly StateTableSpec[] = [
     orderBy: ['id'],
     where: "status = 'active'",
     why: 'Same as supportive_tags.',
-  },
-  {
-    table: 'validator_unbonding',
-    columns: ['account_id', 'amount', 'started_height', 'reason', 'bonded_height'],
-    orderBy: ['account_id', 'started_height', 'reason'],
-    why:
-      'Stake of validators that left the set, still locked and slashable for the evidence window. Written and ' +
-      'released only by block apply. The seat signed blocks bonded_height+1 through started_height.',
   },
   {
     table: 'used_evidence_hashes',

@@ -33,9 +33,8 @@ import { AENodeRunner } from '../src/node/runner.js';
 import { initializeSchema } from '../src/db/schema.js';
 import { seedParams } from '../src/config/params.js';
 import { createAccount, getAccount } from '../src/core/account.js';
-import { generateNodeIdentity, type NodeIdentity } from '../src/network/node-identity.js';
+import { type NodeIdentity } from '../src/network/node-identity.js';
 import { validatorNodeIdentity } from './helpers/block-vrf.js';
-import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js';
 import { registerValidator } from '../src/core/consensus/registration.js';
 import { generateKeyPair, deriveAccountId, signTransactionPayload } from '../src/core/crypto.js';
 import { chainDomain } from '../src/core/chain-domain.js';
@@ -94,7 +93,7 @@ function setupRunnerDb(opts: {
       accountId: v.accountId,
       nodePublicKey: v.identity.publicKey,
       vrfPublicKey: v.vrfPublicKey,
-      stake: pts(200),
+      now: 1_000, // the same on every node
     });
   }
 

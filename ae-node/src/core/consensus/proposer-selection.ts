@@ -41,13 +41,12 @@ import type { ValidatorInfo } from './IValidatorSet.js';
  * The selection weight is `proposerWeight` — the validator's proof-of-human
  * verification/jury accuracy (WP §8.4: chosen by accuracy, "not on capital
  * staked"), populated by the live validator set. Validators without a
- * populated `proposerWeight` (snapshot sets, raw test fixtures) fall back to
- * `stake`, so the formula is:
- *   P(V_i) = weight(V_i) / Σ weight,   weight(V) = V.proposerWeight ?? V.stake
+ * populated `proposerWeight` (snapshot sets, raw test fixtures) count as 100:
+ *   P(V_i) = weight(V_i) / Σ weight,   weight(V) = V.proposerWeight ?? 100
  *
  * Weighting only affects WHICH validator proposes (a liveness/fairness
  * property). Finality safety is unaffected: quorum is by validator COUNT
- * (`quorumCount` = ⌊2N/3⌋+1), never by this weight.
+ * (`quorumCount`, quorum.ts), never by this weight.
  *
  * Why round matters: when a round NIL-times-out (proposer offline, partition,
  * etc.) the round controller advances to round+1 and re-selects. If the
@@ -80,11 +79,11 @@ export interface RosterEntry {
   nodePublicKey?: string;
 }
 
-/** Roster entries for a validator list: weight = accuracy-derived proposerWeight when populated, else stake. */
+/** Roster entries for a validator list: weight = accuracy-derived proposerWeight, 100 where it is not filled in. */
 export function rosterOf(validators: readonly ValidatorInfo[]): RosterEntry[] {
   return validators.map((v) => ({
     accountId: v.accountId,
-    weight: v.proposerWeight ?? v.stake,
+    weight: v.proposerWeight ?? 100n,
     vrfPublicKey: v.vrfPublicKey,
     nodePublicKey: v.nodePublicKey,
   }));

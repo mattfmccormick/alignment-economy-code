@@ -32,7 +32,6 @@ import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js'
 import { registerValidator } from '../src/core/consensus/registration.js';
 import { BFTConsensus } from '../src/core/consensus/BFTConsensus.js';
 import { selectProposer } from '../src/core/consensus/proposer-selection.js';
-import { PRECISION } from '../src/core/constants.js';
 
 function freshDb(): DatabaseSync {
   const db = new DatabaseSync(':memory:');
@@ -42,16 +41,12 @@ function freshDb(): DatabaseSync {
   return db;
 }
 
-function pts(n: number): bigint {
-  return BigInt(Math.round(n * Number(PRECISION)));
-}
-
 interface ValidatorHandle {
   accountId: string;
   identity: NodeIdentity;
 }
 
-function setupValidators(count: number, perStake: bigint = pts(200)): {
+function setupValidators(count: number): {
   db: DatabaseSync;
   set: SqliteValidatorSet;
   validators: ValidatorHandle[];
@@ -60,16 +55,11 @@ function setupValidators(count: number, perStake: bigint = pts(200)): {
   const validators: ValidatorHandle[] = [];
   for (let i = 0; i < count; i++) {
     const acct = createAccount(db, 'individual', 1, 100);
-    db.prepare('UPDATE accounts SET earned_balance = ? WHERE id = ?').run(
-      (perStake + pts(50)).toString(),
-      acct.account.id,
-    );
     const identity = generateNodeIdentity();
     registerValidator(db, {
       accountId: acct.account.id,
       nodePublicKey: identity.publicKey,
       vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
-      stake: perStake,
     });
     validators.push({ accountId: acct.account.id, identity });
   }
@@ -98,7 +88,6 @@ describe('Phase 23: BFTConsensus', () => {
     for (const v of env.validators) {
       const c = new BFTConsensus({
         validatorSet: env.set,
-        localAccountId: v.accountId,
         localNodePublicKey: v.identity.publicKey,
         initialHeight: height,
         initialSeed: seed,
@@ -116,7 +105,6 @@ describe('Phase 23: BFTConsensus', () => {
     const wrongKey = generateNodeIdentity();
     const c = new BFTConsensus({
       validatorSet: env.set,
-      localAccountId: v.accountId,
       localNodePublicKey: wrongKey.publicKey, // not what was registered
       initialHeight: 0,
       initialSeed: 'seed',
@@ -130,7 +118,6 @@ describe('Phase 23: BFTConsensus', () => {
     const empty = new SqliteValidatorSet(db);
     const c = new BFTConsensus({
       validatorSet: empty,
-      localAccountId: 'whoever',
       localNodePublicKey: 'a'.repeat(64),
       initialHeight: 0,
       initialSeed: 'seed',
@@ -142,7 +129,6 @@ describe('Phase 23: BFTConsensus', () => {
     const stranger = generateNodeIdentity();
     const c = new BFTConsensus({
       validatorSet: env.set,
-      localAccountId: 'not-registered',
       localNodePublicKey: stranger.publicKey,
       initialHeight: 0,
       initialSeed: 'seed',
@@ -156,7 +142,6 @@ describe('Phase 23: BFTConsensus', () => {
     const v = env.validators[0];
     const c = new BFTConsensus({
       validatorSet: env.set,
-      localAccountId: env.validators[1].accountId,
       localNodePublicKey: env.validators[1].identity.publicKey,
     });
     assert.equal(c.validateBlockProducer(v.accountId, v.identity.publicKey), true);
@@ -166,7 +151,6 @@ describe('Phase 23: BFTConsensus', () => {
     const v = env.validators[0];
     const c = new BFTConsensus({
       validatorSet: env.set,
-      localAccountId: env.validators[1].accountId,
       localNodePublicKey: env.validators[1].identity.publicKey,
     });
     assert.equal(c.validateBlockProducer(v.accountId), false);
@@ -175,7 +159,6 @@ describe('Phase 23: BFTConsensus', () => {
   it('validateBlockProducer rejects unknown nodeId', () => {
     const c = new BFTConsensus({
       validatorSet: env.set,
-      localAccountId: env.validators[0].accountId,
       localNodePublicKey: env.validators[0].identity.publicKey,
     });
     assert.equal(c.validateBlockProducer('not-a-validator', 'a'.repeat(64)), false);
@@ -186,7 +169,6 @@ describe('Phase 23: BFTConsensus', () => {
     const wrong = generateNodeIdentity();
     const c = new BFTConsensus({
       validatorSet: env.set,
-      localAccountId: env.validators[1].accountId,
       localNodePublicKey: env.validators[1].identity.publicKey,
     });
     assert.equal(c.validateBlockProducer(v.accountId, wrong.publicKey), false);
@@ -197,7 +179,6 @@ describe('Phase 23: BFTConsensus', () => {
     env.set.markInactive(v.accountId, Math.floor(Date.now() / 1000));
     const c = new BFTConsensus({
       validatorSet: env.set,
-      localAccountId: env.validators[1].accountId,
       localNodePublicKey: env.validators[1].identity.publicKey,
     });
     assert.equal(c.validateBlockProducer(v.accountId, v.identity.publicKey), false);
@@ -209,7 +190,6 @@ describe('Phase 23: BFTConsensus', () => {
     const v = env.validators[0];
     const c = new BFTConsensus({
       validatorSet: env.set,
-      localAccountId: v.accountId,
       localNodePublicKey: v.identity.publicKey,
       initialHeight: 5,
       initialFinalizedHeight: 5,
@@ -230,7 +210,6 @@ describe('Phase 23: BFTConsensus', () => {
     const v = env.validators[0];
     const c = new BFTConsensus({
       validatorSet: env.set,
-      localAccountId: v.accountId,
       localNodePublicKey: v.identity.publicKey,
       initialHeight: 0,
       initialSeed: 'seed-0',
@@ -253,7 +232,6 @@ describe('Phase 23: BFTConsensus', () => {
     const v = env.validators[0];
     const c = new BFTConsensus({
       validatorSet: env.set,
-      localAccountId: v.accountId,
       localNodePublicKey: v.identity.publicKey,
       initialHeight: 0,
       initialSeed: 'seed-A',
@@ -277,23 +255,21 @@ describe('Phase 23: BFTConsensus', () => {
     const v = env.validators[0];
     const c = new BFTConsensus({
       validatorSet: env.set,
-      localAccountId: v.accountId,
       localNodePublicKey: v.identity.publicKey,
     });
     assert.equal(c.validatorSet().length, 4);
-    assert.equal(c.quorumSize(), 3); // floor(2*4/3)+1
+    assert.equal(c.quorumSize(), 3);
 
-    // Deregister one
+    // One goes off duty
     env.set.markInactive(env.validators[1].accountId, Math.floor(Date.now() / 1000));
     assert.equal(c.validatorSet().length, 3);
-    assert.equal(c.quorumSize(), 3); // floor(2*3/3)+1 = 3
+    assert.equal(c.quorumSize(), 2);
   });
 
   it('listValidators returns full ValidatorInfo records', () => {
     const v = env.validators[0];
     const c = new BFTConsensus({
       validatorSet: env.set,
-      localAccountId: v.accountId,
       localNodePublicKey: v.identity.publicKey,
     });
     const list = c.listValidators();
@@ -301,7 +277,6 @@ describe('Phase 23: BFTConsensus', () => {
     for (const entry of list) {
       assert.ok(typeof entry.nodePublicKey === 'string' && entry.nodePublicKey.length === 64);
       assert.ok(typeof entry.vrfPublicKey === 'string' && entry.vrfPublicKey.length === 64);
-      assert.ok(entry.stake > 0n);
     }
   });
 
@@ -311,7 +286,6 @@ describe('Phase 23: BFTConsensus', () => {
     const v = env.validators[0];
     const c = new BFTConsensus({
       validatorSet: env.set,
-      localAccountId: v.accountId,
       localNodePublicKey: v.identity.publicKey,
     });
     assert.equal(c.isLocalValidator(), true);
@@ -321,7 +295,6 @@ describe('Phase 23: BFTConsensus', () => {
     const v = env.validators[0];
     const c = new BFTConsensus({
       validatorSet: env.set,
-      localAccountId: v.accountId,
       localNodePublicKey: v.identity.publicKey,
     });
     env.set.markInactive(v.accountId, Math.floor(Date.now() / 1000));
@@ -333,7 +306,6 @@ describe('Phase 23: BFTConsensus', () => {
     const wrong = generateNodeIdentity();
     const c = new BFTConsensus({
       validatorSet: env.set,
-      localAccountId: v.accountId,
       localNodePublicKey: wrong.publicKey,
     });
     assert.equal(c.isLocalValidator(), false);
@@ -343,7 +315,6 @@ describe('Phase 23: BFTConsensus', () => {
     const stranger = generateNodeIdentity();
     const c = new BFTConsensus({
       validatorSet: env.set,
-      localAccountId: 'not-a-validator',
       localNodePublicKey: stranger.publicKey,
     });
     assert.equal(c.isLocalValidator(), false);
@@ -355,7 +326,6 @@ describe('Phase 23: BFTConsensus', () => {
     const v = env.validators[0];
     const c = new BFTConsensus({
       validatorSet: env.set,
-      localAccountId: v.accountId,
       localNodePublicKey: v.identity.publicKey,
     });
     assert.equal(c.resolveConflict(5, 3), 'A');
@@ -369,7 +339,6 @@ describe('Phase 23: BFTConsensus', () => {
     const v = env.validators[0];
     const c = new BFTConsensus({
       validatorSet: env.set,
-      localAccountId: v.accountId,
       localNodePublicKey: v.identity.publicKey,
       initialHeight: 0,
       initialSeed: 'h0',

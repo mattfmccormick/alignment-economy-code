@@ -11,12 +11,10 @@
 //      validator's key AS OF THE EVIDENCE HEIGHT (the validator-set snapshot
 //      the chain recorded for that height, the same record certificate checks
 //      use), refuse evidence older than `consensus.evidence_max_age_blocks`,
-//      refuse an offense already punished, then slash, remove and jail.
-//
-// Removal happens inside applyBlockOperations, after the block's validator-set
-// snapshot was saved, which is exactly how validator changes from a block are
-// applied: the snapshot for this height is the set that signed it, and sync
-// replays the removal from the block like any other change.
+//      refuse an offense already punished, then jail (jail.ts). A jailed
+//      computer may not be on duty, so the end of the same block takes it out
+//      of the voting (seats.ts settleSeats), unless it is the last one that can
+//      make a block: then it goes as soon as another is there.
 //
 // A malformed entry makes the block invalid (block-validator.ts). Evidence
 // that is well formed but fails a check is skipped on every node alike.
@@ -25,12 +23,11 @@ import type { DatabaseSync } from 'node:sqlite';
 import { sha256 } from '../crypto.js';
 import { canonicalVoteBytes, voteId, type Vote } from './votes.js';
 import type { EquivocationEvidence } from './vote-aggregator.js';
-import { verifyEquivocationEvidence, slashValidator } from './slashing.js';
+import { verifyEquivocationEvidence } from './slashing.js';
 import { SqliteBlockStore } from '../stores/SqliteBlockStore.js';
 import { SqliteValidatorSet } from './SqliteValidatorSet.js';
 import { chainDomainFor } from './chain-domain.js';
 import { getNumberParam } from '../../config/params.js';
-import { unbondingWindowBlocks } from './unbonding.js';
 import { jailValidator } from './jail.js';
 import { logger } from '../../node/logger.js';
 
@@ -117,20 +114,12 @@ export function computeEvidenceListHash(list: EquivocationEvidence[]): string {
   );
 }
 
-// The same window unbonding.ts keeps a departed validator's stake locked for;
-// both read it through unbondingWindowBlocks so they can never disagree.
 function maxEvidenceAge(db: DatabaseSync): number {
-  return unbondingWindowBlocks(db);
+  return getNumberParam(db, 'consensus.evidence_max_age_blocks');
 }
 
 export function isEvidenceApplied(db: DatabaseSync, hash: string): boolean {
   return db.prepare('SELECT 1 AS x FROM applied_evidence WHERE evidence_hash = ?').get(hash) !== undefined;
-}
-
-interface EvidenceVerdict {
-  problem: string | null;
-  /** The validator's node key at the evidence height, when the votes check out. */
-  keyAtHeight?: string;
 }
 
 /**
@@ -140,7 +129,7 @@ interface EvidenceVerdict {
  * stopped one's state (node/continuation.ts) keeps the same validators and
  * starts its heights again at 0, so every honest validator's old precommit at
  * height h would pair with its new precommit at height h into what looks like
- * a double-sign, and anyone holding the old chain's certificates could slash
+ * a double-sign, and anyone holding the old chain's certificates could jail
  * the whole new validator set. The old chain's votes were all signed before
  * the new genesis time (chain:export refuses a genesis time earlier than the
  * stopped chain's last block), so refusing them here closes that. On any chain
@@ -158,41 +147,31 @@ function preGenesisVoteProblem(db: DatabaseSync, ev: EquivocationEvidence): stri
   return null;
 }
 
-function checkEvidence(db: DatabaseSync, ev: EquivocationEvidence, blockHeight: number): EvidenceVerdict {
-  const shape = evidenceShapeProblem(ev);
-  if (shape) return { problem: shape };
-  const preGenesis = preGenesisVoteProblem(db, ev);
-  if (preGenesis) return { problem: preGenesis };
-  const height = ev.first.height;
-  if (height >= blockHeight) {
-    return { problem: `evidence is for height ${height}, which is not before block ${blockHeight}` };
-  }
-  const maxAge = maxEvidenceAge(db);
-  if (blockHeight - height > maxAge) {
-    return { problem: `evidence from height ${height} is more than ${maxAge} blocks old at block ${blockHeight}` };
-  }
-  const verdict = verifyEquivocationEvidence(ev, chainDomainFor(db));
-  if (!verdict.valid) return { problem: verdict.reason ?? 'evidence does not verify' };
-  // The set that voted at `height` is the snapshot recorded for that height
-  // (saved before that block's own changes applied).
-  const snapshot = new SqliteBlockStore(db).findValidatorSnapshot(height);
-  if (!snapshot || snapshot.length === 0) return { problem: `no validator record for height ${height}` };
-  const accountId = ev.first.validatorAccountId;
-  const v = snapshot.find((x) => x.accountId === accountId);
-  if (!v || !v.isActive) return { problem: `${accountId} was not an active validator at height ${height}` };
-  if (v.nodePublicKey !== ev.first.validatorPublicKey) {
-    return { problem: `the votes are not signed with ${accountId}'s key at height ${height}` };
-  }
-  if (isEvidenceApplied(db, evidenceHash(ev))) return { problem: 'this offense has already been punished' };
-  return { problem: null, keyAtHeight: v.nodePublicKey };
-}
-
 /**
  * Why `ev` cannot apply in a block at `blockHeight`, or null. Chain state only
  * (validator snapshots, applied evidence, params), so every node agrees.
  */
 export function evidenceProblem(db: DatabaseSync, ev: EquivocationEvidence, blockHeight: number): string | null {
-  return checkEvidence(db, ev, blockHeight).problem;
+  const shape = evidenceShapeProblem(ev);
+  if (shape) return shape;
+  const preGenesis = preGenesisVoteProblem(db, ev);
+  if (preGenesis) return preGenesis;
+  const height = ev.first.height;
+  if (height >= blockHeight) return `evidence is for height ${height}, which is not before block ${blockHeight}`;
+  const maxAge = maxEvidenceAge(db);
+  if (blockHeight - height > maxAge) return `evidence from height ${height} is more than ${maxAge} blocks old at block ${blockHeight}`;
+  const verdict = verifyEquivocationEvidence(ev, chainDomainFor(db));
+  if (!verdict.valid) return verdict.reason ?? 'evidence does not verify';
+  // The set that voted at `height` is the snapshot recorded for that height
+  // (saved before that block's own changes applied).
+  const snapshot = new SqliteBlockStore(db).findValidatorSnapshot(height);
+  if (!snapshot || snapshot.length === 0) return `no validator record for height ${height}`;
+  const accountId = ev.first.validatorAccountId;
+  const v = snapshot.find((x) => x.accountId === accountId);
+  if (!v || !v.isActive) return `${accountId} was not an active validator at height ${height}`;
+  if (v.nodePublicKey !== ev.first.validatorPublicKey) return `the votes are not signed with ${accountId}'s key at height ${height}`;
+  if (isEvidenceApplied(db, evidenceHash(ev))) return 'this offense has already been punished';
+  return null;
 }
 
 function headHeight(db: DatabaseSync): number {
@@ -224,53 +203,29 @@ export function evidenceAdmissionProblem(db: DatabaseSync, ev: EquivocationEvide
 }
 
 /**
- * Apply one piece of evidence from a committed block: slash a share of the
- * validator's stake into the fee pool, remove it from the active set (never
- * the last one), jail it, and record the offense so it is never punished
- * twice. A validator that already left the set is slashed from the stake it
- * still has unbonding from the offense height (unbonding.ts), and is jailed
- * either way so it cannot come straight back.
+ * Apply one piece of evidence from a committed block: jail the account, and
+ * record the offense so it is never punished twice. The end of the block takes
+ * its computer out of the voting (seats.ts settleSeats). It is jailed as well
+ * when it has gone off duty since.
  *
  * Skips (returns false, never throws) when the evidence fails a check, so
  * every node skips it the same way.
  */
-export function applyEquivocationEvidence(
-  db: DatabaseSync,
-  ev: EquivocationEvidence,
-  blockHeight: number,
-  blockTimestamp: number,
-): boolean {
-  const { problem, keyAtHeight } = checkEvidence(db, ev, blockHeight);
+export function applyEquivocationEvidence(db: DatabaseSync, ev: EquivocationEvidence, blockHeight: number): boolean {
+  const problem = evidenceProblem(db, ev, blockHeight);
   if (problem) {
     logger.warn('bft', `Skipped double-sign evidence in block ${blockHeight}: ${problem}. Every node skips it the same way.`);
     return false;
   }
   const accountId = ev.first.validatorAccountId;
-  const result = slashValidator(db, accountId, ev, {
-    now: blockTimestamp,
-    height: blockHeight,
-    slashPercent: getNumberParam(db, 'consensus.double_sign_slash_percent'),
-    keyAtEvidenceHeight: keyAtHeight,
-  });
   const releasedAt = jailValidator(db, accountId, blockHeight, 'double_sign');
   db.prepare(
-    `INSERT INTO applied_evidence (evidence_hash, validator_account_id, evidence_height, block_number, slashed_amount, removed)
-     VALUES (?, ?, ?, ?, ?, ?)`,
-  ).run(
-    evidenceHash(ev),
-    accountId,
-    ev.first.height,
-    blockHeight,
-    (result.slashed ? (result.burnedAmount ?? 0n) : 0n).toString(),
-    result.slashed && result.removed ? 1 : 0,
-  );
+    'INSERT INTO applied_evidence (evidence_hash, validator_account_id, evidence_height, block_number) VALUES (?, ?, ?, ?)',
+  ).run(evidenceHash(ev), accountId, ev.first.height, blockHeight);
   logger.warn(
     'bft',
     `Validator ${accountId.slice(0, 12)}… double-signed at height ${ev.first.height} (${ev.first.kind}, round ${ev.first.round}). ` +
-      (result.slashed
-        ? `Slashed ${result.burnedAmount} into the fee pool${result.removed ? ' and removed from the active set' : ''}. `
-        : `Not slashed (${result.reason}). `) +
-      `Jailed until block ${releasedAt}.`,
+      `Its computer stays off duty until block ${releasedAt}.`,
   );
   return true;
 }

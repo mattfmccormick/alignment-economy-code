@@ -52,14 +52,17 @@ BFT consensus.
 - **Consensus** (`src/core/consensus/`): Tendermint-style BFT.
   `BftDriver`/`BftRuntime`/`RoundController` (engine), `BftBlockProducer`
   (producer), `SqliteValidatorSet` (validator set + per-height snapshots),
-  `proposer-selection.ts` (a SHA-256 draw weighted by miner accuracy, else
-  stake; `Ed25519VrfProvider` only makes the VRF keys recorded at genesis),
+  `proposer-selection.ts` (a SHA-256 draw weighted by miner accuracy;
+  `Ed25519VrfProvider` only makes the VRF keys recorded at genesis),
+  `seats.ts` (who keeps the record: every miner's computer that is on),
+  `quorum.ts` (how many have to agree),
   `gossip-gate.ts` (checks proposals and votes before relay),
   `commit-certificate.ts` / `votes.ts` / `vote-aggregator.ts`,
-  `slashing.ts` / `jail.ts` / `unbonding.ts` / `validator-liveness.ts`,
+  `slashing.ts` / `jail.ts` (signing twice keeps a computer off duty),
   `signer-state.ts` (double-sign guard next to the key),
-  `registration.ts` / `validator-change.ts` (on-chain validator add/remove),
-  `param-change.ts` (settings changes, two thirds by head and stake).
+  `validator-change.ts` (signing a computer up, going on and off duty),
+  `node/seat-duty.ts` (the node doing that by itself),
+  `param-change.ts` (settings changes, more than two thirds by head).
 - **Economics** (`src/core/`): `transaction.ts` (transfers + the
   fee + percentHuman math), `account.ts`, `account-registration.ts`, `day-cycle.ts`,
   `inheritance.ts`.

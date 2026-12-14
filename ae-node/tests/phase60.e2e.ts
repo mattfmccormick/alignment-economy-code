@@ -96,7 +96,6 @@ describe('Phase 60: Liveness + restart resilience', () => {
       validatorCount: 4,
       names: ['validator-1', 'validator-2', 'validator-3', 'validator-absent'],
       initialEarnedDisplay: 5000,
-      stakeDisplay: 200,
     });
 
     const genesisDir = mkdtempSync(join(tmpdir(), 'phase60-genesis-'));
@@ -208,7 +207,6 @@ describe('Phase 60: Liveness + restart resilience', () => {
       validatorCount: 4,
       names: ['validator-1', 'validator-2', 'validator-3', 'validator-restart'],
       initialEarnedDisplay: 5000,
-      stakeDisplay: 200,
     });
 
     const genesisDir = mkdtempSync(join(tmpdir(), 'phase60-restart-genesis-'));

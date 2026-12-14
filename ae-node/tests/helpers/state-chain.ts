@@ -46,7 +46,7 @@ export interface StateChainNetwork {
   alice: Member;
 }
 
-/** A genesis spec: `validatorCount` validators (5,000 points, 200 staked) plus alice (1,000 points, 100% human). */
+/** A genesis spec: `validatorCount` validators (5,000 points) plus alice (1,000 points, 100% human). */
 export function stateChainNetwork(opts: {
   networkId: string;
   genesisTimestamp: number;
@@ -58,7 +58,6 @@ export function stateChainNetwork(opts: {
     validatorCount: count,
     names: Array.from({ length: count }, (_, i) => `validator-${i + 1}`),
     initialEarnedDisplay: 5000,
-    stakeDisplay: 200,
     genesisTimestamp: opts.genesisTimestamp,
     protocolParams: { ...SMALL_NETWORK_PARAMS },
   });
@@ -94,16 +93,17 @@ export function certificateFromAll(
   height: number,
   blockHash: string,
   at: number,
+  round = 0,
 ): CommitCertificate {
   return {
     height,
-    round: 0,
+    round,
     blockHash,
     precommits: keystores.map((ks) =>
       signVote({
         kind: 'precommit',
         height,
-        round: 0,
+        round,
         blockHash,
         validatorAccountId: ks.accountId,
         validatorPublicKey: ks.publicKey,
@@ -155,7 +155,7 @@ export function nextStateChainBlock(
     h(lanes.paramChanges, computeParamChangesHash),
     parentStateRoot,
   );
-  // Named and VRF-proven by its round-0 proposer (helpers/block-vrf.ts).
+  // Named and VRF-proven by its proposer (helpers/block-vrf.ts).
   return proveTestBlock(db, {
     number: head.number + 1,
     day: 1,

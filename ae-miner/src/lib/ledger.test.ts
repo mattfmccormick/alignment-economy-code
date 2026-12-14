@@ -73,9 +73,6 @@ describe('changeMeta / amountSign', () => {
   it('maps known change types and falls back for unknown ones', () => {
     expect(changeMeta('tx_receive').direction).toBe('in');
     expect(changeMeta('court_burn').direction).toBe('out');
-    // A validator slash moves stake to the fee pool; it has its own label.
-    expect(changeMeta('slash_to_fee_pool').direction).toBe('out');
-    expect(changeMeta('slash_to_fee_pool').label).not.toBe(changeMeta('court_burn').label);
     // A withdrawal or dismissal fee goes to the fee pool, not a burn.
     expect(changeMeta('court_fee_to_fee_pool').direction).toBe('out');
     expect(changeMeta('court_fee_to_fee_pool').label).toMatch(/fee pool/);
@@ -88,7 +85,7 @@ describe('changeMeta / amountSign', () => {
   it('labels every change type the node writes (ae-node src/core/types.ts ChangeType)', () => {
     const nodeChangeTypes = [
       'tx_send', 'tx_receive', 'fee', 'mint', 'rebase', 'burn_expire', 'burn_unverified',
-      'vouch_lock', 'vouch_unlock', 'vouch_burn', 'bounty', 'court_burn', 'slash_to_fee_pool',
+      'vouch_lock', 'vouch_unlock', 'vouch_burn', 'bounty', 'court_burn',
       'court_compensation', 'jury_reward', 'fee_distribution',
     ];
     // An unknown type falls back to showing its raw name as the label.

@@ -96,7 +96,6 @@ function setupValidators(count: number): {
       accountId: acct.account.id,
       nodePublicKey: identity.publicKey,
       vrfPublicKey,
-      stake: pts(200),
     });
     validators.push({ accountId: acct.account.id, identity, vrfPublicKey, vrfSecretKey });
   }
@@ -112,7 +111,6 @@ describe('Phase 42: Per-height validator-set snapshotting', () => {
         accountId: 'b',
         nodePublicKey: 'b'.repeat(64),
         vrfPublicKey: '00'.repeat(32),
-        stake: pts(100),
         isActive: true,
         registeredAt: 0,
         deregisteredAt: null,
@@ -121,7 +119,6 @@ describe('Phase 42: Per-height validator-set snapshotting', () => {
         accountId: 'a',
         nodePublicKey: 'a'.repeat(64),
         vrfPublicKey: '00'.repeat(32),
-        stake: pts(200),
         isActive: true,
         registeredAt: 0,
         deregisteredAt: null,
@@ -130,7 +127,6 @@ describe('Phase 42: Per-height validator-set snapshotting', () => {
         accountId: 'c',
         nodePublicKey: 'c'.repeat(64),
         vrfPublicKey: '00'.repeat(32),
-        stake: pts(150),
         isActive: false,
         registeredAt: 0,
         deregisteredAt: 100,
@@ -140,7 +136,6 @@ describe('Phase 42: Per-height validator-set snapshotting', () => {
 
     // Lookups
     assert.ok(snap.findByAccountId('a'));
-    assert.equal(snap.findByAccountId('a')!.stake, pts(200));
     assert.ok(snap.findByNodePublicKey('b'.repeat(64)));
     assert.equal(snap.findByAccountId('nope'), null);
 
@@ -153,10 +148,7 @@ describe('Phase 42: Per-height validator-set snapshotting', () => {
     // listAll: includes 'c'
     assert.equal(snap.listAll().length, 3);
 
-    // totalActiveStake (only a + b)
-    assert.equal(snap.totalActiveStake(), pts(200) + pts(100));
-
-    // quorumCount: 2 active → floor(4/3)+1 = 2
+    // quorumCount: 2 active, both must sign
     assert.equal(snap.quorumCount(), 2);
   });
 
@@ -183,11 +175,7 @@ describe('Phase 42: Per-height validator-set snapshotting', () => {
     const loaded = store.findValidatorSnapshot(1);
     assert.ok(loaded);
     assert.equal(loaded!.length, 3);
-    // bigint stake survives JSON round-trip
-    for (const v of loaded!) {
-      assert.equal(typeof v.stake, 'bigint');
-      assert.equal(v.stake, pts(200));
-    }
+    assert.deepEqual(loaded, snapshot);
     // Same accountIds (sorted is no guarantee at storage layer; check by
     // looking up via SnapshotValidatorSet)
     const snap = new SnapshotValidatorSet(loaded!);
@@ -260,7 +248,6 @@ describe('Phase 42: Per-height validator-set snapshotting', () => {
 
     const consensus = new BFTConsensus({
       validatorSet: env.set,
-      localAccountId: env.validators[0].accountId,
       localNodePublicKey: env.validators[0].identity.publicKey,
     });
 
@@ -343,7 +330,6 @@ describe('Phase 42: Per-height validator-set snapshotting', () => {
 
     const consensus = new BFTConsensus({
       validatorSet: env.set,
-      localAccountId: env.validators[0].accountId,
       localNodePublicKey: env.validators[0].identity.publicKey,
     });
 

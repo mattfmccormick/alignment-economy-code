@@ -52,6 +52,8 @@ import {
 } from '../core/consensus/commit-certificate.js';
 import { chainDomainFor } from '../core/consensus/chain-domain.js';
 import {
+  MAX_ENROLLMENTS_PER_BLOCK,
+  MAX_VALIDATOR_CHANGES_PER_BLOCK,
   verifyValidatorChange,
   computeValidatorChangesHash,
   type ValidatorChange,
@@ -258,7 +260,7 @@ export interface IncomingBlockPayload {
   evidence?: EquivocationEvidence[];
   /**
    * Approved protocol parameter changes (schema v25). Shape checked here;
-   * approvals, stake and bounds checked at apply, where a failure skips.
+   * approvals and bounds checked at apply, where a failure skips.
    */
   paramChanges?: ParamChange[];
   /**
@@ -597,17 +599,23 @@ function checkBlockOperationSignaturesInner(
   // Every lane below is signed for one chain (network id + genesis hash).
   const domain = chainDomain(db);
 
-  // 9. Validator-change signatures (Session 48). Each change in the
-  //    payload is signed by the affected account's ML-DSA key. Verify
-  //    every signature here so the apply step in onCommit can trust
-  //    the changes wholesale. Skipped when validatorChanges is empty
-  //    or absent. We deliberately do NOT check protocol-level
-  //    preconditions like "is this account already a validator" —
-  //    those are the apply step's concern (it'll throw, and the
-  //    block won't apply locally).
-  if (payload.validatorChanges && payload.validatorChanges.length > 0) {
+  // 9. Validator changes (core/consensus/validator-change.ts): every signature
+  //    on each, so the apply step can trust them. Whether one can apply is for
+  //    the apply step, which skips it if not. The count is capped because each
+  //    costs signature checks on every node.
+  if (payload.validatorChanges !== undefined && payload.validatorChanges !== null) {
     if (!Array.isArray(payload.validatorChanges)) {
       return { valid: false, error: 'validatorChanges must be an array' };
+    }
+    const enrollments = payload.validatorChanges.filter((c) => c?.type === 'enroll').length;
+    if (enrollments > MAX_ENROLLMENTS_PER_BLOCK) {
+      return { valid: false, error: `block carries ${enrollments} enrollments, more than ${MAX_ENROLLMENTS_PER_BLOCK}` };
+    }
+    if (payload.validatorChanges.length > MAX_VALIDATOR_CHANGES_PER_BLOCK) {
+      return {
+        valid: false,
+        error: `block carries ${payload.validatorChanges.length} validator changes, more than ${MAX_VALIDATOR_CHANGES_PER_BLOCK}`,
+      };
     }
     for (let i = 0; i < payload.validatorChanges.length; i++) {
       const change = payload.validatorChanges[i];
@@ -624,7 +632,7 @@ function checkBlockOperationSignaturesInner(
       if (!verifyValidatorChange(change, account, domain)) {
         return {
           valid: false,
-          error: `validatorChanges[${i}] signature does not verify against ${change.accountId}`,
+          error: `validatorChanges[${i}] is malformed or a signature on it does not verify (${change.accountId})`,
         };
       }
     }

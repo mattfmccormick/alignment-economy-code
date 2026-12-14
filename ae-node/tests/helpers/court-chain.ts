@@ -30,6 +30,8 @@ import {
   type IncomingBlockPayload,
 } from '../../src/network/block-validator.js';
 import { registerMiner } from '../../src/mining/registration.js';
+import { registerValidator } from '../../src/core/consensus/registration.js';
+import { generateNodeIdentity } from '../../src/network/node-identity.js';
 import {
   chainBinding,
   computeCourtOperationsHash,
@@ -46,7 +48,7 @@ import {
 } from '../../src/core/state-root.js';
 import { makeNetwork, openNode, GENESIS_TS } from './lane-chain.js';
 import type { BuildGenesisSetResult } from '../../src/node/genesis-init.js';
-import { proveTestBlock } from './block-vrf.js';
+import { proveTestBlock, testVrfPublicKey } from './block-vrf.js';
 import { blockVrfProblem } from '../../src/core/consensus/block-vrf.js';
 
 export { GENESIS_TS };
@@ -126,8 +128,29 @@ export function makeCourtNetwork(opts: MakeCourtNetworkOptions = {}): CourtNetwo
 
 export function openCourtNode(net: CourtNetwork): DatabaseSync {
   const db = openNode(net.set);
+  // The founders are miners too, and would sit on juries. These tests are about
+  // named jurors, so here the founders are not (with none of them fit to vote,
+  // all of them keep voting: core/consensus/seats.ts).
+  db.exec('UPDATE miners SET is_active = 0');
   for (const name of net.miners) registerMiner(db, net.actor(name).accountId, { id: `miner-${name}`, now: GENESIS_TS });
   return db;
+}
+
+/**
+ * Put this miner's computer on duty on every node. The founders' go off with the
+ * next block (they are not miners here), so these are the ones that vote.
+ */
+export function seatComputer(net: CourtNetwork, nodes: DatabaseSync[], name: string): string {
+  const { accountId } = net.actor(name);
+  const keys = { nodePublicKey: generateNodeIdentity().publicKey, vrfPublicKey: testVrfPublicKey(accountId) };
+  for (const db of nodes) registerValidator(db, { accountId, ...keys, now: getLatestBlock(db)!.timestamp });
+  return accountId;
+}
+
+/** The people whose computers vote, by name, sorted. */
+export function votingNames(net: CourtNetwork, db: DatabaseSync): string[] {
+  const names = new Map([...net.actors.values()].map((a) => [a.accountId, a.name]));
+  return new SqliteValidatorSet(db).listActive().map((v) => names.get(v.accountId) ?? v.accountId).sort();
 }
 
 export interface CourtBlockOptions {
@@ -150,7 +173,7 @@ export function buildCourtPayload(db: DatabaseSync, opts: CourtBlockOptions = {}
     parentStateRoot,
     court.length > 0 ? computeCourtOperationsHash(court) : null,
   );
-  // Named and proven by the round-0 proposer (helpers/block-vrf.ts): its VRF
+  // Named and proven by its proposer (helpers/block-vrf.ts): its VRF
   // output is the block's seed, which juries are drawn from.
   return proveTestBlock(db, {
     number,
@@ -183,7 +206,7 @@ export function applyCourtPayload(db: DatabaseSync, payload: IncomingBlockPayloa
   runTransaction(db, () => {
     const store = blockStore(db);
     store.insert(block, false);
-    store.saveValidatorSnapshot(block.number, new SqliteValidatorSet(db).listAll());
+    store.saveValidatorSnapshot(block.number, new SqliteValidatorSet(db).listActive());
     applyBlockOperations(db, { courtOperations: payload.courtOperations ?? [] }, block.timestamp, block.number);
     commitBlockSideEffects(db, block.number, block.hash, block.timestamp);
     applyBlockParamChanges(db, [], block.timestamp, block.number);

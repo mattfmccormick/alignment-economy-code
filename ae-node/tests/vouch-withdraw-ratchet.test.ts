@@ -21,7 +21,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { initializeSchema } from '../src/db/schema.js';
 import { seedParams } from '../src/config/params.js';
 import { createAccount, getAccount, updateBalance, updatePercentHuman } from '../src/core/account.js';
-import { createVouch, withdrawVouch } from '../src/verification/vouching.js';
+import { VOUCHER_MIN_PERCENT_HUMAN, createVouch, withdrawVouch } from '../src/verification/vouching.js';
+import { validateVouchOperationApplicable, type VouchOperation } from '../src/verification/vouch-operation.js';
 import { verificationStore } from '../src/verification/panel.js';
 import { PRECISION } from '../src/core/constants.js';
 import { randomUUID } from 'node:crypto';
@@ -36,7 +37,7 @@ function freshDb(): DatabaseSync {
 
 const pts = (n: number) => BigInt(Math.round(n * Number(PRECISION)));
 
-function account(db: DatabaseSync, earned: number, percentHuman = 0) {
+function account(db: DatabaseSync, earned: number, percentHuman = 100) {
   const r = createAccount(db, 'individual', 1, percentHuman);
   if (earned > 0) updateBalance(db, r.account.id, 'earned_balance', pts(earned));
   return r.account.id;
@@ -78,6 +79,19 @@ describe('vouching: withdrawal cannot be weaponised', () => {
       attackerStart,
       'and the attacker gets their stake back either way — which is exactly why it must not work',
     );
+    db.close();
+  });
+
+  it('throwaway accounts cannot put a vouch on anyone: it takes a verified human', () => {
+    const holder = account(db, 0, 60);
+    const throwaway = account(db, 1, VOUCHER_MIN_PERCENT_HUMAN - 1);
+    assert.throws(() => createVouch(db, throwaway, holder, 51), /verified as human/);
+    const op: VouchOperation = {
+      type: 'vouch_create', voucherId: throwaway, vouchedId: holder, stakePercent: 51, timestamp: 1, signature: 'ab'.repeat(3309),
+    };
+    assert.match(validateVouchOperationApplicable(db, op)!, /verified as human/);
+    updatePercentHuman(db, throwaway, VOUCHER_MIN_PERCENT_HUMAN);
+    assert.equal(validateVouchOperationApplicable(db, op), null);
     db.close();
   });
 

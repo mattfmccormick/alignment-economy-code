@@ -30,7 +30,7 @@ No private key travels. Each founding validator makes their own keys in their ow
 
 ## Network settings
 
-A network's settings (panel size, jury size, fee splits, slashing and so on)
+A network's settings (panel size, jury size, fee splits and so on)
 are written into its genesis file, every one of them, so every node runs the
 values in the file and the spec hash covers all of them. A node never fills a
 gap from its own built-in defaults, so two nodes built from different versions
@@ -45,10 +45,9 @@ normal floor (a panel of 1, for example); the floor only limits later changes.
 Every setting has limits, and a value outside them is refused when the file is
 made.
 
-To change a setting later, more than two thirds of the validators, also
-holding more than two thirds of the stake, each sign the same change. Both
-counts matter: stake alone would let one rich account decide. The first
-validator starts the change, pointing at a running node so the approval
+To change a setting later, more than two thirds of the people whose computers kept
+the record in the last 30 days each sign the same change, one person one voice. The
+first one starts the change, pointing at a running node so the approval
 records the setting's current value and the current block height:
 
 ```
@@ -64,63 +63,43 @@ approval was signed, and only until its expiry block (about a week by
 default, at most about 30 days). So an old approval can't be dug up later to
 undo a newer decision. If a bundle sits too long, collect fresh approvals.
 
-The change rides the next block and applies on every node. Only validators in
-the set that signed that block count, so someone who joins as a validator in
-the same block can't vote on it. Current values, the change history, and the
+The change rides the next block and applies on every node. Only people whose computer
+was on duty before that block count, so someone who joins in the same block can't
+vote on it. Current values, the change history, and the
 network id, genesis hash and block height an approval needs are at
 `GET /api/v1/governance/params`. (The white paper's citizen referendum is not
 built yet; for now validators decide.)
 
-## Validators
+## Who keeps the record
+
+The founders' computers do from the first block, and after that every miner's computer
+does: someone registers as a miner in the miner app and their computer joins by itself.
+No points are staked. The whole story is in
+[Who keeps the record](running-a-node.md#who-keeps-the-record). Three things to know here:
 
 - **Verified humans only.** An account needs a percent-human score of at least
-  `consensus.validator_min_percent_human` (90 by default) to become a
-  validator. Founding validators in a genesis file start at 100. This does not
-  stop one person with several verified accounts from running several
-  validators; nothing on the chain ties two accounts to one person yet.
-- **Leaving doesn't return your stake right away.** When a validator leaves
-  (on its own, or because it was offline for a day and 500 blocks), its stake
-  stays locked for `consensus.evidence_max_age_blocks` blocks (17,280 by
-  default, about two days at 10 seconds a block), then comes back by itself.
-  That's how long proof of double-signing can still arrive, so a validator
-  can't cheat and then leave to keep its stake. `GET
-  /api/v1/validators/<account id>` shows what's still locked and the block it
-  comes back at.
-- **Double-signing is punished once.** Signing two conflicting votes costs
-  `consensus.double_sign_slash_percent` of the stake (100% by default), goes to
-  the fee pool, and removes and jails the validator. If a network lowers that
-  share, what's left stays locked for the evidence window but isn't slashed
-  again for more conflicting votes from the same seat.
+  `consensus.validator_min_percent_human` (90 by default). Founders in a genesis file
+  start at 100. This does not stop one person with several verified accounts from
+  running several computers; nothing on the chain ties two accounts to one person yet.
+- **Founders are miners from the start**, so they also review people and sit on juries.
+  Each one uses one of the network's start-up places for miners who are not verified yet
+  (`mining.bootstrap_miner_count`).
+- **Signing two different blocks is punished**: that person's computer stays off duty for
+  about 30 days (`consensus.jail_blocks`). It costs no points.
 
 ## What you need
 
 - The Alignment Economy Wallet installed on each machine (download links in the project README).
 - A way to send each invitee a small file privately (DM, encrypted email, signal message). Don't put keystores in a public channel.
 - A network ID to identify your network. Lowercase, 3 to 32 characters, letters/numbers/hyphens. Examples: `ae-friends-2026`, `ae-mom-house`.
-- A list of who's joining. The founder counts as one validator.
+- A list of who's founding it with you, if anyone. One founder is enough: everyone else can join later as a miner.
 
-## How many validators
+## How many computers
 
-**Run at least 4.** Every block needs votes from `floor(2n/3) + 1` of the `n`
-validators, counted by head, not by stake:
-
-| Validators | Can be offline and the chain keeps going |
-|---|---|
-| 1 | none, and everything rests on one machine |
-| 2 or 3 | none: every block needs all of them |
-| 4, 5 or 6 | 1 |
-| 7, 8 or 9 | 2 |
-
-With 2 or 3 validators, one machine off (a reboot, a trip, a flat battery)
-pauses the chain until it comes back. That is annoying but harmless. One
-validator gone for good is worse: the chain cannot continue on its own,
-because the block that would remove the missing validator needs that
-validator's vote too. Getting out of that takes a restart from the last state
-(see [Recover a stopped chain](recover-a-stopped-chain.md)). With 4 or more,
-the rest simply carry on and remove the missing one.
-
-When someone is leaving, remove their validator while the chain is still
-running instead of letting it disappear.
+**Three that are usually on is the size to aim for.** Then any one of them, yours
+included, can be switched off or lose power, and the others carry on. With two, the one
+keeping the record has to be shut down properly, so that it hands over. With one, the
+network pauses while it is off. They do not have to be founders.
 
 ## Founder flow
 
@@ -134,7 +113,7 @@ To open network setup in a browser build, go to `#/onboarding?setup=network` on 
 2. Fill in the form:
    - **Network ID** as above.
    - **Your validator name**: a short label the others will see, different from theirs (`alice`, `bob`).
-   - **Other validators**: paste or load each card and press **Add card**. Running alone? Leave it empty. Four or more validators in total is what keeps the chain running when someone drops out (see "How many validators" above).
+   - **Other validators**: paste or load each card and press **Add card**. Founding it alone? Leave it empty; other people's computers join when they register as miners.
 3. Click **"Generate genesis."**
 4. The result screen shows a **spec hash** (a 64-character fingerprint), an **invite link**, a **Download genesis.json** button, and the validators in the network. Nothing on it is secret.
 
@@ -156,7 +135,7 @@ After invitees paste the invite link in their wallets, ask them to read the spec
 
 Click **"Continue"** on the result screen (a new wallet first shows its 12-word recovery phrase). The wallet saves the network and your validator identity, then shows a "Network saved" screen. Click **"Apply now (restart app)"**. The app relaunches and your node boots for the new network.
 
-Until at least one other validator is online, your node holds the chain alone. Once invitees are running, the validators peer up and produce blocks together.
+Until someone else's computer is on duty, yours keeps the record alone and the network pauses while it is off. Once others have registered as miners (and are verified), they keep it together.
 
 ## Network state at this point
 
@@ -171,9 +150,9 @@ What you can't do yet:
 
 ## Recovery
 
-A validator made in the app has two parts. The account comes back from the wallet's 12 words. The node and VRF keys live in a key file on that computer (`%AppData%\Alignment Economy Wallet\ae-node-data\validator-keys\<node public key>.json`), with the signing record next to it (`.last-signed` and `.last-signed.b`). Back up the key file and its record together, and never run the same key file on two machines at once: see [The signing record](running-a-node.md#the-signing-record). A keystore from the command line holds all three keys: lose it, lose the validator.
+A validator made in the app has two parts. The account comes back from the wallet's 12 words. The node and VRF keys live in a key file on that computer (`%AppData%\Alignment Economy Wallet\ae-node-data\validator-keys\<node public key>.json`), with the signing record next to it (`.last-signed` and `.last-signed.b`). Back up the key file and its record together, and never run the same key file on two machines at once: see [The signing record](running-a-node.md#the-signing-record). A keystore from the command line holds all three keys: lose it, lose the account.
 
-If the chain itself has stopped because too many validators are gone for good, see [Recover a stopped chain](recover-a-stopped-chain.md).
+If the chain itself has stopped because too many computers are gone for good at once, see [Recover a stopped chain](recover-a-stopped-chain.md).
 
 ## Where things live (Windows)
 

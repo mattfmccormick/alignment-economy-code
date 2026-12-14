@@ -105,7 +105,7 @@ export function applySyncedBlock(
     // set as it stands now (BEFORE this block's changes) is the one cert(N)
     // was signed by.
     if (validatorSet) {
-      store.saveValidatorSnapshot(block.number, validatorSet.listAll());
+      store.saveValidatorSnapshot(block.number, validatorSet.listActive());
     }
     // Validator changes, evidence, vouches, miners, panels, tags and court ops, in the
     // fixed protocol order and through the same helper as the live commit

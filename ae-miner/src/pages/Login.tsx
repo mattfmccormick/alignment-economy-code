@@ -279,7 +279,7 @@ export default function Login() {
             <>
               <h2 className="text-lg font-semibold mb-1">Sign In</h2>
               <p className="text-sm text-muted mb-6">
-                Enter your Account ID and 12-word recovery phrase. We&apos;ll derive your keys locally; the phrase never leaves this device.
+                Enter your Account ID and 12-word recovery phrase, the same ones as in your wallet. The phrase never leaves this device.
               </p>
 
               <div className="space-y-4">
@@ -363,6 +363,16 @@ export default function Login() {
               <p className="text-sm text-muted mb-6">
                 We&apos;ll create a new Alignment Economy account, show you its 12-word recovery phrase, and register it as a miner so you can start verifying.
               </p>
+
+              <div className="bg-gold/10 border border-gold/30 rounded-lg p-4 mb-6">
+                <p className="text-sm text-white font-medium">Do you have a wallet already?</p>
+                <p className="text-sm text-muted mt-1">
+                  Then don&apos;t create another account. One person has one account. Your computer only helps run the network once the account it works for is verified as human.
+                </p>
+                <button onClick={() => switchMode('signin')} className="mt-2 text-sm text-teal hover:underline">
+                  Sign in with my wallet&apos;s 12 words
+                </button>
+              </div>
 
               <div className="bg-bg rounded-lg border border-border p-4 mb-6">
                 <h3 className="text-xs font-semibold text-muted uppercase tracking-wider mb-3">What miners do</h3>

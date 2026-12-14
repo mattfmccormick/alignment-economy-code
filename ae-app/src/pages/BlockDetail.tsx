@@ -32,8 +32,15 @@ function tagActivityLines(block: BlockContents): Array<{ label: string; count: n
   ].filter((l) => l.count > 0);
 }
 
+/** What a miner's computer said about keeping the record (ae-node core/consensus/validator-change.ts). */
+const COMPUTER_LABELS: Record<string, string> = {
+  enroll: 'Computer signed up',
+  on: 'Computer on duty',
+  off: 'Computer signed off',
+};
+
 function operationLabel(op: BlockOperation): string {
-  if (op.kind === 'validator') return op.type === 'deregister' ? 'Validator left' : 'Validator joined';
+  if (op.kind === 'validator') return COMPUTER_LABELS[op.type] ?? op.type;
   return OPERATION_LABELS[op.type] ?? op.type;
 }
 

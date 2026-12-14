@@ -25,6 +25,7 @@ import { ConsensusLog } from '../src/core/consensus/consensus-log.js';
 import { selectProposer } from '../src/core/consensus/proposer-selection.js';
 import { MAX_PROPOSER_ROUND } from '../src/core/consensus/block-vrf.js';
 import { MAX_LONE_JOIN } from '../src/core/consensus/bft-driver.js';
+import { quorumOf } from '../src/core/consensus/quorum.js';
 import { voteFrom } from './helpers/consensus-harness.js';
 
 /**
@@ -39,7 +40,7 @@ describe('a network that lost its quorum', () => {
     [4, [2, 3]],
     [4, [1, 2, 3]],
     [2, [1]],
-    [3, [2]],
+    [3, [1, 2]],
     [7, [0, 3, 6]],
   ] as const) {
     for (const seconds of n === 2 || n === 4 ? [20, 180, 3600] : [600]) {
@@ -57,7 +58,7 @@ describe('a network that lost its quorum', () => {
         assert.ok(on.getCurrentRound() < 3, 'they wait where the others will find them');
 
         // Just enough machines come back.
-        const q = Math.floor((2 * n) / 3) + 1;
+        const q = quorumOf(n);
         for (const i of off.slice(0, q - (n - off.length))) net.start(i);
         net.secondsToNextBlock(SOON);
         for (const i of off) net.start(i);
@@ -67,6 +68,22 @@ describe('a network that lost its quorum', () => {
       });
     }
   }
+
+  // What a network of people's own computers needs most: any one of three may
+  // simply vanish (power cut, lid closed), and the others go on without it.
+  it('any one of three machines vanishes: the others go on, and it catches up when it is back', () => {
+    for (let gone = 0; gone < 3; gone++) {
+      const net = new SimNet({ validators: 3, seed: 90 + gone });
+      net.run(38);
+      const at = net.height();
+      net.stop(gone);
+      net.run(600);
+      assert.ok(net.height() >= at + 30, `without machine ${gone}: ${net.describe()}`);
+      net.start(gone);
+      net.run(60);
+      assert.ok(net.nodes[gone].disk.chain.size >= net.height() - 1, `it is back: ${net.describe()}`);
+    }
+  });
 
   it('all machines lose power at once and come back one by one', () => {
     for (let seed = 1; seed <= 6; seed++) {

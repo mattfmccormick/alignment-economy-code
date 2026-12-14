@@ -155,7 +155,6 @@ describe('Phase 50: Block timestamp bounds', () => {
     const chain = freshValidatorDb(v);
     const consensus = new BFTConsensus({
       validatorSet: chain.set,
-      localAccountId: 'follower',
       localNodePublicKey: generateNodeIdentity().publicKey,
     });
     return { db: chain.db, set: chain.set, consensus, v };
@@ -264,7 +263,6 @@ describe('Phase 50: Block timestamp bounds', () => {
       accountId,
       nodePublicKey: identity.publicKey,
       vrfPublicKey,
-      stake: pts(200),
     });
     return { db, set: new SqliteValidatorSet(db), accountId, identity, vrfPublicKey };
   }
@@ -447,7 +445,6 @@ describe('Phase 50: Block timestamp bounds', () => {
       accountId: acct.account.id,
       nodePublicKey: identity.publicKey,
       vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
-      stake: pts(200),
     });
     const set = new SqliteValidatorSet(db);
     createGenesisBlock(db);
@@ -487,7 +484,6 @@ describe('Phase 50: Block timestamp bounds', () => {
 
     const consensus = new BFTConsensus({
       validatorSet: set,
-      localAccountId: acct.account.id,
       localNodePublicKey: identity.publicKey,
     });
     const result = validateIncomingBlock(

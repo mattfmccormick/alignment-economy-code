@@ -12,10 +12,9 @@
 //   5. tally() returns vote counts per blockHash, with NIL as its own
 //      bucket.
 //   6. hasQuorum + quorumBlockHash respect IValidatorSet.quorumCount()
-//      (Tendermint-style 2/3+1).
+//      (core/consensus/quorum.ts).
 //   7. committedBlockHash returns null when only NIL has quorum.
-//   8. stakeFor returns the sum of stake of validators who voted on a block.
-//   9. missingValidators() lists validators who haven't voted yet.
+//   8. missingValidators() lists validators who haven't voted yet.
 //
 // Tests use real signed votes (signVote with a real Ed25519 key) so
 // signature verification + replay window are exercised end to end.
@@ -32,7 +31,6 @@ import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js'
 import { registerValidator } from '../src/core/consensus/registration.js';
 import { signVote } from '../src/core/consensus/votes.js';
 import { VoteSet } from '../src/core/consensus/vote-aggregator.js';
-import { PRECISION } from '../src/core/constants.js';
 
 function freshDb(): DatabaseSync {
   const db = new DatabaseSync(':memory:');
@@ -42,39 +40,26 @@ function freshDb(): DatabaseSync {
   return db;
 }
 
-function pts(n: number): bigint {
-  return BigInt(Math.round(n * Number(PRECISION)));
-}
-
 interface ValidatorHandle {
   accountId: string;
   identity: NodeIdentity;
-  stake: bigint;
 }
 
 /** Spin up N registered validators in a fresh db; returns handles + the set. */
-function setupValidators(
-  count: number,
-  perValidatorStake: bigint = pts(200),
-): { db: DatabaseSync; set: SqliteValidatorSet; validators: ValidatorHandle[] } {
+function setupValidators(count: number): { db: DatabaseSync; set: SqliteValidatorSet; validators: ValidatorHandle[] } {
   const db = freshDb();
   const validators: ValidatorHandle[] = [];
 
   for (let i = 0; i < count; i++) {
     const acct = createAccount(db, 'individual', 1, 100);
-    db.prepare('UPDATE accounts SET earned_balance = ? WHERE id = ?').run(
-      (perValidatorStake + pts(50)).toString(),
-      acct.account.id,
-    );
     const identity = generateNodeIdentity();
     const vrfKey = Ed25519VrfProvider.generateKeyPair();
     registerValidator(db, {
       accountId: acct.account.id,
       nodePublicKey: identity.publicKey,
       vrfPublicKey: vrfKey.publicKey,
-      stake: perValidatorStake,
     });
-    validators.push({ accountId: acct.account.id, identity, stake: perValidatorStake });
+    validators.push({ accountId: acct.account.id, identity });
   }
 
   return { db, set: new SqliteValidatorSet(db), validators };
@@ -387,29 +372,7 @@ describe('Phase 21: Vote aggregation (VoteSet)', () => {
     assert.equal(set.committedBlockHash(), null);
   });
 
-  // ── stakeFor / missingValidators ────────────────────────────────────
-
-  it('stakeFor sums stake of validators who voted for a block', () => {
-    const set = new VoteSet('prevote', 1, 0, env.set);
-    // 2 validators vote for A
-    for (let i = 0; i < 2; i++) {
-      const v = env.validators[i];
-      set.addVote(
-        signVote({
-          kind: 'prevote',
-          height: 1,
-          round: 0,
-          blockHash: HASH_A,
-          validatorAccountId: v.accountId,
-          validatorPublicKey: v.identity.publicKey,
-          validatorSecretKey: v.identity.secretKey,
-        }),
-      );
-    }
-    const expected = env.validators[0].stake + env.validators[1].stake;
-    assert.equal(set.stakeFor(HASH_A), expected);
-    assert.equal(set.stakeFor(HASH_B), 0n);
-  });
+  // ── missingValidators ───────────────────────────────────────────────
 
   it('missingValidators reports validators who have not voted yet', () => {
     const set = new VoteSet('prevote', 1, 0, env.set);

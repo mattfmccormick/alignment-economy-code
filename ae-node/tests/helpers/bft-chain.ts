@@ -96,7 +96,7 @@ export function freshValidatorDb(v: TestValidator, genesisFrom?: DatabaseSync): 
     accountId: v.accountId,
     nodePublicKey: v.identity.publicKey,
     vrfPublicKey: v.vrfPublicKey,
-    stake: pts(200),
+    now: 1_000, // the same on every node
   });
   if (genesisFrom) {
     const g = getBlock(genesisFrom, 0);
@@ -151,7 +151,7 @@ export function appendCertifiedBlock(chain: ValidatorDb, v: TestValidator, txIds
     accountId: v.accountId,
     vrfSecretKey: v.vrfSecretKey,
   });
-  store.saveValidatorSnapshot(block.number, chain.set.listAll());
+  store.saveValidatorSnapshot(block.number, chain.set.listActive());
   store.saveCommitCertificate(
     block.number,
     certificateFor(chain.set, v, block.number, block.hash, chainDomainFor(chain.db)),

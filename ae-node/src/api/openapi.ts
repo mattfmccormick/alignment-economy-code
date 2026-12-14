@@ -43,7 +43,7 @@ const PARAM_CHANGE_BODY: Record<string, unknown> = {
   description:
     'The bundle itself, or { "change": bundle }. Each approval signs ae-param-change-v2 with the network id, ' +
     'genesis hash, proposal id, key, new value, previous value and expiry height (see param-change.ts). ' +
-    'It needs approvals from more than 2/3 of the parent block\'s validators by count AND by stake. ' +
+    'It needs approvals from more than 2/3 of the people whose computers keep the record (on duty now or within the last 30 days). ' +
     'Produced by `npm run param:approve` and `npm run param:bundle`.',
   required: ['proposalId', 'key', 'value', 'previousValue', 'expiresAtHeight', 'approvals'],
   properties: {

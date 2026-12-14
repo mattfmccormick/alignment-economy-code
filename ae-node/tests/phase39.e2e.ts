@@ -131,7 +131,7 @@ describe('Phase 39: Multi-block BFT catch-up sync', () => {
         accountId: validatorAccountId,
         nodePublicKey: validatorIdentity.publicKey,
         vrfPublicKey,
-        stake: pts(200),
+        now: 1_000, // the same on every node
       });
       if (genesis) blockStore(db).insert(genesis, /* isGenesis */ true);
       else createGenesisBlock(db);
@@ -198,7 +198,6 @@ describe('Phase 39: Multi-block BFT catch-up sync', () => {
 
     const sourceConsensus = new BFTConsensus({
       validatorSet: source.set,
-      localAccountId: validatorAccountId,
       localNodePublicKey: validatorIdentity.publicKey,
       initialHeight: 3,
     });
@@ -206,7 +205,6 @@ describe('Phase 39: Multi-block BFT catch-up sync', () => {
 
     const followerConsensus = new BFTConsensus({
       validatorSet: follower.set,
-      localAccountId: validatorAccountId,
       localNodePublicKey: followerIdentity.publicKey,
       initialHeight: 0,
     });
@@ -335,7 +333,7 @@ describe('Phase 39: Multi-block BFT catch-up sync', () => {
       accountId: 'val-1',
       nodePublicKey: validatorIdentity.publicKey,
       vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
-      stake: pts(200),
+      now: 1_000, // the same on every node
     });
 
     const set = new SqliteValidatorSet(db);

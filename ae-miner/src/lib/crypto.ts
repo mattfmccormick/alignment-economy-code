@@ -52,6 +52,30 @@ export function signMinerRegister(
   return { type: 'miner_register', accountId, timestamp, signature };
 }
 
+/** A computer's agreement to work for an account, from the node on it (ae-node validator-change.ts SeatConsent). */
+export interface SeatConsent {
+  nodePublicKey: string;
+  vrfPublicKey: string;
+  timestamp: number;
+  nodeSignature: string;
+  vrfProof: string;
+}
+
+/**
+ * The owner's half of enrolling a computer. Canonical bytes must match ae-node
+ * core/consensus/validator-change.ts canonicalBytesFor exactly.
+ */
+export function signSeatEnroll(
+  accountId: string,
+  consent: SeatConsent,
+  privateKeyHex: string,
+  domain: ChainDomain,
+): SeatConsent & { type: 'enroll'; accountId: string; signature: string } {
+  const { nodePublicKey, vrfPublicKey, timestamp, nodeSignature, vrfProof } = consent;
+  const canonical = `seat-enroll|${accountId}|${nodePublicKey}|${vrfPublicKey}|${timestamp}`;
+  return { type: 'enroll', accountId, nodePublicKey, vrfPublicKey, timestamp, nodeSignature, vrfProof, signature: signOp(domain, canonical, privateKeyHex) };
+}
+
 // A signed panel_score operation (a miner scores an open verification panel).
 // Canonical bytes must match ae-node canonicalBytesFor exactly.
 export function signPanelScore(

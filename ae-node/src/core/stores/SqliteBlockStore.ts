@@ -21,11 +21,19 @@ import type { ParamChange } from '../consensus/param-change.js';
 import type { CourtOperation } from '../../court/court-operation.js';
 
 /**
- * JSON encoder/decoder for ValidatorInfo[] that survives the bigint stake.
+ * A block's validator set as stored with it: who they were and their keys. Not
+ * the weight in the draw for proposers, which nothing looks up by height.
  */
 function encodeValidatorSnapshot(validators: ValidatorInfo[]): string {
-  return JSON.stringify(validators, (_, v) =>
-    typeof v === 'bigint' ? v.toString() : v,
+  return JSON.stringify(
+    validators.map((v) => ({
+      accountId: v.accountId,
+      nodePublicKey: v.nodePublicKey,
+      vrfPublicKey: v.vrfPublicKey,
+      isActive: v.isActive,
+      registeredAt: v.registeredAt,
+      deregisteredAt: v.deregisteredAt,
+    })),
   );
 }
 
@@ -35,7 +43,6 @@ function decodeValidatorSnapshot(json: string): ValidatorInfo[] {
     accountId: r.accountId as string,
     nodePublicKey: r.nodePublicKey as string,
     vrfPublicKey: r.vrfPublicKey as string,
-    stake: BigInt(r.stake as string),
     isActive: r.isActive as boolean,
     registeredAt: r.registeredAt as number,
     deregisteredAt: r.deregisteredAt as number | null,
@@ -295,8 +302,8 @@ export class SqliteBlockStore implements IBlockStore {
 }
 
 /**
- * Do two validator sets describe the same validators, with the same keys, stake
- * and active flags?
+ * Do two validator sets describe the same validators, with the same keys and
+ * active flags?
  *
  * Sorted by accountId first so an ordering difference between `listAll()` calls
  * is not mistaken for a real change — that would defeat the deduplication
@@ -305,7 +312,7 @@ export class SqliteBlockStore implements IBlockStore {
 function sameValidatorSet(a: ValidatorInfo[], b: ValidatorInfo[]): boolean {
   if (a.length !== b.length) return false;
   const key = (v: ValidatorInfo) =>
-    `${v.accountId}|${v.nodePublicKey}|${v.vrfPublicKey}|${v.stake.toString()}|${v.isActive ? 1 : 0}`;
+    `${v.accountId}|${v.nodePublicKey}|${v.vrfPublicKey}|${v.isActive ? 1 : 0}`;
   const sa = a.map(key).sort();
   const sb = b.map(key).sort();
   return sa.every((x, i) => x === sb[i]);

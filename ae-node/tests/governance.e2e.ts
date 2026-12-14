@@ -4,10 +4,10 @@
 //      it is gossiped, rides a block and applies on both nodes at commit.
 //   2. Double-sign evidence against one validator is recorded on the other
 //      node (the path consensus takes when it sees two conflicting votes);
-//      it is gossiped, rides a block, and both nodes slash, remove and jail
-//      the offender. The remaining validator keeps the chain going.
+//      it is gossiped, rides a block, and both nodes take the offender off duty.
+//      The remaining computer keeps the chain going.
 //
-// Same multi-runner timing caveats as phase59: usually 5-30s per test.
+// Same multi-runner timing caveats as any-computer-off: usually 5-30s per test.
 
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -26,7 +26,7 @@ import { signVote } from '../src/core/consensus/votes.js';
 import { chainDomainFor } from '../src/core/consensus/chain-domain.js';
 import { getJail } from '../src/core/consensus/jail.js';
 import { getLatestBlock } from '../src/core/block.js';
-import { getAccount } from '../src/core/account.js';
+import { getSeat } from '../src/core/consensus/seats.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
 import type { EquivocationEvidence } from '../src/core/consensus/vote-aggregator.js';
 import type { AENodeConfig } from '../src/node/config.js';
@@ -94,7 +94,6 @@ describe('on-chain governance and punishment, two real nodes', () => {
       validatorCount: 2,
       names: ['validator-1', 'validator-2'],
       initialEarnedDisplay: 5000,
-      stakeDisplay: 200,
     });
     const genesisDir = mkdtempSync(join(tmpdir(), 'gov-e2e-genesis-'));
     tempDirs.push(genesisDir);
@@ -177,7 +176,7 @@ describe('on-chain governance and punishment, two real nodes', () => {
     );
   });
 
-  it('double-sign evidence recorded on one node slashes and removes the offender on both', async () => {
+  it('double-sign evidence recorded on one node takes the offender off duty on both', async () => {
     const { set, a, b } = await startPair();
     await waitFor('block 1 on both nodes', () =>
       [a, b].every((r) => (getLatestBlock(r.getDb())?.number ?? 0) >= 1),
@@ -200,14 +199,16 @@ describe('on-chain governance and punishment, two real nodes', () => {
     // check, queue, gossip.
     (a as unknown as { recordEquivocation(e: EquivocationEvidence): void }).recordEquivocation(ev);
 
-    await waitFor('the offender to be removed on both nodes', () =>
-      [a, b].every((r) => new SqliteValidatorSet(r.getDb()).findByAccountId(offender.accountId)?.isActive === false),
+    // Not voting is no proof of it: of two computers on duty, one only stands by.
+    await waitFor('the evidence to be in a block on both nodes', () =>
+      [a, b].every((r) => r.getDb().prepare('SELECT 1 FROM applied_evidence').get() !== undefined),
     );
     const evidenceBlock = (db: ReturnType<AENodeRunner['getDb']>) =>
       (db.prepare('SELECT block_number FROM applied_evidence').get() as { block_number: number }).block_number;
     assert.equal(evidenceBlock(a.getDb()), evidenceBlock(b.getDb()));
     for (const r of [a, b]) {
-      assert.equal(getAccount(r.getDb(), offender.accountId)!.lockedBalance, 0n);
+      const seat = getSeat(r.getDb(), offender.accountId)!;
+      assert.ok(!seat.voting && seat.readyHeight === null, 'neither voting nor standing by');
       assert.equal(getJail(r.getDb(), offender.accountId)?.reason, 'double_sign');
       assert.equal(new SqliteValidatorSet(r.getDb()).activeCount(), 1);
     }

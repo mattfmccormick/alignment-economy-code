@@ -102,7 +102,6 @@ describe('a fresh node syncs accounts registered on chain', () => {
       validatorCount: 1,
       names: ['validator-1'],
       initialEarnedDisplay: 5000,
-      stakeDisplay: 200,
     });
     const genesisDir = mkdtempSync(join(tmpdir(), 'acct-sync-genesis-'));
     const vDir = mkdtempSync(join(tmpdir(), 'acct-sync-v1-'));

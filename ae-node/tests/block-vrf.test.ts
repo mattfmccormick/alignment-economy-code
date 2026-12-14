@@ -274,7 +274,6 @@ describe('catch-up sync', () => {
     const chain = freshValidatorDb(v);
     const consensus = new BFTConsensus({
       validatorSet: chain.set,
-      localAccountId: 'follower',
       localNodePublicKey: generateNodeIdentity().publicKey,
     });
     return { ...chain, v, consensus };
@@ -310,7 +309,7 @@ describe('the proof travels with the block', () => {
     const v = makeValidator('validator-1');
     const source = freshValidatorDb(v);
     const follower = freshValidatorDb(v, source.db);
-    const consensus = new BFTConsensus({ validatorSet: follower.set, localAccountId: 'follower', localNodePublicKey: generateNodeIdentity().publicKey });
+    const consensus = new BFTConsensus({ validatorSet: follower.set, localNodePublicKey: generateNodeIdentity().publicKey });
     const check = (p: IncomingBlockPayload) =>
       validateIncomingBlock(follower.db, consensus, p, 'any-peer', '', {
         bftValidatorSet: follower.set,

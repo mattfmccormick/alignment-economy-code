@@ -12,7 +12,8 @@ import { applyVouchOperation, type VouchOperation } from '../src/verification/vo
 import { validateCourtOperationApplicable } from '../src/court/case-apply.js';
 import { isFrozen } from '../src/court/freeze.js';
 import { getLatestBlock } from '../src/core/block.js';
-import { makeCourtNetwork, openCourtNode, commitCourt, courtState, caseRow, balances, totalSupply, type CourtNetwork } from './helpers/court-chain.js';
+import { dutyState, getSeat } from '../src/core/consensus/seats.js';
+import { makeCourtNetwork, openCourtNode, commitCourt, courtState, caseRow, balances, totalSupply, seatComputer, votingNames, type CourtNetwork } from './helpers/court-chain.js';
 import { fileCase, seatJury, jurorNames, vote } from './helpers/court-case.js';
 
 const pts = (n: number) => BigInt(n) * PRECISION;
@@ -39,12 +40,11 @@ function appeal(net: CourtNetwork, nodes: DatabaseSync[], by: string, caseId: st
 }
 
 describe('verdict and settlement', () => {
-  it('guilty: nothing moves in the appeal window; then the account closes, its validator role ends, the challenger gets 20% plus its stake, the rest burns, supply is conserved', () => {
-    // Four validators: removing one leaves the liveness floor of three
-    // (a smaller set keeps the convicted seat for now; court-wave5.test.ts).
-    const net = makeCourtNetwork({ jurors: 4, validators: 4 });
+  it('guilty: nothing moves in the appeal window; then the account closes, its computer goes off duty, the challenger gets 20% plus its stake, the rest burns, supply is conserved', () => {
+    const net = makeCourtNetwork({ jurors: 5 });
     const nodes = [openCourtNode(net), openCourtNode(net), openCourtNode(net)];
-    const v3 = net.set.keystores[2].accountId;
+    const v3 = seatComputer(net, nodes, 'juror-5');
+    for (const n of ['juror-1', 'juror-2', 'juror-3']) seatComputer(net, nodes, n);
     const alice = net.actor('alice').accountId;
     const supplyBefore = totalSupply(nodes[0]);
     const v3Total = holdings(nodes[0], v3);
@@ -72,7 +72,8 @@ describe('verdict and settlement', () => {
       assert.equal(acct.is_active, 0);
       assert.equal(acct.earned_balance, '0');
       assert.equal(acct.locked_balance, '0');
-      assert.equal((db.prepare('SELECT is_active FROM validators WHERE account_id = ?').get(v3) as { is_active: number }).is_active, 0);
+      assert.deepEqual(votingNames(net, db), ['juror-1', 'juror-2', 'juror-3']);
+      assert.equal(dutyState(getSeat(db, v3)), 'off');
     }
     // Bounty: 20% of everything the defendant held, stake included.
     assert.equal(holdings(nodes[0], alice) - aliceBefore, (v3Total * 2000n) / 10_000n);

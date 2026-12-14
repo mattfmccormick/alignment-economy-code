@@ -21,6 +21,7 @@ import { getAccount } from '../src/core/account.js';
 import { getParam } from '../src/config/params.js';
 import { readStoredNetworkId } from '../src/core/network-id.js';
 import { generateKeyPair } from '../src/core/crypto.js';
+import { dutyProblem, rulesElectorate } from '../src/core/consensus/seats.js';
 import { computeStateRoot, computeStateTableDigests } from '../src/core/state-root.js';
 import { applySyncedBlock } from '../src/node/sync-apply.js';
 import { chainDomain } from '../src/core/chain-domain.js';
@@ -28,7 +29,7 @@ import { chainDomainFor } from '../src/core/consensus/chain-domain.js';
 import { genesisBlockHash, genesisSpecHash, validateGenesisSpec, type GenesisSpec } from '../src/node/genesis-config.js';
 import {
   buildContinuationSpec,
-  dropContinuationValidators,
+  editContinuationValidators,
   formatContinuationSpec,
   nextNetworkId,
   type ContinuationGenesisSpec,
@@ -137,16 +138,20 @@ function forgedExport(edit: () => void): ContinuationGenesisSpec {
 }
 
 describe('continuation genesis', () => {
-  it('reproduces every registered table, only liveness and the proposer rosters restarting', () => {
+  it('reproduces every registered table, only the proposer rosters and the block numbers of who was on duty restarting', () => {
     const spec = viaFile(exportAt());
     const fresh = openStateChainNode(spec, anchoredTo());
     const before = computeStateTableDigests(source);
     const after = computeStateTableDigests(fresh);
     for (const table of Object.keys(before)) {
-      if (table === 'validator_liveness' || table === 'proposer_rosters') continue;
+      if (table === 'validators' || table === 'proposer_rosters') continue;
       assert.equal(after[table], before[table], `${table} carried exactly`);
     }
-    assert.equal((fresh.prepare('SELECT COUNT(*) AS n FROM validator_liveness').get() as { n: number }).n, 0);
+    const seats = (db: DatabaseSync) =>
+      db.prepare('SELECT account_id, node_public_key, vrf_public_key, is_active, registered_at, duty_seq FROM validators ORDER BY account_id').all();
+    assert.deepEqual(seats(fresh), seats(source));
+    const heights = fresh.prepare('SELECT seated_height, last_signed_height, present_since, off_height FROM validators').all();
+    for (const h of heights) assert.deepEqual({ ...h }, { seated_height: 0, last_signed_height: 0, present_since: 0, off_height: 0 });
     // Keyed by old-chain heights: the new chain's first block records the set it starts with.
     assert.equal((fresh.prepare('SELECT COUNT(*) AS n FROM proposer_rosters').get() as { n: number }).n, 0);
 
@@ -154,7 +159,7 @@ describe('continuation genesis', () => {
     assert.equal(getAccount(fresh, alice.id)!.earnedBalance, getAccount(source, alice.id)!.earnedBalance);
     assert.equal(getAccount(fresh, alice.id)!.lockedBalance, getAccount(source, alice.id)!.lockedBalance);
     assert.equal((fresh.prepare('SELECT COUNT(*) AS n FROM vouches').get() as { n: number }).n, 1);
-    assert.equal((fresh.prepare('SELECT COUNT(*) AS n FROM miners').get() as { n: number }).n, 1);
+    assert.equal((fresh.prepare('SELECT COUNT(*) AS n FROM miners').get() as { n: number }).n, 3);
     assert.equal(getParam(fresh, 'mining.panel_size'), 5);
     assert.equal(new SqliteValidatorSet(fresh).listActive().length, 3);
 
@@ -171,7 +176,7 @@ describe('continuation genesis', () => {
     const b = openStateChainNode(viaFile(exportAt()), onTrust);
     assert.equal(getLatestBlock(a)!.hash, getLatestBlock(b)!.hash);
     assert.equal(computeStateRoot(a), computeStateRoot(b));
-    const dropped = viaFile(dropContinuationValidators(exportAt(), [keystores[2].accountId]));
+    const dropped = viaFile(editContinuationValidators(exportAt(), { drop: [keystores[2].accountId] }));
     assert.notEqual(genesisSpecHash(dropped), genesisSpecHash(spec), 'the validator list is part of the genesis hash');
     a.close();
     b.close();
@@ -180,7 +185,7 @@ describe('continuation genesis', () => {
   it('removes a dropped validator and gives its stake back', () => {
     const gone = keystores[2];
     const before = getAccount(source, gone.accountId)!;
-    const spec = viaFile(dropContinuationValidators(exportAt(), [gone.accountId]));
+    const spec = viaFile(editContinuationValidators(exportAt(), { drop: [gone.accountId] }));
     const fresh = openStateChainNode(spec, anchoredTo());
     const set = new SqliteValidatorSet(fresh);
     assert.deepEqual(
@@ -193,21 +198,57 @@ describe('continuation genesis', () => {
     fresh.close();
   });
 
+  it('lets someone else start it when nobody that was on duty comes back', () => {
+    // Two were off duty when it stopped, and the one that kept the record is gone for good.
+    const [gone, back, jailed] = keystores;
+    const spec = forgedExport(() => {
+      source.prepare('UPDATE validators SET is_active = 0, present_since = NULL, off_height = 1 WHERE account_id <> ?').run(gone.accountId);
+      source
+        .prepare('INSERT INTO validator_jail (account_id, jailed_at_height, jailed_until_height, reason) VALUES (?, 1, 1000000, ?)')
+        .run(jailed.accountId, 'test');
+    });
+    assert.deepEqual(spec.continuation.validators.map((v) => v.accountId), [gone.accountId]);
+    assert.throws(() => editContinuationValidators(spec, { drop: [gone.accountId] }), /at least one must stay/);
+    assert.throws(() => editContinuationValidators(spec, { add: [alice.id] }), /no computer enrolled/);
+    const fresh = openStateChainNode(viaFile(editContinuationValidators(spec, { add: [back.accountId], drop: [gone.accountId] })), onTrust);
+    assert.deepEqual(new SqliteValidatorSet(fresh).listActive().map((v) => v.accountId), [back.accountId]);
+    const ts = spec.genesisTimestamp + 5;
+    applySyncedBlock(fresh, nextStateChainBlock(fresh, ts, {}, null), new SqliteValidatorSet(fresh));
+    assert.equal(getLatestBlock(fresh)!.number, 1);
+    // The one that was off when it stopped is remembered: its say, and the lower
+    // bar for coming back. The one the operators dropped starts over.
+    const score = (n: number) => fresh.prepare('UPDATE accounts SET percent_human = ?').run(n);
+    fresh.prepare('DELETE FROM validator_jail').run();
+    score(80);
+    assert.equal(dutyProblem(fresh, jailed.accountId, 2), null);
+    assert.match(dutyProblem(fresh, gone.accountId, 2)!, /takes 90/);
+    assert.deepEqual(rulesElectorate(fresh, 2).map((s) => s.accountId).sort(), [back.accountId, jailed.accountId].sort());
+    assert.throws(
+      () => openStateChainNode(viaFile(editContinuationValidators(spec, { add: [jailed.accountId] })), onTrust),
+      /was off duty .* and may not keep the record/,
+    );
+    fresh.close();
+  });
+
   it('runs: the surviving validators build and agree on the next blocks', () => {
-    const spec = viaFile(dropContinuationValidators(exportAt(), [keystores[2].accountId]));
+    // Two go on. From block 1 one of them votes and the other stands by.
+    const spec = viaFile(editContinuationValidators(exportAt(), { drop: [keystores[2].accountId] }));
     const a = openStateChainNode(spec, anchoredTo());
     const b = openStateChainNode(spec, onTrust);
     const survivors = keystores.slice(0, 2);
     let prevCert: CommitCertificate | null = null;
     for (let i = 1; i <= 3; i++) {
       const ts = spec.genesisTimestamp + i * 5;
+      const voters = new Set(new SqliteValidatorSet(a).listActive().map((v) => v.accountId));
       const p = nextStateChainBlock(a, ts, {}, prevCert);
       applySyncedBlock(a, p, new SqliteValidatorSet(a));
       applySyncedBlock(b, p, new SqliteValidatorSet(b));
-      prevCert = certificateFromAll(survivors, p.number, p.hash, ts);
+      const voted = survivors.filter((ks) => voters.has(ks.accountId));
+      prevCert = certificateFromAll(voted, p.number, p.hash, ts, p.proposerRound!);
       assert.equal(blockStore(a).findStateRoot(i), blockStore(b).findStateRoot(i));
     }
     assert.equal(getLatestBlock(b)!.number, 3);
+    assert.equal(new SqliteValidatorSet(b).listActive().length, 1);
     assert.equal(getAccount(b, alice.id)!.earnedBalance, getAccount(source, alice.id)!.earnedBalance);
     a.close();
     b.close();
@@ -240,16 +281,15 @@ describe('continuation genesis', () => {
         accountId: alice.id,
         nodePublicKey: 'ab'.repeat(32),
         vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
-        stake: '1',
       });
     });
-    assert.throws(() => openStateChainNode(validateGenesisSpec(added), onTrust), /can only have validators removed/);
-    assert.throws(() => openStateChainNode(validateGenesisSpec(added), anchoredTo()), /can only have validators removed/);
-    const restaked = edited(exportAt(), (r) => {
-      r.continuation.validators[0].stake = '1';
+    assert.throws(() => openStateChainNode(validateGenesisSpec(added), onTrust), /no computer with those keys was enrolled/);
+    assert.throws(() => openStateChainNode(validateGenesisSpec(added), anchoredTo()), /no computer with those keys was enrolled/);
+    const rekeyed = edited(exportAt(), (r) => {
+      r.continuation.validators[0].nodePublicKey = 'ab'.repeat(32);
     });
-    assert.throws(() => openStateChainNode(validateGenesisSpec(restaked), onTrust), /can only have validators removed/);
-    assert.throws(() => openStateChainNode(validateGenesisSpec(restaked), anchoredTo()), /can only have validators removed/);
+    assert.throws(() => openStateChainNode(validateGenesisSpec(rekeyed), onTrust), /no computer with those keys was enrolled/);
+    assert.throws(() => openStateChainNode(validateGenesisSpec(rekeyed), anchoredTo()), /no computer with those keys was enrolled/);
   });
 
   it('refuses to reuse the stopped chain\'s network id, or to drop every validator', () => {
@@ -258,7 +298,7 @@ describe('continuation genesis', () => {
       r.networkId = OLD;
     });
     assert.throws(() => validateGenesisSpec(same), /must be new/);
-    assert.throws(() => dropContinuationValidators(exportAt(), keystores.map((k) => k.accountId)), /at least one must stay/);
+    assert.throws(() => editContinuationValidators(exportAt(), { drop: keystores.map((k) => k.accountId) }), /at least one must stay/);
     const none = edited(exportAt(), (r) => {
       r.continuation.validators = [];
     });
@@ -281,7 +321,7 @@ describe('continuation genesis', () => {
     assert.throws(() => validateGenesisSpec(missing), /no protocolParams/);
   });
 
-  it('keeps what is left of jail terms and unbonding windows, counted from the new genesis', () => {
+  it('keeps what is left of jail terms, counted from the new genesis', () => {
     const t0 = Math.floor(Date.now() / 1000);
     const net = stateChainNetwork({ networkId: OLD, genesisTimestamp: t0 - 60, validatorCount: 2 });
     const db = openStateChainNode(net.spec);
@@ -291,16 +331,11 @@ describe('continuation genesis', () => {
     // Rows block apply would have written on the old chain (here by hand,
     // with the head's root re-recorded so the export accepts them).
     db.prepare(
-      "INSERT INTO validator_unbonding (account_id, amount, started_height, reason) VALUES (?, '100', 2, 'deregister')",
-    ).run(alice.id);
-    db.prepare(
-      "INSERT INTO validator_jail (account_id, jailed_at_height, jailed_until_height, reason) VALUES (?, 2, 10, 'downtime')",
+      "INSERT INTO validator_jail (account_id, jailed_at_height, jailed_until_height, reason) VALUES (?, 2, 10, 'double-sign')",
     ).run(alice.id);
     recordStateRoot(db, 3);
     const spec = viaFile(buildContinuationSpec(db, { height: 3, networkId: NEW, genesisTimestamp: t0 + 10 }));
     const fresh = openStateChainNode(spec, anchoredTo(db));
-    const unbond = fresh.prepare('SELECT started_height FROM validator_unbonding').get() as { started_height: number };
-    assert.equal(unbond.started_height, -1, 'started one block before the old head, which is height 0 here');
     const jail = fresh.prepare('SELECT jailed_at_height, jailed_until_height FROM validator_jail').get() as {
       jailed_at_height: number;
       jailed_until_height: number;
@@ -406,7 +441,7 @@ describe("continuation genesis: the stopped chain's database is the trust anchor
       forgedExport(() => {
         source
           .prepare(
-            "INSERT INTO validators (account_id, node_public_key, vrf_public_key, stake, is_active, registered_at) VALUES (?, ?, ?, '1', 1, 0)",
+            "INSERT INTO validators (account_id, node_public_key, vrf_public_key, is_active, registered_at, present_since) VALUES (?, ?, ?, 1, 0, 1)",
           )
           .run(alice.id, 'ef'.repeat(32), Ed25519VrfProvider.generateKeyPair().publicKey);
       }),
@@ -475,8 +510,8 @@ describe("continuation genesis: the stopped chain's database is the trust anchor
     try {
       source
         .prepare(
-          `INSERT INTO applied_evidence (evidence_hash, validator_account_id, evidence_height, block_number, slashed_amount, removed)
-           VALUES (?, ?, 1, 2, '0', 0)`,
+          `INSERT INTO applied_evidence (evidence_hash, validator_account_id, evidence_height, block_number)
+           VALUES (?, ?, 1, 2)`,
         )
         .run(evidenceHash({ first: oldVote, second: oldVote }), v1.accountId);
       recordStateRoot(source, getLatestBlock(source)!.number);

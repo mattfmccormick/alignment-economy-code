@@ -10,8 +10,8 @@
  * value, previous value and expiry height (the files `npm run param:approve`
  * writes). Duplicate approvals from one validator are dropped. The bundle
  * applies on-chain only if, when the block carrying it commits, the approvers
- * are more than 2/3 of the validators that signed that block AND hold more
- * than 2/3 of their stake, the setting still has the previous value, and the
+ * are more than 2/3 of the people whose computers keep the record (on duty now
+ * or within the last 30 days), the setting still has the previous value, and the
  * expiry height has not passed. The node checks all of that before queueing
  * and says so if not.
  *

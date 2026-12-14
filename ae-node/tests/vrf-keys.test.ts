@@ -13,8 +13,8 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
 import { vrfPublicKeyProblem } from '../src/core/consensus/ecvrf.js';
 import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js';
-import { checkValidatorRegistration } from '../src/core/consensus/registration.js';
-import { MIN_VALIDATOR_STAKE } from '../src/core/consensus/registration.js';
+import { registerValidator } from '../src/core/consensus/registration.js';
+import { validatorChangeShapeProblem } from '../src/core/consensus/validator-change.js';
 import { BftBlockProducer } from '../src/core/consensus/BftBlockProducer.js';
 import { createBlock, getLatestBlock } from '../src/core/block.js';
 import { chainDomainFor } from '../src/core/consensus/chain-domain.js';
@@ -27,6 +27,7 @@ import { BusPeer, ManualClock, addValidator, nextBlockOn, proposalFrom, splitPro
 import { RoundController } from '../src/core/consensus/round-controller.js';
 import type { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
 import type { DatabaseSync } from 'node:sqlite';
+import { SeatNet } from './helpers/seats.js';
 import { makeCourtNetwork, openCourtNode, commitCourt } from './helpers/court-chain.js';
 
 /** Collect console.error lines (the logger writes errors there) until restore(). */
@@ -75,12 +76,13 @@ describe('VRF public key check', () => {
 });
 
 describe('every way a VRF key enters the chain refuses a bad one', () => {
-  it('a validator registration', () => {
-    const v = makeValidator('validator-1');
-    const { db } = freshValidatorDb(v);
-    const input = { accountId: v.accountId, nodePublicKey: generateNodeIdentity().publicKey, stake: MIN_VALIDATOR_STAKE };
+  it('enrolling a computer, and seating one directly', () => {
+    const net = new SeatNet({ people: ['bob'] });
+    const enroll = net.enroll('bob');
+    const input = { accountId: enroll.accountId, nodePublicKey: enroll.nodePublicKey };
     for (const [name, key] of Object.entries(BAD_KEYS)) {
-      assert.match(String(checkValidatorRegistration(db, { ...input, vrfPublicKey: key })), /vrfPublicKey/, name);
+      assert.match(String(validatorChangeShapeProblem({ ...enroll, vrfPublicKey: key })), /vrfPublicKey/, name);
+      assert.throws(() => registerValidator(net.db, { ...input, vrfPublicKey: key }), /vrfPublicKey/, name);
     }
   });
 
@@ -154,8 +156,12 @@ describe('a node checks its own VRF key', () => {
       assert.equal(loaded.publicKey, node.publicKey);
       assert.equal(loaded.secretKey, node.secretKey);
     }
-    // A node with no VRF pair (an observer) loads as before.
-    assert.equal(loadOrCreateNodeIdentity(keyFile(node)).vrf, undefined);
+    // A file from before every computer had a VRF pair gets one, and keeps it.
+    const old = keyFile({ ...node, name: 'validator-1' });
+    const upgraded = loadOrCreateNodeIdentity(old);
+    assert.equal(upgraded.secretKey, node.secretKey);
+    assert.equal(vrfPublicKeyProblem(upgraded.vrf!.publicKey), null);
+    assert.deepEqual(loadOrCreateNodeIdentity(old), { ...upgraded, name: 'validator-1' });
   });
 
   const producerFor = (db: DatabaseSync, set: SqliteValidatorSet, local: object) =>
@@ -403,12 +409,12 @@ describe('a node checks its own VRF key', () => {
   it('a VRF key that breaks after start makes a block without a proof (it gets NIL), never a crash', () => {
     const v = makeValidator('validator-1');
     const { db, set } = freshValidatorDb(v);
-    const local = asLocalValidator(v);
+    let local = asLocalValidator(v);
     const producer = new BftBlockProducer({
       db,
       peerManager: new BusPeer().asPeerManager(),
       validatorSet: set,
-      localValidator: local,
+      localValidator: () => local,
       day: 1,
       clock: new ManualClock(),
       startupDelayMs: 0,
@@ -416,7 +422,7 @@ describe('a node checks its own VRF key', () => {
     try {
       const prove = (producer as unknown as { proveCandidate: (h: number, parent: unknown, round: number) => unknown }).proveCandidate.bind(producer);
       assert.ok(prove(1, getLatestBlock(db), 0), 'proves with the right key');
-      (producer as unknown as { localValidator: { vrfSecretKey: string } }).localValidator = { ...local, vrfSecretKey: 'not hex at all' };
+      local = { ...local, vrfSecretKey: 'not hex at all' };
       assert.equal(prove(1, getLatestBlock(db), 0), null);
     } finally {
       producer.stop();

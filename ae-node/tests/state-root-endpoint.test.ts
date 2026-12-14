@@ -68,7 +68,7 @@ describe('GET /network/state-root', () => {
     server = createServer(
       createApp(db, {
         nodeIdentity: {
-          accountId: validatorAccountId,
+          accountId: () => validatorAccountId,
           consensusMode: 'bft',
           blockIntervalMs: 10_000,
         },
@@ -176,7 +176,7 @@ describe('GET /status — node identity', () => {
 
     iserver = createServer(
       createApp(idb, {
-        nodeIdentity: { accountId, consensusMode: 'bft', blockIntervalMs: 10_000 },
+        nodeIdentity: { accountId: () => accountId, consensusMode: 'bft', blockIntervalMs: 10_000 },
       }),
     );
     const port: number = await new Promise((resolve) => {
@@ -202,17 +202,10 @@ describe('GET /status — node identity', () => {
     const before = (await (await fetch(`${ibase}/status`)).json()) as any;
     assert.equal(before.node.isActiveValidator, false);
 
-    // Registering flips it. This is the exact signal validator:register checks
-    // before submitting, because a change sent to a node that cannot propose is
-    // queued locally and never reaches a block, with no error anywhere.
-    idb
-      .prepare('UPDATE accounts SET earned_balance = ? WHERE id = ?')
-      .run('100000000000', accountId);
     registerValidator(idb, {
       accountId,
       nodePublicKey: 'a'.repeat(64),
       vrfPublicKey: VRF_PUBLIC_KEY,
-      stake: 100n * 100_000_000n, // the 100-point minimum
     });
 
     const after = (await (await fetch(`${ibase}/status`)).json()) as any;
@@ -248,7 +241,7 @@ describe('GET /status — node identity', () => {
     const reason = 'its key file has no usable VRF key pair';
     const s = createServer(
       createApp(bare, {
-        nodeIdentity: { accountId, consensusMode: 'bft', blockIntervalMs: 10_000, proposing: () => ({ canPropose: false, problem: reason, stopped: false }) },
+        nodeIdentity: { accountId: () => accountId, consensusMode: 'bft', blockIntervalMs: 10_000, proposing: () => ({ canPropose: false, problem: reason, stopped: false }) },
       }),
     );
     const port: number = await new Promise((resolve) => {

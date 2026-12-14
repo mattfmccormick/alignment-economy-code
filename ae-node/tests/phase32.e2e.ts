@@ -46,7 +46,6 @@ import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js'
 import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
 import { registerValidator } from '../src/core/consensus/registration.js';
 import { AENode } from '../src/network/node.js';
-import { PeerManager } from '../src/network/peer.js';
 import { PRECISION } from '../src/core/constants.js';
 import { wait, waitForCondition } from './helpers/wait.js';
 import { chainDomain } from '../src/core/chain-domain.js';
@@ -99,7 +98,7 @@ function setupBftNodeDb(opts: {
     accountId: opts.validatorAccountId,
     nodePublicKey: opts.validatorIdentity.publicKey,
     vrfPublicKey: opts.vrfPublicKey,
-    stake: pts(200),
+    now: 1_000, // the same on every node
   });
 
   // Sender + receiver accounts (with deterministic pubkeys → same id on every node)
@@ -189,7 +188,6 @@ describe('Phase 32: BFT-mode transaction gossip', () => {
       p2pPort: 0,
       identity: validatorA.identity,
       validatorSet: setupA.set,
-      localAccountId: validatorA.accountId,
     });
     const nodeB = new AENode(setupB.db, {
       nodeId: validatorB.accountId,
@@ -198,7 +196,6 @@ describe('Phase 32: BFT-mode transaction gossip', () => {
       p2pPort: 0,
       identity: validatorB.identity,
       validatorSet: setupB.set,
-      localAccountId: validatorB.accountId,
     });
     nodes.push(nodeA, nodeB);
 
@@ -352,7 +349,6 @@ describe('Phase 32: BFT-mode transaction gossip', () => {
       p2pPort: 0,
       identity: validatorA.identity,
       validatorSet: setupA.set,
-      localAccountId: validatorA.accountId,
     });
     const nodeB = new AENode(setupB.db, {
       nodeId: validatorB.accountId,
@@ -361,7 +357,6 @@ describe('Phase 32: BFT-mode transaction gossip', () => {
       p2pPort: 0,
       identity: validatorB.identity,
       validatorSet: setupB.set,
-      localAccountId: validatorB.accountId,
     });
     nodes.push(nodeA, nodeB);
 

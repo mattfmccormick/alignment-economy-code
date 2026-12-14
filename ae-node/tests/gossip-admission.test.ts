@@ -35,12 +35,11 @@ import type { Proposal } from '../src/core/consensus/proposal.js';
 import type { Vote } from '../src/core/consensus/votes.js';
 import { computeBlockHash, computeMerkleRoot, getLatestBlock } from '../src/core/block.js';
 import { computeStateRoot } from '../src/core/state-root.js';
+import { chainDomain } from '../src/core/chain-domain.js';
 import { chainDomainFor } from '../src/core/consensus/chain-domain.js';
 import { selectProposer } from '../src/core/consensus/proposer-selection.js';
-import { signValidatorChangeRegister, computeValidatorChangesHash } from '../src/core/consensus/validator-change.js';
-import { createAccount, updateBalance } from '../src/core/account.js';
-import { generateKeyPair } from '../src/core/crypto.js';
-import { PRECISION } from '../src/core/constants.js';
+import { signDuty, computeValidatorChangesHash } from '../src/core/consensus/validator-change.js';
+import { createAccount } from '../src/core/account.js';
 import { REGISTRATION_REGOSSIP_EVERY_SEC } from '../src/core/account-registration.js';
 import type { IncomingBlockPayload } from '../src/network/block-validator.js';
 import { makeValidator, freshValidatorDb, type TestValidator } from './helpers/bft-chain.js';
@@ -494,21 +493,21 @@ describe('candidate blocks are passed on only once proposed, and a flood evicts 
     assert.equal(peer.votesBroadcast('prevote').at(-1)?.blockHash, real.hash, 'and this node votes for it');
   });
 
-  it('a node passes on the votes of a validator the next block registers', () => {
+  it('a node passes on the votes of a computer the next block brings on duty', () => {
     const { db, peer, producer, remote, dom, genesis } = producerNode();
-    // A candidate for height 1 registering validator-3, named by height 1's proposer.
-    const kp = generateKeyPair();
-    const newcomer = createAccount(db, 'individual', 1, 100, kp.publicKey).account.id;
-    updateBalance(db, newcomer, 'earned_balance', 500n * PRECISION);
+    // A candidate for height 1 bringing validator-3 on duty, named by height 1's proposer.
+    const newcomer = createAccount(db, 'individual', 1, 100).account.id;
     const v3: TestValidator = { ...makeValidator(newcomer) };
     const ts = Math.floor(Date.now() / 1000);
-    const change = signValidatorChangeRegister({
+    const change = signDuty({
+      type: 'on',
       accountId: newcomer,
       nodePublicKey: v3.identity.publicKey,
-      vrfPublicKey: v3.vrfPublicKey,
-      stake: (200n * PRECISION).toString(),
-      timestamp: ts,
-      accountPrivateKey: kp.privateKey,
+      nodeSecretKey: v3.identity.secretKey,
+      seq: 1,
+      height: 0,
+      blockHash: genesis.hash,
+      domain: chainDomain(db),
     });
     const merkleRoot = computeMerkleRoot([]);
     const parentStateRoot = computeStateRoot(db);

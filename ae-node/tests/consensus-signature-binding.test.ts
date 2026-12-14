@@ -35,7 +35,7 @@ import {
   type CommitCertificate,
 } from '../src/core/consensus/commit-certificate.js';
 import { VoteSet } from '../src/core/consensus/vote-aggregator.js';
-import { verifyEquivocationEvidence, slashValidator } from '../src/core/consensus/slashing.js';
+import { verifyEquivocationEvidence } from '../src/core/consensus/slashing.js';
 import {
   evidenceAdmissionProblem,
   evidenceProblem,
@@ -220,7 +220,7 @@ describe('vote and proposal signatures are bound to the chain', () => {
     assert.match(r.error ?? '', /signature/);
   });
 
-  it('double-sign evidence from another network or another genesis is refused, and slashes nobody', () => {
+  it('double-sign evidence from another network or another genesis is refused, and takes nobody off duty', () => {
     const net = makeNetwork({ validators: 4 });
     const db = openNode(net);
     commitOnAll([db]); // block 1: the height the votes are for
@@ -255,9 +255,8 @@ describe('vote and proposal signatures are bound to the chain', () => {
       assert.equal(verifyEquivocationEvidence(ev, here).valid, false);
       assert.match(evidenceProblem(db, ev, 2) ?? '', /signature invalid/);
       assert.match(evidenceAdmissionProblem(db, ev) ?? '', /signature invalid/);
-      const slash = slashValidator(db, offender.accountId, ev);
-      assert.equal(slash.slashed, false);
     }
+    for (const ev of [otherNetwork, otherGenesis, mixed]) commitOnAll([db], { evidence: [ev] });
     assert.equal(new SqliteValidatorSet(db).findByAccountId(offender.accountId)?.isActive, true);
 
     // The control: the same pair signed for this chain is real evidence.

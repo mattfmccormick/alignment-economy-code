@@ -55,7 +55,9 @@ import { selectProposer } from './proposer-selection.js';
 import { logger } from '../../node/logger.js';
 import {
   RoundController,
+  localValidatorNow,
   type LocalValidator,
+  type LocalValidatorSource,
   type LockState,
   type Phase,
   type PolkaState,
@@ -228,9 +230,10 @@ export interface BftDriverConfig {
   proposerFor?: (height: number, round: number) => ValidatorInfo | null;
   /**
    * Local validator credentials. Omit for follower-only mode (track
-   * commits, never propose or vote).
+   * commits, never propose or vote). A function is asked again at every
+   * height and round: a computer goes on and off duty while it runs.
    */
-  localValidator?: LocalValidator;
+  localValidator?: LocalValidatorSource;
   /**
    * When this node is the proposer at a given height, returns the
    * blockHash to put up for vote. The driver invokes this on every
@@ -349,6 +352,13 @@ export interface BftDriverConfig {
    * — the same trade Bitcoin makes at 10 minutes and Ethereum at 12 seconds.
    */
   blockIntervalMs?: number;
+  /**
+   * Asked after a block was applied: start the next height without the pause?
+   * True while a computer that is shutting down is being let go (see endPause).
+   * Every node has to answer alike, so it goes by the chain and by messages
+   * that are passed on to all.
+   */
+  skipPause?: () => boolean;
   /** Injectable wallclock-seconds for the controllers (replay window). */
   nowSec?: () => number;
   /**
@@ -458,6 +468,8 @@ export class BftDriver {
    */
   private validators = new Map<string, string>();
   private quorum = 0;
+  /** This node's validator credentials at this height, read along with them. Undefined while it does not vote. */
+  private local: LocalValidator | undefined;
   /**
    * True while the round's last timeout has run out but fewer than a quorum of
    * validators are here. See hold().
@@ -562,6 +574,22 @@ export class BftDriver {
   }
 
   /**
+   * End the pause between two blocks now, if that is what this node is in. Used
+   * when a computer that is shutting down waits to be let go: every node hears
+   * its message, so they all cut the pause short together
+   * (BftBlockProducer.hurry). One that did not hear it starts the round when its
+   * own pause ends.
+   */
+  endPause(): void {
+    if (!this.running || this.pacingTimer === null || this.controller !== null || this.awaitingContent) return;
+    this.config.clock.clearTimeout(this.pacingTimer);
+    this.pacingTimer = this.config.clock.setTimeout(() => {
+      this.pacingTimer = null;
+      if (this.running) this.startRound();
+    }, 0);
+  }
+
+  /**
    * Stop for good: a certified block this node holds will not apply, so its
    * state disagrees with the network (onCommit, and the late-content path in
    * BftBlockProducer). resume() refuses afterwards.
@@ -632,13 +660,7 @@ export class BftDriver {
    */
   advanceToHeight(height: number, pauseMs?: number): void {
     if (height <= this.currentHeight) return;
-    const local = this.config.localValidator;
-    const inSet = local ? this.config.validatorSet.findByAccountId(local.accountId)?.isActive === true : false;
-    logger.info(
-      'bft',
-      `advancing h=${this.currentHeight} → h=${height} (chain moved without this driver's commit); ` +
-        (inSet ? 'voting' : local ? 'not in the validator set yet, following only' : 'observer'),
-    );
+    logger.info('bft', `advancing h=${this.currentHeight} → h=${height} (chain moved without this driver's commit)`);
     // One height up is the ordinary case (a certified block arrived late, or
     // sync applied the block this node was working on): peers that committed
     // it themselves are in their block-interval pause, so wait out what is
@@ -653,7 +675,7 @@ export class BftDriver {
     this.cancelAllTimers();
     this.currentHeight = height;
     // The others are past the pause already: no point in sitting it out.
-    if (this.enterHeight(height)) delay = 0;
+    if (this.enterHeight(height) || this.config.skipPause?.()) delay = 0;
     this.awaitingContent = false;
     this.controller = null;
     for (const p of [...this.bufferedProposalPins.keys()]) {
@@ -714,6 +736,7 @@ export class BftDriver {
   private readValidators(): void {
     this.validators = new Map(this.config.validatorSet.listActive().map((v) => [v.accountId, v.nodePublicKey]));
     this.quorum = this.config.validatorSet.quorumCount();
+    this.local = localValidatorNow(this.config.localValidator);
   }
 
   /**
@@ -788,7 +811,7 @@ export class BftDriver {
       round: this.currentRound,
       proposerSeed: this.config.proposerSeedFor(this.currentHeight),
       proposerFor: this.config.proposerFor,
-      localValidator: this.config.localValidator,
+      localValidator: this.local,
       blockProvider: this.config.blockProviderFor
         ? () => this.blockToPropose()
         : undefined,
@@ -846,7 +869,7 @@ export class BftDriver {
         if (!stillThisRound()) break;
         // This node's own votes went into the round when it cast them.
         if (!('kind' in m)) this.dispatch({ type: 'received-proposal', proposal: m });
-        else if (m.validatorAccountId !== this.config.localValidator?.accountId) {
+        else if (m.validatorAccountId !== this.local?.accountId) {
           this.dispatch({ type: 'received-vote', vote: m });
         }
       }
@@ -1146,12 +1169,11 @@ export class BftDriver {
   }
 
   private newestRoundsOfOthers(): number[] {
-    return this.log.newestRounds(this.currentHeight, this.isValidator, this.config.localValidator?.accountId);
+    return this.log.newestRounds(this.currentHeight, this.isValidator, this.local?.accountId);
   }
 
   private isActiveHere(): boolean {
-    const local = this.config.localValidator;
-    return local !== undefined && this.isValidator(local.accountId, local.publicKey);
+    return this.local !== undefined && this.isValidator(this.local.accountId, this.local.publicKey);
   }
 
   /** Validators heard in this round or a later one, this node included if it is one. */
@@ -1242,9 +1264,8 @@ export class BftDriver {
 
   private resendVotes(): void {
     if (this.resends++ % RESENDS_PER_TURN === 0) this.sendPolka();
-    const local = this.config.localValidator;
-    if (local) {
-      for (const v of this.log.votesBy(this.currentHeight, this.currentRound, local.accountId)) {
+    if (this.local) {
+      for (const v of this.log.votesBy(this.currentHeight, this.currentRound, this.local.accountId)) {
         this.config.transport.broadcastVote(v);
       }
     }
@@ -1260,7 +1281,7 @@ export class BftDriver {
    * validator waits here as well, so it does the same.
    */
   private passOnVotes(): void {
-    const votes = this.log.newestVotes(this.currentHeight, this.isValidator, this.config.localValidator?.accountId);
+    const votes = this.log.newestVotes(this.currentHeight, this.isValidator, this.local?.accountId);
     for (let i = 0; i < votes.length / RESENDS_PER_TURN; i++) {
       for (const v of votes[this.passOnFrom++ % votes.length]) this.config.transport.broadcastVote(v);
     }
@@ -1505,7 +1526,7 @@ export class BftDriver {
     // starts its round marginally earlier does not have its proposal dropped
     // on the floor. startRound() replays them. When this height is decided or
     // the others are in a later round of it, the pause is over for everyone.
-    const interval = late ? 0 : (this.config.blockIntervalMs ?? 0);
+    const interval = late || this.config.skipPause?.() ? 0 : (this.config.blockIntervalMs ?? 0);
     if (interval > 0) {
       this.controller = null;
       this.pacingTimer = this.config.clock.setTimeout(() => {
@@ -1539,8 +1560,7 @@ export class BftDriver {
     // vote for its own proposal) would otherwise retry in a tight loop. Hold
     // it for one prevote timeout, which is what the round waited before a
     // validator evaluated its own vote. Not after a round with no proposer:
-    // the next round draws again, and from PROPOSER_LIVE_ROUND on it always
-    // draws an active validator, so that loop is bounded and holding it would
+    // the next round draws from the live set, so it always has an active one, so that loop is bounded and holding it would
     // put back the wait the immediate NIL prevote removed.
     this.startNextRound(noProposer ? 0 : this.computeRoundTimeouts().prevote);
   }

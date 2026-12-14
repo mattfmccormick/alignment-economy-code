@@ -16,6 +16,9 @@ vi.mock('../lib/keys', () => ({
   loadMinerWallet: () => ({ accountId: 'miner-me', privateKey: 'priv', publicKey: 'pub' }),
 }));
 
+// The card about the computer has its own tests.
+vi.mock('../components/ComputerCard', () => ({ default: ({ accountId }: { accountId: string }) => <p>computer of {accountId}</p> }));
+
 vi.mock('../lib/api', () => ({
   api: {
     getMinerStatus: vi.fn(),

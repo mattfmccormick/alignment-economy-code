@@ -128,7 +128,6 @@ describe('Phase 49: Spec-driven two-runner bootstrap', () => {
       validatorCount: 2,
       names: ['validator-1', 'validator-2'],
       initialEarnedDisplay: 5000,
-      stakeDisplay: 200,
     });
 
     const genesisDir = mkdtempSync(join(tmpdir(), 'phase49-genesis-'));
@@ -278,7 +277,7 @@ describe('Phase 49: Spec-driven two-runner bootstrap', () => {
     assert.equal(aSenderOnA.earnedBalance, aSenderOnB.earnedBalance, 'sender earnedBalance agrees across runners');
     assert.equal(aReceiverOnA.earnedBalance, aReceiverOnB.earnedBalance, 'receiver earnedBalance agrees across runners');
     // sender's balance went down, receiver's went up
-    const initialEarned = pts(5000) - pts(200); // 5000 spec - 200 stake
+    const initialEarned = pts(5000);
     assert.ok(aSenderOnA.earnedBalance < initialEarned, 'sender earnedBalance must decrease');
     assert.ok(aReceiverOnA.earnedBalance > initialEarned, 'receiver earnedBalance must increase');
   });

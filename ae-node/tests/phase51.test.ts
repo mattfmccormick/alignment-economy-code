@@ -99,7 +99,6 @@ function setupValidators(count: number): {
       accountId: acct.account.id,
       nodePublicKey: identity.publicKey,
       vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
-      stake: pts(200),
     });
     validators.push({ accountId: acct.account.id, identity });
   }
@@ -360,7 +359,6 @@ describe('Phase 51: Content-validation gate', () => {
       accountId: acct.account.id,
       nodePublicKey: identity.publicKey,
       vrfPublicKey: testVrfPublicKey(acct.account.id),
-      stake: pts(200),
     });
     const set = new SqliteValidatorSet(db);
     createGenesisBlock(db);

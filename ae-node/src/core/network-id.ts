@@ -285,4 +285,23 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
 // membership ends, a juror escrow gives back what it holds beyond the backing
 // of the miner's open seats (or one juror stake while it is in a pending
 // pool), not only once the miner needs nothing.
-export const CHAIN_RULES_VERSION = '2026-12-09.18';
+// 2026-12-14.1 (every miner's computer keeps the record): validators are the
+// computers of miners, without stake (core/consensus/seats.ts). The
+// validatorChanges lane carries enroll (the account's and the computer's
+// signatures), on and off (the computer's, naming a recent block) in place of
+// register and deregister. Last of a block's operations, settleSeats decides who
+// votes: all that are on duty from three up, one of two (the other stands by),
+// and the last one never leaves; who signed nothing for max(30, 10 x voters)
+// blocks is off. It takes 90% human to come on duty the first time and 50% to
+// stay, or to come back within 259,200 blocks. At most 10 enrollments a block,
+// by miners only. Vouching takes a percent-human score of 50. A block takes floor((n + floor((n-1)/3))/2) + 1 votes of n
+// (was floor(2n/3) + 1). No validator stake, unbonding, offline removal or
+// slashing of points: signing twice keeps the account off duty for
+// consensus.jail_blocks (259,200). Founders are miners from block 1. A proposer
+// weighs its jury accuracy only, and rounds after round 0 draw from the live set
+// (was: from round 8). Settings change with more than two thirds, by head, of
+// the people on duty in the last 259,200 blocks. Convicted validators have no
+// lane of their own any more: a closed account's computer is unfit for duty. A
+// jury waits for 16 blocks first proposed in round 0 (160 blocks at most): the
+// seeds other blocks leave can be computed by anyone.
+export const CHAIN_RULES_VERSION = '2026-12-14.1';

@@ -9,13 +9,13 @@ import type {
 } from './IValidatorSet.js';
 import { getMinerByAccount } from '../../mining/registration.js';
 import { getProposerAccuracy } from '../../mining/accuracy.js';
+import { quorumOf } from './quorum.js';
 
 function rowToValidator(row: Record<string, unknown>): ValidatorInfo {
   return {
     accountId: row.account_id as string,
     nodePublicKey: row.node_public_key as string,
     vrfPublicKey: row.vrf_public_key as string,
-    stake: BigInt(row.stake as string),
     isActive: (row.is_active as number) === 1,
     registeredAt: row.registered_at as number,
     deregisteredAt:
@@ -26,39 +26,21 @@ function rowToValidator(row: Record<string, unknown>): ValidatorInfo {
 export class SqliteValidatorSet implements IValidatorSet {
   constructor(private readonly db: DatabaseSync) {}
 
+  /** Seat a computer as a voter straight away: genesis and tests (registration.ts). */
   insert(info: ValidatorRegistration): void {
-    this.db
+    const height = info.seatedHeight ?? 0;
+    const { changes } = this.db
       .prepare(
         `INSERT INTO validators
-           (account_id, node_public_key, vrf_public_key, stake, is_active, registered_at, bonded_height, double_sign_slashed)
-         VALUES (?, ?, ?, ?, 1, ?, ?, 0)`,
+           (account_id, node_public_key, vrf_public_key, is_active, registered_at, seated_height, last_signed_height, present_since)
+         VALUES (?, ?, ?, 1, ?, ?, ?, ?)
+         ON CONFLICT(account_id) DO UPDATE SET node_public_key = excluded.node_public_key, vrf_public_key = excluded.vrf_public_key,
+           is_active = 1, registered_at = excluded.registered_at, deregistered_at = NULL, seated_height = excluded.seated_height,
+           last_signed_height = excluded.last_signed_height, present_since = excluded.present_since, ready_height = NULL, leaving = 0
+         WHERE validators.is_active = 0`,
       )
-      .run(
-        info.accountId,
-        info.nodePublicKey,
-        info.vrfPublicKey,
-        info.stake.toString(),
-        info.registeredAt,
-        info.bondedHeight ?? 0,
-      );
-  }
-
-  /**
-   * The current seat of a validator: the height of the block that seated it
-   * and whether its active stake was already slashed for double-signing in
-   * this seat (only the last validator keeps a seat after a slash). Null when
-   * the account was never a validator.
-   */
-  findSeat(accountId: string): { bondedHeight: number; doubleSignSlashed: boolean } | null {
-    const row = this.db
-      .prepare('SELECT bonded_height, double_sign_slashed FROM validators WHERE account_id = ?')
-      .get(accountId) as { bonded_height: number; double_sign_slashed: number } | undefined;
-    return row ? { bondedHeight: Number(row.bonded_height), doubleSignSlashed: Number(row.double_sign_slashed) === 1 } : null;
-  }
-
-  /** Record that this seat's active stake has been slashed for double-signing (it is not slashed again). */
-  markSeatSlashed(accountId: string): void {
-    this.db.prepare('UPDATE validators SET double_sign_slashed = 1 WHERE account_id = ?').run(accountId);
+      .run(info.accountId, info.nodePublicKey, info.vrfPublicKey, info.registeredAt, height, height, height);
+    if (Number(changes) === 0) throw new Error(`${info.accountId} is voting already`);
   }
 
   markInactive(accountId: string, deregisteredAt: number): void {
@@ -75,29 +57,6 @@ export class SqliteValidatorSet implements IValidatorSet {
         `UPDATE validators SET is_active = 1, deregistered_at = NULL WHERE account_id = ?`,
       )
       .run(accountId);
-  }
-
-  /**
-   * Bring a deregistered validator back with fresh keys and stake. The row is
-   * kept (not deleted) on deregister for audit history, so a returning
-   * validator updates it in place; an INSERT would hit the UNIQUE account_id.
-   */
-  reactivate(info: ValidatorRegistration): void {
-    this.db
-      .prepare(
-        `UPDATE validators
-            SET node_public_key = ?, vrf_public_key = ?, stake = ?, is_active = 1,
-                registered_at = ?, deregistered_at = NULL, bonded_height = ?, double_sign_slashed = 0
-          WHERE account_id = ? AND is_active = 0`,
-      )
-      .run(
-        info.nodePublicKey,
-        info.vrfPublicKey,
-        info.stake.toString(),
-        info.registeredAt,
-        info.bondedHeight ?? 0,
-        info.accountId,
-      );
   }
 
   findByAccountId(accountId: string): ValidatorInfo | null {
@@ -146,15 +105,6 @@ export class SqliteValidatorSet implements IValidatorSet {
     return rows.map(rowToValidator);
   }
 
-  totalActiveStake(): bigint {
-    const rows = this.db
-      .prepare(`SELECT stake FROM validators WHERE is_active = 1`)
-      .all() as Array<{ stake: string }>;
-    let total = 0n;
-    for (const r of rows) total += BigInt(r.stake);
-    return total;
-  }
-
   activeCount(): number {
     const row = this.db
       .prepare(`SELECT COUNT(*) as cnt FROM validators WHERE is_active = 1`)
@@ -163,9 +113,6 @@ export class SqliteValidatorSet implements IValidatorSet {
   }
 
   quorumCount(): number {
-    const n = this.activeCount();
-    if (n === 0) return 0;
-    // floor(2N/3) + 1 — matches Tendermint-style 2/3+ majority.
-    return Math.floor((2 * n) / 3) + 1;
+    return quorumOf(this.activeCount());
   }
 }

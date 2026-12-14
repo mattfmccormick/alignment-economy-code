@@ -34,7 +34,6 @@
 //       name, accountPublicKey, nodePublicKey, vrfPublicKey
 //     }],
 //     initialEarnedDisplay?: number,
-//     stakeDisplay?: number,
 //     genesisTimestamp?: number,
 //   }
 //   response: { success: true, data: {
@@ -189,7 +188,6 @@ export function founderRoutes(db: DatabaseSync, opts: FounderRouteOptions = {}):
         networkId: body.networkId,
         validators,
         initialEarnedDisplay: num(body.initialEarnedDisplay),
-        stakeDisplay: num(body.stakeDisplay),
         genesisTimestamp: num(body.genesisTimestamp),
       });
       return res.json({ success: true, data: { spec, specHash: genesisSpecHash(spec) } });

@@ -83,7 +83,7 @@ export default function Income() {
           <div className="text-2xl font-bold text-teal">
             {account ? displayPoints(account.lockedBalance) : '0'}
           </div>
-          <div className="text-xs text-muted mt-1">staked in vouches, court cases and validator seats</div>
+          <div className="text-xs text-muted mt-1">staked in vouches and court cases</div>
         </div>
         <div className="bg-panel border border-border rounded-lg p-5">
           <div className="text-xs text-muted mb-1">% Human Score</div>
@@ -202,7 +202,7 @@ export default function Income() {
               <h4 className="text-sm font-semibold">Fee Pool</h4>
             </div>
             <p className="text-xs text-muted">
-              Every block, the fee pool goes to active miners: fees on payments and tags, plus any validator stake taken for double-signing. Tier 1 miners split the smaller part evenly. Tier 2 miners split the larger part: some of it evenly, the rest to one Tier 2 miner drawn by lottery each block. If only one tier has miners, it takes the whole pool.
+              Every block, the fee pool goes to active miners: fees on payments and tags, and court fees. Tier 1 miners split the smaller part evenly. Tier 2 miners split the larger part: some of it evenly, the rest to one Tier 2 miner drawn by lottery each block. If only one tier has miners, it takes the whole pool.
             </p>
           </div>
         </div>

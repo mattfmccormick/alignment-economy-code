@@ -53,24 +53,9 @@ export function lockStake(db: DatabaseSync, accountId: string, amount: bigint, r
   recordLog(db, accountId, 'vouch_lock', 'earned', amount, a.earnedBalance, a.earnedBalance - amount, ref, now);
 }
 
-/**
- * The part of a locked balance the court may move: all of it, except for a
- * validator found not human whose removal is still waiting
- * (court_validator_removals). Its bonded stake stays locked, matching its
- * validator record, until removeConvictedValidators takes it; no stake record
- * of another case may reach into it.
- */
+/** The part of a locked balance the court may move: all of it. */
 export function courtTakeable(db: DatabaseSync, accountId: string): bigint {
-  const a = getAccount(db, accountId);
-  if (!a) return 0n;
-  const pending = db
-    .prepare(
-      `SELECT v.stake FROM court_validator_removals r JOIN validators v ON v.account_id = r.account_id
-        WHERE r.account_id = ? AND v.is_active = 1`,
-    )
-    .get(accountId) as { stake: string } | undefined;
-  const bond = pending ? BigInt(pending.stake) : 0n;
-  return a.lockedBalance > bond ? a.lockedBalance - bond : 0n;
+  return getAccount(db, accountId)?.lockedBalance ?? 0n;
 }
 
 /**

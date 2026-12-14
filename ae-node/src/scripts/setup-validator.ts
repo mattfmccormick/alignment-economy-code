@@ -11,10 +11,9 @@
  * What this CLI does NOT do:
  *   - Fetch the genesis spec from a seed node automatically. Get genesis.json
  *     from an existing operator.
- *   - Submit the on-chain registration. That is `npm run validator:register`,
- *     which signs the intent with the account key in this keystore and POSTs it
- *     to an existing validator. Run it after the account exists on-chain and
- *     holds the stake.
+ *   - Enroll the computer on the chain. The miner app does that, or
+ *     `npm run validator:register` on a server without a screen, once the node
+ *     runs and the account exists on the chain.
  *
  * Usage:
  *
@@ -29,8 +28,7 @@
  * On success the script prints:
  *   - The new accountId (publicly shareable)
  *   - The keystore + config paths
- *   - Next-step instructions: download genesis.json, fund the account,
- *     boot the node, file the validator/register transaction.
+ *   - Next-step instructions.
  */
 
 import { mkdirSync, existsSync, writeFileSync } from 'node:fs';
@@ -172,11 +170,9 @@ function main(): void {
     bftLocalAccountId: accountId,
     apiPort: args.apiPort,
     p2pPort: args.p2pPort,
-    // A validator is a server: other operators send it validator
-    // registrations (npm run validator:register --node http://<this host>:PORT)
-    // and fetch snapshots from it, so its API listens on every interface. The
-    // node's own default is 127.0.0.1; change this to keep the API private,
-    // and firewall the port either way (see docs/running-a-node.md).
+    // A server: other operators fetch snapshots from it, so its API listens on
+    // every interface. The node's own default is 127.0.0.1; change this to keep
+    // the API private, and firewall the port either way (docs/running-a-node.md).
     apiHost: '0.0.0.0',
     p2pHost: '0.0.0.0',
     dbPath,
@@ -210,24 +206,15 @@ function main(): void {
   console.log('  2. Boot the node (from ae-node/):');
   console.log(`       npm run dev -- --config=${configPath}`);
   console.log('');
-  console.log('  3. Earn the minimum validator stake (or have someone send you Earned points).');
-  console.log('     Validator registration requires earnedBalance >= MIN_VALIDATOR_STAKE.');
+  console.log('  3. With the node running, put this computer to work (from ae-node/):');
+  console.log(`       npm run validator:register -- --keystore ${keystorePath} --node http://127.0.0.1:${args.apiPort}`);
   console.log('');
-  console.log('  4. Register on-chain (from ae-node/):');
-  console.log(`       npm run validator:register --`);
-  console.log(`         --keystore ${keystorePath}`);
-  console.log('         --node http://<an-existing-validator>:3000 --stake <points>');
-  console.log('');
-  console.log('     --node must be a node ALREADY in the validator set, usually not');
-  console.log('     your own. The change is queued locally and drained only when that');
-  console.log('     node proposes a block, so sending it to a non-validator means it');
-  console.log('     never reaches the chain and nothing reports an error.');
-  console.log('');
-  console.log('     Until the registration commits your node syncs the chain but does');
-  console.log('     not produce blocks.');
+  console.log('     That registers the account, makes it a miner and enrolls this computer. No points');
+  console.log('     are needed. Once the account is verified as human (90% or more), the computer goes');
+  console.log('     on duty by itself whenever the node runs.');
   console.log('');
   console.log('NEVER share keystore.json. The node key controls your validator identity; the');
-  console.log('account key controls your funds. Loss = lose access. Disclosure = lose stake.');
+  console.log('account key controls your funds. Whoever has them can act as you.');
   console.log('');
 }
 

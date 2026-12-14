@@ -17,9 +17,6 @@ import type { DatabaseSync } from 'node:sqlite';
 import { sha256 } from '../core/crypto.js';
 import { getAccount, deactivateAccount, updateBalance } from '../core/account.js';
 import { getMinerByAccount, deactivateMiner } from '../mining/registration.js';
-import { SqliteValidatorSet } from '../core/consensus/SqliteValidatorSet.js';
-import { MIN_ACTIVE_VALIDATORS_AFTER_REMOVAL } from '../core/consensus/validator-liveness.js';
-import type { CommitCertificate } from '../core/consensus/commit-certificate.js';
 import { getNumberParam } from '../config/params.js';
 import type { CourtOpAppeal } from './court-operation.js';
 import {
@@ -272,10 +269,10 @@ function clearConvictedStakeRecords(db: DatabaseSync, accountId: string, caseId:
 /**
  * Guilty: payouts the defendant owes from its own earlier cases (held while it
  * was frozen) go to their recipients first, since another verdict awarded them;
- * then the defendant's account closes; its miner role ends, and a validator
- * seat ends through removeConvictedValidators (which takes the bonded stake),
- * at once unless that would shrink the set below the liveness floor;
- * every other point it holds (earned and locked, stakes included) is taken: the
+ * then the defendant's account closes and its miner role ends (so its computer
+ * goes off duty at the end of the same block, or as soon as the others can
+ * carry on without it: core/consensus/seats.ts);
+ * every point it holds (earned and locked, stakes included) is taken: the
  * challenger gets court.bounty_percent of it plus its own stakes back, the rest
  * is burned, and so are the stakes of everyone who vouched for it (held ones
  * included). Innocent: the freeze lifts, the defendant is protected from new
@@ -302,19 +299,9 @@ export function settleCase(db: DatabaseSync, c: CourtCaseRow, final: 'guilty' | 
     // verdicts: pay them first, then take what is left.
     endDeferredPayouts(db, c.defendantId, true, now);
     const d = getAccount(db, c.defendantId)!;
-    // An active validator's seat is not ended here. Its bonded stake stays
-    // locked with it (the validator row and the balance keep agreeing), and it
-    // is written to court_validator_removals: removeConvictedValidators, run
-    // later in the same block, removes it and takes the bonded stake as soon
-    // as that leaves the set no smaller than the liveness rule's floor (and,
-    // when the block seals a certificate, still able to reach a quorum),
-    // often in this very block. Until then it keeps signing and may not
-    // deregister (registration.ts). Everything else it holds is taken now.
-    const validator = new SqliteValidatorSet(db).findByAccountId(c.defendantId);
-    const bonded = validator?.isActive ? (validator.stake < d.lockedBalance ? validator.stake : d.lockedBalance) : 0n;
-    const total = d.earnedBalance + d.lockedBalance - bonded;
+    const total = d.earnedBalance + d.lockedBalance;
     updateBalance(db, c.defendantId, 'earned_balance', 0n);
-    updateBalance(db, c.defendantId, 'locked_balance', bonded);
+    updateBalance(db, c.defendantId, 'locked_balance', 0n);
     const bounty = percentOf(total, getNumberParam(db, 'court.bounty_percent'));
     creditEarned(db, c.challengerId, bounty, 'bounty', `court:${c.id}:bounty`, now);
     ledger.burn(c.defendantId, total - bounty, `court:${c.id}:defendant-burn`, now);
@@ -328,15 +315,11 @@ export function settleCase(db: DatabaseSync, c: CourtCaseRow, final: 'guilty' | 
     // Vouches the defendant gave end with it (their stakes were in its locked balance, taken above).
     db.prepare('UPDATE vouches SET is_active = 0, withdrawn_at = ? WHERE voucher_id = ? AND is_active = 1').run(now, c.defendantId);
     // So did every court stake it had posted elsewhere: zero their records, or
-    // its other cases would later pay out of (or unlock) points that are gone,
-    // reaching into a still-seated validator's bond.
+    // its other cases would later pay out of (or unlock) points that are gone.
     clearConvictedStakeRecords(db, c.defendantId, c.id);
     deactivateAccount(db, c.defendantId);
     const miner = getMinerByAccount(db, c.defendantId);
     if (miner?.isActive) deactivateMiner(db, miner.id, 'court: found not human', now);
-    if (validator?.isActive) {
-      db.prepare('INSERT OR REPLACE INTO court_validator_removals (account_id, case_id, found_at) VALUES (?, ?, ?)').run(c.defendantId, c.id, now);
-    }
   } else {
     const locked = courtTakeable(db, c.challengerId);
     const forfeited = challengerStakes < locked ? challengerStakes : locked;
@@ -385,78 +368,3 @@ export function dismissCase(db: DatabaseSync, c: CourtCaseRow, reason: string, n
   ledger.check(c.id);
 }
 
-// ─── A validator found not human ───────────────────────────────────────────
-
-/**
- * May a validator found not human leave the active set in this block?
- * Removal must never cost the chain its ability to make blocks, so two rules,
- * both read from chain data only:
- *  - the set keeps at least MIN_ACTIVE_VALIDATORS_AFTER_REMOVAL validators,
- *    the floor the liveness rule (validator-liveness.ts) keeps for offline
- *    removal, so a court case cannot shrink the set further than going
- *    offline can; and
- *  - when the block seals its parent's certificate, the validators who signed
- *    it, the convicted one left out, still make a quorum of the smaller set.
- *    Unlike an offline validator, a convicted one may be signing every block:
- *    with another validator offline, taking it out could leave too few
- *    signers, and the chain would stop.
- */
-function convictedRemovalIsSafe(vs: SqliteValidatorSet, accountId: string, parentCertificate: CommitCertificate | null | undefined): boolean {
-  const remaining = vs.activeCount() - 1;
-  if (remaining < MIN_ACTIVE_VALIDATORS_AFTER_REMOVAL) return false;
-  if (!parentCertificate) return true;
-  const active = new Set(vs.listActive().map((v) => v.accountId));
-  const signers = new Set<string>();
-  for (const vote of parentCertificate.precommits ?? []) {
-    const id = vote?.validatorAccountId;
-    if (vote?.blockHash === parentCertificate.blockHash && typeof id === 'string' && id !== accountId && active.has(id)) signers.add(id);
-  }
-  return signers.size >= Math.floor((2 * remaining) / 3) + 1;
-}
-
-/**
- * Finish the verdict on every validator the court found not human
- * (court_validator_removals), as soon as convictedRemovalIsSafe allows it, or
- * once it has left the active set some other way (offline or slashed). Its
- * account is already closed, so everything still in it (the bonded stake,
- * locked or unbonding, and anything paid in since) is taken by the guilty
- * rules: court.bounty_percent to the case's challenger, the rest burned. Runs
- * every block after the court sweep (so usually in the verdict's own block),
- * on every node alike. Returns how many were finished.
- */
-export function removeConvictedValidators(db: DatabaseSync, now: number, parentCertificate?: CommitCertificate | null): number {
-  const rows = db.prepare('SELECT account_id, case_id FROM court_validator_removals ORDER BY account_id').all() as Array<{
-    account_id: string;
-    case_id: string;
-  }>;
-  if (rows.length === 0) return 0;
-  const vs = new SqliteValidatorSet(db);
-  let removed = 0;
-  for (const row of rows) {
-    const v = vs.findByAccountId(row.account_id);
-    if (v?.isActive && !convictedRemovalIsSafe(vs, row.account_id, parentCertificate)) continue; // keeps its seat for now
-    const ledger = new Ledger(db);
-    ledger.touch(row.account_id);
-    const c = getCourtCase(db, row.case_id);
-    if (c) ledger.touch(c.challengerId);
-    const acct = getAccount(db, row.account_id);
-    const taken = (acct?.earnedBalance ?? 0n) + (acct?.lockedBalance ?? 0n);
-    if (acct) {
-      updateBalance(db, row.account_id, 'earned_balance', 0n);
-      updateBalance(db, row.account_id, 'locked_balance', 0n);
-    }
-    // Unbonding records are claims on the locked balance just taken.
-    db.prepare('DELETE FROM validator_unbonding WHERE account_id = ?').run(row.account_id);
-    const bounty = c ? percentOf(taken, getNumberParam(db, 'court.bounty_percent')) : 0n;
-    if (c) creditEarned(db, c.challengerId, bounty, 'bounty', `court:${row.case_id}:validator-stake-bounty`, now);
-    ledger.burn(row.account_id, taken - bounty, `court:${row.case_id}:validator-stake-burn`, now);
-    if (v?.isActive) {
-      vs.markInactive(row.account_id, now);
-      db.prepare('DELETE FROM validator_liveness WHERE account_id = ?').run(row.account_id);
-    }
-    db.prepare('DELETE FROM court_validator_removals WHERE account_id = ?').run(row.account_id);
-    ledger.check(row.case_id);
-    removed++;
-  }
-  return removed;
-}

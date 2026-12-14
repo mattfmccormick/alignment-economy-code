@@ -32,7 +32,6 @@ import { generateKeyPair, deriveAccountId } from '../core/crypto.js';
 import { generateNodeIdentity } from '../network/node-identity.js';
 import { Ed25519VrfProvider } from '../core/consensus/Ed25519VrfProvider.js';
 import { vrfPublicKeyProblem } from '../core/consensus/ecvrf.js';
-import { MIN_VALIDATOR_STAKE } from '../core/consensus/registration.js';
 import { PRECISION } from '../core/constants.js';
 import {
   NETWORK_ID_REGEX,
@@ -85,18 +84,9 @@ export interface BuildGenesisSetOptions {
   /** Day number stamped on the genesis block. Default 0. */
   genesisDay?: number;
   /**
-   * Initial earned balance per validator in DISPLAY units. Default 500
-   * (= 50,000 fixed-precision). Must be >= stakeDisplay so the validator
-   * registration math works.
+   * Initial earned balance per validator in DISPLAY units. Default 500.
    */
   initialEarnedDisplay?: number;
-  /**
-   * Stake locked per validator in DISPLAY units. Default 200. Must be
-   * >= MIN_VALIDATOR_STAKE / PRECISION, which is 0.0001 display units today.
-   * That number is wrong on purpose and known to be wrong - see the comment on
-   * MIN_VALIDATOR_STAKE in core/consensus/registration.ts.
-   */
-  stakeDisplay?: number;
   /**
    * Optional human-readable names per validator (e.g. ["alice", "bob"]).
    * Used in the keystore filename hint and friendly logs. Default
@@ -118,14 +108,12 @@ export interface BuildGenesisSetResult {
 }
 
 const DEFAULT_INITIAL_EARNED_DISPLAY = 500;
-const DEFAULT_STAKE_DISPLAY = 200;
 const DEFAULT_VALIDATOR_COUNT = 2;
 const DEFAULT_GENESIS_DAY = 0;
 
 function displayToFixedString(display: number): string {
   // PRECISION = 100_000_000n — one point of display value = 10^8 base
-  // units. Using `display * 100` would silently shrink stakes by 10^6
-  // and break every downstream calculation.
+  // units.
   return BigInt(Math.round(display * Number(PRECISION))).toString();
 }
 
@@ -137,31 +125,11 @@ function checkNetworkId(networkId: unknown, caller: string): asserts networkId i
   }
 }
 
-/** Starting balance and stake, checked the same way for every builder. */
-function resolveAmounts(opts: { initialEarnedDisplay?: number; stakeDisplay?: number }): {
-  earnedBalance: string;
-  stake: string;
-} {
+/** Starting balance, checked the same way for every builder. */
+function resolveEarned(opts: { initialEarnedDisplay?: number }): string {
   const initialEarnedDisplay = opts.initialEarnedDisplay ?? DEFAULT_INITIAL_EARNED_DISPLAY;
-  const stakeDisplay = opts.stakeDisplay ?? DEFAULT_STAKE_DISPLAY;
-  if (initialEarnedDisplay <= 0) {
-    throw new Error(`initialEarnedDisplay must be positive, got ${initialEarnedDisplay}`);
-  }
-  if (stakeDisplay <= 0) {
-    throw new Error(`stakeDisplay must be positive, got ${stakeDisplay}`);
-  }
-  if (stakeDisplay > initialEarnedDisplay) {
-    throw new Error(
-      `stakeDisplay ${stakeDisplay} cannot exceed initialEarnedDisplay ${initialEarnedDisplay}`,
-    );
-  }
-  const stakeFixed = BigInt(Math.round(stakeDisplay * Number(PRECISION)));
-  if (stakeFixed < MIN_VALIDATOR_STAKE) {
-    throw new Error(
-      `stakeDisplay ${stakeDisplay} converts to ${stakeFixed}, below MIN_VALIDATOR_STAKE ${MIN_VALIDATOR_STAKE}`,
-    );
-  }
-  return { earnedBalance: displayToFixedString(initialEarnedDisplay), stake: displayToFixedString(stakeDisplay) };
+  if (!(initialEarnedDisplay > 0)) throw new Error(`initialEarnedDisplay must be positive, got ${initialEarnedDisplay}`);
+  return displayToFixedString(initialEarnedDisplay);
 }
 
 function checkNames(names: readonly unknown[]): void {
@@ -175,17 +143,16 @@ function checkNames(names: readonly unknown[]): void {
 
 function validatorAccount(
   keys: { accountPublicKey: string; nodePublicKey: string; vrfPublicKey: string },
-  amounts: { earnedBalance: string; stake: string },
+  earnedBalance: string,
 ): GenesisAccountSpec {
   return {
     publicKey: keys.accountPublicKey,
     type: 'individual',
     percentHuman: 100,
-    earnedBalance: amounts.earnedBalance,
+    earnedBalance,
     validator: {
       nodePublicKey: keys.nodePublicKey,
       vrfPublicKey: keys.vrfPublicKey,
-      stake: amounts.stake,
     },
   };
 }
@@ -206,7 +173,7 @@ export function buildGenesisSet(opts: BuildGenesisSetOptions): BuildGenesisSetRe
   if (!Number.isInteger(validatorCount) || validatorCount < 1) {
     throw new Error(`validatorCount must be a positive integer, got ${validatorCount}`);
   }
-  const amounts = resolveAmounts(opts);
+  const earnedBalance = resolveEarned(opts);
 
   const names = opts.names ?? Array.from({ length: validatorCount }, (_, i) => `validator-${i + 1}`);
   if (names.length !== validatorCount) {
@@ -231,7 +198,7 @@ export function buildGenesisSet(opts: BuildGenesisSetOptions): BuildGenesisSetRe
     accounts.push(
       validatorAccount(
         { accountPublicKey: account.publicKey, nodePublicKey: node.publicKey, vrfPublicKey: vrf.publicKey },
-        amounts,
+        earnedBalance,
       ),
     );
 
@@ -283,7 +250,6 @@ export interface BuildGenesisSpecOptions {
   genesisTimestamp?: number;
   genesisDay?: number;
   initialEarnedDisplay?: number;
-  stakeDisplay?: number;
   /** Starting params that differ from the defaults; the spec gets the full map either way. */
   protocolParams?: Record<string, unknown>;
 }
@@ -302,7 +268,7 @@ export function buildGenesisSpecFromPublicKeys(opts: BuildGenesisSpecOptions): G
   if (!Array.isArray(opts.validators) || opts.validators.length === 0) {
     throw new Error('validators must be a non-empty array');
   }
-  const amounts = resolveAmounts(opts);
+  const earnedBalance = resolveEarned(opts);
   checkNames(opts.validators.map((v) => v?.name));
 
   const accounts = opts.validators.map((v, i) => {
@@ -324,7 +290,7 @@ export function buildGenesisSpecFromPublicKeys(opts: BuildGenesisSpecOptions): G
     // Refused here, before anyone shares the file, rather than when a node loads it.
     const vrfKey = vrfPublicKeyProblem(v.vrfPublicKey);
     if (vrfKey) throw new Error(`${label}: ${vrfKey}`);
-    return validatorAccount(v, amounts);
+    return validatorAccount(v, earnedBalance);
   });
 
   const spec: GenesisSpec = {

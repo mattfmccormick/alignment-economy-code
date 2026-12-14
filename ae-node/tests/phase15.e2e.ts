@@ -39,7 +39,6 @@ import { createServer, type Server } from 'http';
 import { initializeSchema } from '../src/db/schema.js';
 import { seedParams } from '../src/config/params.js';
 import {
-  createGenesisBlock,
   createBlock,
   computeBlockHash,
   computeMerkleRoot,
@@ -145,7 +144,6 @@ function follower(): { db: DatabaseSync; set: SqliteValidatorSet; consensus: BFT
   const chain = freshValidatorDb(v);
   const consensus = new BFTConsensus({
     validatorSet: chain.set,
-    localAccountId: 'follower',
     localNodePublicKey: generateNodeIdentity().publicKey,
   });
   return { db: chain.db, set: chain.set, consensus, v };

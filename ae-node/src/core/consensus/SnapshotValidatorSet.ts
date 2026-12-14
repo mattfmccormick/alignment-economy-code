@@ -3,7 +3,7 @@
 // against the validator set as it was at the time of commit, not the
 // (possibly very different) current set.
 //
-// Why this matters: validators get slashed (Session 35) or deregister.
+// Why this matters: computers go on and off duty all the time (seats.ts).
 // A precommit signed by validator V at height 100 must still verify when
 // a fresh node syncs through height 100 — even if V is no longer active
 // at the local node's "current" height. The fix is to verify cert(H)
@@ -18,6 +18,7 @@ import type {
   ValidatorInfo,
   ValidatorRegistration,
 } from './IValidatorSet.js';
+import { quorumOf } from './quorum.js';
 
 export class SnapshotValidatorSet implements IValidatorSet {
   private readonly byAccountId: Map<string, ValidatorInfo>;
@@ -65,17 +66,7 @@ export class SnapshotValidatorSet implements IValidatorSet {
     );
   }
 
-  totalActiveStake(): bigint {
-    let total = 0n;
-    for (const v of this.all) if (v.isActive) total += v.stake;
-    return total;
-  }
-
-  /** floor(2N/3) + 1 over the active set in this snapshot. */
   quorumCount(): number {
-    let n = 0;
-    for (const v of this.all) if (v.isActive) n++;
-    if (n === 0) return 0;
-    return Math.floor((2 * n) / 3) + 1;
+    return quorumOf(this.all.reduce((n, v) => n + (v.isActive ? 1 : 0), 0));
   }
 }

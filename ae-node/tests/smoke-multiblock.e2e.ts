@@ -65,7 +65,6 @@ describe('Smoke: BFT chain runs past block 2', () => {
       validatorCount: 2,
       names: ['validator-1', 'validator-2'],
       initialEarnedDisplay: 5000,
-      stakeDisplay: 200,
     });
     const genesisDir = mkdtempSync(join(tmpdir(), 'smoke-multi-'));
     tempDirs.push(genesisDir);

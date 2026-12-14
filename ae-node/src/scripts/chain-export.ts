@@ -2,11 +2,9 @@
 /**
  * Restart a stopped chain: write a continuation genesis from a surviving node.
  *
- * A chain stops for good when too many of its validators are gone to sign a
- * block: every block needs precommits from more than two thirds of them, counted by
- * heads, not by stake (IValidatorSet.quorumCount). This tool takes the state
- * a surviving node holds at its
- * newest block and writes a genesis file for a NEW network that starts from
+ * A chain stops for good when too many of the computers voting on it are gone
+ * at once to sign a block (core/consensus/quorum.ts). This tool takes the state a
+ * surviving node holds at its newest block and writes a genesis file for a NEW network that starts from
  * exactly that state. See docs/recover-a-stopped-chain.md.
  *
  * Usage (from ae-node/):
@@ -38,7 +36,8 @@ import {
 } from '../node/genesis-config.js';
 import {
   buildContinuationSpec,
-  dropContinuationValidators,
+  editContinuationValidators,
+  enrolledValidators,
   formatContinuationSpec,
   type ContinuationGenesisSpec,
   type ContinuationTrust,
@@ -51,6 +50,7 @@ interface Args {
   networkId?: string;
   out?: string;
   genesisTime?: number;
+  add: string[];
   drop: string[];
   check?: string;
   trustFile: boolean;
@@ -72,8 +72,11 @@ Options:
   --db <path>             Your node's database of the stopped chain. Default: from --config
                           (previousChainDbPath if set, else dbPath).
   --config <path>         The node's config file, to read the database path from. Default ./node-config.json.
-  --drop <id,id,...>      Validator account ids that are not coming back. Their stake
-                          is returned to them on the new chain, with no penalty.
+  --add <id,id,...>       Account ids whose computer was enrolled but off duty when the chain
+                          stopped. They keep the record on the new chain from its first
+                          block. For when the ones on duty are not coming back.
+  --drop <id,id,...>      Validator account ids that are not coming back. They start
+                          off duty on the new chain, with no penalty.
   --genesis-time <unix>   The new chain's genesis time. Default: now.
   --check <file>          Check a continuation file against your own database of the stopped
                           chain (--db or --config), prove it imports, print its hash.
@@ -86,7 +89,7 @@ Options:
 }
 
 function parseArgs(argv: string[]): Args {
-  const out: Args = { drop: [], trustFile: false };
+  const out: Args = { add: [], drop: [], trustFile: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const next = argv[i + 1];
@@ -117,8 +120,9 @@ function parseArgs(argv: string[]): Args {
       case '--genesis-time':
         out.genesisTime = Number(needValue());
         break;
+      case '--add':
       case '--drop':
-        out.drop.push(...needValue().split(',').map((s) => s.trim()).filter((s) => s.length > 0));
+        out[a === '--add' ? 'add' : 'drop'].push(...needValue().split(',').map((s) => s.trim()).filter((s) => s.length > 0));
         break;
       case '--check':
         out.check = needValue();
@@ -197,9 +201,19 @@ function plainSqlError(err: unknown, dbPath: string): unknown {
   );
 }
 
+/** Who starts the new chain and, so that nobody can slip in a change to that, how the list differs from who was on duty. */
 function printValidators(spec: GenesisSpec): void {
-  for (const v of spec.continuation?.validators ?? []) {
-    console.log(`  ${v.accountId}  (stake ${v.stake})`);
+  const c = spec.continuation;
+  if (!c) return;
+  const listed = new Set(c.validators.map((v) => v.accountId));
+  const enrolled = enrolledValidators(c);
+  const wasOn = new Set(enrolled.filter((e) => e.onDuty).map((e) => e.validator.accountId));
+  for (const id of listed) console.log(`  ${id}${wasOn.has(id) ? '' : '  (ADDED: its computer was off duty when the chain stopped)'}`);
+  for (const id of wasOn) if (!listed.has(id)) console.log(`  ${id}  DROPPED: on duty when the chain stopped, and starts off duty`);
+  const others = enrolled.map((e) => e.validator.accountId).filter((id) => !listed.has(id) && !wasOn.has(id));
+  if (others.length > 0) {
+    console.log('Signed up too, but off duty when the chain stopped (they come on by themselves; --add lets one start the chain):');
+    for (const id of others) console.log(`  ${id}`);
   }
 }
 
@@ -249,7 +263,7 @@ function check(file: string, args: Args): void {
   console.log('Validators:');
   printValidators(spec);
   console.log('');
-  console.log('Every operator should see the same spec hash before starting.');
+  console.log('Every operator should see the same spec hash before starting, and agree with the list above.');
 }
 
 function main(): void {
@@ -291,7 +305,7 @@ function main(): void {
         networkId: args.networkId,
         genesisTimestamp: args.genesisTime,
       });
-      if (args.drop.length > 0) spec = dropContinuationValidators(spec, args.drop);
+      if (args.add.length + args.drop.length > 0) spec = editContinuationValidators(spec, args);
       text = formatContinuationSpec(spec);
       // What every operator's node will do at boot, done once here first,
       // against this same database.

@@ -3,8 +3,8 @@
 // Validators are weighted for block proposal by their proof-of-human
 // verification/jury accuracy, "not on capital staked." The weight lives in
 // ValidatorInfo.proposerWeight (populated by the live validator set from
-// getCompositeAccuracy); selectProposer uses it, falling back to `stake` only
-// for raw fixtures/snapshots. Quorum is unaffected (count-based), so this only
+// getCompositeAccuracy); selectProposer uses it, counting one without a weight as
+// 100. Quorum is unaffected (count-based), so this only
 // changes who proposes, never finality.
 
 import { describe, it } from 'node:test';
@@ -31,7 +31,6 @@ function validator(accountId: string, fields: Partial<ValidatorInfo>): Validator
     accountId,
     nodePublicKey: `node-${accountId}`,
     vrfPublicKey: `vrf-${accountId}`,
-    stake: 100n,
     isActive: true,
     registeredAt: 0,
     deregisteredAt: null,
@@ -50,11 +49,11 @@ function distribution(validators: ValidatorInfo[], n: number): Record<string, nu
 }
 
 describe('W3: accuracy-weighted proposer selection', () => {
-  it('selects proportionally to proposerWeight (accuracy), not stake', () => {
-    // Equal stake, very unequal accuracy: A=90, B=10. A should win ~90%.
+  it('selects proportionally to proposerWeight (accuracy)', () => {
+    // Very unequal accuracy: A=90, B=10. A should win ~90%.
     const vals = [
-      validator('A', { stake: 100n, proposerWeight: 90n }),
-      validator('B', { stake: 100n, proposerWeight: 10n }),
+      validator('A', { proposerWeight: 90n }),
+      validator('B', { proposerWeight: 10n }),
     ];
     const wins = distribution(vals, 600);
     assert.ok(wins.A > wins.B, `A (accurate) should propose more: ${JSON.stringify(wins)}`);
@@ -62,15 +61,9 @@ describe('W3: accuracy-weighted proposer selection', () => {
     assert.ok(wins.A > 450 && wins.A < 570, `A share ~90%: ${JSON.stringify(wins)}`);
   });
 
-  it('falls back to stake when proposerWeight is absent (raw fixtures/snapshots)', () => {
-    // No proposerWeight → weight by stake. A stake 90, B stake 10 → ~90/10.
-    const vals = [
-      validator('A', { stake: 90n }),
-      validator('B', { stake: 10n }),
-    ];
-    const wins = distribution(vals, 600);
-    assert.ok(wins.A > wins.B, `stake fallback still weights: ${JSON.stringify(wins)}`);
-    assert.ok(wins.A > 450, `A share ~90% via stake: ${JSON.stringify(wins)}`);
+  it('counts one without a weight (raw fixtures, snapshots) as fully accurate', () => {
+    const wins = distribution([validator('A', {}), validator('B', { proposerWeight: 100n })], 600);
+    assert.ok(wins.A > 240 && wins.A < 360, `about half each: ${JSON.stringify(wins)}`);
   });
 
   it('is deterministic: same (height, round, seed) always yields the same proposer', () => {
@@ -95,7 +88,7 @@ describe('W3: accuracy-weighted proposer selection', () => {
     const acct = createAccount(db, 'individual', 1, 100);
     registerMiner(db, acct.account.id, { id: 'miner-1', now: 1 });
     const set = new SqliteValidatorSet(db);
-    set.insert({ accountId: acct.account.id, nodePublicKey: 'n1', vrfPublicKey: 'v1', stake: 100n, registeredAt: 0 });
+    set.insert({ accountId: acct.account.id, nodePublicKey: 'n1', vrfPublicKey: 'v1', registeredAt: 0 });
     const before = set.listActive()[0].proposerWeight;
     for (let i = 0; i < 5; i++) {
       db.prepare(
@@ -118,8 +111,8 @@ describe('W3: accuracy-weighted proposer selection', () => {
     const minerAcct = createAccount(db, 'individual', 1, 100);
     registerMiner(db, minerAcct.account.id);
     const plainAcct = createAccount(db, 'individual', 1, 100);
-    set.insert({ accountId: minerAcct.account.id, nodePublicKey: 'n1', vrfPublicKey: 'v1', stake: 100n, registeredAt: 0 });
-    set.insert({ accountId: plainAcct.account.id, nodePublicKey: 'n2', vrfPublicKey: 'v2', stake: 100n, registeredAt: 0 });
+    set.insert({ accountId: minerAcct.account.id, nodePublicKey: 'n1', vrfPublicKey: 'v1', registeredAt: 0 });
+    set.insert({ accountId: plainAcct.account.id, nodePublicKey: 'n2', vrfPublicKey: 'v2', registeredAt: 0 });
 
     const active = set.listActive();
     assert.equal(active.length, 2);

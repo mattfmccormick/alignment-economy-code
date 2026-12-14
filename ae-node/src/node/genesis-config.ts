@@ -36,7 +36,7 @@ import { vrfPublicKeyProblem } from '../core/consensus/ecvrf.js';
 import { computeBlockHash } from '../core/block.js';
 import { blockStore, getLatestBlock } from '../core/block.js';
 import { accountStore } from '../core/account.js';
-import { registerValidator, MIN_VALIDATOR_STAKE } from '../core/consensus/registration.js';
+import { registerValidator } from '../core/consensus/registration.js';
 import type { Block, AccountType } from '../core/types.js';
 import { applyGenesisParams } from '../config/params.js';
 import { DEFAULT_PARAMS } from '../config/defaults.js';
@@ -61,13 +61,13 @@ export interface GenesisAccountSpec {
   percentHuman: number;
   /**
    * Initial earned balance, fixed-precision bigint as a base-10 string.
-   * "100000" = 1000.00 points (PRECISION = 100). Must be >= stake when the
-   * account is also a validator.
+   * "100000" = 1000.00 points (PRECISION = 100).
    */
   earnedBalance: string;
   /**
-   * If present, this account is registered as a validator at genesis. The
-   * stake is moved from earnedBalance to lockedBalance during apply.
+   * If present, this person's computer votes from block 1 on, and they start as
+   * a miner. Any other miner's computer joins by itself later
+   * (core/consensus/seats.ts).
    */
   validator?: GenesisValidatorSpec;
 }
@@ -77,8 +77,6 @@ export interface GenesisValidatorSpec {
   nodePublicKey: string;
   /** Ed25519 VRF publicKey, hex (32 bytes / 64 chars). */
   vrfPublicKey: string;
-  /** Stake to lock, fixed-precision bigint string. >= MIN_VALIDATOR_STAKE. */
-  stake: string;
 }
 
 export interface GenesisSpec {
@@ -195,7 +193,6 @@ export function genesisSpecHash(spec: GenesisSpec): string {
         ? {
             nodePublicKey: a.validator.nodePublicKey,
             vrfPublicKey: a.validator.vrfPublicKey,
-            stake: a.validator.stake,
           }
         : null,
     })),
@@ -388,26 +385,14 @@ export function validateGenesisSpec(parsed: unknown): GenesisSpec {
         throw new Error(`duplicate vrfPublicKey in validators: ${v.vrfPublicKey.slice(0, 16)}â€¦`);
       }
       seenVrfKeys.add(v.vrfPublicKey);
-      if (typeof v.stake !== 'string') {
-        throw new Error(`accounts[${i}].validator.stake must be a string (bigint base-10)`);
-      }
-      let stake: bigint;
-      try {
-        stake = BigInt(v.stake);
-      } catch {
-        throw new Error(`accounts[${i}].validator.stake is not a valid integer string`);
-      }
-      if (stake < MIN_VALIDATOR_STAKE) {
+      if (v.stake !== undefined) {
         throw new Error(
-          `accounts[${i}].validator.stake ${stake} below MIN_VALIDATOR_STAKE ${MIN_VALIDATOR_STAKE}`,
+          `accounts[${i}].validator has a stake: this genesis file was made for an older version of the software. ` +
+            'A seat takes no points any more; make a new genesis file.',
         );
       }
-      if (stake > earned) {
-        throw new Error(
-          `accounts[${i}].validator.stake ${stake} exceeds earnedBalance ${earned}`,
-        );
-      }
-      // The same floor a validator registering later has to meet
+      if (a.type !== 'individual') throw new Error(`accounts[${i}] is a validator but not a person (type ${JSON.stringify(a.type)})`);
+      // The same floor every computer on duty has to meet
       // (consensus.validator_min_percent_human): a seat belongs to a verified
       // human. Genesis builders give founding validators 100.
       const minPercentHuman = protocolParams['consensus.validator_min_percent_human'] as number;
@@ -420,7 +405,6 @@ export function validateGenesisSpec(parsed: unknown): GenesisSpec {
       validator = {
         nodePublicKey: v.nodePublicKey,
         vrfPublicKey: v.vrfPublicKey,
-        stake: v.stake,
       };
     }
 
@@ -458,9 +442,9 @@ export function validateGenesisSpec(parsed: unknown): GenesisSpec {
  *   2. Insert every account row directly via the store, using the spec's
  *      genesisTimestamp as createdAt so two operators get byte-identical
  *      account rows.
- *   3. Register validators via the existing registerValidator function,
- *      passing now=genesisTimestamp so the audit log + registered_at
- *      column also stay deterministic.
+ *   3. Seat the founders' computers (registerValidator, which makes them
+ *      miners too), passing now=genesisTimestamp so every row is the same on
+ *      every node.
  *
  * The schema's `day_cycle_state` row keeps its default day and phase
  * (current_day=1, cycle_phase='idle'), with phase_started_at set to the
@@ -590,9 +574,8 @@ function applyAccountGenesis(db: DatabaseSync, spec: GenesisSpec, genesis: Block
     aStore.updateBalance(id, 'earned_balance', BigInt(a.earnedBalance));
   }
 
-  // 3. Validators. registerValidator handles the earned->locked transfer
-  // + audit log. Pass now=genesisTimestamp so timestamps stay deterministic,
-  // and atHeight 0: the genesis block seats them, so they sign from block 1.
+  // 3. The founders' computers. atHeight 0: the genesis block seats them, so
+  // they sign from block 1.
   for (const a of spec.accounts) {
     if (!a.validator) continue;
     const id = deriveAccountId(a.publicKey);
@@ -600,7 +583,6 @@ function applyAccountGenesis(db: DatabaseSync, spec: GenesisSpec, genesis: Block
       accountId: id,
       nodePublicKey: a.validator.nodePublicKey,
       vrfPublicKey: a.validator.vrfPublicKey,
-      stake: BigInt(a.validator.stake),
       now: spec.genesisTimestamp,
       atHeight: 0,
     });

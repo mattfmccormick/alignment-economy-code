@@ -107,7 +107,7 @@ function setupNodeDb(specs: ValidatorSpec[]): {
       accountId: spec.accountId,
       nodePublicKey: spec.identity.publicKey,
       vrfPublicKey: spec.vrfPublicKey,
-      stake: pts(200),
+      now: 1_000, // the same on every node
     });
   }
   return { db, set: new SqliteValidatorSet(db) };

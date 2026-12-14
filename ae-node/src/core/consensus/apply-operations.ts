@@ -43,11 +43,10 @@ import {
   type AccountRegistration,
 } from '../account-registration.js';
 import { applyValidatorChange, type ValidatorChange } from './validator-change.js';
-import { applyValidatorLiveness } from './validator-liveness.js';
+import { settleSeats } from './seats.js';
 import type { CommitCertificate } from './commit-certificate.js';
 import { applyEquivocationEvidence, type EquivocationEvidence } from './equivocation-evidence.js';
 import { applyParamChange, type ParamChange } from './param-change.js';
-import { releaseMaturedUnbonding } from './unbonding.js';
 import { applyVouchOperation, type VouchOperation } from '../../verification/vouch-operation.js';
 import { applyMinerOperation, type MinerOperation } from '../../mining/miner-operation.js';
 import {
@@ -66,7 +65,6 @@ import type { CourtOperation } from '../../court/court-operation.js';
 import { applyCourtOperation, pruneClosedCaseArguments } from '../../court/case-apply.js';
 import { newCourtSweepBudget, openCaseIdsInOrder, stepCourtCase } from '../../court/sweep.js';
 import { pruneScoreHistory } from '../../court/jury.js';
-import { removeConvictedValidators } from '../../court/settlement.js';
 import { isCourtPoolOperation, MAX_COURT_POOL_OPS_PER_BLOCK } from '../../court/court-operation.js';
 
 export type OperationLane =
@@ -76,9 +74,8 @@ export type OperationLane =
   | 'miner'
   | 'panel'
   | 'tagging'
-  | 'validator_liveness'
+  | 'seats'
   | 'evidence'
-  | 'validator_unbonding'
   | 'param_change'
   | 'court';
 
@@ -200,8 +197,7 @@ export interface BlockOperations {
   courtOperations?: CourtOperation[] | null;
   /**
    * The parent block's commit certificate, as sealed into this block's hash.
-   * Read last, to record which validators signed and remove any that have
-   * been offline too long (validator-liveness.ts).
+   * Read last, to record which computers signed (seats.ts settleSeats).
    */
   parentCertificate?: CommitCertificate | null;
 }
@@ -212,13 +208,11 @@ export interface BlockOperations {
  * (runner) so the two can never drift apart again.
  *
  * Order matters and is the same on every node:
- *   1. double-sign evidence: slash, remove, jail. First, so a validator that
- *      tries to deregister in the same block it is caught is slashed before
- *      its stake unlocks (its deregistration then skips: it is already out)
+ *   1. double-sign evidence: jail
  *   2. court operations, in shipped order. Before every lane that could move
  *      a defendant's savings, so the freeze holds from the filing block on
- *      (a vouch pulled in the filing block is held, a validator stake refused)
- *   3. validator changes (after transactions, so stakes see settled balances)
+ *      (a vouch pulled in the filing block is held)
+ *   3. validator changes: computers enrolled, going on duty, going off
  *   3. vouches
  *   4. miner sign-ups (before panels, which read the miner set)
  *   5. verification panels, then the deadline sweep (expired panels) and
@@ -228,15 +222,9 @@ export interface BlockOperations {
  *   7. the court sweep: every case whose deadline this block passes takes its
  *      next step (jury draw, end of voting, verdict, settlement), one case per
  *      savepoint
- *   8. validator liveness: who signed the parent block, and removal of any
- *      validator silent for a full day (after the block's own validator
- *      changes, so a validator that deregistered here is not also removed)
- *   8. unbonding release: stake of validators that left the set more than
- *      consensus.evidence_max_age_blocks ago goes back to earned
- *      (unbonding.ts). Any order would do (evidence that could still slash a
- *      record and the release of that record can never both apply in one
- *      block), but last reads plainly: nothing is released in the block that
- *      could still have slashed it.
+ *   8. the seats: who signed the parent block, and who votes from the next
+ *      block on (seats.ts settleSeats). Last, so it sees what the rest of the
+ *      block did: a new miner, a score, a verdict, a computer going off.
  *
  * Protocol parameter changes are not here: they go through
  * applyBlockParamChanges after the block's fee distribution.
@@ -253,7 +241,7 @@ export function applyBlockOperations(
       'evidence',
       () => `double-sign by ${String(ev?.first?.validatorAccountId).slice(0, 12)} at ${String(ev?.first?.height)}`,
       height,
-      () => applyEquivocationEvidence(db, ev, height, blockTimestampSec),
+      () => applyEquivocationEvidence(db, ev, height),
     );
   }
   let courtPoolOps = 0;
@@ -310,21 +298,9 @@ export function applyBlockOperations(
   }
   applyOrSkip(db, 'court', 'court argument pruning', height, () => pruneClosedCaseArguments(db, blockTimestampSec));
   applyOrSkip(db, 'court', 'court score history pruning', height, () => pruneScoreHistory(db));
-  // A validator found not human leaves the set once that is safe (after this
-  // block's validator changes, so a validator joining here counts; before
-  // liveness, which reads the set this leaves).
-  applyOrSkip(db, 'court', 'court validator removals', height, () => removeConvictedValidators(db, blockTimestampSec, ops.parentCertificate));
-  if (ops.parentCertificate) {
-    const cert = ops.parentCertificate;
-    applyOrSkip(db, 'validator_liveness', `parent cert ${cert.height}`, height, () =>
-      applyValidatorLiveness(db, cert, height, blockTimestampSec),
-    );
-  }
-  // Every block: an unbonding window ends with the chain's height, not with
-  // anything a block carries.
-  applyOrSkip(db, 'validator_unbonding', 'unbonding release', height, () =>
-    releaseMaturedUnbonding(db, height, blockTimestampSec),
-  );
+  // Every block: computers go quiet with the chain's height, not with anything
+  // a block carries.
+  applyOrSkip(db, 'seats', 'who votes next', height, () => settleSeats(db, ops.parentCertificate, height, blockTimestampSec));
 }
 
 /**
@@ -334,11 +310,9 @@ export function applyBlockOperations(
  * day cycle runs AFTER this step on both paths, so a day boundary in the same
  * block already uses the new value.
  *
- * Approvals are counted against the validator set of the PARENT block (the
- * set that signed this block, recorded before any of this block's validator
- * changes, evidence or removals), never the set as this block leaves it: an
- * account that registers in this block cannot approve a change in it. See
- * param-change.ts.
+ * Approvals are counted against everyone whose computer was on duty within the
+ * last 30 days (seats.ts rulesElectorate), never one that first came on duty in
+ * this very block. See param-change.ts.
  */
 export function applyBlockParamChanges(
   db: DatabaseSync,

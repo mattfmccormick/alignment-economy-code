@@ -1,12 +1,5 @@
-// Offline validators are removed, and nothing trusts a peer's word about a
-// block.
-//
-// Offline removal: before this there was no way to remove a validator whose
-// machine went away for good, because deregistering needs the validator's own
-// signature. Now every node reads who signed each block from the certificate
-// sealed into the next block, and a validator absent for a full day (and at
-// least OFFLINE_REMOVAL_MIN_BLOCKS blocks) leaves the active set with its stake
-// unlocked.
+// Nothing trusts a peer's word about a block. (A computer that goes silent is
+// left out of the voting: seats.test.ts.)
 //
 // Block trust:
 //   - a block's contents must match its hash before a validator stashes it or
@@ -23,19 +16,11 @@ import { proveTestBlock, testVrfPublicKey } from './helpers/block-vrf.js';
 import { initializeSchema } from '../src/db/schema.js';
 import { seedParams } from '../src/config/params.js';
 import { runTransaction } from '../src/db/connection.js';
-import { createAccount, getAccount } from '../src/core/account.js';
+import { createAccount } from '../src/core/account.js';
 import { PRECISION } from '../src/core/constants.js';
 import { generateNodeIdentity, type NodeIdentity } from '../src/network/node-identity.js';
-import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js';
 import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
 import { registerValidator } from '../src/core/consensus/registration.js';
-import { getJail } from '../src/core/consensus/jail.js';
-import { listUnbonding, releaseMaturedUnbonding, unbondingWindowBlocks } from '../src/core/consensus/unbonding.js';
-import {
-  applyValidatorLiveness,
-  OFFLINE_REMOVAL_AFTER_SEC,
-  OFFLINE_REMOVAL_MIN_BLOCKS,
-} from '../src/core/consensus/validator-liveness.js';
 import { applyBlockOperations } from '../src/core/consensus/apply-operations.js';
 import { signVote } from '../src/core/consensus/votes.js';
 import { chainDomainFor } from '../src/core/consensus/chain-domain.js';
@@ -45,12 +30,10 @@ import {
   computeCertHash,
   type CommitCertificate,
 } from '../src/core/consensus/commit-certificate.js';
-import { computeStateRoot } from '../src/core/state-root.js';
 import { lowerRegistrationPow, testRegistration } from './helpers/registration.js';
 import {
   createGenesisBlock,
   createBlock,
-  blockStore,
   computeBlockHash,
   computeMerkleRoot,
 } from '../src/core/block.js';
@@ -88,7 +71,6 @@ function seatValidators(db: DatabaseSync, count: number): Handle[] {
       accountId: a.account.id,
       nodePublicKey: identity.publicKey,
       vrfPublicKey: testVrfPublicKey(a.account.id),
-      stake: pts(200),
       now: 1_700_000_000,
     });
     out.push({ accountId: a.account.id, identity });
@@ -96,159 +78,7 @@ function seatValidators(db: DatabaseSync, count: number): Handle[] {
   return out;
 }
 
-/** A certificate shape listing who signed; liveness reads only the signers. */
-function certSignedBy(height: number, signers: Handle[]): CommitCertificate {
-  const blockHash = `block-${height}`;
-  return {
-    height,
-    round: 0,
-    blockHash,
-    precommits: signers.map((s) => ({
-      kind: 'precommit' as const,
-      height,
-      round: 0,
-      blockHash,
-      validatorAccountId: s.accountId,
-      validatorPublicKey: s.identity.publicKey,
-      timestamp: 0,
-      signature: 'sig',
-    })),
-  } as unknown as CommitCertificate;
-}
-
 const T0 = 1_700_000_000;
-
-describe('offline validator removal', () => {
-  it('removes a validator unseen for a day and 500+ blocks; its stake unbonds, with no penalty', () => {
-    const db = freshDb();
-    const vals = seatValidators(db, 4);
-    const [a, b, c, gone] = vals;
-    const set = new SqliteValidatorSet(db);
-
-    // First block: everyone gets a starting record, nobody is removed.
-    assert.deepEqual(applyValidatorLiveness(db, certSignedBy(1, vals), 2, T0), []);
-
-    // A long stretch where `gone` never signs.
-    const height = 2 + OFFLINE_REMOVAL_MIN_BLOCKS + 10;
-    const early = applyValidatorLiveness(db, certSignedBy(height - 1, [a, b, c]), height, T0 + 3600);
-    assert.deepEqual(early, [], 'one hour is not long enough');
-
-    const removed = applyValidatorLiveness(
-      db,
-      certSignedBy(height, [a, b, c]),
-      height + 1,
-      T0 + OFFLINE_REMOVAL_AFTER_SEC + 60,
-    );
-    assert.deepEqual(removed, [gone.accountId]);
-    assert.equal(set.findByAccountId(gone.accountId)!.isActive, false);
-    assert.equal(set.activeCount(), 3);
-    // Going quiet is not a way to get the stake back early: it stays locked,
-    // and slashable, for the evidence window.
-    let acct = getAccount(db, gone.accountId)!;
-    assert.equal(acct.lockedBalance, pts(200), 'stake still locked while it unbonds');
-    assert.equal(acct.earnedBalance, pts(300));
-    assert.deepEqual(
-      listUnbonding(db, gone.accountId).map((u) => [u.amount, u.startedHeight, u.reason]),
-      [[pts(200), height + 1, 'offline']],
-    );
-    releaseMaturedUnbonding(db, height + 1 + unbondingWindowBlocks(db) + 1, T0 + 999_999);
-    acct = getAccount(db, gone.accountId)!;
-    assert.equal(acct.lockedBalance, 0n, 'unlocked after the window');
-    assert.equal(acct.earnedBalance, pts(500), 'no penalty');
-  });
-
-  it('a day of silence over only a few blocks is not enough evidence', () => {
-    const db = freshDb();
-    const vals = seatValidators(db, 4);
-    applyValidatorLiveness(db, certSignedBy(1, vals), 2, T0);
-    const removed = applyValidatorLiveness(
-      db,
-      certSignedBy(10, vals.slice(0, 3)),
-      11,
-      T0 + OFFLINE_REMOVAL_AFTER_SEC * 3,
-    );
-    assert.deepEqual(removed, []);
-  });
-
-  it('never shrinks the active set below three', () => {
-    const db = freshDb();
-    const vals = seatValidators(db, 3);
-    applyValidatorLiveness(db, certSignedBy(1, vals), 2, T0);
-    const h = 2 + OFFLINE_REMOVAL_MIN_BLOCKS * 4;
-    const removed = applyValidatorLiveness(db, certSignedBy(h, vals.slice(0, 2)), h + 1, T0 + OFFLINE_REMOVAL_AFTER_SEC * 5);
-    assert.deepEqual(removed, []);
-    assert.equal(new SqliteValidatorSet(db).activeCount(), 3);
-  });
-
-  it('a removed validator that registers again starts with a clean record', () => {
-    const db = freshDb();
-    const vals = seatValidators(db, 4);
-    const [a, b, c, gone] = vals;
-    applyValidatorLiveness(db, certSignedBy(1, vals), 2, T0);
-    const h = 2 + OFFLINE_REMOVAL_MIN_BLOCKS + 5;
-    const tRemove = T0 + OFFLINE_REMOVAL_AFTER_SEC + 1;
-    assert.deepEqual(applyValidatorLiveness(db, certSignedBy(h, [a, b, c]), h + 1, tRemove), [gone.accountId]);
-
-    const v = new SqliteValidatorSet(db).findByAccountId(gone.accountId)!;
-    // Removal for downtime jails it (consensus.jail_blocks): it cannot come
-    // straight back, only from the release height on.
-    const jail = getJail(db, gone.accountId)!;
-    assert.equal(jail.reason, 'downtime');
-    assert.equal(jail.jailedAtHeight, h + 1);
-    const rejoin = {
-      accountId: gone.accountId,
-      nodePublicKey: v.nodePublicKey,
-      vrfPublicKey: v.vrfPublicKey,
-      stake: pts(200),
-      now: tRemove + 10,
-    };
-    assert.throws(
-      () => registerValidator(db, { ...rejoin, atHeight: jail.jailedUntilHeight - 1 }),
-      /may not register again until block/,
-    );
-    registerValidator(db, { ...rejoin, atHeight: jail.jailedUntilHeight });
-    // Next block: it has not signed yet (it just rejoined), but it is not
-    // removed again on its stale record.
-    assert.deepEqual(applyValidatorLiveness(db, certSignedBy(h + 1, [a, b, c]), h + 2, tRemove + 20), []);
-    assert.equal(new SqliteValidatorSet(db).findByAccountId(gone.accountId)!.isActive, true);
-  });
-
-  it('two nodes applying the same blocks reach the same state, through applyBlockOperations', () => {
-    const run = () => {
-      const db = freshDb();
-      return { db, vals: seatValidators(db, 4) };
-    };
-    // Same accounts on both nodes: copy the first node's rows to the second.
-    const n1 = run();
-    const db2 = new DatabaseSync(':memory:');
-    db2.exec('PRAGMA foreign_keys = OFF');
-    initializeSchema(db2);
-    for (const table of ['accounts', 'validators', 'protocol_params', 'fee_pool', 'day_cycle_state']) {
-      db2.prepare(`DELETE FROM ${table}`).run();
-      const rows = n1.db.prepare(`SELECT * FROM ${table}`).all() as Record<string, unknown>[];
-      for (const r of rows) {
-        const cols = Object.keys(r);
-        db2
-          .prepare(`INSERT INTO ${table} (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`)
-          .run(...(cols.map((k) => r[k]) as never[]));
-      }
-    }
-    const [a, b, c] = n1.vals;
-    const blocks: Array<[CommitCertificate, number, number]> = [
-      [certSignedBy(1, n1.vals), 2, T0],
-      [certSignedBy(600, [a, b, c]), 601, T0 + OFFLINE_REMOVAL_AFTER_SEC + 5],
-    ];
-    for (const db of [n1.db, db2]) {
-      for (const [cert, h, ts] of blocks) {
-        runTransaction(db, () => applyBlockOperations(db, { parentCertificate: cert }, ts, h));
-      }
-    }
-    assert.equal(new SqliteValidatorSet(n1.db).activeCount(), 3);
-    assert.equal(computeStateRoot(n1.db), computeStateRoot(db2));
-    const live = (db: DatabaseSync) => db.prepare('SELECT * FROM validator_liveness ORDER BY account_id').all();
-    assert.deepEqual(live(n1.db), live(db2));
-  });
-});
 
 describe('block contents must match the hash', () => {
   function emptyBlock(prevHash: string, ts = 1_800_000_000): IncomingBlockPayload {
@@ -322,7 +152,6 @@ describe('catch-up sync needs proof each block was finalized', () => {
     const pm = new PeerManager(vals[0].identity, vals[0].accountId, 'sync-proof-genesis');
     const consensus = new BFTConsensus({
       validatorSet: set,
-      localAccountId: vals[0].accountId,
       localNodePublicKey: vals[0].identity.publicKey,
     });
     const sync = new ChainSync(db, pm, consensus, set);
@@ -408,14 +237,9 @@ describe('catch-up sync needs proof each block was finalized', () => {
 // ── Review fixes ───────────────────────────────────────────────────────
 
 import { generateKeyPair } from '../src/core/crypto.js';
-import {
-  signValidatorChangeRegister,
-  signValidatorChangeDeregister,
-  computeValidatorChangesHash,
-} from '../src/core/consensus/validator-change.js';
+import { computeValidatorChangesHash, signDuty } from '../src/core/consensus/validator-change.js';
 import { signMinerRegister, signMinerDeregister } from '../src/mining/miner-operation.js';
 import { getMinerByAccount } from '../src/mining/registration.js';
-import { rebaseValidatorStakes, deregisterValidator } from '../src/core/consensus/registration.js';
 import { checkBlockOperationSignatures } from '../src/network/block-validator.js';
 
 function signer(db: DatabaseSync, earnedPoints = 500) {
@@ -429,47 +253,7 @@ function commit(db: DatabaseSync, ops: Parameters<typeof applyBlockOperations>[1
   runTransaction(db, () => applyBlockOperations(db, ops, ts, h));
 }
 
-describe('old signed validator and miner changes cannot be replayed', () => {
-  it('a register replayed after a deregister is skipped', () => {
-    const db = freshDb();
-    seatValidators(db, 2); // others, so deregistering is allowed
-    const s = signer(db);
-    const keys = {
-      nodePublicKey: generateNodeIdentity().publicKey,
-      vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
-    };
-    const reg = signValidatorChangeRegister({
-      accountId: s.id, ...keys, stake: pts(200).toString(), timestamp: T0, accountPrivateKey: s.priv,
-    });
-    const dereg = signValidatorChangeDeregister({ accountId: s.id, timestamp: T0 + 10, accountPrivateKey: s.priv });
-    const set = new SqliteValidatorSet(db);
-    commit(db, { validatorChanges: [reg] }, T0 + 5);
-    assert.equal(set.findByAccountId(s.id)!.isActive, true);
-    commit(db, { validatorChanges: [dereg] }, T0 + 15);
-    assert.equal(set.findByAccountId(s.id)!.isActive, false);
-    commit(db, { validatorChanges: [reg] }, T0 + 20); // the replay
-    assert.equal(set.findByAccountId(s.id)!.isActive, false, 'old register must not re-seat it');
-    // Only the first seat's stake is locked (still unbonding); the replay
-    // locked nothing more.
-    assert.equal(getAccount(db, s.id)!.lockedBalance, pts(200), 'and must not lock more of its funds');
-    assert.equal(getAccount(db, s.id)!.earnedBalance, pts(300));
-  });
-
-  it('a change signed more than a day before the block is skipped', () => {
-    const db = freshDb();
-    const s = signer(db);
-    const reg = signValidatorChangeRegister({
-      accountId: s.id,
-      nodePublicKey: generateNodeIdentity().publicKey,
-      vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
-      stake: pts(200).toString(),
-      timestamp: T0,
-      accountPrivateKey: s.priv,
-    });
-    commit(db, { validatorChanges: [reg] }, T0 + 2 * 86_400);
-    assert.equal(new SqliteValidatorSet(db).findByAccountId(s.id), null);
-  });
-
+describe('old signed miner changes cannot be replayed', () => {
   it('a miner sign-up replayed after signing off is skipped', () => {
     const db = freshDb();
     const s = signer(db);
@@ -489,8 +273,10 @@ describe('block hashes commit to signatures and order', () => {
     const db = freshDb();
     const a = signer(db);
     const b = signer(db);
-    const mk = (s: ReturnType<typeof signer>) =>
-      signValidatorChangeDeregister({ accountId: s.id, timestamp: T0, accountPrivateKey: s.priv });
+    const mk = (s: ReturnType<typeof signer>) => {
+      const node = generateNodeIdentity();
+      return signDuty({ type: 'off', accountId: s.id, nodePublicKey: node.publicKey, nodeSecretKey: node.secretKey, seq: 1, height: 1, blockHash: 'ab'.repeat(32) });
+    };
     const ca = mk(a);
     const cb = mk(b);
     const otherSig = { ...ca, signature: (ca.signature[0] === 'a' ? 'b' : 'a') + ca.signature.slice(1) };
@@ -514,49 +300,6 @@ describe('block hashes commit to signatures and order', () => {
     assert.equal(checkBlockOperationSignatures(db, withReg).valid, true);
     const forged = { ...withReg, minerOperations: [{ ...op, timestamp: T0 + 1 }] };
     assert.equal(checkBlockOperationSignatures(db, forged).valid, false, 'tampered op');
-  });
-});
-
-describe('validator stakes follow the rebase', () => {
-  it('a validator can still deregister after a rebase below 1', () => {
-    const db = freshDb();
-    const vals = seatValidators(db, 2);
-    const v = vals[0];
-    // Simulate a rebase halving every locked balance and stake.
-    const acct = getAccount(db, v.accountId)!;
-    db.prepare('UPDATE accounts SET locked_balance = ? WHERE id = ?').run((acct.lockedBalance / 2n).toString(), v.accountId);
-    rebaseValidatorStakes(db, 1n, 2n);
-    assert.equal(new SqliteValidatorSet(db).findByAccountId(v.accountId)!.stake, pts(100));
-    deregisterValidator(db, { accountId: v.accountId, now: T0 });
-    assert.equal(new SqliteValidatorSet(db).findByAccountId(v.accountId)!.isActive, false);
-  });
-});
-
-describe('validators with a small proposing share get more time before removal', () => {
-  it('the block requirement follows the proposer weight share, within bounds', () => {
-    // Equal shares on a small network: the 500-block floor.
-    assert.equal(offlineRemovalRequiredBlocks(100n, 400n), OFFLINE_REMOVAL_MIN_BLOCKS);
-    // A 1-in-1,000 share: about 20 expected turns needs 20,000 blocks.
-    assert.equal(offlineRemovalRequiredBlocks(1n, 1000n), 20_000);
-    // A tiny share is capped, so a dark validator cannot linger for weeks.
-    assert.equal(offlineRemovalRequiredBlocks(1n, 1_000_000n), OFFLINE_REMOVAL_MAX_BLOCKS);
-    assert.equal(offlineRemovalRequiredBlocks(0n, 100n), OFFLINE_REMOVAL_MAX_BLOCKS);
-  });
-
-  it('uses the proposer weight the chain picks proposers by, not stake', () => {
-    const db = freshDb();
-    const vals = seatValidators(db, 4);
-    const small = vals[3];
-    // A tiny stake does not shrink its proposing share (that comes from miner
-    // accuracy, 100 for everyone here), so the normal threshold applies.
-    db.prepare('UPDATE validators SET stake = ? WHERE account_id = ?').run('1', small.accountId);
-    applyValidatorLiveness(db, certSignedBy(1, vals), 2, T0);
-    const others = vals.slice(0, 3);
-    const h = 2 + OFFLINE_REMOVAL_MIN_BLOCKS + 5;
-    assert.deepEqual(
-      applyValidatorLiveness(db, certSignedBy(h, others), h + 1, T0 + OFFLINE_REMOVAL_AFTER_SEC + 1),
-      [small.accountId],
-    );
   });
 });
 
@@ -643,9 +386,5 @@ import {
 } from '../src/tagging/tagging-operation.js';
 import { createBlock } from '../src/core/block.js';
 import { bindNetworkId } from '../src/core/network-id.js';
-import {
-  offlineRemovalRequiredBlocks,
-  OFFLINE_REMOVAL_MAX_BLOCKS,
-} from '../src/core/consensus/validator-liveness.js';
 import { deriveAccountId as deriveAccountIdFor } from '../src/core/crypto.js';
 import { chainDomain } from '../src/core/chain-domain.js';

@@ -444,7 +444,7 @@ export class FileSignerStateStore implements ISignerStateStore {
   private unreadable(detail: string): Error {
     return new Error(
       `The validator's signing record (${this.files.join(', ')}) cannot be read: ${detail}. It stops this ` +
-        'validator from signing two different votes for the same round, which costs its whole stake. Starting ' +
+        'validator from signing two different votes for the same round, which puts it off duty for a month. Starting ' +
         'without it is only safe if this node has not voted in the last few minutes of the chain: stop it, wait ' +
         'until the chain has moved on by a block, delete those files, and start again.',
     );
@@ -646,7 +646,7 @@ export class FileSignerStateStore implements ISignerStateStore {
  * "Only validator" alone is not enough to advise deleting: it is read from
  * this same database, which was reset, so validators added since are not in
  * it. A node told to delete its record there would sign blocks it already
- * signed differently, and lose its whole stake.
+ * signed differently, and be put off duty for a month.
  *
  * Returns null when the record is not ahead.
  */
@@ -680,7 +680,7 @@ export function signerRecordAheadOfChain(input: {
       `${intro} Signing is paused until this node has synced past height ${lastHeight} from its peers; it ` +
       'follows the chain meanwhile. Do NOT delete the record if any other computer has ever run this chain: ' +
       'the record is what stops this key signing a second, different vote for a height it already voted on, ' +
-      'which costs its whole stake (and this database, being older, may not know every validator). Delete ' +
+      'which puts it off duty for a month (and this database, being older, may not know every validator). Delete ' +
       `${files} only if this chain is private to this one computer and you reset it on purpose` +
       (input.onlyValidator
         ? '; then also set "soloNetwork": true in the config file so the node says so itself next time.'
@@ -766,7 +766,7 @@ export class SignerGuard implements ISignerGuard {
       throw new Error(
         `The validator's signing record cannot be trusted: ${recovery?.file}: ${recovery?.detail}, and the other ` +
           'copy holds nothing signed on this chain, so there is no telling what the lost save held. It stops this ' +
-          'validator from signing two different votes for the same round, which costs its whole stake. Starting ' +
+          'validator from signing two different votes for the same round, which puts it off duty for a month. Starting ' +
           'without it is only safe if this node has not voted in the last few minutes of the chain: stop it, wait ' +
           'until the chain has moved on by a block, delete both copies, and start again.',
       );
@@ -817,7 +817,7 @@ export class SignerGuard implements ISignerGuard {
           'bft',
           `${what} This validator treats the save that copy should have held as sent: ${resume}. Never restore ` +
             'the signing record from a backup: an old copy lets the key sign again where it already signed, which ' +
-            'costs its whole stake (and two copies restored together cannot be detected at all).',
+            'puts it off duty for a month (and two copies restored together cannot be detected at all).',
         );
         break;
       default:

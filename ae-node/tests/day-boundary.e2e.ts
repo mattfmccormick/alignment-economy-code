@@ -148,7 +148,6 @@ describe('Day boundary on a running multi-node chain', () => {
       validatorCount: 2,
       names: ['validator-1', 'validator-2'],
       initialEarnedDisplay: 5000,
-      stakeDisplay: 200,
     });
     const genesisDir = mkdtempSync(join(tmpdir(), 'dayb-genesis-'));
     tempDirs.push(genesisDir);

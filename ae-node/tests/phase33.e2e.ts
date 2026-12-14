@@ -60,7 +60,7 @@ function setupValidatorDb(identity: NodeIdentity): {
     accountId,
     nodePublicKey: identity.publicKey,
     vrfPublicKey: identity.vrf?.publicKey ?? Ed25519VrfProvider.generateKeyPair().publicKey,
-    stake: pts(200),
+    now: 1_000, // the same on every node
   });
   createGenesisBlock(db);
   db.close();
@@ -145,24 +145,6 @@ describe('Phase 33: Runner-level BFT integration', () => {
     assert.ok(runner.getBftBlockProducer(), 'an observer still follows rounds to commit blocks');
     assert.equal(runner.getP2PNode().consensus.isLocalValidator(), false);
     assert.equal(runner.getP2PNode().consensus.canProduceBlock(), false);
-  });
-
-  it('nodeId that differs from bftLocalAccountId is refused', () => {
-    // The key file holds the VRF key pair too: it proves the blocks this node proposes.
-    const id = { ...generateNodeIdentity(), vrf: Ed25519VrfProvider.generateKeyPair() };
-    const setup = setupValidatorDb(id);
-    tempDirs.push(setup.dir);
-    const nodeKeyPath = join(setup.dir, 'node-key.json');
-    writeFileSync(nodeKeyPath, JSON.stringify(id), { mode: 0o600 });
-
-    const runner = new AENodeRunner({
-      ...baseConfig(setup.dbPath),
-      nodeId: 'some-other-name',
-      bftLocalAccountId: setup.accountId,
-      nodeKeyPath,
-    });
-    runners.push(runner);
-    assert.throws(() => runner.start(), /nodeId must equal bftLocalAccountId/);
   });
 
   it('an empty database with no genesis file is refused (no throwaway chain)', () => {

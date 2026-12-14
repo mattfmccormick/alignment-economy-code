@@ -22,7 +22,7 @@ import { signPanelWithdraw, verifyPanelOperation } from '../src/verification/pan
 import { signProductRegister, verifyTaggingOperation } from '../src/tagging/tagging-operation.js';
 import { signCourtOperation, verifyCourtOperation, type CourtOperation } from '../src/court/court-operation.js';
 import { newProposalId, signParamApproval, verifyParamApproval } from '../src/core/consensus/param-change.js';
-import { signValidatorChangeRegister, verifyValidatorChange } from '../src/core/consensus/validator-change.js';
+import { signDuty, signSeatConsent, signValidatorEnroll, verifyValidatorChange } from '../src/core/consensus/validator-change.js';
 import { signInheritanceClaim, verifyInheritanceClaim } from '../src/core/inheritance.js';
 import {
   signAccountRegistration,
@@ -32,7 +32,7 @@ import {
 import { signVote, verifyVote } from '../src/core/consensus/votes.js';
 import { signProposal, verifyProposal } from '../src/core/consensus/proposal.js';
 import { createMessage, verifyMessage, buildHandshake, verifyHandshake } from '../src/network/messages.js';
-import { generateNodeIdentity, signNodeMessage, verifyNodeMessage } from '../src/network/node-identity.js';
+import { generateNodeIdentity, generateVrfKeyPair, signNodeMessage, verifyNodeMessage } from '../src/network/node-identity.js';
 import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js';
 import { buildGenesisSet } from '../src/node/genesis-init.js';
 import { validateGenesisSpec } from '../src/node/genesis-config.js';
@@ -117,17 +117,20 @@ describe('ML-DSA signatures and keys have exactly one accepted spelling', () => 
     refusesCopies(sig, (s) => verifyParamApproval(what, s, alice.publicKey));
   });
 
-  it('validator register and deregister intents', () => {
-    const change = signValidatorChangeRegister({
-      accountId: aliceId,
-      nodePublicKey: 'ab'.repeat(32),
-      vrfPublicKey: 'cd'.repeat(32),
-      stake: '100',
-      timestamp: TS,
-      accountPrivateKey: alice.privateKey,
-      domain: DOMAIN,
-    });
-    refusesCopies(change.signature, (s) => verifyValidatorChange({ ...change, signature: s }, alice.publicKey, DOMAIN));
+  it('enrolling a computer, and its messages on and off duty', () => {
+    const node = generateNodeIdentity();
+    const consent = signSeatConsent({ accountId: aliceId, node, vrf: generateVrfKeyPair(), timestamp: TS, domain: DOMAIN });
+    const enroll = signValidatorEnroll({ accountId: aliceId, accountPrivateKey: alice.privateKey, consent, domain: DOMAIN });
+    refusesCopies(enroll.signature, (s) => verifyValidatorChange({ ...enroll, signature: s }, alice.publicKey, DOMAIN));
+    refusesCopies(enroll.nodeSignature, (s) =>
+      verifyValidatorChange(
+        signValidatorEnroll({ accountId: aliceId, accountPrivateKey: alice.privateKey, consent: { ...consent, nodeSignature: s }, domain: DOMAIN }),
+        alice.publicKey,
+        DOMAIN,
+      ),
+    );
+    const off = signDuty({ type: 'off', accountId: aliceId, nodePublicKey: node.publicKey, nodeSecretKey: node.secretKey, seq: 1, height: 1, blockHash: 'ab'.repeat(32), domain: DOMAIN });
+    refusesCopies(off.signature, (s) => verifyValidatorChange({ ...off, signature: s }, alice.publicKey, DOMAIN));
   });
 
   it('inheritance claims', () => {
@@ -148,7 +151,6 @@ describe('ML-DSA signatures and keys have exactly one accepted spelling', () => 
       validatorCount: 1,
       names: ['validator-1'],
       initialEarnedDisplay: 5000,
-      stakeDisplay: 200,
       genesisTimestamp: TS,
       protocolParams: { ...SMALL_NETWORK_PARAMS },
     });

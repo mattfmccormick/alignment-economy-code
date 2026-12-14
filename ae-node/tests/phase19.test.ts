@@ -2,8 +2,8 @@
 //
 // Two pure-function selectors live in src/core/consensus/proposer-selection.ts:
 //
-//   1. selectProposer(validators, height, seed) — deterministic, stake-
-//      weighted. Same family as Tendermint. Every node computes the same
+//   1. selectProposer(validators, height, seed): deterministic, weighted by
+//      proposerWeight. Same family as Tendermint. Every node computes the same
 //      proposer for the same (height, seed).
 //   2. selectProposerByVrf(validators, vrfOutputs) — pre-built for a
 //      future Algorand-style commit-reveal lottery; picks the validator
@@ -11,8 +11,8 @@
 //
 // This suite verifies:
 //   - Determinism (same inputs → same proposer, every time)
-//   - Edge cases (empty set, single validator, zero-stake fallback)
-//   - Stake-weighted distribution holds across many heights
+//   - Edge cases (empty set, single validator, zero-weight fallback)
+//   - The weighted distribution holds across many heights
 //   - Different seeds shift the distribution
 //   - VRF lowest-value picks correctly, skips missing submissions, ties
 //     broken by accountId
@@ -25,12 +25,12 @@ import {
 } from '../src/core/consensus/proposer-selection.js';
 import type { ValidatorInfo } from '../src/core/consensus/IValidatorSet.js';
 
-function makeValidator(accountId: string, stake: bigint): ValidatorInfo {
+function makeValidator(accountId: string, proposerWeight: bigint): ValidatorInfo {
   return {
     accountId,
     nodePublicKey: `node-${accountId}`,
     vrfPublicKey: `vrf-${accountId}`,
-    stake,
+    proposerWeight,
     isActive: true,
     registeredAt: 0,
     deregisteredAt: null,
@@ -53,7 +53,7 @@ describe('Phase 19: Block proposer selection', () => {
     }
   });
 
-  it('falls back to round-robin when all stakes are zero', () => {
+  it('falls back to round-robin when all weights are zero', () => {
     const vs = [makeValidator('a', 0n), makeValidator('b', 0n), makeValidator('c', 0n)];
     // Round-robin by sorted accountId: a, b, c → height 0=a, 1=b, 2=c, 3=a, ...
     const sorted = ['a', 'b', 'c'];
@@ -64,8 +64,6 @@ describe('Phase 19: Block proposer selection', () => {
   });
 
   it('throws on a negative selection weight', () => {
-    // A negative stake becomes a negative weight (no proposerWeight set, so
-    // selection falls back to stake). Either way it must be rejected.
     const vs = [makeValidator('a', 100n), makeValidator('b', -1n)];
     assert.throws(() => selectProposer(vs, 1, 'seed'), /negative weight/);
   });
@@ -99,9 +97,9 @@ describe('Phase 19: Block proposer selection', () => {
     }
   });
 
-  // ── Stake weighting ──────────────────────────────────────────────────
+  // ── Weighting ────────────────────────────────────────────────────────
 
-  it('stake-weighted distribution is roughly proportional over many heights', () => {
+  it('the distribution is roughly proportional to the weights over many heights', () => {
     // 80/20 split: alice has 80%, bob has 20%
     const vs = [makeValidator('alice', 800n), makeValidator('bob', 200n)];
     const N = 2000;
@@ -126,7 +124,7 @@ describe('Phase 19: Block proposer selection', () => {
     );
   });
 
-  it('equal stake gives roughly equal selection rates', () => {
+  it('equal weight gives roughly equal selection rates', () => {
     const vs = [
       makeValidator('a', 100n),
       makeValidator('b', 100n),
@@ -175,7 +173,7 @@ describe('Phase 19: Block proposer selection', () => {
     for (let h = 0; h < 20; h++) {
       distinct.add(selectProposer(vs, h, 'shared-seed')!.accountId);
     }
-    // With 2 validators across 20 heights and equal stake we should
+    // With 2 validators across 20 heights and equal weight we should
     // definitely see both.
     assert.equal(distinct.size, 2);
   });

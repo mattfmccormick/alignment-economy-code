@@ -39,14 +39,12 @@
 //     (validateParamChange) and of the type the code reads (paramValueProblem);
 //   - the block is at or before the expiry height, and not too far before it;
 //   - the setting still holds the previous value the approvals name;
-//   - every approval is from a different validator in the PARENT block's
-//     validator set (the set that signed this block, recorded before any of
-//     this block's validator changes, evidence or removals), and its signature
-//     verifies;
-//   - the approvers are more than two thirds of that set by COUNT and hold
-//     more than two thirds of its stake. Consensus counts heads, and stake is
-//     self-chosen with no cap, so stake alone would let one rich account
-//     decide; both must agree;
+//   - every approval is from a different person whose computer is on duty, or
+//     was within the last 30 days (seats.ts rulesElectorate), and its signature
+//     verifies. Not only the computers voting on blocks at the moment: at
+//     night that can be a single one, which would then rewrite the rules by
+//     itself. One that first came on duty in this very block does not count;
+//   - the approvers are more than two thirds of them. One person, one voice;
 //   - the proposal id has never applied before on this chain.
 // Otherwise it is skipped, the same way on every node, and stays recorded in
 // the block. A malformed change (wrong field types, too many approvals) makes
@@ -64,9 +62,7 @@ import { getNetworkId } from '../network-id.js';
 import { canonicalParamJson, paramValueProblem, validateParamChange } from '../../config/governance.js';
 import { getParam, isParamProposalApplied, writeParamFromChain } from '../../config/params.js';
 import { getAccount } from '../account.js';
-import { SqliteValidatorSet } from './SqliteValidatorSet.js';
-import { SqliteBlockStore } from '../stores/SqliteBlockStore.js';
-import type { ValidatorInfo } from './IValidatorSet.js';
+import { rulesElectorate } from './seats.js';
 import { logger } from '../../node/logger.js';
 
 export const PARAM_CHANGE_PREFIX = 'ae-param-change-v2';
@@ -288,19 +284,13 @@ export function computeParamChangesHash(changes: ParamChange[]): string {
 }
 
 export interface ParamChangeCheckOptions {
-  /**
-   * The block the change would apply in. The apply lane passes the block being
-   * applied: approvals are then counted against the validator set recorded for
-   * that height (the parent block's set). Left out (the API and gossip asking
-   * "would this apply in the next block?"), the next height and the live set,
-   * which is the set that will sign the next block.
-   */
+  /** The block the change would apply in. Left out (the API and gossip asking beforehand), the next one. */
   blockHeight?: number;
 }
 
 /**
  * Why `change` cannot apply against current chain state, or null. Reads only
- * chain state (params, the validator-set record, accounts, applied proposal
+ * chain state (params, the seats, accounts, applied proposal
  * ids, the network id and genesis hash), so every node gives the same answer
  * at the same point in the chain. Used by the apply lane (skip) and by the API
  * and gossip (refuse to queue).
@@ -343,21 +333,11 @@ export function paramChangeProblem(
   const genesisHash = getChainGenesisHash(db);
   if (!genesisHash) return 'this database has no genesis block, so no approval can verify';
 
-  let voters: ValidatorInfo[];
-  if (opts.blockHeight !== undefined) {
-    const snapshot = new SqliteBlockStore(db).findValidatorSnapshot(opts.blockHeight);
-    if (!snapshot) return `no validator-set record for block ${opts.blockHeight}`;
-    voters = snapshot.filter((v) => v.isActive);
-  } else {
-    voters = new SqliteValidatorSet(db).listActive();
-  }
-  const votersById = new Map(voters.map((v) => [v.accountId, v]));
-  const totalStake = voters.reduce((sum, v) => sum + v.stake, 0n);
-  if (voters.length === 0 || totalStake <= 0n) return 'the validators hold no stake, so nothing can approve a change';
+  const voters = new Set(rulesElectorate(db, height).map((s) => s.accountId));
+  if (voters.size === 0) return 'nobody has been on duty, so nobody can approve a change';
 
   const signed = paramApprovalInputFor(change, getNetworkId(db), genesisHash);
   const seen = new Set<string>();
-  let approvedStake = 0n;
   for (const approval of change.approvals) {
     const id = approval.validatorAccountId;
     // A repeated signer is refused outright rather than counted once: a
@@ -365,21 +345,16 @@ export function paramChangeProblem(
     // hide that.
     if (seen.has(id)) return `validator ${id} approves more than once`;
     seen.add(id);
-    const validator = votersById.get(id);
-    if (!validator) return `${id} is not an active validator (in the set that signs this block)`;
+    if (!voters.has(id)) return `${id} has no say in this change: that takes a computer that was on duty in the last 30 days, and may still be`;
     const account = getAccount(db, id);
     if (!account) return `validator ${id} has no account`;
     if (!verifyParamApproval(signed, approval.signature, account.publicKey)) {
       return `the approval from ${id} does not verify for this network, genesis, proposal, key, values and expiry`;
     }
-    approvedStake += validator.stake;
   }
-  // Strictly more than two thirds, in whole numbers, by count AND by stake.
-  if (seen.size * 3 <= voters.length * 2) {
-    return `approvals come from ${seen.size} of ${voters.length} validators; more than two thirds of the validators must approve`;
-  }
-  if (approvedStake * 3n <= totalStake * 2n) {
-    return `approvals hold ${approvedStake} of ${totalStake} validator stake; more than two thirds is needed`;
+  // Strictly more than two thirds, in whole numbers.
+  if (seen.size * 3 <= voters.size * 2) {
+    return `approvals come from ${seen.size} of ${voters.size} people whose computers keep the record; more than two thirds must approve`;
   }
   return null;
 }

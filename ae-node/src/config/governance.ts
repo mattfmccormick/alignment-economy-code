@@ -121,10 +121,10 @@ export const PARAM_GOVERNANCE: Record<string, ParamSpec> = {
 
   // ── Consensus punishment (Bounded) ────────────────────────────────
 
-  'consensus.double_sign_slash_percent':   { class: 'bounded', low: 5, high: 100, genesisLow: 0, description: 'Share of locked stake slashed for double-signing (%)' },
-  'consensus.jail_blocks':                 { class: 'bounded', low: 360, high: 3_153_600, genesisLow: 0, integer: true, description: 'Blocks a removed validator waits before it may register again' },
-  'consensus.evidence_max_age_blocks':     { class: 'bounded', low: 100, high: 518_400, genesisLow: 1, integer: true, description: 'Oldest double-sign evidence (in blocks) a block may carry; also how long a departed validator\'s stake stays locked' },
-  'consensus.validator_min_percent_human': { class: 'bounded', low: 50, high: 100, genesisLow: 0, description: 'Minimum percent-human score to register as a validator' },
+  'consensus.jail_blocks':                 { class: 'bounded', low: 8640, high: 3_153_600, genesisLow: 0, integer: true, description: 'Blocks a computer stays off duty after signing two different blocks' },
+  'consensus.max_active_validators':       { class: 'bounded', low: 4, high: 500, integer: true, description: 'Most computers that vote on blocks at once' },
+  'consensus.evidence_max_age_blocks':     { class: 'bounded', low: 100, high: 518_400, genesisLow: 1, integer: true, description: 'Oldest double-sign evidence (in blocks) a block may carry' },
+  'consensus.validator_min_percent_human': { class: 'bounded', low: 50, high: 100, genesisLow: 0, description: 'Minimum percent-human score for a computer on duty' },
 
   // ── Blockchain & Infrastructure ───────────────────────────────────
 

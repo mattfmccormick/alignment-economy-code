@@ -70,6 +70,9 @@ export type MessageType =
   // block. Receivers check before queueing; nothing applies until commit.
   | 'new_param_change'
   | 'new_evidence'
+  // A computer that is enrolled, or says that it goes on or off duty
+  // (core/consensus/validator-change.ts). Same rules.
+  | 'new_validator_change'
   | 'get_blocks'
   | 'blocks'
   | 'ping'

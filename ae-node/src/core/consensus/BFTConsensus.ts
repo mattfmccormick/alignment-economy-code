@@ -12,15 +12,8 @@ export interface BFTConsensusConfig {
   /** Live validator-set view (typically backed by SqliteValidatorSet). */
   validatorSet: IValidatorSet;
   /**
-   * This node's account id (used to ask "am I a validator? am I the proposer?").
-   * Unset on an observer, which is never either.
-   */
-  localAccountId?: string;
-  /**
-   * This node's Ed25519 P2P / node-identity publicKey. Used by canProduceBlock
-   * to confirm the registered validator's nodePublicKey matches our own —
-   * defeats the case where an account id was registered but the keypair
-   * was rotated and the current node holds the new key.
+   * This node's Ed25519 node-identity public key. Whether the node is a
+   * validator, and for whom, is which seat holds this key right now.
    */
   localNodePublicKey: string;
   /** Initial chain head. Defaults to 0 (genesis). */
@@ -41,7 +34,6 @@ export interface BFTConsensusConfig {
 
 export class BFTConsensus implements IConsensusEngine {
   private readonly validators: IValidatorSet;
-  private readonly localAccountId: string;
   private readonly localNodePublicKey: string;
   private latestHeight: number;
   private latestSeed: string;
@@ -49,7 +41,6 @@ export class BFTConsensus implements IConsensusEngine {
 
   constructor(config: BFTConsensusConfig) {
     this.validators = config.validatorSet;
-    this.localAccountId = config.localAccountId ?? '';
     this.localNodePublicKey = config.localNodePublicKey;
     this.latestHeight = config.initialHeight ?? 0;
     this.latestSeed = config.initialSeed ?? '';
@@ -58,31 +49,16 @@ export class BFTConsensus implements IConsensusEngine {
 
   // ── Block production ────────────────────────────────────────────────
 
-  /**
-   * True iff selectProposer for height `latestHeight + 1` lands on this
-   * local validator AND the registered nodePublicKey matches our own
-   * (catches the rotated-key case).
-   *
-   * Returns false when:
-   *   - the active validator set is empty
-   *   - the proposer is a different validator
-   *   - we're not in the active set at all
-   *   - our registered nodePublicKey doesn't match localNodePublicKey
-   */
+  /** Does selectProposer for height `latestHeight + 1` land on this computer? */
   canProduceBlock(): boolean {
-    if (!this.localAccountId) return false;
-    const proposer = this.getNextProposer();
-    if (!proposer) return false;
-    if (proposer.accountId !== this.localAccountId) return false;
-    if (proposer.nodePublicKey !== this.localNodePublicKey) return false;
-    return true;
+    return this.getNextProposer()?.nodePublicKey === this.localNodePublicKey;
   }
 
   /**
    * Validate that the producer of a received block is allowed.
    *
-   * For BFT: the producer must be in the active validator set AND their
-   * wire publicKey must match the publicKey they registered. We do NOT
+   * For BFT: the sender's key must be the node key of an active validator.
+   * (Its name is only what it calls itself, see peer.ts.) We do NOT
    * enforce proposer-for-this-specific-height here because the existing
    * IConsensusEngine signature doesn't carry the block height. Block-
    * validator integration (Session 19) adds the height-aware check via
@@ -90,13 +66,9 @@ export class BFTConsensus implements IConsensusEngine {
    *
    * `producerPublicKey` is required for BFT — passing undefined fails.
    */
-  validateBlockProducer(blockProducerId: string, producerPublicKey?: string): boolean {
+  validateBlockProducer(_blockProducerId: string, producerPublicKey?: string): boolean {
     if (!producerPublicKey) return false;
-    const validator = this.validators.findByAccountId(blockProducerId);
-    if (!validator) return false;
-    if (!validator.isActive) return false;
-    if (validator.nodePublicKey !== producerPublicKey) return false;
-    return true;
+    return this.validators.findByNodePublicKey(producerPublicKey)?.isActive === true;
   }
 
   // ── Conflict resolution ─────────────────────────────────────────────
@@ -138,18 +110,14 @@ export class BFTConsensus implements IConsensusEngine {
     return this.validators.listActive().map((v) => v.accountId);
   }
 
-  /** Floor(2N/3) + 1 over the active set. */
+  /** How many of the active set must sign (quorum.ts). */
   quorumSize(): number {
     return this.validators.quorumCount();
   }
 
   /** True iff this node is in the active validator set. */
   isLocalValidator(): boolean {
-    if (!this.localAccountId) return false;
-    const me = this.validators.findByAccountId(this.localAccountId);
-    if (!me) return false;
-    if (!me.isActive) return false;
-    return me.nodePublicKey === this.localNodePublicKey;
+    return this.validators.findByNodePublicKey(this.localNodePublicKey)?.isActive === true;
   }
 
   /**

@@ -181,7 +181,7 @@ function gossipNode() {
 function addValidator(db: DatabaseSync): void {
   const v = party(db, 'individual', 100);
   db.prepare(
-    "INSERT INTO validators (account_id, node_public_key, vrf_public_key, stake, is_active, registered_at) VALUES (?, ?, ?, '0', 1, 0)",
+    "INSERT INTO validators (account_id, node_public_key, vrf_public_key, is_active, registered_at) VALUES (?, ?, ?, 1, 0)",
   ).run(v.id, `node-${v.id}`, `vrf-${v.id}`);
 }
 

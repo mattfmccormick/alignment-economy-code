@@ -38,15 +38,13 @@ afterEach(() => {
 });
 
 /**
- * The per-table digests and root this database would have with one more
- * miner: the state of a node whose miners table differs. Nothing is kept.
+ * The per-table digests and root this database would have with another tier
+ * for one miner: the state of a node whose miners table differs. Nothing is kept.
  */
-function digestsWithExtraMiner(db: DatabaseSync, accountId: string): { root: string; tables: StateTableDigests } {
+function digestsWithOtherMiners(db: DatabaseSync, accountId: string): { root: string; tables: StateTableDigests } {
   db.exec('BEGIN');
   try {
-    db.prepare(
-      `INSERT INTO miners (id, account_id, tier, is_active, registered_at) VALUES ('miner-x', ?, 1, 1, 1700000000)`,
-    ).run(accountId);
+    assert.equal(db.prepare('UPDATE miners SET tier = 3 - tier WHERE account_id = ?').run(accountId).changes, 1);
     const tables = computeStateTableDigests(db);
     return { root: stateRootFromTableDigests(tables)!, tables };
   } finally {
@@ -95,7 +93,7 @@ const gate = (p: BftBlockProducer, hash: string) =>
 describe('state root on the vote gate', () => {
   it('votes NIL when the proposer\'s miners table differs from this node\'s, naming the table', () => {
     const { db, proposer, peer, producer, dom } = network(2);
-    const drifted = block1(db, digestsWithExtraMiner(db, proposer.accountId));
+    const drifted = block1(db, digestsWithOtherMiners(db, proposer.accountId));
     peer.deliverBlock(drifted, proposer.accountId, proposer.identity.publicKey);
     assert.ok(producer.hasStashed(drifted.hash), 'the block is well formed, so it is stashed');
 
@@ -132,7 +130,7 @@ describe('state root on the commit path', () => {
     // Four validators: three precommits are a quorum without this node.
     const { db, others, proposer, peer, producer, failures, dom } = network(4);
     const rootBefore = computeStateRoot(db);
-    const drifted = block1(db, digestsWithExtraMiner(db, proposer.accountId));
+    const drifted = block1(db, digestsWithOtherMiners(db, proposer.accountId));
     peer.deliverBlock(drifted, proposer.accountId, proposer.identity.publicKey);
     peer.deliverProposal(proposalFrom(proposer, 1, 0, drifted.hash, dom));
     for (const v of others) peer.deliverVote(voteFrom(v, 'prevote', 1, 0, drifted.hash, dom));
@@ -157,7 +155,7 @@ describe('state root on catch-up sync', () => {
     const v = makeValidator('validator-1');
     const { db, set } = freshValidatorDb(v);
     const before = computeStateRoot(db);
-    const drifted = block1(db, digestsWithExtraMiner(db, v.accountId));
+    const drifted = block1(db, digestsWithOtherMiners(db, v.accountId));
     assert.throws(
       () => applySyncedBlock(db, drifted, set),
       (err: unknown) =>

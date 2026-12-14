@@ -12,7 +12,6 @@
 //   - same block        network/block-validator.ts: a block may not carry both a
 //                       filing against an account and an earned payment from it
 //                       (payments apply before court operations in a block)
-//   - validator stake   core/consensus/registration.ts (route and chain lane)
 //   - vouches           verification/vouch-operation.ts and vouching.ts
 //   - court stakes      court/case-apply.ts: a frozen account cannot file or
 //                       post an appeal stake
@@ -30,9 +29,9 @@
 // extra seats lacked was tried and removed: a flood of cheap filings could
 // seat every miner many times and so freeze everyone's savings.
 //
-// What stays allowed, because the value stays in the account: deregistering as
-// a validator and pulling back vouches the account itself gave (both unlock
-// into earned, which is frozen). Points the account RECEIVES are never blocked.
+// What stays allowed, because the value stays in the account: pulling back
+// vouches the account itself gave (they unlock into earned, which is frozen).
+// Keeping the record stays allowed too (core/consensus/seats.ts dutyProblem). Points the account RECEIVES are never blocked.
 // A frozen miner also stays in jury pools (court/jury.ts): its juror stake goes
 // into escrow like anyone's, and what it forfeits as a losing juror goes to the
 // fee pool (court/settlement.ts), never to jurors it could pick by voting

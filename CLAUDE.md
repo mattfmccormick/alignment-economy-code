@@ -14,10 +14,14 @@ Deployment-stage and operations work (NAT traversal, public bootstrap nodes, pic
 
 ## Current state (December 14, 2026): read this first
 
-- **Versions:** `CHAIN_RULES_VERSION` `2026-12-09.18` (`ae-node/src/core/network-id.ts`), `SCHEMA_VERSION` 34 (`ae-node/src/db/schema.ts`).
+- **Versions:** `CHAIN_RULES_VERSION` `2026-12-14.1` (`ae-node/src/core/network-id.ts`), `SCHEMA_VERSION` 35 (`ae-node/src/db/schema.ts`).
+- **The white paper is the spec** (the clean June 29, 2026 version). When the code, a setup or a default departs from it, say so plainly and fix the code. Until December 14 only the computers in the genesis file voted on blocks, and people had to stake points and type commands to join them; the paper never asked for either.
+- **Every miner's computer keeps the record** (December 14). Registering as a miner in the miner app signs up the computer it runs on. From then on the node goes on duty when it is caught up and its owner is at least 90% human (50% is enough to stay, so that nobody can clear the network by taking back vouches; for the same reason only someone at 50% or more can vouch), and hands over when it is shut down. No stake, no typed commands, no removal of offline validators. A block takes `floor((n + floor((n-1)/3))/2) + 1` votes of `n` (1 of 1, 2 of 3, 3 of 4, 4 of 6), so three computers survive losing any one. With exactly two on, one votes and the other stands by. Signing twice: off duty for about 30 days, costs no points. Rules `core/consensus/seats.ts`, `quorum.ts`, `validator-change.ts`; the node's part `node/seat-duty.ts`; for operators `docs/running-a-node.md`, "Who keeps the record". Gate tests: `tests/seats.test.ts`, `tests/any-computer-off.e2e.ts` (real nodes, any one switched off).
+  - *Known limits:* with two on, if the one keeping the record vanishes without signing off (power cut, sleep, Windows itself shutting down), the network pauses until it is back; if everything is off, the last one that was on has to come back first; with exactly three, one cheater can split the record while the other two cannot reach each other; more than `floor((n-1)/3)` vanishing in the same moment pauses it; a computer left on alone overnight writes the record alone and could keep the others out (they see a warning, and the way out is a continuation, `docs/recover-a-stopped-chain.md`); settings cannot change once more than about 380 people were on duty within 30 days (`MAX_APPROVALS_PER_CHANGE`). The packaged desktop apps cannot join a shared network with the miner's computer yet (`docs/join-a-network.md`): run from source. Tier 1 pay is not tied to node uptime yet (the paper says 90%).
 - **Fresh genesis required.** A node refuses to start on a database whose blocks were built under older chain rules. Every existing chain needs a fresh database and a new genesis file. Bump `CHAIN_RULES_VERSION` in any change that makes an existing chain replay differently.
-- **Tests (December 14):** 1,767 `ae-node` unit tests, plus 2 multi-node smoke chains; all 29 `*.e2e.ts` files pass run one at a time; wallet 133, miner 104. SDK 34 and custody server (`platform-server`) 37 last run December 11, not changed since. Random outages on a simulated clock: `AE_OUTAGE_RUNS=100 npx tsx --test tests/outage-recovery.test.ts`.
+- **Tests (December 14):** 1,739 `ae-node` unit tests, plus 2 multi-node smoke chains; all 26 `*.e2e.ts` files pass run one at a time; wallet 133, miner 113. SDK 34 and custody server (`platform-server`) 37 last run December 11, not changed since. Random outages on a simulated clock: `AE_OUTAGE_RUNS=100 npx tsx --test tests/outage-recovery.test.ts`.
 - **Test commands** (from `ae-node/`): `npm test` = unit suite + smoke chains (`smoke-multiblock`, `day-boundary`); `npm run test:unit`; `npm run test:smoke`; `npm run test:e2e` (every `*.e2e.ts`, one at a time); `npm run test:all` (unit + e2e). Never add `--test-force-exit` on Windows. Wallet and miner: `npx vitest run`. The SDK tests start a `platform-server` process and can leave it running; stop it afterwards.
+- **Home network on Windows:** `start-home-network.cmd` (`scripts/home-network.ps1`): settings, build, node, wallet and miner app with a double-click. One database per network.
 - **Run a local node:** `npm run dev:solo` (its own config, database and P2P port 9100; `-- --reset` starts over and clears the dev validator's signing record).
 - **Full status:** `docs/STATE-OF-THE-CODE-2026-10.md`, "December 2026 update" (what changed since October, what is open). Operator settings: `docs/running-a-node.md`, "Every setting".
 
@@ -25,7 +29,7 @@ Deployment-stage and operations work (NAT traversal, public bootstrap nodes, pic
 
 *Court economics*
 1. **Court flooding is cheap.** Filing against your own throwaway accounts wins and returns your stake plus the bounty, so floods cost little. Juror backing rules only move the damage around; making self-filing not pay is the real lever. Today: unsolved, documented in `court/jury.ts`.
-2. Court burns destroy points (`court_burn`) while slashing and court fees feed the fee pool. Keep the difference?
+2. Court burns destroy points (`court_burn`) while court fees feed the fee pool. Keep the difference?
 3. Juror bribery and cartels: sealed votes (commit, then reveal) and loser-pays shares, with juror identities public from seating. Enough?
 4. Jurors are drafted from eligible miners, not volunteers. Keep the draft?
 5. A juror who moves savings out (for example into a vouch) before being drawn backs extra seats with less than a full stake ("short" seats: no share if they win, lose only what was locked). Lowers the cost of a colluding jury by about one stake per such juror; nobody can do it to someone else.
@@ -37,9 +41,9 @@ Deployment-stage and operations work (NAT traversal, public bootstrap nodes, pic
 11. A frozen defendant still receives and can spend daily points. Keep?
 
 *Consensus and validators*
-12. A guilty verdict removes a validator from the set, but never below 3 active; until then the convicted validator keeps its seat and powers (on a 3-validator network, indefinitely). Should the court change who runs consensus?
+12. A guilty verdict closes the account, which takes its computer off duty (unless it is the last one that can keep the record). An open case does not. Should the court decide who keeps the record?
 13. A proposer can withhold its block to pick between two random seeds (1 bit per height, also after a failed first-round block). Removing it needs a full proof-of-lock round rule.
-14. Settings change by validator supermajority (two thirds by head and by stake) in place of the white paper's citizen referendum. Defaults: 90% validator floor, approvals live 1 week (30 days max), slash once per offence. OK until a referendum exists?
+14. Settings change by more than two thirds, by head, of the people whose computers kept the record in the last 30 days, in place of the white paper's citizen referendum. Defaults: 90% human to keep the record, approvals live 1 week (30 days max). OK until a referendum exists?
 
 *Identity and accounts*
 15. Account proof of work (20 bits base) is cheap for a GPU farm and slow on a phone. Right cost?
@@ -195,15 +199,10 @@ that makes an existing chain replay differently).
   minutes of clock skew allowed); validators vote NIL on a block carrying a
   stale one and a sweep frees the sender's held funds (`core/tx-expiry.ts`).
   `tests/tx-expiry-network-id.test.ts`.
-- **Validator admission.** Minimum stake is 100 points. A validator missing
-  from every commit certificate for 24 hours AND for enough blocks to have had
-  about 20 proposing turns (500 to 50,000 blocks, by proposer weight) is
-  removed on chain and its stake unlocked, never below 3 active
-  (`core/consensus/validator-liveness.ts`). Validator stakes are rebased with
-  locked balances. Signed validator and miner changes cannot be replayed:
-  signed within a day of the block, and later than the account's last applied
-  one (`core/consensus/signed-op-sequence.ts`). The legacy direct
-  `/validators/register` and `/deregister` routes answer 410 on BFT chains.
+- **Validator admission.** Replaced December 14: every miner's computer, no
+  stake (see "Current state" at the top). Signed enrollments and miner changes
+  cannot be replayed: signed within a day of the block, and later than the
+  account's last applied one (`core/consensus/signed-op-sequence.ts`).
 - **Blocks are bound to what validators signed.** The block hash commits to
   every operation's signature and to the order they apply in; the commit
   certificate hash covers every vote field. Before voting, a validator checks
@@ -215,13 +214,13 @@ that makes an existing chain replay differently).
   node's own validator snapshot. A peer with no proof is dropped without a
   ban; a peer with a bad one is banned. A block naming an account this node
   has not heard of is refused without banning the sender.
-  `tests/validator-liveness-and-block-trust.test.ts`.
+  `tests/block-trust.test.ts`.
 
 **Still open after December** (as first written; status checked December 10):
-- Still open: a chain that loses quorum cannot heal itself. Offline removal
-  needs blocks to commit, so with 3 validators (quorum 3) one dead machine
-  stops the chain. Recovery is a coordinated restart from the last state
-  (`npm run chain:export`, `docs/recover-a-stopped-chain.md`). Run at least 4.
+- A chain that loses too many computers for good, in the same moment, cannot
+  heal itself. Recovery is a coordinated restart from the last state
+  (`npm run chain:export`, `docs/recover-a-stopped-chain.md`). Since December 14
+  three computers survive losing any one.
 - Fixed: accounts exist only from committed blocks, signed and paid for with
   proof of work (`core/account-registration.ts`).
 - Fixed: a new node syncs after every genesis validator has left; certificates
@@ -264,8 +263,7 @@ December 2026 (see "The court runs on chain" above): it is a chain lane, votes
 are sealed until revealed. Juror identities are public on purpose.
 
 **Open decisions for Matt** (section 5 of the document): the email and password
-account option. The minimum validator stake was raised to 100 points in
-December. The newer founder decisions are listed under "Current state" above.
+account option. The newer founder decisions are listed under "Current state" above.
 
 ## Launch-readiness audit (September 3, 2026)
 
@@ -348,17 +346,8 @@ fee/netAmount/burn from the local chain-consistent sender row via
 — balances, percentHuman, miner set, products/spaces/tags — is now a pure
 function of the applied chain. Joining no longer means replaying from genesis.
 
-**Next up:** more validators on the live network. Note the quorum math, which an
-earlier version of this file got wrong: quorum is `floor(2n/3)+1`, so 3
-validators need 3 of 3 (a third machine adds a proposer but NO fault tolerance -
-one down still halts the chain, same as two). **Four is the first size that
-survives one machine going down.** The tooling exists end to end
-(`validator:setup` -> fund -> `validator:register`, which now correctly targets
-the chain-replicated `/propose-register` endpoint); what remains is running it
-with the existing machines up. A permanently-dead validator cannot yet be removed
-by anyone but itself (audit #25).
-
-
+(December 14: the quorum rule, and how a computer joins, changed; see "Current
+state" at the top.)
 
 First attempt to run the two-laptop LAN test from a clean `git clone`. It did not
 work, and the reasons were not in the consensus layer. A code audit of the four
@@ -1930,23 +1919,23 @@ The system needs a decentralized court/arbitration mechanism for disputes about 
 
 The chain runs a Tendermint-style BFT consensus engine. Sessions 12 through 54 built it from primitives.
 
-- **Validator set:** persisted in SQLite (`SqliteValidatorSet`). Each validator is `{accountId, nodePublicKey, vrfPublicKey, stake, isActive}`.
-- **Quorum:** `floor(2N/3) + 1` validators by count, never by stake (`quorumCount`).
-- **Proposer selection:** a plain SHA-256 draw over height, round and the parent-block seed, weighted by each validator's miner accuracy (`proposerWeight`, 1 to 100), else its stake (`core/consensus/proposer-selection.ts`). Not a VRF: `Ed25519VrfProvider` only makes the VRF keys recorded at genesis.
+- **Validator set:** persisted in SQLite (`SqliteValidatorSet`). Each one is a miner's computer, `{accountId, nodePublicKey, vrfPublicKey, isActive}`; `isActive` means it votes now (`core/consensus/seats.ts`).
+- **Quorum:** `floor((N + floor((N-1)/3))/2) + 1` by count (`core/consensus/quorum.ts`): 1 of 1, 2 of 3, 3 of 4, 4 of 5, 4 of 6.
+- **Proposer selection:** a plain SHA-256 draw over height, round and the parent-block seed, weighted by each validator's miner accuracy (`proposerWeight`, 1 to 100; `core/consensus/proposer-selection.ts`). Round 0 draws from a roster fixed one to two 16-block epochs earlier, later rounds from the computers voting now (`proposer-roster.ts`). Not a VRF: `Ed25519VrfProvider` only makes the VRF keys recorded at genesis.
 - **Round flow:** propose → prevote → precommit → commit. Locking and polka-unlock implemented per the Tendermint spec. Proposals and votes are checked (signer, signature, height, freshness) before a node relays them (`core/consensus/gossip-gate.ts`).
 - **Crypto:** ML-DSA-65 (post-quantum) for account-level signing, Ed25519 (`@noble/curves`) for node identity, consensus votes and the VRF keys. Consensus votes are not post-quantum.
-- **Slashing:** double-sign evidence rides a block and slashes `consensus.double_sign_slash_percent` (100) of the stake into the fee pool (`slash_to_fee_pool`), then removes and jails the validator (`slashing.ts`, `equivocation-evidence.ts`, `jail.ts`). Offline validators are removed and jailed without a slash (`validator-liveness.ts`). A leaving validator's stake unbonds over the evidence window (`unbonding.ts`). A signer guard next to the key stops a restarted validator double-signing (`signer-state.ts`).
+- **Signing twice:** double-sign evidence rides a block and keeps that account's computer off duty for `consensus.jail_blocks` (259,200 blocks, about 30 days). It costs no points (`slashing.ts`, `equivocation-evidence.ts`, `jail.ts`). A signer guard next to the key stops a restarted validator double-signing (`signer-state.ts`).
 - **Snapshots:** `ValidatorSetSnapshot` records the active set per height so historical certs can be verified at the right epoch.
 
-### Validator-Change Lifecycle (Sessions 48-58)
+### How a computer comes to keep the record
 
-Adding/removing validators happens entirely on-chain.
+Everything rides the chain, in `block.validatorChanges`, which the block hash covers.
 
-1. **Genesis seed** (`buildGenesisSet`, `writeGenesisSet`): the CLI `npm run genesis:init` produces a shared `genesis.json` plus one private keystore per validator. Each operator boots from the same spec.
-2. **API entry** (`POST /validators/propose-register`, `POST /validators/propose-deregister`; the old direct `/validators/register` and `/deregister` answer 410): the candidate signs an intent with their ML-DSA key. The local node validates, queues, then the producer pulls from the queue when proposing the next block.
-3. **On-chain commitment**: validator changes ride the block as `block.validatorChanges`. Block-hash includes them (Phase 58), so a block can't be reorged to swap who's in the set.
-4. **Sync replay** (Phase 57): a follower catching up replays validator changes per block, snapshotting the pre-change set, so cert verification at every historical height uses the correct validator set.
-5. **End-to-end** (Phase 59): a candidate can boot, sign a register tx, POST it, and both runners commit + apply via the chain. No out-of-band coordination.
+1. **Genesis** (`npm run genesis:init`): the founders' computers vote from block 1. Founders are miners from the start.
+2. **Signing up** (`enroll`): the miner app asks the node on the same computer for its agreement (`POST /node/seat/consent`, local only), the account signs it, and it goes to `POST /validators/enroll`. One computer per account.
+3. **On and off duty** (`on`, `off`): the node says it itself (`node/seat-duty.ts`), signed with its own key, naming a recent block.
+4. **Settling** (`settleSeats`, last in every block's operations): three or more on duty all vote; of exactly two, one votes and one stands by; the last voter never leaves; silent ones go off.
+5. **Sync replay**: a node catching up replays the same messages and keeps a snapshot of who voted at each height, so every certificate is checked against the right set.
 
 ### Multi-runner Bootstrap (Session 54 hardening)
 
@@ -2100,12 +2089,12 @@ its full daily allocation but cannot move value.
 - ~~**New nodes could not join after the genesis validators left.**~~ Sync checks each certificate against the validators of its own height (`tests/sync-after-genesis-left.e2e.ts`).
 - ~~**The court was node-local.**~~ The court is a chain lane: signed operations, juries from a later block's hash, sealed votes, one settlement (`src/court/`). Court burns are true burns, logged `court_burn`.
 - ~~**Verification panels scored a hash.**~~ Panels see the real photos and video, held in a separate evidence database next to the node database with quotas, never in consensus (`verification/evidence-files.ts`).
-- ~~**Params were node-local rows.**~~ Every setting is in the genesis file and changes only on chain, with more than two thirds of the parent block's validators by head and by stake (`core/consensus/param-change.ts`).
-- ~~**Slashing had no caller.**~~ Double-sign evidence slashes 100% (default) into the fee pool, logged `slash_to_fee_pool`, then removes and jails; offline removal jails without a slash; leaving stake unbonds over the evidence window (`slashing.ts`, `jail.ts`, `unbonding.ts`).
+- ~~**Params were node-local rows.**~~ Every setting is in the genesis file and changes only on chain, with more than two thirds, by head, of the people whose computers kept the record in the last 30 days (`core/consensus/param-change.ts`).
+- ~~**Slashing had no caller.**~~ Double-sign evidence rides a block and takes the computer off duty for about 30 days (`slashing.ts`, `jail.ts`).
 - ~~**A restarted validator could double-sign.**~~ Signer guard: the last signed slot is written to two files next to the key, flushed, before each vote leaves (`core/consensus/signer-state.ts`).
 - ~~**Signatures could be replayed on another chain.**~~ Payments, requests, WebSocket subscribe, every chain op, registrations and inheritance claims sign the network id and genesis hash.
-- ~~**Consensus hardening.**~~ Parent certificates required after block 1, block hashes cover every operation and its order, gossip admission before relay (`gossip-gate.ts`), block size limit (`block-size.ts`), validator minimum 100 points and 90 percent human.
-- ~~**MIN_VALIDATOR_STAKE was 0.0001 points.**~~ Now `100n * PRECISION` (100 points) (`core/consensus/registration.ts`).
+- ~~**Consensus hardening.**~~ Parent certificates required after block 1, block hashes cover every operation and its order, gossip admission before relay (`gossip-gate.ts`), block size limit (`block-size.ts`), and only people at least 90 percent human keep the record.
+- ~~**MIN_VALIDATOR_STAKE was 0.0001 points.**~~ There is no validator stake any more (December 14).
 - ~~**WebSocket subscribe had no authentication.**~~ The wallet and miner sign ae-ws-subscribe-v3 (network id, genesis hash, nonce); account events go only to a verified subscriber (`src/api/websocket.ts`).
 - ~~**`tweetnacl`.**~~ Removed from every package.
 

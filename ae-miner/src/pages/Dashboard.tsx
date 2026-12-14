@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { api, type MinerStatus, type Account, type NetworkStatus } from '../lib/api';
 import { clearMinerWallet, loadMinerWallet } from '../lib/keys';
 import { displayPoints } from '../lib/formatting';
+import ComputerCard from '../components/ComputerCard';
 import {
   submitMinerRegistration,
   registrationSentAgoMs,
@@ -10,10 +11,11 @@ import {
   REGISTRATION_STUCK_AFTER_MS,
 } from '../lib/register';
 
-// The dashboard answers three questions and nothing else:
+// The dashboard answers four questions and nothing else:
 //   1. Am I a miner right now?
-//   2. Is there work waiting for me?
-//   3. What have I earned?
+//   2. What is my computer doing for the network?
+//   3. Is there work waiting for me?
+//   4. What have I earned?
 //
 // It used to carry an uptime gauge that was 100 or 0 depending on a boolean, a
 // tier checklist with every box hardcoded to ticked, an "activity" panel that
@@ -148,6 +150,7 @@ export default function Dashboard() {
     );
   }
 
+  const wallet = loadMinerWallet();
   const miner = minerStatus?.miner ?? null;
   const sentAgo = registrationSentAgoMs();
   const regState: RegState = miner?.isActive
@@ -220,7 +223,7 @@ export default function Dashboard() {
         <div className="bg-panel border border-border rounded-lg p-5">
           <h2 className="text-base font-semibold text-white">This account is not a miner yet</h2>
           <p className="text-sm text-muted mt-2">
-            Miners check that accounts belong to real people, sit on juries when someone is challenged, and earn a share of network fees for it.
+            Miners check that accounts belong to real people, sit on juries when someone is challenged, and keep the record: your computer checks and signs blocks whenever it is on. You earn a share of network fees for it.
           </p>
           <RegisterButton onClick={handleRegister} busy={registering} label="Register as Miner" />
           {registerError && <p className="text-sm text-red mt-3">{registerError}</p>}
@@ -255,7 +258,10 @@ export default function Dashboard() {
         </div>
       )}
 
-      {/* 2. Is there work waiting?   3. What have I earned? */}
+      {/* 2. What is my computer doing for the network? */}
+      {regState === 'active' && wallet && <ComputerCard accountId={wallet.accountId} privateKey={wallet.privateKey} />}
+
+      {/* 3. Is there work waiting?   4. What have I earned? */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <Tile
           to="/verify"
@@ -356,7 +362,7 @@ function TierExplainer() {
       <div className="bg-bg border border-border rounded-lg p-4">
         <div className="text-sm font-semibold text-white mb-1">Tier 1</div>
         <p className="text-xs text-muted leading-relaxed">
-          Every registered miner. Verifies people and shares the smaller part of network fees.
+          Every registered miner. Runs a node that helps keep the record, verifies people, and shares the smaller part of network fees.
         </p>
       </div>
       <div className="bg-bg border border-border rounded-lg p-4">

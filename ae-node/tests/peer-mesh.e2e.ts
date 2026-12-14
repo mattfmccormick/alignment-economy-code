@@ -78,7 +78,6 @@ async function network(n: number, opts: { maxPeers?: number[] } = {}): Promise<M
           maxPeers: opts.maxPeers?.[i],
           identity: v.identity,
           validatorSet: set,
-          localAccountId: v.accountId,
           knownPeersPath: join(dir, `node-${i}.known-peers`),
         });
         node.start();

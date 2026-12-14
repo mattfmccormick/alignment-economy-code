@@ -2,9 +2,9 @@
 /**
  * Approve a protocol parameter change as a validator.
  *
- * A setting changes on-chain only when more than 2/3 of the validators, also
- * holding more than 2/3 of the stake, have each signed the same change with
- * their account key. This signs ONE validator's approval from its keystore.
+ * A setting changes on-chain only when more than 2/3 of the people whose
+ * computers keep the record (on duty now or within the last 30 days) have each
+ * signed the same change with their account key. This signs ONE validator's approval from its keystore.
  * Collect every validator's approval file, then combine them with
  * `npm run param:bundle`.
  *

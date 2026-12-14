@@ -58,9 +58,11 @@
 // (core/consensus/proposer-roster.ts), so nobody can steer who proposes them
 // or swap in a ground key. A block first proposed in any later round leaves a
 // neutral seed, a hash of the height and the seed before it, whoever proposed
-// it. To know the jury in advance (and move a case to trial, or appeal, only
+// it. Anyone can compute that one, so such blocks are hashed in but not
+// counted: the draw waits until JURY_SEED_BLOCKS blocks of round 0 are there
+// (JURY_SEED_MAX_BLOCKS at most, case-apply.ts). To know the jury in advance (and move a case to trial, or appeal, only
 // when the jury suits) a validator would have to propose the move's block and
-// all JURY_SEED_BLOCKS after it in round 0, JURY_SEED_BLOCKS + 1 roster turns
+// all JURY_SEED_BLOCKS counted after it, JURY_SEED_BLOCKS + 1 roster turns
 // in a row. What is left is withholding: the round-0 proposer refusing to
 // propose, or a third of the votes refusing round 0 after seeing its output,
 // swaps that block's output for the neutral seed. That is one bit per seed
@@ -110,14 +112,14 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { sha256 } from '../core/crypto.js';
 import { blockStore } from '../core/block.js';
-import { blockSeed } from '../core/consensus/block-vrf.js';
+import { blockSeed, VRF_SEED_LAST_ROUND } from '../core/consensus/block-vrf.js';
 import { getNumberParam } from '../config/params.js';
 import type { CourtCaseRow } from './case-apply.js';
 import { daysToSec } from './case-apply.js';
 import { jurorFloor, lockStake, stakeFor, takeLocked, unlockStake } from './stakes.js';
 import { getAccount } from '../core/account.js';
 import { OPEN_CASE_STATUSES } from './freeze.js';
-import { JURY_SEED_BLOCKS } from './case-apply.js';
+import { JURY_SEED_BLOCKS, JURY_SEED_MAX_BLOCKS } from './case-apply.js';
 
 export const MIN_JURY = 3;
 
@@ -455,21 +457,37 @@ export function releaseJuryPool(db: DatabaseSync, caseId: string, now: number, r
   }
 }
 
-/** The height of the first block that may draw this case's jury: the one after the last seed block. */
-export function juryDrawHeight(c: Pick<CourtCaseRow, 'jurySeedHeight'>): number | null {
-  return c.jurySeedHeight === null ? null : c.jurySeedHeight + 1;
+/**
+ * The last block that goes into the seed of a case waiting for its jury (see
+ * the top of this file), or null while there are not enough yet. The draw runs
+ * in a later block. Read from the chain's own blocks, so it is the same on
+ * every node; `jury_seed_height` is the first block it can be.
+ */
+export function jurySeedEnd(db: DatabaseSync, c: Pick<CourtCaseRow, 'jurySeedHeight'>): number | null {
+  if (c.jurySeedHeight === null) return null;
+  const first = c.jurySeedHeight - JURY_SEED_BLOCKS + 1;
+  const limit = first + JURY_SEED_MAX_BLOCKS - 1;
+  const enough = db
+    .prepare(
+      `SELECT number FROM blocks WHERE number BETWEEN ? AND ? AND (proposer_round IS NULL OR proposer_round <= ?)
+        ORDER BY number LIMIT 1 OFFSET ?`,
+    )
+    .get(first, limit, VRF_SEED_LAST_ROUND, JURY_SEED_BLOCKS - 1) as { number: number } | undefined;
+  if (enough) return enough.number;
+  return blockStore(db).findByNumber(limit) ? limit : null;
 }
 
 /**
- * The seed for a round's draw (see the top of this file): the VRF outputs of
- * the JURY_SEED_BLOCKS blocks ending at jury_seed_height, hashed together with
- * the case and round. Null when one of them is not there yet.
+ * The seed for a round's draw (see the top of this file): what the blocks from
+ * the one after the case moved up to jurySeedEnd leave, hashed together with
+ * the case and round. Null while they are not all there.
  */
 export function jurySeed(db: DatabaseSync, c: CourtCaseRow, round: number): string | null {
-  if (c.jurySeedHeight === null) return null;
+  const end = jurySeedEnd(db, c);
+  if (end === null) return null;
   const store = blockStore(db);
   const outputs: string[] = [];
-  for (let h = c.jurySeedHeight - JURY_SEED_BLOCKS + 1; h <= c.jurySeedHeight; h++) {
+  for (let h = c.jurySeedHeight! - JURY_SEED_BLOCKS + 1; h <= end; h++) {
     const b = h >= 0 ? store.findByNumber(h) : null;
     if (!b) return null;
     outputs.push(blockSeed(b));

@@ -1,24 +1,24 @@
 # Recover a stopped chain
 
 What to do when the chain has stopped for good because too many validators are
-gone. About 30 minutes with everyone in the same chat.
+gone, or because the only computer left on does not let the others back in. About 30 minutes with everyone in the same chat.
 
 ## What happened
 
-Every block needs votes from `floor(2n/3) + 1` of the `n` active validators,
-counted by head, not by stake. If too many are gone for good to reach that (a
-lost laptop, an operator who left, a keystore nobody can find), no block can
-get enough votes. That includes the one block that could remove them, so the
+A block takes the votes of two of three computers keeping the record, three of
+four, four of six (`core/consensus/quorum.ts`). Computers that are shut down
+properly hand over first and are no trouble. But if too many vanish at the same moment, and for good (a fire, a power cut that
+kills two old laptops), no block can get enough votes. That includes the one block that could remove them, so the
 chain cannot fix itself.
 
 Nothing is lost. Nothing forks. The chain just stops at its last block, and
 every surviving node still holds the state as of that block.
 
-| Validators | Can be gone and the chain keeps going |
+| Keeping the record | Can vanish at once and the chain keeps going |
 |---|---|
-| 1, 2 or 3 | none: every block needs all of them |
-| 4, 5 or 6 | 1 |
-| 7, 8 or 9 | 2 |
+| 1 (two on: one votes, one stands by) | 0 |
+| 3, 4 or 5 | 1 |
+| 6, 7 or 8 | 2 |
 
 **This is not the doc for a validator that is just offline** (a reboot, a
 trip, a flat battery). Bring it back and the chain carries on by itself. Use
@@ -29,8 +29,8 @@ this doc only when the missing validators are not coming back.
 One surviving operator exports the state at the last block into a new genesis
 file. Everyone who is staying starts a fresh node from that same file. The new
 chain starts exactly where the old one stopped: the same balances, verification
-scores, vouches, miners, settings and validators, minus the validators that
-left. It gets a new network id.
+scores, vouches, miners and settings. You choose which of the computers signed up on
+the old chain start the new one. It gets a new network id.
 
 Every node checks the file when it starts, against its own database of the
 old chain: the old chain's last block, its recorded state fingerprint (the
@@ -88,9 +88,13 @@ npm run chain:export -- --height <H> --out ./recovery/genesis.json --drop <accou
   other height, because a node only keeps its current state.
 - `--drop` lists the account ids of the validators that are not coming back,
   separated by commas. `GET /api/v1/validators` lists every validator's account
-  id. A dropped validator gets its stake back as ordinary points, with no
-  penalty. Leave `--drop` out if nobody is being removed (for example when the
-  missing validators will rejoin the new chain later).
+  id. A dropped account keeps its points; only its computer is signed off, and it can come
+  back by itself if its owner is at least 90% human (below that, they need a new review first). Leave `--drop`
+  out if nobody is being removed (for example when the missing validators will rejoin
+  the new chain later).
+- `--add` lists account ids whose computer was signed up but off duty when the chain
+  stopped, and that should start the new one. You need it when the only computer that was
+  on is the one that is gone. The tool prints who is signed up.
 - The new network id defaults to the old one with `-r2` on the end (`-r3` the
   time after that). Choose your own with `--network-id <id>`.
 - The tool reads the database named in `./node-config.json`. Point it
@@ -123,8 +127,8 @@ the chain stopped while that last block was still reaching everyone. The file
 carries that block and its commit certificate, so your node replays it on a
 throwaway copy of your old database (your database itself is never changed)
 and checks the file against the result. The block must build on your own
-newest block, pass every check catch-up sync makes, and be signed by more than
-two thirds of the validators your own database holds, so you still vouch with
+newest block, pass every check catch-up sync makes, and be signed by
+enough of the validators your own database holds, so you still vouch with
 your own records, not the exporter's word. This needs the same software
 version the old chain ran. A file made by an older `chain:export` does not
 carry the block; ask for it to be exported again.
@@ -141,12 +145,15 @@ npm run chain:export -- --check ./recovery/genesis.json --trust-file
 
 which checks the file only against itself.
 
+Read the list it prints: who starts the new chain, who was added and who was
+dropped. Anybody could make a file that lists only their own computer.
+
 Everyone reads out the spec hash. Every hash must match the one the exporter
 saw. If one differs, that person has the wrong file.
 
 You may delete a validator from the file's `continuation.validators` list by
-hand instead of re-exporting with `--drop`. You cannot add one or change one;
-nodes refuse a file that does. After a hand edit, everyone runs `--check` again
+hand instead of re-exporting with `--drop`. Nodes refuse a list with a computer that
+was not signed up on the old chain, or that could not keep the record there. After a hand edit, everyone runs `--check` again
 and compares the new hash.
 
 ## Step 5: start fresh nodes from the file
@@ -193,8 +200,9 @@ Everything in the state fingerprint:
 - miners and their tiers
 - registered products and spaces, and today's open tags
 - protocol settings and their change history
-- validators, jail terms, stake still unbonding after a validator left, and
-  the counters that stop old signed requests from being replayed
+- whose computer keeps the record (the ones in the file vote from the first block,
+  everyone else starts off duty and comes on by itself), penalties for signing
+  twice, and the counters that stop old signed requests from being replayed
 - the day counter and where the daily cycle was
 - the court: every case, post, jury, held stake and deferred payout. Heights
   are renumbered for the new chain. A sealed vote names the old chain and
@@ -234,6 +242,6 @@ after the switch.
 
 ## Not needing this again
 
-- Run at least 4 validators, so one can be gone without the chain stopping.
-- When someone is leaving, remove their validator while the chain is still
-  running (the normal deregister), instead of letting it disappear.
+- Have more computers on. With three, any one can vanish; with six, any two at once.
+- Shut computers down instead of cutting their power: then they hand over first, and
+  the rest carry on however few they are.

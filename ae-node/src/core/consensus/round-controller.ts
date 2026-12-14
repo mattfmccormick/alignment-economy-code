@@ -153,6 +153,17 @@ export interface LocalValidator {
   vrfSecretKey?: string;
 }
 
+/**
+ * This computer's validator credentials, or how to get them. On a running node
+ * it is a function: whether the computer votes, and for whom, is what the chain
+ * says right now (seats.ts), and changes while the node runs.
+ */
+export type LocalValidatorSource = LocalValidator | (() => LocalValidator | undefined);
+
+export function localValidatorNow(source: LocalValidatorSource | undefined): LocalValidator | undefined {
+  return typeof source === 'function' ? source() : source;
+}
+
 export interface TimeoutConfig {
   /** Time we wait for a proposal before voting NIL. Default 3s. */
   propose: number;

@@ -19,7 +19,7 @@
 import { BftDriver, RealClock, type BftDriverConfig, type IBftClock, type QuorumStatus } from './bft-driver.js';
 import { PeerManagerBftTransport } from './PeerManagerBftTransport.js';
 import type { IValidatorSet, ValidatorInfo } from './IValidatorSet.js';
-import type { LocalValidator, TimeoutConfig } from './round-controller.js';
+import type { LocalValidatorSource, TimeoutConfig } from './round-controller.js';
 import type { CommitCertificate } from './commit-certificate.js';
 import type { EquivocationEvidence } from './vote-aggregator.js';
 import type { PeerManager } from '../../network/peer.js';
@@ -31,7 +31,7 @@ export interface BftRuntimeConfig {
   peerManager: PeerManager;
   validatorSet: IValidatorSet;
   /** This node's validator credentials. Unset on an observer, which follows and commits but never votes or proposes. */
-  localValidator?: LocalValidator;
+  localValidator?: LocalValidatorSource;
   /** Height the runtime tries to commit FIRST. Typically chain head + 1. */
   initialHeight: number;
   /** Per-height seed for proposer selection (typically previous block hash). */
@@ -76,6 +76,8 @@ export interface BftRuntimeConfig {
   startupDelayMs?: number;
   /** Minimum gap between blocks. See BftDriverConfig.blockIntervalMs. */
   blockIntervalMs?: number;
+  /** See BftDriverConfig.skipPause. */
+  skipPause?: () => boolean;
   /** The chain signatures are made and checked for. See BftDriverConfig.chainDomain. */
   chainDomain?: string;
   /** Double-sign guard. See BftDriverConfig.signerGuard. */
@@ -135,6 +137,7 @@ export class BftRuntime {
       timeouts: config.timeouts,
       startupDelayMs: config.startupDelayMs,
       blockIntervalMs: config.blockIntervalMs,
+      skipPause: config.skipPause,
       chainDomain: config.chainDomain,
       signerGuard: config.signerGuard,
       keepLockedBlock: config.keepLockedBlock,
@@ -153,6 +156,11 @@ export class BftRuntime {
   /** Start again after stop() (see BftDriver.resume); never after a fail-stop. */
   resume(): void {
     this.driver.resume();
+  }
+
+  /** End the pause between two blocks now. See BftDriver.endPause. */
+  endPause(): void {
+    this.driver.endPause();
   }
 
   /** Stop for good: a certified block will not apply (see BftDriver.failStop). */

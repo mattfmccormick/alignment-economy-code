@@ -52,6 +52,16 @@ import { courtArgumentContentHash } from './argument-hash.js';
  */
 export const JURY_SEED_BLOCKS = 16;
 
+/**
+ * Only blocks first proposed in round 0 count: any later round leaves a seed
+ * that anyone can compute. Right after the voting passed to other computers
+ * there can be a few dozen of those in a row, and somebody could pick the
+ * moment for a jury that suits. So the draw waits until there are
+ * JURY_SEED_BLOCKS that do count, for at most this many blocks (about half an
+ * hour); then it takes what there is.
+ */
+export const JURY_SEED_MAX_BLOCKS = 10 * JURY_SEED_BLOCKS;
+
 export type CaseStatus =
   | 'arbitration'
   | 'jury_pending'

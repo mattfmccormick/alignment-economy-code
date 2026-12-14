@@ -13,16 +13,17 @@ syntax, it embeds the keystore filename and a peer's IP address, and both of
 those differ per machine and change over time. Every setting, its environment
 variable and its default is in [Every setting](#every-setting) below.
 
-> **Run at least 4 validators.** A block needs `floor(2n/3) + 1` validators
-> (by count, not by stake). With 2 or 3 that is all of them, so one machine
-> going down stops the chain, and a stopped chain cannot remove the dead
-> validator (removal needs blocks). Four is the first size that survives one
-> machine going down. See "How many validators you actually need" below.
+> **Every miner's computer helps keep the record.** Someone who registers as a
+> miner in the miner app signs up the computer it runs on, and from then on that
+> computer checks and signs blocks whenever it is on, and hands over when it is
+> shut down. No points are staked and no command is typed. With three or more
+> computers on, any one of them can be switched off, the first one included. See
+> [Who keeps the record](#who-keeps-the-record).
 
 > **Every chain needs a fresh database and a new genesis after a chain-rules
 > change.** A node refuses to start on a database whose blocks were built
 > under older rules (`CHAIN_RULES_VERSION` in `ae-node/src/core/network-id.ts`,
-> currently `2026-12-09.18`).
+> currently `2026-12-14.1`).
 
 ---
 
@@ -44,20 +45,23 @@ cd $HOME\alignment-economy-code\sdk;     npm install; npm run build
 cd $HOME\alignment-economy-code\ae-node; npm install; npm run build
 ```
 
-**3. Network files.** Two files, from an operator who already has them:
+**3. Network file.** `genesis.json`, from whoever started the network. It is public and
+the same on every machine:
 
 ```
-ae-node\testnet\genesis.json                    <- public, same on every machine
-ae-node\testnet\keys\<your-account-id>.json     <- private, unique to you
+ae-node\testnet\genesis.json
 ```
 
-Do not rename either. The node matches the keystore by exact filename.
+The one who started the network also has a private keystore
+(`ae-node\testnet\keys\<account id>.json`). Nobody else needs one: your node makes its
+own key file the first time it starts.
 
 ```powershell
-New-Item -ItemType Directory -Force $HOME\alignment-economy-code\ae-node\testnet\keys
+New-Item -ItemType Directory -Force $HOME\alignment-economy-code\ae-node\testnet
 ```
 
-**4. Config file.** Copy the example and edit the four marked fields.
+**4. Config file.** Copy the example and put in the address of a node
+that is on the network.
 
 ```powershell
 cd $HOME\alignment-economy-code\ae-node
@@ -65,15 +69,14 @@ Copy-Item ..\docs\node-config.example.json .\node-config.json
 notepad .\node-config.json
 ```
 
-- `nodeKeyPath`: path to YOUR keystore
-- `bftLocalAccountId` and `nodeId`: your account id (the keystore filename
-  without `.json`)
+- `nodeKeyPath`: leave it, unless you started the network. Then it is the path to your
+  keystore. Never run one key file on two computers.
 - `seedNodes`: the IP and port of a node already on the network. Leave `[]` if
   you are the first. One is enough: your node learns the others from it,
   connects to them directly and remembers them (see [How nodes find each
   other](#how-nodes-find-each-other)).
-- `apiHost`: already `"0.0.0.0"` in the example, because other operators
-  call a validator's API (registration, snapshot checks). See "Who can reach
+- `apiHost`: already `"0.0.0.0"` in the example, so that other
+  operators can check snapshots against you. See "Who can reach
   the API" below before you leave it that way.
 
 **5. Start.**
@@ -202,8 +205,6 @@ private API still takes part in the network normally.
 
 Open the API to other machines only when something needs it:
 
-- other operators will run `validator:register --node http://<this machine>:3000`
-  against you (you are an active validator they register through), or
 - other operators will check snapshots against you
   (`snapshot.mjs verify --peer http://<this machine>:3000`) or curl your
   state root.
@@ -236,7 +237,12 @@ gets `403 CORS_ORIGIN_DENIED`. Scripts, curl and other nodes send no Origin and
 are not affected. `*` allows every origin; do not use it on a node whose API
 other people can reach.
 
-**Behind a reverse proxy.** Every signed request covers the path it was sent
+**Behind a reverse proxy or a tunnel.** Make it send an `X-Forwarded-For` header, or
+have it refuse `/api/v1/node/seat/consent` and `/api/v1/founder`. Those answer only to
+programs on this computer, and without that header everyone who comes through the proxy
+looks like one: a stranger could sign your computer up for their own account.
+
+Every signed request covers the path it was sent
 to. If a proxy serves the API under an extra path, for example the public
 `https://example.org/ae/api/v1/...` forwarded to this node as `/api/v1/...`,
 a client that signs the address it calls (the SDK, scripts) signs
@@ -301,9 +307,9 @@ its keystore: `<keystore>.last-signed` and a second copy,
 record and writes the new slot to both files (flushed to disk) before the
 message leaves the machine. That is what stops a validator that crashed and
 restarted from signing a second, different vote in a round it already voted
-in. Two different votes for the same round is double-signing, and it costs the
-validator's whole stake (`consensus.double_sign_slash_percent`, 100), moved to
-the fee pool.
+in. Two different votes for the same round is double-signing, and it keeps that
+account's computer off duty for `consensus.jail_blocks` blocks (259,200, about 30
+days at 10-second blocks).
 
 The record belongs to the key, not to the database, and it is never part of
 consensus. It is bound to the chain (network id and genesis hash) and to the
@@ -323,12 +329,12 @@ node logs it (info) each time.
 
 Recovery keeps the lock in the good copy. If the vote that was lost was a
 precommit for a block, the node forgets that lock: that is not a double sign
-and cannot be slashed, but the node may then vote for a different block in a
+and is not punished, but the node may then vote for a different block in a
 later round of that height.
 
 - **Never restore the record from a backup.** Back up the keystore, not the
   record. An old record lets the key sign again in a round it already signed
-  in, which costs its whole stake. One copy restored from a backup is covered
+  in, which takes it off duty for about 30 days. One copy restored from a backup is covered
   (every start moves past the newest good copy, and the node reports the copy
   out of step), but both copies restored together from one backup look like
   an ordinary record, and nothing can tell. Moving a validator
@@ -400,14 +406,13 @@ nobody has.
 
 ## When something is actually wrong
 
-**`EADDRINUSE`**: an old node is still running.
+**`EADDRINUSE`**: another node is still running. If you closed it a moment ago, give it
+up to half a minute: it hands over to the other computers before it stops. Otherwise
+find its window and press Ctrl+C there. If there is no window left, stop it by force:
 
 ```powershell
-Get-Process node -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-NetTCPConnection -LocalPort 3000 -State Listen | ForEach-Object { Stop-Process -Id $_.OwningProcess }
 ```
-
-Careful: that kills every Node process on the machine, including the wallet and
-miner dev servers.
 
 **`Genesis mismatch`**: the database was built under a different
 `genesis.json`. They are a matched pair. Delete the database and restart; it
@@ -425,10 +430,9 @@ up past it and signs again.
 is in memory only, so restarting the *banning* node clears it. Almost always
 caused by check 1 above.
 
-**Block height not moving**: a block needs `floor(2n/3) + 1` of the `n`
-active validators, counted by head, not by stake. With two or three validators
-that means all of them; with four, any three. With fewer, the network is
-paused: the miner app's light turns amber, the wallet shows a banner, the log
+**Block height not moving**: a block takes the votes of most of the computers
+keeping the record (the table under [Who keeps the record](#who-keeps-the-record)).
+With fewer, the network is paused: the miner app's light turns amber, the wallet shows a banner, the log
 says `PAUSED ... 2 of 4 validators are taking part and 3 are needed` once a
 minute, and `GET /api/v1/status` gives the reason in `chain.state`:
 
@@ -537,84 +541,110 @@ some nodes and not others) stops itself at the next block and says so.
 
 ## Adding another node
 
-**A machine that is not a validator** can sync and serve reads: clone, build,
-copy `genesis.json`, leave `nodeKeyPath` unset, point `seedNodes` at an existing
-node. Use snapshot sync above rather than waiting out a full replay.
+**On Windows, without typing commands:** clone the project, put the network's
+`genesis.json` in Downloads, and double-click `start-home-network.cmd`. It asks for the
+address of a computer that is already on, installs, builds, and opens the node, the
+wallet and the miner app. Use it every time you start. After a `git pull` it builds
+again by itself, and when Downloads holds the genesis file of a newer network it offers
+to change to that one (`scripts/home-network.ps1`). The rest of this section is the same
+by hand.
 
-**A new validator** takes three steps.
+**A computer that only follows** can sync and serve reads: clone, build, copy
+`genesis.json`, leave `nodeKeyPath` unset (the node makes its own key file the
+first time), and point `seedNodes` at an existing node. Use snapshot sync above
+rather than waiting out a full replay. Every node starts like this.
 
-**1. Generate an identity** on the new machine:
+**To have it help keep the record**, open the miner app on that same computer and
+press **Register as Miner**. Sign in there with the account you have in the wallet (its
+Account ID and 12 words): one person has one account, and the computer counts only once
+that account is verified. That is all. The app signs the computer up, the
+dashboard says what it is doing, and it goes on duty by itself once its owner's
+percent-human score is 90 or more (`consensus.validator_min_percent_human`). After
+that it takes 50: somebody taking back a vouch does not put your computer off duty.
+
+Without the miner app, on a computer with no screen (the second command with the node
+running, in another window):
 
 ```powershell
 cd $HOME\alignment-economy-code\ae-node
 npm run validator:setup -- --network-id <network> --output $HOME\ae-validator
+npm run validator:register -- --keystore $HOME\ae-validator\keystore.json --node http://127.0.0.1:3000
 ```
 
-This writes a keystore and a config. Copy `genesis.json` in beside them, then
-start the node so it syncs.
+The first writes a key file and a config for a new account and says how to start the
+node with them. The second registers the account, makes it a miner and signs the
+computer up. Like everyone else, its owner then has to be verified as human.
 
-**2. Fund the account.** Registration stakes *earned* points, so the account has
-to exist on-chain and hold them. Daily active, supportive and ambient points
-expire nightly and cannot be staked.
+---
 
-**3. Register on-chain:**
+## Who keeps the record
 
-```powershell
-npm run validator:register -- --keystore $HOME\ae-validator\keystore.json --node http://<existing-validator>:3000 --stake <points>
-```
+The rules are in `ae-node/src/core/consensus/seats.ts`; the white paper asks for
+them (validators are chosen by accuracy and taking part, not by capital; Tier 1 is
+anyone running a node).
 
-**`--node` must be a node that is ALREADY an active validator, and it is
-usually not your own.** A validator change is not gossiped like a transaction:
-it goes into a local queue on the node that received it, and that queue is
-drained in exactly one place: when *that* node proposes a block. A candidate
-node is not in the set yet, so it never proposes, so the change would sit in its
-queue forever. The POST returns 200 and nothing anywhere reports an error. The
-CLI checks the target's `/status` and refuses rather than let that happen.
+**One person, one computer.** Each miner can have one computer signed up. Signing
+up another one replaces it. It costs nothing.
 
-If you are scripting this by hand rather than using the CLI, POST to
-`/api/v1/validators/propose-register`. The old direct
-`/api/v1/validators/register` and `/deregister` routes answer
-`410 USE_PROPOSE_ROUTE` on every node: a validator change only counts when
-it rides a block.
+**On and off duty.** A node that is running and caught up says it is there, and
+the next block takes it on. A node that is shut down (Ctrl+C in its window, or quitting
+the desktop app) says so first and waits, up to 30 seconds, until the others have taken
+over. Closing the window works too, but Windows gives it only about four seconds. **Do
+this before you turn the computer off**: shutting Windows down, sleep and a closed
+laptop lid give a program no chance to say anything. One that vanishes without a word is taken off
+after about 30 blocks it did not sign (five minutes), and comes back by itself.
 
-Confirm it landed:
+**How many have to agree:**
 
-```powershell
-curl http://<existing-validator>:3000/api/v1/validators
-```
-
-Look for your account id with `isActive` true, then restart the new node.
-
-**How many validators you actually need for fault tolerance.** BFT quorum is
-`floor(2n/3) + 1`, and the chain only makes progress when that many validators
-are up and agreeing. Work it out:
-
-| Validators | Quorum | Can lose |
+| Computers keeping the record | Votes a block takes | Can vanish at once, without a word |
 |---|---|---|
-| 2 | 2 | 0 |
-| 3 | 3 | 0 |
+| 1 | 1 | 0 |
+| 3 | 2 | 1 |
 | 4 | 3 | 1 |
 | 5 | 4 | 1 |
+| 6 | 4 | 2 |
+| 7 | 5 | 2 |
+| 10 | 7 | 3 |
 
-So **three validators does not tolerate a failure**: quorum is 3 of 3, and any
-one machine stopping halts the chain, exactly like two. **Four is the first size
-that survives one machine going down.** Three is still worth running for the
-extra proposer, but do not treat it as redundancy: it is not.
+A computer that is shut down properly does not count as vanished: the others carry
+on however many leave that way, down to the last one.
 
-**A validator whose machine dies for good.** With four or more validators the
-rest keep making blocks, and once the missing one has signed nothing for long
-enough (24 hours and about 20 of its proposing turns) it is taken out of the
-set automatically, never below 3 active (`core/consensus/validator-liveness.ts`).
-Nothing is slashed for being offline. It may not register again for
-`consensus.jail_blocks` blocks (8,640 by default, a day at 10-second blocks),
-and its stake stays locked for `consensus.evidence_max_age_blocks` (17,280,
-two days) in case double-sign evidence still lands, then returns to its earned
-balance (`core/consensus/jail.ts`, `core/consensus/unbonding.ts`). With two or three, blocks stop, so
-that removal can never happen: the chain has to be restarted from its last
-state with the missing validator dropped. See
-[Recover a stopped chain](recover-a-stopped-chain.md). Either way, keep each
-validator's keystore backed up so a dead machine can be rebuilt rather than
-abandoned.
+**With exactly two on, one keeps the record and the other stands by**: it checks
+every block and takes over when the first is shut down. Two that both had to sign
+would stop whenever either is off. What it cannot do is take over from one that just
+vanished, because nobody could tell a computer that is off from one that cannot be
+reached, and both would go on with a record of their own. So:
+
+- If the one keeping the record loses power, goes to sleep or is turned off by
+  Windows itself (which gives programs no warning), the network pauses until it is
+  back. The dashboard shows which one it is.
+- If everything is off, the last one that was on has to come back first.
+- Three computers have neither problem, short of two of them vanishing at once.
+
+**The network is only as safe as its quietest hour.** When everyone shuts down for the
+night and one computer is left, that one alone writes the record until the others are
+back, and nothing but its owner's honesty makes it let them back in. A computer that has
+asked for 30 blocks and is not let in says so in the miner app. If that ever happens on
+purpose, the others can carry on without it from the last block they agree on: see
+[Recover a stopped chain](recover-a-stopped-chain.md). The more computers stay on, the
+better; from four on at all times, no single owner can do this.
+
+**What three cannot do** is hold up against one of the three cheating on purpose
+while the other two cannot reach each other. From four on, one cheater changes
+nothing.
+
+**At most `consensus.max_active_validators` (100) computers vote.** Others wait for
+a place.
+
+**Nobody has to be removed by hand.** A machine that dies for good is simply off. Its
+owner signs up another one in the miner app.
+
+**Giving your computer to somebody else?** Sign up your new one first. Below 90% human you
+can come back on duty for 30 days after you were last on, and the computer takes that
+memory along when it changes hands. Without it you need 90% again.
+
+**When the chain has stopped for good** (so many gone at once, and for good, that the
+rest are too few), see [Recover a stopped chain](recover-a-stopped-chain.md).
 
 ---
 
@@ -634,7 +664,7 @@ with `--config=<path>` or `AE_CONFIG_FILE`. The source of truth is
 | `genesisConfigPath` | `AE_GENESIS_CONFIG_PATH` | none | The network's `genesis.json`. Unset: the node creates (first start) and runs its own private one-validator chain in `data/solo/`. |
 | `dbPath` | `AE_DB_PATH` | `./data/ae-node.db` (`./data/solo/ae-node.db` with no genesis file) | The chain database. |
 | `nodeKeyPath` | `AE_NODE_KEY_PATH` | `node-key.json` next to the database | This node's keystore (node identity key; a validator's keystore). The signing record sits next to it. |
-| `bftLocalAccountId` | `AE_BFT_LOCAL_ACCOUNT_ID` | none | The account this node validates as. Unset: an observer that follows and serves the chain and never votes. |
+| `bftLocalAccountId` | `AE_BFT_LOCAL_ACCOUNT_ID` | none | Optional, and only checked: the account whose computer this is. The node warns when the chain has another computer for it. Which computer votes is decided on the chain. |
 | `nodeId` | `AE_NODE_ID` | the account id, else random | Name on the P2P network. |
 | `apiPort` | `AE_API_PORT` | `3000` | HTTP API port. |
 | `apiHost` | `AE_API_HOST` | `127.0.0.1` | Interface the API listens on. `0.0.0.0` opens it to other machines. |

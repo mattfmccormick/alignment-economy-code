@@ -31,7 +31,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { sha256, sign, verify } from '../core/crypto.js';
 import { chainDomain, chainOpSigningBytes, derivedIdSeed, type ChainDomain } from '../core/chain-domain.js';
-import { createVouch, withdrawVouch } from './vouching.js';
+import { createVouch, voucherScoreProblem, withdrawVouch } from './vouching.js';
 import { verificationStore } from './panel.js';
 import { getPolicy } from './policy.js';
 import { getAccount } from '../core/account.js';
@@ -231,6 +231,8 @@ export function validateVouchOperationApplicable(db: DatabaseSync, op: VouchOper
   if (op.type === 'vouch_create') {
     // Every precondition createVouch throws on, so apply can skip instead.
     if (!voucher.isActive) return 'voucher account is inactive';
+    const unverified = voucherScoreProblem(voucher);
+    if (unverified) return unverified;
     const frozen = frozenProblem(db, op.voucherId);
     if (frozen) return frozen;
     if (op.voucherId === op.vouchedId) return 'cannot vouch for yourself';

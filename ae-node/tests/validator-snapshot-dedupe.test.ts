@@ -25,13 +25,14 @@ function freshDb(): DatabaseSync {
   return db;
 }
 
-function validator(id: string, stake = 100n, isActive = true): ValidatorInfo {
+function validator(id: string, isActive = true): ValidatorInfo {
   return {
     accountId: id,
     nodePublicKey: `node-${id}`,
     vrfPublicKey: `vrf-${id}`,
-    stake,
     isActive,
+    registeredAt: 0,
+    deregisteredAt: null,
   };
 }
 
@@ -94,25 +95,25 @@ describe('validator snapshots: stored on change, resolved by lookback', () => {
     db.close();
   });
 
-  it('notices a stake change, not just membership', () => {
+  it('notices new keys, not just membership', () => {
     const store = blockStore(db);
     addBlock(db, 1);
-    store.saveValidatorSnapshot(1, [validator('alice', 100n)]);
+    store.saveValidatorSnapshot(1, [validator('alice')]);
     addBlock(db, 2);
-    store.saveValidatorSnapshot(2, [validator('alice', 250n)]);
+    store.saveValidatorSnapshot(2, [{ ...validator('alice'), nodePublicKey: 'another-computer' }]);
 
-    assert.equal(storedSnapshotCount(db), 2, 'a stake change is a change');
-    assert.equal(store.findValidatorSnapshot(2)?.[0].stake, 250n);
-    assert.equal(store.findValidatorSnapshot(1)?.[0].stake, 100n);
+    assert.equal(storedSnapshotCount(db), 2, 'another computer for the same person is a change');
+    assert.equal(store.findValidatorSnapshot(2)?.[0].nodePublicKey, 'another-computer');
+    assert.equal(store.findValidatorSnapshot(1)?.[0].nodePublicKey, 'node-alice');
     db.close();
   });
 
   it('notices deactivation', () => {
     const store = blockStore(db);
     addBlock(db, 1);
-    store.saveValidatorSnapshot(1, [validator('alice', 100n, true)]);
+    store.saveValidatorSnapshot(1, [validator('alice', true)]);
     addBlock(db, 2);
-    store.saveValidatorSnapshot(2, [validator('alice', 100n, false)]);
+    store.saveValidatorSnapshot(2, [validator('alice', false)]);
 
     assert.equal(storedSnapshotCount(db), 2);
     assert.equal(store.findValidatorSnapshot(2)?.[0].isActive, false);

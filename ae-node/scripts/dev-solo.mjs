@@ -63,7 +63,6 @@ if (!existsSync(join(netDir, 'genesis.json'))) {
       '--validators', '1',
       '--names', 'validator-1',
       '--initial-earned', '5000',
-      '--stake', '1000',
       // Panel of 1, jury of 1: a one-person chain can verify and hold trials.
       '--small-network',
     ],
@@ -139,10 +138,11 @@ const reset = args.includes('--reset');
 
 const child = spawn(
   process.execPath,
-  [tsx, 'watch', 'src/node/cli.ts', '--config=./node-config.solo.json', ...args.filter((a) => a !== '--reset')],
+  ['--import', 'tsx', 'src/node/cli.ts', '--config=./node-config.solo.json', ...args.filter((a) => a !== '--reset')],
   { cwd: root, stdio: 'inherit' },
 );
 child.on('exit', (code) => process.exit(code ?? 0));
-for (const signal of ['SIGINT', 'SIGTERM']) {
-  process.on(signal, () => child.kill(signal));
-}
+// Ctrl+C reaches the node by itself (same console). Stay until it is done: on
+// Windows, kill() would end it at once, in the middle of its shutdown.
+process.on('SIGINT', () => {});
+process.on('SIGTERM', () => child.kill('SIGTERM'));

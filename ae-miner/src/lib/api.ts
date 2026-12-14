@@ -1,5 +1,6 @@
 import { randomNonce, signRequest } from './request-signing';
-import type { ChainDomain } from './crypto';
+import type { ChainDomain, SeatConsent } from './crypto';
+import type { ComputerStatus } from './computer';
 import type { ChainProgress } from './chain';
 import { computeVoteCommitment, deriveVoteSalt, signCourtOp, type JuryVote, type UnsignedCourtOp } from './court-ops';
 import {
@@ -696,6 +697,15 @@ export const api = {
   // Auth-required: only the account being registered can register itself.
   registerMiner: (signer: Signer, payload: { op: unknown }) =>
     signedRequest<ApiResponse<{ miner: MinerStatus['miner'] }>>('POST', '/miners/register', signer, payload),
+
+  // The computer this app runs on (lib/computer.ts).
+  getComputer: () => request<ApiResponse<ComputerStatus>>('GET', '/node/seat'),
+  getComputerConsent: (accountId: string) =>
+    request<ApiResponse<SeatConsent>>('POST', '/node/seat/consent', { accountId }),
+  getComputerOf: (accountId: string) =>
+    request<ApiResponse<{ accountId: string; nodePublicKey: string; duty: string }>>('GET', `/validators/${accountId}`),
+  // Signed by the account and by the computer itself, so it needs no request signature.
+  enrollComputer: (change: object) => request<ApiResponse<{ status: string }>>('POST', '/validators/enroll', { change }),
 
   // Verification panels (miner-facing).
   // Get the FIFO-assigned panels for a miner account. Public: the assignment

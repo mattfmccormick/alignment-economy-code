@@ -5,8 +5,8 @@
 //   - Bad starting params are refused when the file is loaded.
 //   - A genesis file carries the FULL param map; one missing a key is refused.
 //   - Later changes ride a block with approvals from more than 2/3 of the
-//     validators that signed the block (the parent block's set), holding more
-//     than 2/3 of its stake; every way of falling short is skipped the same on
+//     people whose computers kept the record before that block (one person,
+//     one vote; points do not count); every way of falling short is skipped the same on
 //     every node, and malformed bundles make the block invalid.
 //   - Approvals sign the network id, the genesis hash, the value being
 //     replaced and an expiry height, so they cannot be replayed on another
@@ -48,10 +48,9 @@ import {
   type ParamApprovalInput,
   type ParamChange,
 } from '../src/core/consensus/param-change.js';
-import { signValidatorChangeRegister } from '../src/core/consensus/validator-change.js';
+import { chainDomain } from '../src/core/chain-domain.js';
+import { signDuty } from '../src/core/consensus/validator-change.js';
 import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
-import { generateNodeIdentity } from '../src/network/node-identity.js';
-import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js';
 import { PRECISION } from '../src/core/constants.js';
 import { getPolicy } from '../src/verification/policy.js';
 import { SMALL_NETWORK_PARAMS } from '../src/node/solo-network.js';
@@ -67,7 +66,7 @@ import {
   consensusState,
   doubleVote,
 } from './helpers/lane-chain.js';
-import { testVrfPublicKey } from './helpers/block-vrf.js';
+import { SeatNet } from './helpers/seats.js';
 
 type Draft = Omit<ParamChange, 'approvals'>;
 
@@ -234,11 +233,11 @@ describe('protocol params from genesis', () => {
 });
 
 describe('protocol param changes on-chain', () => {
-  it('applies on every node when validators with more than 2/3 of stake approve', () => {
+  it('applies on every node when more than 2/3 of the validators approve', () => {
     const net = makeNetwork({ validators: 4 });
     const a = openNode(net);
     const b = openNode(net);
-    const change = bundle(net, net.keystores.slice(0, 3), 'mining.panel_size', 5); // 3 of 4, 600 of 800
+    const change = bundle(net, net.keystores.slice(0, 3), 'mining.panel_size', 5); // 3 of 4
     assert.equal(paramChangeProblem(a, change), null);
     const payload = commitOnAll([a, b], { paramChanges: [change] });
     for (const db of [a, b]) {
@@ -252,8 +251,8 @@ describe('protocol param changes on-chain', () => {
     assert.deepEqual(consensusState(a), consensusState(b));
   });
 
-  it('does not apply at exactly 2/3 of stake, or below', () => {
-    const net = makeNetwork({ validators: 3, stakes: [100, 100, 100] });
+  it('does not apply at exactly 2/3, or below', () => {
+    const net = makeNetwork({ validators: 3 });
     const a = openNode(net);
     const b = openNode(net);
     const twoThirds = bundle(net, net.keystores.slice(0, 2), 'mining.panel_size', 5);
@@ -264,115 +263,62 @@ describe('protocol param changes on-chain', () => {
     assert.equal(listParamChanges(a).length, 0);
   });
 
-  it('needs more than two thirds by count AND by stake', () => {
-    // One heavy validator alone holds 1000 of 1300 stake (77%).
-    const net = makeNetwork({ validators: 4, stakes: [1000, 100, 100, 100] });
+  it('one person, one vote: savings make no difference', () => {
+    const net = makeNetwork({ validators: 4 });
     const db = openNode(net);
-    const [heavy, l1, l2, l3] = net.keystores;
-    // Stake alone used to be enough: one rich account decided.
+    const [rich, v2, v3, v4] = net.keystores;
+    db.prepare('UPDATE accounts SET earned_balance = ? WHERE id = ?').run((1_000_000n * PRECISION).toString(), rich.accountId);
     assert.match(
-      paramChangeProblem(db, bundle(net, [heavy], 'mining.panel_size', 5)) ?? '',
-      /1 of 4 validators; more than two thirds of the validators must approve/,
+      paramChangeProblem(db, bundle(net, [rich], 'mining.panel_size', 5)) ?? '',
+      /1 of 4 people whose computers keep the record; more than two thirds must approve/,
     );
-    // Heads alone are not enough either: three of four, but 300 of 1300 stake.
-    assert.match(paramChangeProblem(db, bundle(net, [l1, l2, l3], 'mining.panel_size', 5)) ?? '', /stake; more than two thirds/);
-    // Both: three of four holding 1200 of 1300.
-    assert.equal(paramChangeProblem(db, bundle(net, [heavy, l1, l2], 'mining.panel_size', 5)), null);
+    assert.equal(paramChangeProblem(db, bundle(net, [v2, v3, v4], 'mining.panel_size', 5)), null);
   });
 
-  it('counts approvals against the set that signed the block, so a validator joining in that block cannot vote in it', () => {
-    // The attack: a rich account registers a huge stake and approves the
-    // change in the same block. Its registration applies first, so a check
-    // against the live set saw it holding 10,000 of 10,800 stake.
-    const net = makeNetwork({ validators: 4 });
-    const a = openNode(net);
-    const b = openNode(net);
-    const rich = generateKeyPair();
-    const richId = deriveAccountId(rich.publicKey);
-    for (const db of [a, b]) {
-      db.prepare(
-        'INSERT INTO accounts (id, public_key, type, percent_human, joined_day, created_at, earned_balance) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      ).run(richId, rich.publicKey, 'individual', 100, 0, 0, (20_000n * PRECISION).toString());
-    }
-    const richKs = { accountId: richId, account: { privateKey: rich.privateKey } };
-    const register = signValidatorChangeRegister({
-      accountId: richId,
-      nodePublicKey: generateNodeIdentity().publicKey,
-      // Remembered: with this stake it proposes most of the blocks that follow.
-      vrfPublicKey: testVrfPublicKey(richId),
-      stake: (10_000n * PRECISION).toString(),
-      timestamp: 1_790_000_010,
-      accountPrivateKey: rich.privateKey,
-    });
-    const sameBlock = bundle(net, [richKs], 'mining.panel_size', 5);
-    commitOnAll([a, b], { validatorChanges: [register], paramChanges: [sameBlock] }); // block 1
-    for (const db of [a, b]) {
-      assert.equal(new SqliteValidatorSet(db).findByAccountId(richId)?.isActive, true, 'the registration itself applied');
-      assert.equal(getParam(db, 'mining.panel_size'), 3, 'its approval did not count in the block it joined');
-      assert.equal(listParamChanges(db).length, 0);
-    }
-    // Next block it is a validator, but still one of five heads.
-    const nextBlock = bundle(net, [richKs], 'mining.panel_size', 5);
-    assert.match(paramChangeProblem(a, nextBlock) ?? '', /1 of 5 validators/);
-    commitOnAll([a, b], { paramChanges: [nextBlock] }); // block 2
-    assert.equal(getParam(a, 'mining.panel_size'), 3);
-    // With three of the original four it is 4 of 5 by count and by stake: applies.
-    const withOthers = bundle(net, [richKs, ...net.keystores.slice(0, 3)], 'mining.panel_size', 5);
-    commitOnAll([a, b], { paramChanges: [withOthers] }); // block 3
-    assert.equal(getParam(a, 'mining.panel_size'), 5);
-    assert.deepEqual(consensusState(a), consensusState(b));
+  it('computers coming on duty in a block cannot vote on a rule in it, however many they are', () => {
+    // One computer keeps the record. Three more come on duty in one block that
+    // also carries their approvals: counted then, they would be 3 of 4.
+    const n = new SeatNet({ people: ['bob', 'carol', 'dave'] });
+    const joining = ['bob', 'carol', 'dave'].map((name) => n.person(name));
+    n.block({ changes: ['bob', 'carol', 'dave'].map((name) => n.enroll(name)) });
+    n.block({ on: ['bob', 'carol', 'dave'], paramChanges: [bundle(n.net, joining, 'mining.panel_size', 5)] });
+    assert.deepEqual(n.voters(), ['bob', 'carol', 'dave', 'founder'], 'they came on duty');
+    assert.equal(getParam(n.db, 'mining.panel_size'), 3, 'but could not vote in that block');
+    assert.equal(listParamChanges(n.db).length, 0);
+    // From the next block on they are three of the four who decide.
+    n.block({ paramChanges: [bundle(n.net, joining, 'mining.panel_size', 5)] });
+    assert.equal(getParam(n.db, 'mining.panel_size'), 5);
+    assert.deepEqual(consensusState(n.dbs[0]), consensusState(n.dbs[1]));
   });
 
-  it('seats bought in a block cannot outvote the set that signed it, even by head count', () => {
-    // A one-validator network. Three new accounts register in one block and
-    // approve in the same block: against the live set that is 3 of 4 heads
-    // and nearly all the stake.
-    const net = makeNetwork({ validators: 1 });
+  it('one caught signing twice has no say, from that very block on; one that was shut down still does', () => {
+    const net = makeNetwork({ validators: 5 });
     const db = openNode(net);
-    const seats = [0, 1, 2].map((i) => {
-      const kp = generateKeyPair();
-      const id = deriveAccountId(kp.publicKey);
-      db.prepare(
-        'INSERT INTO accounts (id, public_key, type, percent_human, joined_day, created_at, earned_balance) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      ).run(id, kp.publicKey, 'individual', 100, 0, 0, (20_000n * PRECISION).toString());
-      const register = signValidatorChangeRegister({
-        accountId: id,
-        nodePublicKey: generateNodeIdentity().publicKey,
-        vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
-        stake: (10_000n * PRECISION).toString(),
-        timestamp: 1_790_000_010 + i,
-        accountPrivateKey: kp.privateKey,
-      });
-      return { ks: { accountId: id, account: { privateKey: kp.privateKey } }, register };
-    });
-    commitOnAll([db], {
-      validatorChanges: seats.map((s) => s.register),
-      paramChanges: [bundle(net, seats.map((s) => s.ks), 'mining.panel_size', 5)],
-    });
-    assert.equal(new SqliteValidatorSet(db).activeCount(), 4, 'the seats themselves were taken');
-    assert.equal(getParam(db, 'mining.panel_size'), 3, 'but they could not vote in the block that seated them');
-  });
-
-  it('a validator that leaves in a block still counts in it; one removed earlier does not', () => {
-    const net = makeNetwork({ validators: 4 });
-    const db = openNode(net);
-    const [v1, v2, v3, leaver] = net.keystores;
+    const [v1, v2, v3, v4, cheat] = net.keystores;
     commitOnAll([db]); // 1
-    // Block 2 slashes and removes `leaver` (evidence runs before params), but
-    // it signed block 2, so its approval in block 2 counts: 3 of 4.
+    // Block 2 carries the evidence, and the evidence runs before rule changes.
     commitOnAll([db], {
-      evidence: [doubleVote(leaver, 1)],
-      paramChanges: [bundle(net, [v1, v2, leaver], 'mining.panel_size', 5)],
+      evidence: [doubleVote(cheat, 1)],
+      paramChanges: [bundle(net, [v1, v2, v3, cheat], 'mining.panel_size', 5)],
     });
-    assert.equal(new SqliteValidatorSet(db).findByAccountId(leaver.accountId)?.isActive, false);
+    assert.equal(new SqliteValidatorSet(db).findByAccountId(cheat.accountId)?.isActive, false);
+    assert.equal(getParam(db, 'mining.panel_size'), 3);
+    // v4's computer is shut down: still one of the four who decide, for 30 days.
+    const off = signDuty({
+      domain: chainDomain(db),
+      type: 'off',
+      accountId: v4.accountId,
+      nodePublicKey: v4.publicKey,
+      nodeSecretKey: v4.secretKey,
+      seq: 1,
+      height: 2,
+      blockHash: getBlock(db, 2)!.hash,
+    });
+    commitOnAll([db], { validatorChanges: [off] }); // 3
+    assert.equal(new SqliteValidatorSet(db).activeCount(), 3);
+    assert.match(paramChangeProblem(db, bundle(net, [v1, v2], 'mining.panel_size', 5)) ?? '', /2 of 4 people/);
+    commitOnAll([db], { paramChanges: [bundle(net, [v1, v2, v4], 'mining.panel_size', 5)] });
     assert.equal(getParam(db, 'mining.panel_size'), 5);
-    // Block 3: the set is three, and the leaver is not in it.
-    const late = bundle(net, [v1, v2, leaver], 'mining.panel_size', 7, { previousValue: 5 });
-    assert.match(paramChangeProblem(db, late) ?? '', /not an active validator/);
-    commitOnAll([db], { paramChanges: [late] });
-    assert.equal(getParam(db, 'mining.panel_size'), 5);
-    commitOnAll([db], { paramChanges: [bundle(net, [v1, v2, v3], 'mining.panel_size', 7, { previousValue: 5 })] });
-    assert.equal(getParam(db, 'mining.panel_size'), 7);
   });
 
   it('refuses a duplicate signer, a non-validator signer and a bad signature', () => {
@@ -405,7 +351,7 @@ describe('protocol param changes on-chain', () => {
         approve(net, { accountId: outsiderId, account: outsider }, dOut),
       ],
     };
-    assert.match(paramChangeProblem(a, withOutsider) ?? '', /not an active validator/);
+    assert.match(paramChangeProblem(a, withOutsider) ?? '', /has no say in this change/);
 
     // Three real approvals, one with a flipped bit.
     const badSig = bundle(net, [v1, v2, v3], 'mining.panel_size', 5);
@@ -845,7 +791,6 @@ describe('schema v25 migration', () => {
       DROP TABLE pending_evidence;
       DROP TABLE applied_evidence;
       DROP TABLE validator_jail;
-      DROP TABLE validator_unbonding;
     `);
     without('blocks', ['evidence', 'param_changes']);
     without('protocol_param_changes', ['block_number', 'proposal_id']);
@@ -858,19 +803,6 @@ describe('schema v25 migration', () => {
     for (const t of ['pending_param_changes', 'pending_evidence', 'applied_evidence', 'validator_jail']) {
       assert.ok(cols(t).length > 0, `${t} exists`);
     }
-    assert.equal((db.prepare('SELECT version FROM schema_version').get() as { version: number }).version, SCHEMA_VERSION);
-  });
-});
-
-describe('schema v27 migration', () => {
-  it('adds the unbonding table to a v26 database', () => {
-    const db = new DatabaseSync(':memory:');
-    initializeSchema(db);
-    db.exec('DROP TABLE validator_unbonding; UPDATE schema_version SET version = 26');
-    initializeSchema(db);
-    const cols = (db.prepare('PRAGMA table_info(validator_unbonding)').all() as Array<{ name: string }>).map((c) => c.name);
-    // bonded_height comes with the v31 migration (the seat's start, for the slash).
-    assert.deepEqual(cols.sort(), ['account_id', 'amount', 'bonded_height', 'reason', 'started_height']);
     assert.equal((db.prepare('SELECT version FROM schema_version').get() as { version: number }).version, SCHEMA_VERSION);
   });
 });

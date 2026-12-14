@@ -12,6 +12,8 @@ import { recurringRoutes } from './routes/recurring.js';
 import { verificationRoutes } from './routes/verification.js';
 import { courtRoutes, type CourtOpBroadcaster } from './routes/court.js';
 import { validatorRoutes } from './routes/validators.js';
+import { seatRoutes, type SeatHost } from './routes/seat.js';
+import type { ValidatorChange } from '../core/consensus/validator-change.js';
 import { tagRoutes } from './routes/tags.js';
 import { founderRoutes } from './routes/founder.js';
 import { evidenceRoutes, EVIDENCE_OPEN_CORS_PREFIX } from './routes/evidence.js';
@@ -137,15 +139,8 @@ export interface CreateAppOptions {
    */
   accountBroadcaster?: AccountBroadcaster;
   /**
-   * Who this node is, surfaced on GET /api/v1/status.
-   *
-   * Answers a question an operator otherwise cannot answer from outside the
-   * process: which validator is this, and is it currently in the active set?
-   * That matters because a validator-change request only reaches the chain if
-   * the node receiving it is a proposer — it queues locally and is drained when
-   * that node next proposes. POST a registration at a non-validator and it sits
-   * in a queue forever, with no error anywhere. scripts checking this before
-   * submitting is the difference between a clear message and an afternoon.
+   * Who this node is, surfaced on GET /api/v1/status: whose computer it is and
+   * whether it is voting.
    */
   nodeIdentity?: NodeIdentitySummary;
   /**
@@ -169,12 +164,10 @@ export interface CreateAppOptions {
   courtOpBroadcaster?: CourtOpBroadcaster;
   /** Gossip an approved protocol parameter change so every node queues it. */
   paramChangeBroadcaster?: ParamChangeBroadcaster;
-  /**
-   * Allow the legacy POST /validators/register and /deregister routes to write
-   * this node's validator table directly. The runner sets false on BFT chains
-   * (see ValidatorRouteOptions). Defaults to true for hand-built test apps.
-   */
-  validatorDirectWrites?: boolean;
+  /** Gossip a computer's enrollment so every node queues it. */
+  validatorChangeBroadcaster?: (change: ValidatorChange) => void;
+  /** What this computer's own part in keeping the record is (node/seat-duty.ts). Hand-built test apps omit it. */
+  seat?: SeatHost;
   /**
    * Browser origins allowed to call the API. See corsMiddleware above and
    * AENodeConfig.corsOrigins. Defaults to DEFAULT_CORS_ORIGINS (the local Vite
@@ -259,6 +252,29 @@ function founderLocalOnly(req: Request, res: Response, next: NextFunction): void
   });
 }
 
+/**
+ * Only a program on this computer may have the computer agree to be enrolled for
+ * an account (routes/seat.ts). A web page open in a browser here is not such a
+ * program: its origin has to be listed by name, and '*' lists none.
+ */
+function seatConsentLocalOnly(allowedOrigins: readonly string[], desktopToken?: string) {
+  const policy = buildOriginPolicy(allowedOrigins.filter((o) => o !== '*'), desktopToken);
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const origin = req.get('origin');
+    const mayAsk = origin === undefined || isOriginAllowed(policy, origin, req.get(DESKTOP_TOKEN_HEADER));
+    if (mayAsk && isDirectLocalRequest(req)) return next();
+    res.status(403).json({
+      success: false,
+      error: {
+        code: 'SEAT_LOCAL_ONLY',
+        message: mayAsk
+          ? 'Open the miner app on the computer that runs the node to register that computer.'
+          : `Pages from ${origin} may not register this computer. The node operator can list that address by name in corsOrigins.`,
+      },
+    });
+  };
+}
+
 /** Body size limit for POST /founder/generate-genesis (50 validators with room to spare). */
 const FOUNDER_GENESIS_BODY_LIMIT = '512kb';
 // An approved parameter change carries one ML-DSA signature (about 6.6 KB of
@@ -309,6 +325,7 @@ export function createApp(db: DatabaseSync, opts: CreateAppOptions = {}) {
   // bodies is refused before the node spends memory parsing them.
   app.use(rateLimitMiddleware());
   app.use('/api/v1/founder', founderLocalOnly);
+  app.use('/api/v1/node/seat/consent', seatConsentLocalOnly(opts.corsOrigins ?? DEFAULT_CORS_ORIGINS, desktopOriginTokenFor(opts)));
   // A genesis request carries each founding validator's ML-DSA public key
   // (about 4 KB of hex), so 50 validators pass the default 100 KB limit. Only
   // this path gets more room; the parser below skips a body already parsed.
@@ -332,7 +349,7 @@ export function createApp(db: DatabaseSync, opts: CreateAppOptions = {}) {
   );
   app.use(
     '/api/v1/admin',
-    adminRoutes(db, { localAccountId: opts.nodeIdentity?.accountId ?? null, getPeerCount: opts.getPeerCount }),
+    adminRoutes(db, { localAccountId: opts.nodeIdentity?.accountId, getPeerCount: opts.getPeerCount }),
   );
   app.use('/api/v1/contacts', contactRoutes(db));
   app.use('/api/v1/miners', minerRoutes(db, opts.vouchOpBroadcaster, opts.minerOpBroadcaster));
@@ -340,7 +357,8 @@ export function createApp(db: DatabaseSync, opts: CreateAppOptions = {}) {
   app.use('/api/v1/verification', verificationRoutes(db, opts.panelOpBroadcaster, opts.evidenceHost));
   app.use('/api/v1/evidence', evidenceRoutes(db, opts.evidenceHost));
   app.use('/api/v1/court', courtRoutes(db, opts.courtOpBroadcaster));
-  app.use('/api/v1/validators', validatorRoutes(db, { allowDirectWrites: opts.validatorDirectWrites }));
+  app.use('/api/v1/validators', validatorRoutes(db, opts.validatorChangeBroadcaster));
+  app.use('/api/v1/node', seatRoutes(opts.seat, isDirectLocalRequest));
   app.use('/api/v1/tags', tagRoutes(db, opts.taggingOpBroadcaster));
   app.use('/api/v1/governance', governanceRoutes(db, opts.paramChangeBroadcaster));
   app.use(

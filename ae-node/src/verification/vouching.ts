@@ -31,6 +31,20 @@ function computeStakeFromPercent(totalHoldings: bigint, percent: number): bigint
   return (totalHoldings * BigInt(Math.round(percent * 100))) / 10000n;
 }
 
+/**
+ * The percent-human score it takes to vouch for someone (the white paper: "other
+ * verified humans"). Without it, throwaway accounts could each put most of their
+ * few points on a newcomer unasked, and by taking that back later drop the score
+ * of many people at once. The same floor as a miner's (mining/tiers.ts).
+ */
+export const VOUCHER_MIN_PERCENT_HUMAN = 50;
+
+/** Why this account may not vouch, or null. */
+export function voucherScoreProblem(voucher: { percentHuman: number }): string | null {
+  if (voucher.percentHuman >= VOUCHER_MIN_PERCENT_HUMAN) return null;
+  return `only someone who is verified as human can vouch: this account's percent-human score is ${voucher.percentHuman}, and vouching takes ${VOUCHER_MIN_PERCENT_HUMAN}`;
+}
+
 export function createVouch(
   db: DatabaseSync,
   voucherId: string,
@@ -46,6 +60,8 @@ export function createVouch(
   const voucher = getAccount(db, voucherId);
   if (!voucher) throw new NotFoundError(`Voucher account not found: ${voucherId}`);
   if (!voucher.isActive) throw new ValidationError('Voucher account is inactive', 'ACCOUNT_INACTIVE');
+  const unverified = voucherScoreProblem(voucher);
+  if (unverified) throw new ValidationError(unverified, 'VOUCHER_NOT_VERIFIED');
 
   const vouched = getAccount(db, vouchedId);
   if (!vouched) throw new NotFoundError(`Vouched account not found: ${vouchedId}`);

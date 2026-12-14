@@ -137,17 +137,17 @@ describe('R1: a roster validator whose machine is gone cannot stop the chain', (
     const height = getLatestBlock(db)!.number + 1;
     const seed = blockSeed(getBlock(db, height - 1)!);
     // The roster of this height is validator-1 alone (the set after block 0).
-    for (let r = 0; r < PROPOSER_LIVE_ROUND; r++) {
-      assert.equal(scheduledProposer(db, set, height, seed, r)?.accountId, 'validator-1', `round ${r} draws from the roster`);
-    }
-    // validator-1 is still active, so its rounds are not skipped: the others wait it out.
+    assert.equal(scheduledProposer(db, set, height, seed, 0)?.accountId, 'validator-1', 'round 0 draws from the roster');
+    // validator-1 is still active, so round 0 is not skipped: the others wait it out.
     assert.equal(set.findByAccountId('validator-1')?.isActive, true);
 
-    const { commits, proposers } = runHeight({ db, set, height, seed, live: vs.slice(1), maxMs: 600_000 });
+    const { commits, proposers, elapsedMs } = runHeight({ db, set, height, seed, live: vs.slice(1), maxMs: 600_000 });
     assert.equal(commits.length, 3, 'every live validator commits the height');
     assert.equal(new Set(commits.map((c) => c.hash)).size, 1, 'all on the same block');
     assert.ok(commits[0].round >= PROPOSER_LIVE_ROUND, `committed in round ${commits[0].round}, a live-set round`);
     assert.ok(!proposers.includes('validator-1'));
+    // Two or three rounds at most (a later one may draw it again), not a wait for a whole list of them.
+    assert.ok(elapsedMs < 30_000, `${elapsedMs} ms`);
   });
 
   it('from round PROPOSER_LIVE_ROUND on, every round has an active proposer, including validators the roster does not hold', () => {
@@ -195,10 +195,10 @@ function seedWithEmptyRounds(db: DatabaseSync, set: SqliteValidatorSet, n: numbe
 describe('R2: a round with nobody scheduled costs no waiting', () => {
   it('4 validators with 3 gone: the height commits without waiting out any propose timeout', () => {
     const { db, set, stayer } = departedRoster([100, 100, 100, 100]);
-    const seed = seedWithEmptyRounds(db, set, 3);
+    const seed = seedWithEmptyRounds(db, set, 1);
     const { commits, elapsedMs } = runHeight({ db, set, height: 1, seed, live: [stayer], maxMs: 600_000 });
     assert.equal(commits.length, 1);
-    assert.ok(commits[0].round >= 3, 'the first three rounds had nobody scheduled');
+    assert.equal(commits[0].round, 1, 'round 0 had nobody scheduled');
     assert.equal(elapsedMs, 0, 'no round waited for a proposal that could not come');
   });
 
@@ -207,13 +207,13 @@ describe('R2: a round with nobody scheduled costs no waiting', () => {
     const seed = seedWithEmptyRounds(db, set, PROPOSER_LIVE_ROUND);
     const { commits, elapsedMs, proposers } = runHeight({ db, set, height: 1, seed, live: [stayer], maxMs: 600_000 });
     assert.equal(commits.length, 1);
-    assert.equal(commits[0].round, PROPOSER_LIVE_ROUND, 'every roster round was empty; the first live-set round proposes');
+    assert.equal(commits[0].round, PROPOSER_LIVE_ROUND, 'round 0 was empty; the first live-set round proposes');
     assert.deepEqual(proposers, [stayer.accountId]);
     assert.equal(elapsedMs, 0);
   });
 });
 
-describe('R4: no shortcut to the live set before PROPOSER_LIVE_ROUND', () => {
+describe('R4: no shortcut to the live set in round 0, before PROPOSER_LIVE_ROUND', () => {
   it('a roster whose validators have all left has no proposer in rounds before PROPOSER_LIVE_ROUND, then the live set proposes at once', () => {
     // Before, a roster with no active validator switched round 0 to the live
     // set, so block h-1 could take height h to the live set (and its weights)

@@ -1,19 +1,16 @@
-// Stop old signed validator and miner sign-ups from being replayed.
+// Stop old signed computer and miner sign-ups from being replayed.
 //
-// A signed "register as validator" or "register as miner" carries no nonce,
-// and its effect can be undone (deregister, offline removal) and done again
-// (reactivation). So anyone who copied an old signed change out of block data
-// could submit it again: force an ex-validator back into the set (locking
-// their funds and seating a machine that may be long gone, which can stall the
-// chain), or kick a returning validator out with their old deregister.
+// A signed "enroll this computer" or "register as miner" carries no nonce, and
+// its effect can be undone and done again (another computer, reactivation). So
+// anyone who copied an old signed change out of block data could submit it
+// again, and put someone's old computer in the place of their new one.
 //
 // The rule: for each account and kind of change, the chain remembers the
 // timestamp of the last one it applied, and a change applies only if its
 // timestamp is strictly later. It must also have been signed recently (within
 // a day before the block's time, at most five minutes ahead), so a signed
 // change cannot sit unused for months either. A day, not the hour payments
-// get: validator changes are not gossiped, they ride only when the node that
-// took them proposes, which on a big or uneven network can take a while.
+// get, so that one made while the network was paused still counts.
 //
 // Tag submissions use the same table for ordering only (see
 // tagging-operation.ts): an older submission must never overwrite a newer one.

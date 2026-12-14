@@ -1,6 +1,6 @@
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { WebSocketServer, WebSocket } from 'ws';
+import { WebSocketServer } from 'ws';
 import { createServer, type Server } from 'http';
 import { blockStore, getLatestBlock } from '../src/core/block.js';
 import { PeerManager } from '../src/network/peer.js';
@@ -122,7 +122,6 @@ describe('Phase 10: P2P Networking', () => {
     managers.push(authPeers);
     const authConsensus = new BFTConsensus({
       validatorSet: source.set,
-      localAccountId: v.accountId,
       localNodePublicKey: v.identity.publicKey,
     });
 

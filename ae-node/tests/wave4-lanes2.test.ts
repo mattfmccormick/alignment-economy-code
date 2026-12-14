@@ -8,12 +8,11 @@
 //   3. the duplicate-file rule was checked when a review was requested, not
 //      when it completed;
 //   4. throwaway accounts could fill the evidence disk for everyone;
-//   5. evidence slashed unbonding stake from a seat taken after the offense;
 //   6. the proposer judged registrations and panel ops at its own clock, not
 //      the block's timestamp;
-//   7. the last validator could be slashed again and again for one fault;
-//   9. a slash was logged as a court burn, though the points go to the fee
-//      pool (the log type is checked in phase41.test.ts).
+//
+// (5, 7 and 9 were about points taken for signing twice, which no longer
+// happens: double-sign-slashing.test.ts.)
 
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -29,7 +28,6 @@ import { generateKeyPair, deriveAccountId } from '../src/core/crypto.js';
 import { runTransaction } from '../src/db/connection.js';
 import { chainDomain } from '../src/core/chain-domain.js';
 import type { AccountType } from '../src/core/types.js';
-import { PRECISION } from '../src/core/constants.js';
 import {
   ACCOUNT_REGISTRATION_QUEUE_LIFETIME_SEC,
   isAccountRegistrationPending,
@@ -74,11 +72,7 @@ import { AENode } from '../src/network/node.js';
 import { PeerManager } from '../src/network/peer.js';
 import { BftBlockProducer } from '../src/core/consensus/BftBlockProducer.js';
 import type { IncomingBlockPayload } from '../src/network/block-validator.js';
-import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
-import { signValidatorChangeDeregister, signValidatorChangeRegister } from '../src/core/consensus/validator-change.js';
-import { listUnbonding } from '../src/core/consensus/unbonding.js';
 import { freshValidatorDb, makeValidator } from './helpers/bft-chain.js';
-import { makeNetwork, openNode, commitOnAll, doubleVote, GENESIS_TS } from './helpers/lane-chain.js';
 import { lowerRegistrationPow, testRegistration } from './helpers/registration.js';
 import { signedBody } from './helpers/auth.js';
 
@@ -475,63 +469,6 @@ describe('throwaway accounts cannot fill the evidence disk (finding 4)', () => {
     assert.doesNotMatch(blocked.body.error?.message ?? '', /—/);
     const other = await upload(party(db), '198.51.100.8');
     assert.equal(other.status, 200, JSON.stringify(other.body));
-  });
-});
-
-// ── 5 and 7. Slashing ─────────────────────────────────────────────────
-
-const STAKE = 200n * PRECISION;
-
-describe('a slash takes only stake bonded at the offense, and only once (findings 5 and 7)', () => {
-  it('evidence of an old offense skips the unbonding stake of a seat taken after it', () => {
-    const net = makeNetwork({ validators: 4 });
-    const db = openNode(net);
-    const v = net.keystores[3];
-    const deregister = (ts: number) =>
-      signValidatorChangeDeregister({ accountId: v.accountId, timestamp: ts, accountPrivateKey: v.account.privateKey });
-    commitOnAll([db]); // 1: v double-signs at height 1
-    commitOnAll([db], { validatorChanges: [deregister(GENESIS_TS + 20)] }); // 2: leaves (first seat, signed 1..2)
-    const comeBack = signValidatorChangeRegister({
-      accountId: v.accountId,
-      nodePublicKey: v.publicKey,
-      vrfPublicKey: v.vrf.publicKey,
-      stake: (150n * PRECISION).toString(),
-      timestamp: GENESIS_TS + 30,
-      accountPrivateKey: v.account.privateKey,
-    });
-    commitOnAll([db], { validatorChanges: [comeBack] }); // 3: a new seat, bonded at 3
-    commitOnAll([db], { validatorChanges: [deregister(GENESIS_TS + 40)] }); // 4: leaves again (second seat, signed 4)
-    assert.deepEqual(
-      listUnbonding(db, v.accountId).map((u) => [u.amount, u.startedHeight, u.bondedHeight]),
-      [
-        [STAKE, 2, 0],
-        [150n * PRECISION, 4, 3],
-      ],
-    );
-
-    commitOnAll([db], { evidence: [doubleVote(v, 1)] }); // 5
-    assert.equal(getAccount(db, v.accountId)!.lockedBalance, 150n * PRECISION, 'the second seat was not bonded at height 1');
-    assert.deepEqual(
-      listUnbonding(db, v.accountId).map((u) => [u.amount, u.startedHeight, u.reason]),
-      [[150n * PRECISION, 4, 'deregister']],
-    );
-  });
-
-  it('the last validator is slashed once for a fault, not again for more evidence of it', () => {
-    const net = makeNetwork({ validators: 1, protocolParams: { 'consensus.double_sign_slash_percent': 50 } });
-    const db = openNode(net);
-    const v = net.keystores[0];
-    commitOnAll([db]); // 1
-    commitOnAll([db]); // 2
-    commitOnAll([db], { evidence: [doubleVote(v, 1)] }); // 3
-    const set = new SqliteValidatorSet(db);
-    assert.equal(set.findByAccountId(v.accountId)!.isActive, true, 'the last validator stays');
-    assert.equal(set.findByAccountId(v.accountId)!.stake, STAKE / 2n);
-    assert.equal(getAccount(db, v.accountId)!.lockedBalance, STAKE / 2n);
-
-    commitOnAll([db], { evidence: [doubleVote(v, 2)] }); // 4
-    assert.equal(set.findByAccountId(v.accountId)!.stake, STAKE / 2n, 'not halved again');
-    assert.equal(getAccount(db, v.accountId)!.lockedBalance, STAKE / 2n);
   });
 });
 

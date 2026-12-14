@@ -48,7 +48,7 @@ export function isSoloNetworkId(networkId: string): boolean {
  * (the others dial it); if its config was copied from a dev:solo one, the
  * flag would otherwise make the node call deleting its signing record safe,
  * and a deleted record there means signing a second, different vote for a
- * height it already voted on, which costs its whole stake. In that case the
+ * height it already voted on, which would put it off duty for a month. In that case the
  * flag is ignored and `warn` says so.
  */
 export function declaredSoloNetwork(
@@ -79,9 +79,8 @@ export interface SoloNetwork {
   created: boolean;
 }
 
-/** Earned points and stake the solo validator starts with (display units). */
+/** Earned points the solo validator starts with (display units). */
 const SOLO_INITIAL_EARNED = 5000;
-const SOLO_STAKE = 1000;
 
 /**
  * Starting params for a network of a handful of people. The defaults assume
@@ -154,7 +153,6 @@ export function ensureSoloNetwork(dir: string): SoloNetwork {
     validatorCount: 1,
     names: ['solo-validator'],
     initialEarnedDisplay: SOLO_INITIAL_EARNED,
-    stakeDisplay: SOLO_STAKE,
     protocolParams: { ...SMALL_NETWORK_PARAMS },
   });
   mkdirSync(dirname(target), { recursive: true });

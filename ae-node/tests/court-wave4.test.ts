@@ -37,8 +37,7 @@ import { bindNetworkId } from '../src/core/network-id.js';
 import { buildContinuationSpec, formatContinuationSpec } from '../src/node/continuation.js';
 import { registerMiner } from '../src/mining/registration.js';
 import { checkBlockContentIntegrity } from '../src/network/block-validator.js';
-import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
-import { checkValidatorDeregistration } from '../src/core/consensus/registration.js';
+import { dutyProblem } from '../src/core/consensus/seats.js';
 import { getLatestBlock } from '../src/core/block.js';
 import { computeStateRoot, computeStateTableDigests } from '../src/core/state-root.js';
 import {
@@ -51,6 +50,8 @@ import {
   balances,
   caseRow,
   courtState,
+  seatComputer,
+  votingNames,
   type CourtNetwork,
 } from './helpers/court-chain.js';
 
@@ -471,30 +472,27 @@ describe('schema v32 migration', () => {
   });
 });
 
-describe('10. a guilty last validator', () => {
-  it('stays in the set with its stake still bonded, so its records agree and it can leave later', () => {
-    const net = makeCourtNetwork({ validators: 1 });
-    const nodes = [openCourtNode(net)];
-    const v = nodes[0].prepare('SELECT account_id, stake FROM validators WHERE is_active = 1').get() as { account_id: string; stake: string };
-    const op = net.sign(nodes[0], 'alice', {
-      type: 'court_file', defendantId: v.account_id, caseType: 'not_human', counterpartId: '', stakePercent: 1, text: '', attachments: [],
-    });
-    commitCourt(nodes, { court: [op] });
-    const caseId = deriveCaseId(op, chainBinding(nodes[0]));
+describe('10. the only computer keeping the record belongs to someone found not human', () => {
+  it('it keeps the record (the chain would stop without it) until another comes on duty, then goes off', () => {
+    const net = makeCourtNetwork({ jurors: 6 });
+    const nodes = [openCourtNode(net), openCourtNode(net)];
+    const fake = seatComputer(net, nodes, 'juror-6');
+    commitCourt(nodes);
+    assert.deepEqual(votingNames(net, nodes[0]), ['juror-6']);
+    const caseId = fileCase(net, nodes, 1, 'alice', 'juror-6');
     commitCourt(nodes, { advance: 120 }); // the response window closes
-    for (let i = 0; i < 24 && caseRow(nodes[0], caseId).status === 'jury_pending'; i++) commitCourt(nodes);
-    const jury = (nodes[0].prepare('SELECT juror_account_id FROM court_jurors WHERE case_id = ?').all(caseId) as Array<{ juror_account_id: string }>).map(
-      (r) => [...net.actors.values()].find((a) => a.accountId === r.juror_account_id)!.name,
-    );
+    const jury = seatJury(net, nodes, caseId);
     vote(net, nodes, caseId, Object.fromEntries(jury.map((n) => [n, 'not_human' as const])));
     commitCourt(nodes, { advance: 120 });
     assert.equal(caseRow(nodes[0], caseId).final_verdict, 'guilty');
-    const after = balances(nodes[0], v.account_id);
-    assert.equal(after.earned, 0n);
-    assert.equal(after.locked, BigInt(v.stake), 'the bonded stake is still there');
-    assert.equal(new SqliteValidatorSet(nodes[0]).findByAccountId(v.account_id)!.isActive, true);
-    // The only reason it cannot leave yet is that it is the last validator.
-    assert.match(String(checkValidatorDeregistration(nodes[0], v.account_id)), /last active validator/);
+    assert.deepEqual(balances(nodes[0], fake), { earned: 0n, locked: 0n }, 'the verdict took everything at once');
+    assert.match(String(dutyProblem(nodes[0], fake, 1)), /closed/);
+    commitCourt(nodes);
+    assert.deepEqual(votingNames(net, nodes[0]), ['juror-6']);
+    seatComputer(net, nodes, 'juror-1');
+    commitCourt(nodes);
+    for (const db of nodes) assert.deepEqual(votingNames(net, db), ['juror-1']);
+    assert.deepEqual(courtState(nodes[1]), courtState(nodes[0]));
   });
 });
 

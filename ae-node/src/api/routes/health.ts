@@ -11,19 +11,20 @@ import {
   requiredRegistrationPowBits,
 } from '../../core/account-registration.js';
 import { getGenesisHash } from '../../core/chain-domain.js';
+import { getSeat } from '../../core/consensus/seats.js';
 import { chainProgress, type ChainActivity } from '../chain-progress.js';
 
 export interface NodeIdentitySummary {
-  /** The account this node validates as, or null on an observer. */
-  accountId: string | null;
+  /** The account this computer is enrolled for right now, or null when it is for none. */
+  accountId: () => string | null;
   /** Always 'bft' (the single-authority mode was removed in December 2026). */
   consensusMode: string;
   /** Target seconds between blocks, so peers can be checked for agreement. */
   blockIntervalMs: number;
   /**
    * Whether this validator can propose (core/consensus/BftBlockProducer.ts
-   * proposingStatus): null on an observer, before consensus starts, or while
-   * its seat is inactive or registered with another node key.
+   * proposingStatus): null before consensus starts and while the computer is
+   * not voting.
    */
   proposing?: () => { canPropose: boolean; problem: string | null; stopped: boolean } | null;
   /** What the running node knows about its chain's progress (api/chain-progress.ts). */
@@ -80,6 +81,7 @@ export function healthRoutes(
       const wsClients = getConnectedClients();
       const uptime = process.uptime();
       const mem = process.memoryUsage();
+      const accountId = identity?.accountId() ?? null;
 
       res.json({
         status: 'ok',
@@ -106,23 +108,11 @@ export function healthRoutes(
           version: '0.1.0',
           uptime: Math.floor(uptime),
           pid: process.pid,
-          accountId: identity?.accountId ?? null,
+          accountId,
           consensusMode: identity?.consensusMode ?? null,
           blockIntervalMs: identity?.blockIntervalMs ?? null,
-          // Whether this node can currently propose. A validator-change request
-          // sent to a node where this is false queues locally and never reaches
-          // a block, because the queue is drained only by the proposer.
-          isActiveValidator: identity?.accountId
-            ? Boolean(
-                (
-                  db
-                    .prepare(
-                      'SELECT 1 AS ok FROM validators WHERE account_id = ? AND is_active = 1',
-                    )
-                    .get(identity.accountId) as { ok: number } | undefined
-                )?.ok,
-              )
-            : false,
+          // Is this computer voting on blocks right now? (GET /node/seat says more.)
+          isActiveValidator: accountId !== null && getSeat(db, accountId)?.voting === true,
           // Whether this validator can prove, and so propose, blocks: false when
           // its key file has no VRF key matching its seat. It still votes, but
           // every round that draws it fails after the others wait out a

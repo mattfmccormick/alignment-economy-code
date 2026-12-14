@@ -83,7 +83,6 @@ function setupValidators(count: number): {
       accountId: acct.account.id,
       nodePublicKey: identity.publicKey,
       vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
-      stake: pts(200),
     });
     validators.push({ accountId: acct.account.id, identity });
   }

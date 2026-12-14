@@ -7,8 +7,8 @@
 // old node or to trust the file outright. Now the file carries block H and
 // its commit certificate. The node at H-1 replays H on a scratch copy of its
 // database, exactly as catch-up sync would (it must build on its own block
-// H-1, pass every block check, and be signed by more than two thirds of its
-// own validators), and checks the file against the result. Its database is
+// H-1, pass every block check, and be signed by enough of its own
+// validators), and checks the file against the result. Its database is
 // never written.
 
 import { describe, it, before, after } from 'node:test';
@@ -158,7 +158,7 @@ describe('a continuation file for a database one block short', () => {
 
   it('refuses a block with no certificate, or one its own validators did not sign', () => {
     const noCert = viaFile(exportFrom(), (r) => delete r.continuation.previousBlock.commitCertificate);
-    assert.throws(() => openStateChainNode(noCert, anchoredTo(behind)), /no commit certificate signed by more than two thirds/);
+    assert.throws(() => openStateChainNode(noCert, anchoredTo(behind)), /no commit certificate signed by enough of the validators/);
     const spec = exportFrom();
     const block = spec.continuation.previousBlock as unknown as IncomingBlockPayload;
     const forgedCert = certificateFromAll(strangers, H, block.hash, headTimestamp);

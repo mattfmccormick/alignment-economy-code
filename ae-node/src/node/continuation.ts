@@ -1,8 +1,8 @@
 // Continuation genesis: restarting a stopped chain from its last state.
 //
-// A BFT chain stops for good when validators holding more than a third of the
-// stake go away: no block can get the votes it needs, and the one block that
-// could remove them can never commit. The way out is a new chain that starts
+// A chain stops for good when too many of the computers voting on it are lost at
+// the same moment (quorum.ts): no block can get the votes it needs, and the one
+// block that could take them out can never commit. The way out is a new chain that starts
 // exactly where the old one stopped.
 //
 //   1. `npm run chain:export` on a surviving node writes a continuation file:
@@ -18,8 +18,8 @@
 //      the file continues exactly that database: same network, the file's
 //      height is the database's newest block, the same block hash and state
 //      root, every carried row identical to the database's rows, and a
-//      validator list that only drops validators the database has. Then it
-//      removes the dropped validators (stake unlocked, no penalty). A
+//      validator list that only drops validators the database has. Then the
+//      listed ones vote from block 1 on, and everyone else is off duty. A
 //      database that stopped one block short replays the file's copy of that
 //      block first (previousBlock: checked against its own validators, on a
 //      scratch copy), then runs the same checks against the result.
@@ -39,9 +39,9 @@
 //
 // What is carried: everything in the state root (balances, verification
 // scores, vouches, miners, panels, products, spaces, open tags, params,
-// validators, jail, unbonding stakes, replay counters, and the on-chain court:
-// cases, jurors, sealed votes, arguments, held stakes). Three height-keyed
-// records start empty instead: validator liveness, the proposer rosters (the
+// seats, jail, replay counters, and the on-chain court: cases, jurors, sealed
+// votes, arguments, held stakes). Two height-keyed records start empty instead:
+// the proposer rosters (the
 // new chain's first block records the set it starts with), and the list of
 // double-sign offenses already punished (applied_evidence). That list names offenses by
 // height, the new chain counts heights from 0 again, and a carried entry would
@@ -82,8 +82,7 @@ import { canonicalHexToBytes } from '../core/hex.js';
 import { vrfPublicKeyProblem } from '../core/consensus/ecvrf.js';
 import { blockVrfProblem } from '../core/consensus/block-vrf.js';
 import { SqliteValidatorSet } from '../core/consensus/SqliteValidatorSet.js';
-import { getAccount, updateBalance } from '../core/account.js';
-import { recordLog } from '../core/transaction.js';
+import { ELECTORATE_WINDOW_BLOCKS, dutyProblem, getSeat, seatsOnDuty } from '../core/consensus/seats.js';
 import { canonicalParamJson, registeredParamKeys } from '../config/governance.js';
 import {
   STATE_TABLES,
@@ -106,8 +105,6 @@ export interface ContinuationValidator {
   accountId: string;
   nodePublicKey: string;
   vrfPublicKey: string;
-  /** Fixed-precision bigint string, as stored. */
-  stake: string;
 }
 
 export interface ContinuationSpec {
@@ -123,8 +120,11 @@ export interface ContinuationSpec {
   /** Must equal core/state-root.ts STATE_ROOT_VERSION on the importing node. */
   stateRootVersion: string;
   /**
-   * The validators that will run the new chain. Exported as every active
-   * validator; operators delete the ones that are not coming back.
+   * The computers that will vote on the new chain from its first block on.
+   * Exported as every one on duty, voting or standing by; operators delete the
+   * ones that are not coming back. (A network of two has one voting and one
+   * standing by: when the voting one is lost for good, this is how the other
+   * takes over.)
    */
   validators: ContinuationValidator[];
   /** Every registered table (core/state-root.ts STATE_TABLES), rows that count only. */
@@ -226,10 +226,7 @@ export function validateContinuation(raw: unknown, newNetworkId: string): Contin
         `continuation.validators[${i}]: ${vrfKey} (a validator with such a key could never prove a block; drop it from the list)`,
       );
     }
-    if (typeof x.stake !== 'string' || !/^[0-9]+$/.test(x.stake)) {
-      throw new Error(`continuation.validators[${i}].stake must be an integer string`);
-    }
-    return { accountId: x.accountId, nodePublicKey: x.nodePublicKey, vrfPublicKey: x.vrfPublicKey, stake: x.stake };
+    return { accountId: x.accountId, nodePublicKey: x.nodePublicKey, vrfPublicKey: x.vrfPublicKey };
   });
 
   const stateRaw = c.state as Record<string, unknown> | undefined;
@@ -298,7 +295,7 @@ export function continuationDigest(c: ContinuationSpec): string {
   const h = createHash('sha256');
   const validators = [...c.validators]
     .sort((a, b) => (a.accountId < b.accountId ? -1 : a.accountId > b.accountId ? 1 : 0))
-    .map((v) => [v.accountId, v.nodePublicKey, v.vrfPublicKey, v.stake]);
+    .map((v) => [v.accountId, v.nodePublicKey, v.vrfPublicKey]);
   h.update(
     JSON.stringify([
       c.format,
@@ -483,18 +480,10 @@ export function buildContinuationSpec(db: DatabaseSync, opts: BuildContinuationO
     state[spec.table] = { columns, rows };
   }
 
-  const validators = (
-    db
-      .prepare(
-        `SELECT account_id, node_public_key, vrf_public_key, stake FROM validators
-          WHERE is_active = 1 ORDER BY account_id ASC`,
-      )
-      .all() as Array<{ account_id: string; node_public_key: string; vrf_public_key: string; stake: string }>
-  ).map((v) => ({
-    accountId: v.account_id,
-    nodePublicKey: v.node_public_key,
-    vrfPublicKey: v.vrf_public_key,
-    stake: v.stake,
+  const validators = seatsOnDuty(db).map((s) => ({
+    accountId: s.accountId,
+    nodePublicKey: s.nodePublicKey,
+    vrfPublicKey: s.vrfPublicKey,
   }));
 
   const day = (db.prepare('SELECT current_day FROM day_cycle_state WHERE id = 1').get() as { current_day: number } | undefined)
@@ -566,17 +555,6 @@ export interface ContinuationGenesisHeader {
   continuation: ContinuationSpec;
 }
 
-function activeValidatorRows(
-  db: DatabaseSync,
-): Array<{ account_id: string; node_public_key: string; vrf_public_key: string; stake: string }> {
-  return db
-    .prepare(
-      `SELECT account_id, node_public_key, vrf_public_key, stake FROM validators
-        WHERE is_active = 1 ORDER BY account_id ASC`,
-    )
-    .all() as Array<{ account_id: string; node_public_key: string; vrf_public_key: string; stake: string }>;
-}
-
 /**
  * Refuse (throw, with what to do) unless `spec` continues exactly the chain in
  * `old`, the operator's own database of the stopped chain:
@@ -589,8 +567,8 @@ function activeValidatorRows(
  *     block AND the root it computes for its state now (nothing changed it
  *     since);
  *   - every carried row, every column, is exactly the old database's row;
- *   - the validator list only drops validators the old database has active,
- *     with the same keys and stake;
+ *   - the validator list only drops computers the old database has on duty,
+ *     with the same keys;
  *   - the new genesis time is not before the old head's time.
  *
  * Read-only on `old`. Every value it trusts comes from `old`, never the file.
@@ -598,8 +576,8 @@ function activeValidatorRows(
  * One block short: when `old` stopped at block H-1 and the file carries block
  * H (previousBlock), block H is first replayed on a scratch copy of `old`,
  * exactly as catch-up sync would apply it: it must build on `old`'s block
- * H-1, pass every block check, carry a commit certificate signed by more than
- * two thirds of `old`'s own validator set, and start from `old`'s state. The
+ * H-1, pass every block check, carry a commit certificate signed by a
+ * quorum of `old`'s own validator set, and start from `old`'s state. The
  * checks above then run against the copy. The copy is deleted afterwards;
  * `old` is never written. So the operator still vouches with their own
  * database, now plus one block their own validators signed.
@@ -708,7 +686,7 @@ function replayPreviousBlock(
       verifyCommitCertificate(cert, set, { skipTimestampWindow: true, chainDomain: chainDomainFor(copy) }).valid;
     if (!certOk) {
       fail(
-        `block ${height} in the file has no commit certificate signed by more than two thirds of the validators ` +
+        `block ${height} in the file has no commit certificate signed by enough of the validators ` +
           `that database holds for that height, so nothing proves the chain committed it. Do not trust this file.`,
       );
     }
@@ -882,16 +860,9 @@ function checkAgainstStoppedChain(old: DatabaseSync, spec: ContinuationGenesisHe
     }
   }
 
-  // The validator list may only drop validators the old chain had.
-  const byId = new Map(activeValidatorRows(old).map((v) => [v.account_id, v]));
   for (const v of c.validators) {
-    const row = byId.get(v.accountId);
-    if (!row || row.node_public_key !== v.nodePublicKey || row.vrf_public_key !== v.vrfPublicKey || row.stake !== v.stake) {
-      fail(
-        `its validator list names ${v.accountId}, which was not an active validator with those keys and stake at ` +
-          `block ${h.number} in that database. The list can only have validators removed, not added or changed.`,
-      );
-    }
+    const problem = listedSeatProblem(old, v, h.number);
+    if (problem) fail(`its validator list names ${v.accountId}: ${problem} in that database.`);
   }
 }
 
@@ -961,65 +932,31 @@ export function importContinuationState(db: DatabaseSync, c: ContinuationSpec, g
     );
   }
 
-  // 4. Validator edits: the list may only drop validators.
-  const active = activeValidatorRows(db);
-  const byId = new Map(active.map((v) => [v.account_id, v]));
+  // 4. The validator list: any computer enrolled on the old chain.
   for (const v of c.validators) {
-    const row = byId.get(v.accountId);
-    if (
-      !row ||
-      row.node_public_key !== v.nodePublicKey ||
-      row.vrf_public_key !== v.vrfPublicKey ||
-      row.stake !== v.stake
-    ) {
-      throw new Error(
-        `continuation.validators lists ${v.accountId}, which was not an active validator with those keys and ` +
-          `stake at block ${c.previous.height}. The list can only have validators removed, not added or changed. ` +
-          'New validators register on the new chain the normal way.',
-      );
-    }
+    const problem = listedSeatProblem(db, v, c.previous.height);
+    if (problem) throw new Error(`continuation.validators lists ${v.accountId}: ${problem}.`);
   }
-  const keep = new Set(c.validators.map((v) => v.accountId));
-  const set = new SqliteValidatorSet(db);
-  for (const v of active) {
-    if (keep.has(v.account_id)) continue;
-    // Removed by the operators: stake straight back to earned, no penalty and
-    // no unbonding wait. Unbonding exists so double-sign evidence can still
-    // reach a departed validator's stake, and none can here: evidence is
-    // checked against this chain's own validator records, which start at this
-    // genesis, and votes signed before it are refused (equivocation-evidence.ts).
-    // The genesis timestamp on every node keeps the rows identical.
-    set.markInactive(v.account_id, genesisTimestamp);
-    const account = getAccount(db, v.account_id);
-    if (!account) continue;
-    const stake = BigInt(v.stake);
-    const unlock = account.lockedBalance < stake ? account.lockedBalance : stake;
-    if (unlock <= 0n) continue;
-    updateBalance(db, v.account_id, 'locked_balance', account.lockedBalance - unlock);
-    updateBalance(db, v.account_id, 'earned_balance', account.earnedBalance + unlock);
-    recordLog(
-      db,
-      v.account_id,
-      'vouch_unlock',
-      'earned',
-      unlock,
-      account.earnedBalance,
-      account.earnedBalance + unlock,
-      `validator-dropped-at-continuation:${c.previous.networkId}:${c.previous.height}`,
-      genesisTimestamp,
-    );
-  }
+  // The ones listed vote from block 1 on; everyone else is off and comes back
+  // by itself. Heights start again at 0, and every seat's with them. Whoever was
+  // off when the old chain stopped, but on in its last 30 days, counts as having
+  // gone off just now: it keeps its say on settings and the lower bar for coming
+  // back (seats.ts). Ones the operators dropped start over.
+  db.prepare(
+    `UPDATE validators SET is_active = 0, deregistered_at = CASE WHEN is_active = 1 THEN ? ELSE deregistered_at END,
+            off_height = CASE WHEN present_since IS NULL AND off_height > 0 AND off_height >= ? THEN 1 ELSE 0 END,
+            seated_height = 0, last_signed_height = 0, ready_height = NULL, present_since = NULL, leaving = 0`,
+  ).run(genesisTimestamp, c.previous.height - ELECTORATE_WINDOW_BLOCKS);
+  const seat = db.prepare('UPDATE validators SET is_active = 1, deregistered_at = NULL, present_since = 0, off_height = 0 WHERE account_id = ?');
+  for (const v of c.validators) seat.run(v.accountId);
 
   // 5. Height-based records restart with the new chain, whose heights start
-  // again at 0. Liveness starts fresh for everyone (the first block records
-  // each active validator); jail terms and unbonding windows keep only what is
-  // left of them, as if the old chain had carried on (its height H is this
-  // chain's 0). The list of punished double-sign offenses starts empty: it
+  // again at 0. Jail terms keep only what is left of them, as if the old chain
+  // had carried on (its height H is this chain's 0). The list of punished double-sign offenses starts empty: it
   // names each offense by (kind, height, round, validator), so an old-chain
   // entry would make a real double-sign at the same height on this chain read
   // as "already punished". Old-chain offenses cannot be brought here anyway
   // (votes name their chain, and pre-genesis votes are refused).
-  db.exec('DELETE FROM validator_liveness');
   db.exec('DELETE FROM applied_evidence');
   // The proposer roster is keyed by height too. This chain's first block
   // records the set it starts with (after the drops above) as its roster
@@ -1029,13 +966,6 @@ export function importContinuationState(db: DatabaseSync, c: ContinuationSpec, g
     c.previous.height,
   );
   db.exec('DELETE FROM validator_jail WHERE jailed_until_height <= 0');
-  // An unbonding record's seat start moves the same way. A carried seat is
-  // seated by this genesis, like any genesis validator (bonded_height 0), so
-  // it covers this chain's blocks from 1 on.
-  db.prepare(
-    'UPDATE validator_unbonding SET started_height = started_height - ?, bonded_height = bonded_height - ?',
-  ).run(c.previous.height, c.previous.height);
-  db.exec('UPDATE validators SET bonded_height = 0');
 
   // 6. Open court cases onto the new chain.
   carryCourtIntoContinuation(db, c.previous.height, genesisTimestamp);
@@ -1044,18 +974,54 @@ export function importContinuationState(db: DatabaseSync, c: ContinuationSpec, g
 // ── File format ─────────────────────────────────────────────────────────
 
 /**
- * Remove validators from a continuation's list (the edit operators make for
- * validators that are not coming back). Refuses unknown ids and an empty
- * result.
+ * Why a computer on a continuation's validator list may not be there, or null.
+ * The operators decide who starts the new chain: usually the ones that were on
+ * duty when the old one stopped, but if none of those comes back, anyone else
+ * whose computer was enrolled. Not somebody the old chain did not know, and not
+ * somebody it would not have let on duty.
  */
-export function dropContinuationValidators(spec: ContinuationGenesisSpec, accountIds: string[]): ContinuationGenesisSpec {
-  const listed = new Set(spec.continuation.validators.map((v) => v.accountId));
-  for (const id of accountIds) {
-    if (!listed.has(id)) throw new Error(`${id} is not in the continuation's validator list`);
+function listedSeatProblem(db: DatabaseSync, v: ContinuationValidator, height: number): string | null {
+  const seat = getSeat(db, v.accountId);
+  if (!seat || seat.nodePublicKey !== v.nodePublicKey || seat.vrfPublicKey !== v.vrfPublicKey) {
+    return `no computer with those keys was enrolled for it at block ${height}`;
   }
-  const drop = new Set(accountIds);
-  const validators = spec.continuation.validators.filter((v) => !drop.has(v.accountId));
-  if (validators.length === 0) throw new Error('Dropping those would leave no validators; at least one must stay');
+  if (seat.voting || seat.readyHeight !== null) return null;
+  const unfit = dutyProblem(db, v.accountId, height, seat);
+  return unfit ? `its computer was off duty at block ${height} and may not keep the record (${unfit})` : null;
+}
+
+/** The computers that were enrolled on the stopped chain, as its state holds them, and whether they were on duty when it stopped. */
+export function enrolledValidators(c: ContinuationSpec): Array<{ validator: ContinuationValidator; onDuty: boolean }> {
+  const t = c.state.validators;
+  const at = (name: string) => t.columns.indexOf(name);
+  const [id, node, vrf, voting, ready] = ['account_id', 'node_public_key', 'vrf_public_key', 'is_active', 'ready_height'].map(at);
+  return t.rows.map((r) => ({
+    validator: { accountId: String(r[id]), nodePublicKey: String(r[node]), vrfPublicKey: String(r[vrf]) },
+    onDuty: Number(r[voting]) === 1 || r[ready] !== null,
+  }));
+}
+
+/**
+ * The list of computers that start the new chain, edited: `add` puts in
+ * enrolled ones that were off duty when the old chain stopped, `drop` takes out
+ * ones that are not coming back. Refuses unknown ids and an empty result.
+ */
+export function editContinuationValidators(
+  spec: ContinuationGenesisSpec,
+  edit: { add?: string[]; drop?: string[] },
+): ContinuationGenesisSpec {
+  const listed = new Map(spec.continuation.validators.map((v) => [v.accountId, v]));
+  const enrolled = new Map(enrolledValidators(spec.continuation).map((e) => [e.validator.accountId, e.validator]));
+  for (const id of edit.add ?? []) {
+    const v = enrolled.get(id);
+    if (!v) throw new Error(`${id} has no computer enrolled on the stopped chain`);
+    listed.set(id, v);
+  }
+  for (const id of edit.drop ?? []) {
+    if (!listed.delete(id)) throw new Error(`${id} is not in the continuation's validator list`);
+  }
+  if (listed.size === 0) throw new Error('Dropping those would leave no validators; at least one must stay (--add puts in one that was off duty)');
+  const validators = [...listed.values()].sort((a, b) => (a.accountId < b.accountId ? -1 : 1));
   return { ...spec, continuation: { ...spec.continuation, validators } };
 }
 
@@ -1093,8 +1059,7 @@ export function formatContinuationSpec(spec: ContinuationGenesisSpec): string {
     out.push('      {');
     out.push(`        "accountId": ${j(v.accountId)},`);
     out.push(`        "nodePublicKey": ${j(v.nodePublicKey)},`);
-    out.push(`        "vrfPublicKey": ${j(v.vrfPublicKey)},`);
-    out.push(`        "stake": ${j(v.stake)}`);
+    out.push(`        "vrfPublicKey": ${j(v.vrfPublicKey)}`);
     out.push(`      }${i < c.validators.length - 1 ? ',' : ''}`);
   });
   out.push('    ],');

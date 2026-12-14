@@ -80,7 +80,6 @@ function setupValidators(count: number): {
       accountId: acct.account.id,
       nodePublicKey: identity.publicKey,
       vrfPublicKey: vrf.publicKey,
-      stake: pts(200),
     });
     validators.push({ accountId: acct.account.id, identity, vrfSecretKey: vrf.secretKey });
   }
@@ -164,7 +163,6 @@ describe('Phase 28: CommitCertificate-in-block integration', () => {
     const v = env.validators[0];
     const consensus = new BFTConsensus({
       validatorSet: env.set,
-      localAccountId: v.accountId,
       localNodePublicKey: v.identity.publicKey,
     });
     const payload = buildPayload(db, { proposer: env.validators[0] });
@@ -184,7 +182,6 @@ describe('Phase 28: CommitCertificate-in-block integration', () => {
     const v = env.validators[0];
     const consensus = new BFTConsensus({
       validatorSet: env.set,
-      localAccountId: v.accountId,
       localNodePublicKey: v.identity.publicKey,
     });
 
@@ -210,7 +207,6 @@ describe('Phase 28: CommitCertificate-in-block integration', () => {
     const v = env.validators[0];
     const consensus = new BFTConsensus({
       validatorSet: env.set,
-      localAccountId: v.accountId,
       localNodePublicKey: v.identity.publicKey,
     });
 
@@ -244,7 +240,6 @@ describe('Phase 28: CommitCertificate-in-block integration', () => {
     const v = env.validators[0];
     const consensus = new BFTConsensus({
       validatorSet: env.set,
-      localAccountId: v.accountId,
       localNodePublicKey: v.identity.publicKey,
     });
 
@@ -271,7 +266,6 @@ describe('Phase 28: CommitCertificate-in-block integration', () => {
     const v = env.validators[0];
     const consensus = new BFTConsensus({
       validatorSet: env.set,
-      localAccountId: v.accountId,
       localNodePublicKey: v.identity.publicKey,
     });
 
@@ -305,7 +299,6 @@ describe('Phase 28: CommitCertificate-in-block integration', () => {
     const v = env.validators[0];
     const consensus = new BFTConsensus({
       validatorSet: env.set,
-      localAccountId: v.accountId,
       localNodePublicKey: v.identity.publicKey,
     });
 
@@ -341,7 +334,6 @@ describe('Phase 28: CommitCertificate-in-block integration', () => {
     const v = env.validators[0];
     const consensus = new BFTConsensus({
       validatorSet: env.set,
-      localAccountId: v.accountId,
       localNodePublicKey: v.identity.publicKey,
     });
 
@@ -375,7 +367,6 @@ describe('Phase 28: CommitCertificate-in-block integration', () => {
     const v = env.validators[0];
     const consensus = new BFTConsensus({
       validatorSet: env.set,
-      localAccountId: v.accountId,
       localNodePublicKey: v.identity.publicKey,
     });
 
@@ -421,7 +412,6 @@ describe('Phase 28: CommitCertificate-in-block integration', () => {
     const v = env.validators[0];
     const consensus = new BFTConsensus({
       validatorSet: env.set,
-      localAccountId: v.accountId,
       localNodePublicKey: v.identity.publicKey,
     });
 

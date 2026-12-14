@@ -1,25 +1,22 @@
-// Validator jail: a validator removed for double-signing or for being offline
-// may not register again until `consensus.jail_blocks` blocks have passed.
+// Jail: a computer caught signing two different blocks stays off duty until
+// `consensus.jail_blocks` blocks have passed (about 30 days by default).
 //
-// Without it, a removed validator could re-register in the very next block:
-// an offline-removal would just churn the set, and a double-signer that kept
-// some earned points could be back before anyone looked at what it did.
+// Being offline is not an offense: a computer that was switched off comes back
+// on duty as soon as it is running again (seats.ts).
 //
-// Chain state only. Rows are written while applying a block (the slash in
-// equivocation-evidence.ts, the removal in validator-liveness.ts) and the
-// check compares block heights, so every node agrees on who is jailed at
-// every height. The API refuses a jailed registration before queueing it; the
-// block lane skips one that slips through.
+// Chain state only. Rows are written while applying a block
+// (equivocation-evidence.ts) and the check compares block heights, so every node
+// agrees on who is jailed at every height.
 
 import type { DatabaseSync } from 'node:sqlite';
 import { getNumberParam } from '../../config/params.js';
 
-export type JailReason = 'double_sign' | 'downtime';
+export type JailReason = 'double_sign';
 
 export interface JailRecord {
   accountId: string;
   jailedAtHeight: number;
-  /** First height at which the validator may register again. */
+  /** First height at which its computer may go on duty again. */
   jailedUntilHeight: number;
   reason: JailReason;
 }
@@ -62,16 +59,9 @@ export function getJail(db: DatabaseSync, accountId: string): JailRecord | null 
   };
 }
 
-/**
- * Why `accountId` may not register as a validator in a block at `height`, or
- * null. A registration is allowed from the release height onward.
- */
+/** Why `accountId`'s computer may not be on duty in a block at `height`, or null. */
 export function jailProblem(db: DatabaseSync, accountId: string, height: number): string | null {
   const jail = getJail(db, accountId);
   if (!jail || height >= jail.jailedUntilHeight) return null;
-  const why = jail.reason === 'double_sign' ? 'double-signing' : 'being offline';
-  return (
-    `Validator ${accountId} was removed for ${why} at block ${jail.jailedAtHeight} and may not ` +
-    `register again until block ${jail.jailedUntilHeight}`
-  );
+  return `Its computer signed two different blocks at block ${jail.jailedAtHeight}; it may go on duty again from block ${jail.jailedUntilHeight}`;
 }

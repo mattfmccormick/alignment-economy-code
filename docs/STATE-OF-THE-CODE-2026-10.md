@@ -24,11 +24,12 @@ server).
   the network, height, round and the previous seed. Proposers come from a
   roster fixed per 16-block epoch from state at least 17 blocks old, with the
   VRF and node keys stored in the roster (`proposer-roster.ts`); a seat whose
-  live keys no longer match gets no proposer. From round 8 the draw uses the
+  live keys no longer match gets no proposer. From round 1 the draw uses the
   live validator set, so a stale roster cannot stall the chain. Only a block
   first proposed in round 0 leaves its VRF output as the next seed; any other
-  block leaves a neutral seed. Juries are seeded from 16 consecutive VRF
-  outputs (`JURY_SEED_BLOCKS`).
+  block leaves a neutral seed. Juries are seeded from 16 VRF
+  outputs (`JURY_SEED_BLOCKS`); blocks that leave a neutral seed do not count, and
+  the draw waits up to 160 blocks for enough of the others.
 - **A validator that cannot propose says so.** `/status` and the metrics show
   `canPropose`. A sole validator with no usable VRF key stops consensus only
   at the network head (never while catching up), and resumes on its own once
@@ -99,12 +100,19 @@ to 22 are still open.
   (`tests/sync-after-genesis-left.e2e.ts`).
 - **API exposure closed** (item 8). Local-only by default, CORS allow-list,
   owner-only private reads, no server-made private keys.
-- **Validators.** Minimum stake 100 points and 90 percent human. Offline
-  validators are removed on chain (never below 3) and jailed for
-  `consensus.jail_blocks`. Double-signing is slashed (100% by default) into the
-  fee pool, logged `slash_to_fee_pool`. A leaving validator's stake stays
-  locked for the evidence window (`core/consensus/unbonding.ts`). Item 10
-  closed, slashing included.
+- **Every miner's computer keeps the record** (December 14, built to the white
+  paper: validators by accuracy and taking part, not by capital; Tier 1 is anyone
+  running a node). Registering as a miner signs up the computer it happens on. It
+  goes on duty by itself when it is caught up and its owner is at least 90 percent
+  human (50 to stay), and signs off when it is shut down. Vouching takes 50 percent
+  too (the paper: "other verified humans"); before, a throwaway account could. No stake, no unbonding, no removal of
+  offline validators: a silent computer is simply off duty after about 30 blocks and
+  comes back by itself. A block takes `floor((n + floor((n-1)/3))/2) + 1` votes of
+  `n`, so three computers survive losing any one. With exactly two on, one votes and
+  the other stands by. Signing twice keeps a computer off duty for
+  `consensus.jail_blocks` (about 30 days) and costs no points. Rules:
+  `core/consensus/seats.ts`, `quorum.ts`, `validator-change.ts`; the node's part:
+  `node/seat-duty.ts`. Limits: [running-a-node.md](running-a-node.md#who-keeps-the-record).
 - **The state root covers every consensus table and is enforced** (item 11).
   Each block carries the root of the state it builds on, in its hash. A
   validator votes NIL on a block whose parent state it does not share; a node
@@ -112,9 +120,9 @@ to 22 are still open.
   first table that differs. A chain that lost its quorum restarts from its
   last state with `npm run chain:export` (`docs/recover-a-stopped-chain.md`).
 - **Settings live in the genesis file and change only on chain** (item 12).
-  A change needs more than two thirds of the parent block's validators by
-  head AND by stake (`core/consensus/param-change.ts`), within bounds, and
-  applies on every node at the same block.
+  A change needs more than two thirds, by head, of the people whose computers
+  kept the record in the last 30 days (`core/consensus/param-change.ts`), within
+  bounds, and applies on every node at the same block.
 - **Tests** (items 13 to 16). Receipt mode is gone, so every API test runs
   the production execution model. `npm test` runs the unit suite plus two
   multi-node smoke chains (`smoke-multiblock`, and `day-boundary`: two
@@ -391,8 +399,8 @@ week or more).
    window closes. The WebSocket subscribe has its own tag
    (ae-ws-subscribe-v2), the network id and a nonce. Both apps, the SDK and
    the LAN script sign the new way. Still open: the legacy direct
-   `/validators/register` and `/deregister` routes (they now need a v2
-   signature, but still write one node's table), and the nonce cache does not
+   `/validators/register` and `/deregister` routes (gone since December 14: the one
+   route left is `/validators/enroll`, on chain), and the nonce cache does not
    survive a restart or span nodes.
 
 7. **Sync trusts whoever answers.** [M] REPORTED. A joining node verifies the
@@ -628,6 +636,5 @@ loser only, prior jurors excluded. One case at a time plus a protection window.
    answer.
 4. **The email and password account option** is now hidden unless a hosted
    service is configured. Ship it later as a real hosted service, or remove it.
-5. ~~**Raise the minimum validator stake**~~ Done in December 2026 (100
-   points), together with the fresh-genesis restart the other consensus fixes
-   needed anyway.
+5. ~~**Raise the minimum validator stake**~~ Gone. Since December 14, 2026 nobody
+   stakes points to keep the record (the white paper never asked for it).

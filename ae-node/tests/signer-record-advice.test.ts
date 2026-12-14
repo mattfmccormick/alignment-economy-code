@@ -269,7 +269,6 @@ describe('end to end on a one-validator chain', () => {
       validatorCount: 1,
       names: ['validator-1'],
       initialEarnedDisplay: 5000,
-      stakeDisplay: 1000,
       protocolParams: { ...SMALL_NETWORK_PARAMS },
     });
     const { specPath, keystorePaths } = writeGenesisSet(join(dir, 'network'), set);

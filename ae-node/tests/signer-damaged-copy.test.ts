@@ -3,8 +3,8 @@
 // message for a slot it already signed (wave 5 leftovers 2, item A; wave 5
 // signer reviews, items 1 to 5 and R1 to R5).
 //
-// With one, two or three validators quorum includes every one of them, so a
-// node that holds back whole heights stops the chain. So on every start the
+// With one or two validators quorum includes every one of them, so a node
+// that holds back whole heights stops the chain. So on every start the
 // node moves its record exactly one round past its newest good copy and
 // resumes there: every message is saved one step past the save before it (a
 // placeholder is saved first when it would not be), so the save after that
@@ -13,13 +13,13 @@
 // contents, or replaced by an older backup, with nothing read from the copy
 // that failed and nothing asked of the database.
 //
-// These tests run three (and one) real BftDrivers, each with a real
+// These tests run two (and one) real BftDrivers, each with a real
 // SignerGuard over a real FileSignerStateStore, over a simulated network with
-// a manual clock. The validator that crashes signs one message (three
+// a manual clock. The validator that crashes signs one message (two
 // validators: its prevote for the proposal; one validator: its proposal),
 // stops before anything else, and the copy holding that message is damaged
 // one of the ways below (or not at all). The crash is in round 0, or in a
-// later round (three validators: the round-0 proposal never arrives; one
+// later round (two validators: the round-0 proposal never arrives; one
 // validator: it crashed and restarted in that height before).
 
 import { describe, it, afterEach } from 'node:test';
@@ -295,13 +295,13 @@ function assertClean(node: Node): void {
 for (const later of [false, true]) {
   for (const how of Object.keys(DAMAGE) as Damage[]) {
     describe(`a crash in ${later ? 'a later round' : 'round 0'}, the newest signing-record copy ${DAMAGE[how]}`, () => {
-      it('three validators (quorum needs all three): the chain keeps committing, no second message for any slot', () => {
-        const net = network(3);
+      it('two validators (quorum needs both): the chain keeps committing, no second message for any slot', () => {
+        const net = network(2);
         net.nodes.forEach((n) => n.boot());
         net.runUntil(2, 60_000);
 
         // The height the crash happens at: one where others propose in the rounds that matter.
-        const victim = net.nodes[2];
+        const victim = net.nodes[1];
         const crashRound = later ? 1 : 0;
         const proposes = (h: number, r: number) => selectProposer(net.set.listActive(), h, SEED, r)!.accountId === victim.v.accountId;
         let H = victim.head + 2;
@@ -320,8 +320,8 @@ for (const later of [false, true]) {
         victim.afterSign = null;
         const lost = victim.signed[victim.signed.length - 1];
         assert.deepEqual([lost.kind, lost.height, lost.round], ['prevote', H, crashRound]);
-        net.clock.advance(20_000); // down for a while; the other two cannot commit without it
-        assert.equal(net.nodes[0].head, H - 1, 'nobody commits without the third validator');
+        net.clock.advance(20_000); // down for a while; the other cannot commit without it
+        assert.equal(net.nodes[0].head, H - 1, 'nobody commits without it');
 
         damageNewest(victim, how);
         const { round, floor } = victim.boot();

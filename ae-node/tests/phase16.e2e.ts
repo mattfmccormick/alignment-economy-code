@@ -239,7 +239,6 @@ describe('Phase 16: Tx-to-block linkage + strong catch-up sync', () => {
   function servingSync(source: ValidatorDb, v: TestValidator, genesisTag: string, height: number): PeerManager {
     const consensus = new BFTConsensus({
       validatorSet: source.set,
-      localAccountId: v.accountId,
       localNodePublicKey: v.identity.publicKey,
     });
     const peers = new PeerManager(v.identity, v.accountId, genesisTag);

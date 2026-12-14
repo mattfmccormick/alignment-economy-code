@@ -17,9 +17,6 @@ import { computeStateRoot } from '../src/core/state-root.js';
 import { initializeSchema } from '../src/db/schema.js';
 import { createVouch, withdrawVouch } from '../src/verification/vouching.js';
 import { frozenProblem } from '../src/court/freeze.js';
-import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
-import { checkValidatorDeregistration } from '../src/core/consensus/registration.js';
-import { MIN_ACTIVE_VALIDATORS_AFTER_REMOVAL } from '../src/core/consensus/validator-liveness.js';
 import { checkBlockContentIntegrity } from '../src/network/block-validator.js';
 import {
   chainBinding,
@@ -34,15 +31,11 @@ import { selectCourtOperationsForBlock } from '../src/court/admission.js';
 import { COURT_CONSENSUS_TABLES } from '../src/court/tables.js';
 import { closeCase, getCourtCase, JURY_SEED_BLOCKS, MAX_TEXT_CHARS_PER_PARTY, validateCourtOperationApplicable } from '../src/court/case-apply.js';
 import { eligibleJurors } from '../src/court/jury.js';
-import { courtTakeable, percentOf, takeLocked } from '../src/court/stakes.js';
 import { applyVouchOperation, type VouchOperation } from '../src/verification/vouch-operation.js';
 import { applyPanelOperation, signPanelCreate, signPanelScore, validatePanelOperationApplicable } from '../src/verification/panel-operation.js';
 import { chainDomain } from '../src/core/chain-domain.js';
-import { removeConvictedValidators } from '../src/court/settlement.js';
 import { MAX_TRIAL_MOVES_PER_BLOCK } from '../src/court/sweep.js';
 import { commitOp, fileCase, revealOp, seatJury, vote } from './helpers/court-case.js';
-import { rememberVrfKey } from './helpers/block-vrf.js';
-import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js';
 import {
   makeCourtNetwork,
   openCourtNode,
@@ -80,38 +73,6 @@ function vouchOn(nodes: DatabaseSync[], net: CourtNetwork, voucher: string, vouc
 const ids = (net: CourtNetwork, names: string[]) => names.map((n) => net.actor(n).accountId);
 const poolIds = (db: DatabaseSync, caseId: string) =>
   eligibleJurors(db, getCourtCase(db, caseId)!, getLatestBlock(db)!.timestamp).map((j) => j.accountId);
-const nameOf = (net: CourtNetwork, accountId: string) => [...net.actors.values()].find((a) => a.accountId === accountId)!.name;
-
-let keySeq = 0;
-/** Seat `accountId` as a validator on every node (with a real VRF key, since it may be scheduled to propose). */
-function addValidator(nodes: DatabaseSync[], accountId: string): void {
-  const k = (++keySeq).toString(16).padStart(2, '0');
-  const vrf = Ed25519VrfProvider.generateKeyPair();
-  rememberVrfKey(accountId, vrf.secretKey);
-  for (const db of nodes) {
-    new SqliteValidatorSet(db).insert({
-      accountId, nodePublicKey: `a${k}`.padEnd(64, '1'), vrfPublicKey: vrf.publicKey, stake: 0n, registeredAt: getLatestBlock(db)!.timestamp,
-    });
-  }
-}
-
-/** File against a validator and run the case to a guilty verdict. */
-function convictValidator(net: CourtNetwork, nodes: DatabaseSync[], validatorId: string): string {
-  const op = net.sign(nodes[0], 'alice', {
-    type: 'court_file', defendantId: validatorId, caseType: 'not_human', counterpartId: '', stakePercent: 1, text: '', attachments: [],
-  });
-  commitCourt(nodes, { court: [op] });
-  const caseId = deriveCaseId(op, chainBinding(nodes[0]));
-  commitCourt(nodes, { advance: 120 }); // the response window closes
-  for (let i = 0; i < 24 && caseRow(nodes[0], caseId).status === 'jury_pending'; i++) commitCourt(nodes);
-  const jury = (nodes[0].prepare('SELECT juror_account_id FROM court_jurors WHERE case_id = ?').all(caseId) as Array<{ juror_account_id: string }>).map((r) =>
-    nameOf(net, r.juror_account_id),
-  );
-  vote(net, nodes, caseId, Object.fromEntries(jury.map((n) => [n, 'not_human' as const])));
-  commitCourt(nodes, { advance: 120 });
-  assert.equal(caseRow(nodes[0], caseId).final_verdict, 'guilty');
-  return caseId;
-}
 
 describe('2. vouching cannot strike jurors or make an account unchallengeable', () => {
   it('a defendant who vouches for every miner can still be challenged, and those miners still judge', () => {
@@ -356,73 +317,6 @@ describe('5. a friendly case buys no immunity', () => {
   });
 });
 
-describe('6 and 10. a validator found not human never shrinks the set below the liveness floor', () => {
-  it(`with ${MIN_ACTIVE_VALIDATORS_AFTER_REMOVAL} validators the convicted one keeps its seat and bonded stake, cannot leave, and is removed (stake taken by the guilty rules) once a fourth is active`, () => {
-    const net = makeCourtNetwork({ jurors: 6, validators: 3 });
-    const nodes = [openCourtNode(net), openCourtNode(net)];
-    const v3 = net.set.keystores[2].accountId;
-    const stake = BigInt((nodes[0].prepare('SELECT stake FROM validators WHERE account_id = ?').get(v3) as { stake: string }).stake);
-    const caseId = convictValidator(net, nodes, v3);
-    const vs = new SqliteValidatorSet(nodes[0]);
-    assert.equal(vs.findByAccountId(v3)!.isActive, true, 'removing it would leave two');
-    assert.equal(vs.activeCount(), 3);
-    assert.deepEqual(balances(nodes[0], v3), { earned: 0n, locked: stake });
-    assert.match(String(checkValidatorDeregistration(nodes[0], v3)), /court found this validator not human/);
-    advanceBlocks(nodes, 2);
-    assert.equal(vs.findByAccountId(v3)!.isActive, true);
-
-    const alice = net.actor('alice').accountId;
-    const aliceBefore = balances(nodes[0], alice).earned;
-    const supplyBefore = totalSupply(nodes[0]);
-    addValidator(nodes, net.actor('juror-6').accountId);
-    commitCourt(nodes);
-    for (const db of nodes) {
-      assert.equal(new SqliteValidatorSet(db).findByAccountId(v3)!.isActive, false);
-      assert.equal(new SqliteValidatorSet(db).activeCount(), MIN_ACTIVE_VALIDATORS_AFTER_REMOVAL);
-      assert.deepEqual(balances(db, v3), { earned: 0n, locked: 0n });
-      assert.equal(db.prepare('SELECT COUNT(*) AS n FROM court_validator_removals').get()!.n, 0);
-    }
-    const bounty = percentOf(stake, 20);
-    assert.ok(balances(nodes[0], alice).earned - aliceBefore >= bounty, 'the challenger gets the bounty on the bonded stake');
-    const burnedNow = (nodes[0].prepare("SELECT reference_id, amount FROM transaction_log WHERE reference_id = ?").all(`court:${caseId}:validator-stake-burn`) as unknown[]).length;
-    assert.equal(burnedNow, 1);
-    assert.ok(supplyBefore - totalSupply(nodes[0]) >= stake - bounty, 'the rest is burned');
-    assert.deepEqual(courtState(nodes[1]), courtState(nodes[0]));
-  });
-
-  it('the last validator: kept while it is the only one, removed only once the set is above the floor', () => {
-    const net = makeCourtNetwork({ jurors: 6, validators: 1 });
-    const nodes = [openCourtNode(net)];
-    const v = net.set.keystores[0].accountId;
-    convictValidator(net, nodes, v);
-    assert.match(String(checkValidatorDeregistration(nodes[0], v)), /last active validator/);
-    addValidator(nodes, net.actor('juror-5').accountId);
-    addValidator(nodes, net.actor('juror-6').accountId);
-    commitCourt(nodes);
-    assert.equal(new SqliteValidatorSet(nodes[0]).findByAccountId(v)!.isActive, true, 'three active: removing one would leave two');
-    addValidator(nodes, net.actor('bob').accountId);
-    commitCourt(nodes);
-    assert.equal(new SqliteValidatorSet(nodes[0]).findByAccountId(v)!.isActive, false);
-    assert.deepEqual(balances(nodes[0], v), { earned: 0n, locked: 0n });
-  });
-
-  it("is not removed while the parent certificate's other signers would fall short of a quorum of the smaller set", () => {
-    const net = makeCourtNetwork({ validators: 5 });
-    const db = openCourtNode(net);
-    const [v1, v2, v3, v4] = net.set.keystores.map((k) => k.accountId);
-    db.prepare("INSERT INTO court_validator_removals (account_id, case_id, found_at) VALUES (?, 'no-case', 1)").run(v1);
-    const cert = (signers: string[]) =>
-      ({ height: 1, round: 0, blockHash: 'ab'.repeat(32), precommits: signers.map((id) => ({ validatorAccountId: id, blockHash: 'ab'.repeat(32) })) }) as never;
-    const now = getLatestBlock(db)!.timestamp;
-    // Four would remain (quorum 3); only two other validators signed.
-    assert.equal(removeConvictedValidators(db, now, cert([v1, v2, v3])), 0);
-    assert.equal(new SqliteValidatorSet(db).findByAccountId(v1)!.isActive, true);
-    // Three others signed: safe.
-    assert.equal(removeConvictedValidators(db, now, cert([v2, v3, v4])), 1);
-    assert.equal(new SqliteValidatorSet(db).findByAccountId(v1)!.isActive, false);
-  });
-});
-
 describe('7. court work per block is bounded', () => {
   it(`a block carries at most ${MAX_COURT_POOL_OPS_PER_BLOCK} filings, trial demands and appeals; the producer leaves the rest queued`, () => {
     const net = makeCourtNetwork({ jurors: 30 });
@@ -490,7 +384,6 @@ describe('8. the per-party character limit reads stored lengths, not text', () =
     db.exec(`
       ALTER TABLE court_arguments DROP COLUMN text_chars;
       ALTER TABLE court_jurors DROP COLUMN stake_short;
-      DROP TABLE court_validator_removals;
       DROP TABLE court_juror_escrow;
       DROP TABLE proposer_rosters;
       CREATE TABLE blocks_v32 AS SELECT number, day, timestamp, previous_hash, hash, merkle_root, transaction_count,
@@ -508,7 +401,6 @@ describe('8. the per-party character limit reads stored lengths, not text', () =
     assert.ok(cols('court_jurors').includes('stake_short'));
     assert.deepEqual(cols('court_juror_escrow'), ['account_id', 'stake', 'amount'], 'miners get their one juror escrow');
     assert.ok(cols('proposer_rosters').length > 0, 'proposer rosters get their table');
-    assert.ok(cols('court_validator_removals').length > 0);
     for (const c of ['proposer_id', 'proposer_round', 'vrf_proof', 'parent_seed']) assert.ok(cols('blocks').includes(c), `blocks gain ${c}`);
     // A database this branch stamped v33 (never shipped; one holding blocks is
     // refused by the chain rules check) is brought to the same shape: the
@@ -535,71 +427,8 @@ describe('8. the per-party character limit reads stored lengths, not text', () =
   });
 });
 
-describe('11. a convicted validator keeps exactly its bond until it is removed', () => {
-  it('its stakes in other cases go to zero with the verdict, so an accomplice cannot be paid out of the bond, and the record and the locked balance keep agreeing', () => {
-    const net = makeCourtNetwork({ jurors: 8, validators: 2, protocolParams: { 'court.max_appeals': 0 } });
-    const nodes = [openCourtNode(net)];
-    const db = nodes[0];
-    const id = (n: string) => net.actor(n).accountId;
-    const V = 'juror-8';
-    addValidator(nodes, id(V));
-    // Bond 2,000 points: the validator record and the locked balance agree.
-    const bond = pts(2000);
-    db.prepare('UPDATE validators SET stake = ? WHERE account_id = ?').run(bond.toString(), id(V));
-    const b0 = balances(db, id(V));
-    updateBalance(db, id(V), 'earned_balance', b0.earned - bond);
-    updateBalance(db, id(V), 'locked_balance', b0.locked + bond);
-    const record = () => new SqliteValidatorSet(db).findByAccountId(id(V))!;
-    // V files case X against an accomplice (juror-7) at 50%; then alice files Z against V.
-    const opX = net.sign(db, V, { type: 'court_file', defendantId: id('juror-7'), caseType: 'not_human', counterpartId: '', stakePercent: 50, text: '', attachments: [] });
-    commitCourt(nodes, { court: [opX] });
-    const X = deriveCaseId(opX, chainBinding(db));
-    assert.ok(caseRow(db, X).challenger_stake !== '0');
-    const opZ = net.sign(db, 'alice', { type: 'court_file', defendantId: id(V), caseType: 'not_human', counterpartId: '', stakePercent: 1, text: '', attachments: [] });
-    commitCourt(nodes, { court: [opZ] });
-    const Z = deriveCaseId(opZ, chainBinding(db));
-    commitCourt(nodes, { court: [net.sign(db, V, { type: 'court_demand_trial', caseId: Z })] });
-    const zJury = seatJury(net, nodes, Z);
-    vote(net, nodes, Z, Object.fromEntries(zJury.map((n) => [n, 'not_human' as const])));
-    assert.equal(caseRow(db, Z).final_verdict, 'guilty');
-    // The set is at the floor, so V keeps its seat for now, bond and all.
-    assert.equal(new SqliteValidatorSet(db).activeCount(), MIN_ACTIVE_VALIDATORS_AFTER_REMOVAL);
-    assert.equal((db.prepare('SELECT COUNT(*) AS n FROM court_validator_removals').get() as { n: number }).n, 1);
-    assert.equal(record().isActive, true);
-    assert.equal(record().stake, bond);
-    assert.equal(balances(db, id(V)).locked, bond, 'only the bond is left, and it matches the record');
-    assert.equal(caseRow(db, X).challenger_stake, '0', 'its stake in case X went with the verdict');
-    // Case X now ends with juror-7 found human: under the old rules 50% of a
-    // stake that was already taken would come out of the bond, to juror-7.
-    const accompliceBefore = balances(db, id('juror-7')).earned;
-    if (caseRow(db, X).status === 'arbitration') commitCourt(nodes, { court: [net.sign(db, 'juror-7', { type: 'court_demand_trial', caseId: X })] });
-    const xJury = seatJury(net, nodes, X);
-    vote(net, nodes, X, Object.fromEntries(xJury.map((n) => [n, 'human' as const])));
-    assert.equal(caseRow(db, X).final_verdict, 'innocent');
-    assert.equal(balances(db, id('juror-7')).earned, accompliceBefore, 'nothing paid out of the bond');
-    assert.equal(balances(db, id(V)).locked, bond);
-    assert.equal(record().stake, bond);
-  });
-
-  it('no court take reaches below the bond of a validator waiting for removal', () => {
-    const net = makeCourtNetwork({ jurors: 3 });
-    const db = openCourtNode(net);
-    const id = net.actor('juror-3').accountId;
-    addValidator([db], id);
-    const bond = pts(500);
-    db.prepare('UPDATE validators SET stake = ? WHERE account_id = ?').run(bond.toString(), id);
-    updateBalance(db, id, 'locked_balance', bond + pts(100));
-    db.prepare("INSERT INTO court_validator_removals (account_id, case_id, found_at) VALUES (?, 'some-case', 1)").run(id);
-    assert.equal(courtTakeable(db, id), pts(100));
-    assert.equal(takeLocked(db, id, pts(1000)), pts(100));
-    assert.equal(balances(db, id).locked, bond);
-    assert.equal(takeLocked(db, id, pts(1)), 0n);
-    // Once it has left the set, nothing is held back.
-    db.prepare('UPDATE validators SET is_active = 0 WHERE account_id = ?').run(id);
-    assert.equal(courtTakeable(db, id), bond);
-  });
-
-  it('a closed account cannot vote, whatever seat it holds', () => {
+describe('11. a closed account', () => {
+  it('cannot vote, whatever seat it holds', () => {
     const net = makeCourtNetwork({ jurors: 3 });
     const nodes = [openCourtNode(net)];
     const caseId = fileCase(net, nodes);

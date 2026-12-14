@@ -1,14 +1,15 @@
-// The proposer roster: which validators a block's proposer is drawn from, and
-// with what weights, fixed well before the blocks it is used for.
+// The proposer roster: which validators the first proposer of a block (round 0)
+// is drawn from, and with what weights, fixed well before the blocks it is used
+// for. Later rounds draw from the validators of the moment.
 //
-// Why. The proposer of height h (in round r) is the roster entry the hash of
+// Why. The proposer of height h (in round 0) is the roster entry the hash of
 // (h, r, seed(h-1)) lands on, walking the roster's weights
 // (proposer-selection.ts drawFromRoster). seed(h-1) is the VRF output block h-1
 // left (block-vrf.ts), which nobody can choose. If the roster were the live
 // validator set after block h-1, the proposer of h-1 could still choose who
 // proposes h: whatever it puts in its block that changes the set or a weight
-// (a validator registration or deregistration, court or panel operations that
-// move a miner's accuracy, which precommits its parent certificate lists, a
+// (computers going on or off duty, court or panel operations that move a
+// miner's accuracy, which precommits its parent certificate lists, a
 // timestamp that passes a deadline) changes the total weight, and any change
 // re-randomizes the draw. Trying variants until the draw lands on a friend,
 // and through that friend the next seed, steers the jury draw (court/jury.ts).
@@ -28,39 +29,37 @@
 // chain data nobody building block h-1 controls. A drawn validator that is no
 // longer active at h simply has no proposal that round: every validator knows
 // that at once and prevotes NIL without waiting out the propose timeout
-// (round-controller.ts), and the next round draws again (from the same
-// roster). Nobody is added to the roster mid-epoch, so a new validator first
-// proposes one or two epochs after it joins (it votes from the block after it
-// joins).
+// (round-controller.ts), and the next round draws from the live set. Nobody is
+// added to the roster mid-epoch, so a new validator is first drawn for a round
+// 0 one or two epochs after it joins (it votes, and proposes later rounds, from
+// the block after it joins).
 //
 // Keys are part of the roster. Each entry records the VRF and node keys the
 // seat held at R(h), and a drawn seat whose live keys differ from those has no
 // proposal that round, exactly like an inactive one. Otherwise one block could
-// deregister a roster member and register it again with a new VRF key, ground
+// enroll another computer for a roster member, with a new VRF key ground
 // against the seed that block leaves: the seat keeps its roster place, its
 // next block's seed is whatever the grinder picked, and through it the next
 // proposer, without end. (Verifying the proof against the roster's key instead
 // would also hold, but a seat that lost its old key would then make every
 // other validator wait out a propose timeout whenever it is drawn; a key
 // mismatch is visible in chain state, so everyone prevotes NIL at once.) A
-// validator that registers again with new keys proposes again once a roster
-// holds them, one or two epochs later; it votes throughout.
+// seat with new keys is drawn for round 0 again once a roster holds them, one
+// or two epochs later.
 //
-// From round PROPOSER_LIVE_ROUND on, a height's proposer is drawn from the
+// From round PROPOSER_LIVE_ROUND (1) on, a height's proposer is drawn from the
 // live active set instead (with the same hash). A roster can hold a validator
-// that is still active but whose machine is gone: on a chain that started with
-// one validator and gained three more in its first blocks, that one is the
-// only roster entry until block 33, and if it dies every round would have no
-// proposer while offline removal needs blocks to happen. It also bounds the
-// wait when most of the roster's weight has left. Every node agrees on
-// (height, round), since rounds advance by votes, so the switch is
-// deterministic; and the live set can only be reached after
-// PROPOSER_LIVE_ROUND failed rounds that everyone sees. The live set is what
-// block h-1 left, so its proposer could add a seat (or re-key one, or move a
-// weight) to pick the proposer of those rounds; that is why a block first
-// proposed after round 0 leaves a seed nobody chooses (block-vrf.ts), never
-// its proposer's VRF output. Who proposes such a round still matters for
-// which transactions go in, not for any draw.
+// that is still active but whose machine is gone, or one that has gone off duty.
+// On a network that one person started and two joined, the first one is the only
+// roster entry until block 33, and everyone waits out its turns when it is off:
+// with more rounds drawn from the roster (there were eight), three computers of
+// which any one may be switched off made a block every minute or so. Every node
+// agrees on (height, round), since rounds advance by votes, so the switch is
+// deterministic. The live set is what block h-1 left, so its proposer could add
+// a seat (or re-key one, or move a weight) to pick the proposer of those rounds;
+// that is why a block first proposed after round 0 leaves a seed nobody chooses
+// (block-vrf.ts), never its proposer's VRF output. Who proposes such a round
+// still matters for which transactions go in, not for any draw.
 //
 // What is left. To change the roster of h, the proposer of block R(h) would
 // have to know seed(h-1) while building R(h), which takes knowing the VRF
@@ -70,13 +69,12 @@
 // the proposer of h-1 may withhold its block after seeing its own output
 // (block-vrf.ts), or make the validator drawn for h unable to propose in
 // block h-1 (say, by leaving its precommit out of the certificate h-1 seals,
-// on the block where the liveness rule would then remove it, or, for a seat it
-// controls, by registering it again with new keys). Either way the round has
-// no proposer and the next round draws again from the same roster: one more
-// draw per round given up, never a choice of who.
+// on the block where its silence would then take it off duty, or, for a seat it
+// controls, by taking it off duty). Either way round 0 has no proposer and the
+// height leaves the neutral seed.
 //
-// There is no other escape to the live set: a roster whose validators have all
-// left reaches it through PROPOSER_LIVE_ROUND quick NIL rounds. (Only an empty
+// There is no other way to the live set: a roster whose validators have all
+// left reaches it through one quick NIL round. (Only an empty
 // roster, which a chain that started with no validators has and which only
 // tests build, uses the live set from round 0.) An earlier escape, taken while
 // no roster validator was active, let block h-1 switch height h to the live
@@ -99,7 +97,7 @@ import { drawEntryFromRoster, rosterOf, sortRoster, type RosterEntry } from './p
 export const PROPOSER_EPOCH_BLOCKS = 16;
 
 /** The first round of a height whose proposer is drawn from the live active set (see the top of this file). */
-export const PROPOSER_LIVE_ROUND = 8;
+export const PROPOSER_LIVE_ROUND = 1;
 
 /** The height whose end state is the roster for `height` (see the top of this file). */
 export function rosterHeightFor(height: number): number {

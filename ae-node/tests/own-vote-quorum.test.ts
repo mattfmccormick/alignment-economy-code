@@ -72,7 +72,6 @@ function setupValidators(count: number): { set: SqliteValidatorSet; validators: 
       accountId: acct.account.id,
       nodePublicKey: identity.publicKey,
       vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
-      stake: pts(200),
     });
     validators.push({ accountId: acct.account.id, identity });
   }
@@ -212,11 +211,11 @@ describe('own vote completes the quorum: round controller', () => {
     assert.equal(actions.find((a) => a.type === 'set-lock'), undefined, 'a NIL precommit never locks');
   });
 
-  it('n=3: peers prevote before the proposal reaches us, and our prevote completing the polka makes us precommit', () => {
-    const { set, validators } = setupValidators(3); // quorum = 3, i.e. everyone
+  it('n=5: peers prevote before the proposal reaches us, and our prevote completing the polka makes us precommit', () => {
+    const { set, validators } = setupValidators(5); // quorum = 4
     const sel = selectProposer(set.listActive(), 1, SEED)!;
     const proposer = validators.find((v) => v.accountId === sel.accountId)!;
-    const [local, otherPeer] = validators.filter((v) => v.accountId !== sel.accountId);
+    const [local, ...others] = validators.filter((v) => v.accountId !== sel.accountId);
 
     const ctrl = new RoundController({
       validatorSet: set,
@@ -227,13 +226,14 @@ describe('own vote completes the quorum: round controller', () => {
     });
     ctrl.handle({ type: 'start' });
 
-    // Both peers' prevotes overtake the proposal. Two of three is not a polka,
+    // Three peers' prevotes overtake the proposal. Three of five is not a polka,
     // so the "polka without proposal" shortcut cannot fire.
-    assert.deepEqual(ctrl.handle({ type: 'received-vote', vote: vote(proposer, 'prevote', HASH_A) }), []);
-    assert.deepEqual(ctrl.handle({ type: 'received-vote', vote: vote(otherPeer, 'prevote', HASH_A) }), []);
+    for (const peer of [proposer, others[0], others[1]]) {
+      assert.deepEqual(ctrl.handle({ type: 'received-vote', vote: vote(peer, 'prevote', HASH_A) }), []);
+    }
     assert.equal(ctrl.getPhase(), 'propose');
 
-    // Now the proposal lands. Our prevote is the third of three.
+    // Now the proposal lands. Our prevote is the fourth of five.
     const actions = ctrl.handle({ type: 'received-proposal', proposal: proposalFrom(proposer, HASH_A) });
 
     assert.equal(ctrl.getPhase(), 'precommit', 'moved on without waiting for the prevote timeout');
@@ -244,11 +244,11 @@ describe('own vote completes the quorum: round controller', () => {
     assert.ok(actions.some((a) => a.type === 'observed-polka'));
   });
 
-  it('n=3: peers precommit before we do, and our precommit completing the quorum commits the block', () => {
-    const { set, validators } = setupValidators(3);
+  it('n=5: peers precommit before we do, and our precommit completing the quorum commits the block', () => {
+    const { set, validators } = setupValidators(5);
     const sel = selectProposer(set.listActive(), 1, SEED)!;
     const proposer = validators.find((v) => v.accountId === sel.accountId)!;
-    const [local, otherPeer] = validators.filter((v) => v.accountId !== sel.accountId);
+    const [local, ...others] = validators.filter((v) => v.accountId !== sel.accountId);
 
     const ctrl = new RoundController({
       validatorSet: set,
@@ -261,20 +261,22 @@ describe('own vote completes the quorum: round controller', () => {
     ctrl.handle({ type: 'received-proposal', proposal: proposalFrom(proposer, HASH_A) });
     assert.equal(ctrl.getPhase(), 'prevote');
 
-    // The two peers are a step ahead of us: their precommits arrive while we
-    // are still collecting prevotes.
-    assert.deepEqual(ctrl.handle({ type: 'received-vote', vote: vote(proposer, 'precommit', HASH_A) }), []);
-    assert.deepEqual(ctrl.handle({ type: 'received-vote', vote: vote(otherPeer, 'precommit', HASH_A) }), []);
+    // Three peers are a step ahead of us: their precommits arrive while we are
+    // still collecting prevotes.
+    for (const peer of [proposer, others[0], others[1]]) {
+      assert.deepEqual(ctrl.handle({ type: 'received-vote', vote: vote(peer, 'precommit', HASH_A) }), []);
+    }
 
-    // Their prevotes catch up. The second one completes the polka, we
-    // precommit, and that precommit is the third of three.
+    // Their prevotes catch up. The third one completes the polka, we
+    // precommit, and that precommit is the fourth of five.
     ctrl.handle({ type: 'received-vote', vote: vote(proposer, 'prevote', HASH_A) });
-    const actions = ctrl.handle({ type: 'received-vote', vote: vote(otherPeer, 'prevote', HASH_A) });
+    ctrl.handle({ type: 'received-vote', vote: vote(others[0], 'prevote', HASH_A) });
+    const actions = ctrl.handle({ type: 'received-vote', vote: vote(others[1], 'prevote', HASH_A) });
 
     assert.equal(ctrl.getPhase(), 'committed', 'committed with the network instead of failing the round alone');
     const commit = actions.find((a) => a.type === 'commit-block');
     assert.ok(commit && commit.type === 'commit-block');
-    assert.equal(commit.certificate.precommits.length, 3);
+    assert.equal(commit.certificate.precommits.length, 4);
   });
 
   it('n=4: one vote is not a quorum, so a multi-validator proposer still waits for its peers', () => {

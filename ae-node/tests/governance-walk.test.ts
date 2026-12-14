@@ -17,7 +17,7 @@
 //   - the walk: for every governable setting at each end of its live range and
 //     of its (sometimes wider) genesis range, a small chain runs blocks that
 //     carry every operation lane (validator change, vouch, miner, panel open
-//     and scores, tags, evidence, a param change, the liveness record) and then
+//     and scores, tags, evidence, a param change, who signed) and then
 //     a day cycle. No block may fail, no lane may hit a runtime error, and no
 //     balance may come out negative or non-numeric.
 
@@ -39,10 +39,11 @@ import { generateKeyPair, deriveAccountId } from '../src/core/crypto.js';
 import { PRECISION } from '../src/core/constants.js';
 import { getCycleState } from '../src/core/day-cycle.js';
 import { genesisBlockHash, type GenesisSpec } from '../src/node/genesis-config.js';
-import { signValidatorChangeRegister } from '../src/core/consensus/validator-change.js';
+import { signDuty, signSeatConsent, signValidatorEnroll } from '../src/core/consensus/validator-change.js';
 import { newProposalId, signParamApproval, type ParamChange } from '../src/core/consensus/param-change.js';
 import { signVouchCreate } from '../src/verification/vouch-operation.js';
 import { signMinerRegister } from '../src/mining/miner-operation.js';
+import { registerMiner } from '../src/mining/registration.js';
 import { signPanelCreate, signPanelScore, derivePanelId } from '../src/verification/panel-operation.js';
 import {
   signProductRegister,
@@ -53,8 +54,9 @@ import {
   deriveSpaceId,
 } from '../src/tagging/tagging-operation.js';
 import type { CommitCertificate } from '../src/core/consensus/commit-certificate.js';
-import { generateNodeIdentity } from '../src/network/node-identity.js';
-import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js';
+import { generateNodeIdentity, generateVrfKeyPair } from '../src/network/node-identity.js';
+import { getLatestBlock } from '../src/core/block.js';
+import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
 import { logger } from '../src/node/logger.js';
 import type { ValidatorKeystore } from '../src/node/genesis-init.js';
 import { chainDomain, type ChainDomain } from '../src/core/chain-domain.js';
@@ -238,24 +240,11 @@ function buildWalkFixture() {
   const day = getCycleState(openNode(baseSpec)).currentDay;
 
   const t = (block: number) => GENESIS_TS + block * 10;
-  const candidateNode = generateNodeIdentity().publicKey;
+  const candidateNode = generateNodeIdentity();
   // The candidate joins the set, so it may be scheduled to propose later blocks.
-  const candidateVrfKeys = Ed25519VrfProvider.generateKeyPair();
-  rememberVrfKey(candidate.id, candidateVrfKeys.secretKey);
-  const candidateVrf = candidateVrfKeys.publicKey;
+  const candidateVrf = generateVrfKeyPair();
+  rememberVrfKey(candidate.id, candidateVrf.secretKey);
 
-  const block1 = {
-    validatorChanges: [
-      signValidatorChangeRegister({
-        accountId: candidate.id,
-        nodePublicKey: candidateNode,
-        vrfPublicKey: candidateVrf,
-        stake: (500n * PRECISION).toString(),
-        timestamp: t(1),
-        accountPrivateKey: candidate.privateKey,
-      }),
-    ],
-  };
   const block2 = {
     parentCertificate: certSignedBy(1, [validator]),
   };
@@ -284,6 +273,14 @@ function buildWalkFixture() {
     const panel = signPanelCreate({ domain, accountId: applicant.id, timestamp: t(2), accountPrivateKey: applicant.privateKey });
     return {
       block1: {
+        validatorChanges: [
+          signValidatorEnroll({
+            domain,
+            accountId: candidate.id,
+            accountPrivateKey: candidate.privateKey,
+            consent: signSeatConsent({ domain, accountId: candidate.id, node: candidateNode, vrf: candidateVrf, timestamp: t(1) }),
+          }),
+        ],
         minerOperations: miners.map((m) => signMinerRegister({ domain, accountId: m.id, timestamp: t(1), accountPrivateKey: m.privateKey })),
         vouchOperations: [
           signVouchCreate({ domain, voucherId: voucher.id, vouchedId: applicant.id, stakePercent: 10, timestamp: t(1), voucherPrivateKey: voucher.privateKey }),
@@ -321,7 +318,7 @@ function buildWalkFixture() {
       ),
     };
   };
-  return { net, validator, candidate, baseSpec, block1, block2, opsFor, t };
+  return { net, validator, candidate, candidateNode, baseSpec, block2, opsFor, t };
 }
 
 type Fixture = ReturnType<typeof buildWalkFixture>;
@@ -357,14 +354,26 @@ function walk(fx: Fixture, key: string, value: unknown): WalkResult {
   }) as typeof logger.warn;
   try {
     const db = openNode(spec);
+    // Signing a computer up takes a miner, and that lane runs first in a block.
+    registerMiner(db, fx.candidate.id, { id: 'miner-candidate', now: spec.genesisTimestamp });
     const sum = () =>
       (db.prepare('SELECT earned_balance, locked_balance FROM accounts').all() as Array<{ earned_balance: string; locked_balance: string }>)
         .reduce((s, r) => s + BigInt(r.earned_balance) + BigInt(r.locked_balance), 0n) +
       BigInt((db.prepare('SELECT current_balance FROM fee_pool WHERE id = 1').get() as { current_balance: string }).current_balance);
     const before = sum();
     const ops = fx.opsFor(chainDomain(db));
-    commitOnAll([db], { ...fx.block1, ...ops.block1 }, { dayCycle: true });
-    commitOnAll([db], { ...fx.block2, ...ops.block2 }, { dayCycle: true });
+    commitOnAll([db], ops.block1, { dayCycle: true });
+    const on = signDuty({
+      domain: chainDomain(db),
+      type: 'on',
+      accountId: fx.candidate.id,
+      nodePublicKey: fx.candidateNode.publicKey,
+      nodeSecretKey: fx.candidateNode.secretKey,
+      seq: 1,
+      height: 1,
+      blockHash: getLatestBlock(db)!.hash,
+    });
+    commitOnAll([db], { ...fx.block2, ...ops.block2, validatorChanges: [on] }, { dayCycle: true });
     commitOnAll(
       [db],
       {
@@ -414,15 +423,15 @@ describe('the walk: every governable setting at each end of its range, through e
     assertHealthy('defaults', result);
     const { db } = result;
     const count = (sql: string) => (db.prepare(sql).get() as { n: number }).n;
-    assert.equal(count('SELECT COUNT(*) AS n FROM miners WHERE is_active = 1'), 3, 'miners joined');
+    assert.equal(count('SELECT COUNT(*) AS n FROM miners WHERE is_active = 1'), 5, 'four miners joined the founder');
     assert.equal(count("SELECT COUNT(*) AS n FROM vouches"), 1, 'the vouch applied');
     assert.equal(count('SELECT COUNT(*) AS n FROM products'), 1, 'the product registered');
     assert.equal(count('SELECT COUNT(*) AS n FROM spaces'), 1, 'the space registered');
     assert.equal(count('SELECT COUNT(*) AS n FROM applied_evidence'), 1, 'the evidence applied');
-    assert.equal(count('SELECT COUNT(*) AS n FROM validators WHERE is_active = 1'), 1, 'the candidate replaced the slashed validator');
+    assert.equal(count('SELECT COUNT(*) AS n FROM validators WHERE is_active = 1'), 1, 'the candidate took over from the one that signed twice');
+    assert.equal(new SqliteValidatorSet(db).listActive()[0].accountId, fx.candidate.id);
     assert.equal(count('SELECT COUNT(*) AS n FROM verification_panels'), 1, 'the panel opened');
     assert.equal(count('SELECT COUNT(*) AS n FROM protocol_param_changes'), 1, 'the param change applied');
-    assert.ok(count('SELECT COUNT(*) AS n FROM validator_liveness') >= 1, 'liveness recorded');
   });
 
   for (const key of governableNumbers) {

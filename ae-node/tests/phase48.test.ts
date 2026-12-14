@@ -14,12 +14,12 @@
 //   3. Each keystore's top-level publicKey/secretKey form a valid
 //      NodeIdentity (so loadOrCreateNodeIdentity can read the file).
 //   4. Validator info in spec matches the keystore (nodePublicKey +
-//      vrfPublicKey + stake all line up).
+//      vrfPublicKey line up).
 //   5. validatorCount option drives the size of the output.
 //   6. Custom names propagate; default names are validator-N.
-//   7. Custom timestamp + balance + stake values are honored.
-//   8. Input validation rejects bad opts (zero validators, stake >
-//      earned, sub-MIN_VALIDATOR_STAKE, names length mismatch, dup names).
+//   7. Custom timestamp + balance values are honored.
+//   8. Input validation rejects bad opts (zero validators, names length
+//      mismatch, dup names).
 //   9. writeGenesisSet writes the expected files at the expected paths
 //      and the spec roundtrips through loadGenesisSpec.
 //  10. End-to-end: write a set to disk, load via loadGenesisSpec,
@@ -46,7 +46,6 @@ import { seedParams } from '../src/config/params.js';
 import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
 import { loadOrCreateNodeIdentity } from '../src/network/node-identity.js';
 import { PRECISION } from '../src/core/constants.js';
-import { MIN_VALIDATOR_STAKE } from '../src/core/consensus/registration.js';
 
 function freshDb(): DatabaseSync {
   const db = new DatabaseSync(':memory:');
@@ -129,15 +128,12 @@ describe('Phase 48: Genesis-set generator', () => {
     assert.equal(set.spec.genesisTimestamp, 1714838400);
   });
 
-  it('initialEarnedDisplay + stakeDisplay convert to fixed-precision in spec', () => {
-    const set = buildGenesisSet({ networkId: 'ae-test', validatorCount: 1, initialEarnedDisplay: 1000, stakeDisplay: 250 });
+  it('initialEarnedDisplay converts to fixed-precision in spec, and nothing is staked', () => {
+    const set = buildGenesisSet({ networkId: 'ae-test', validatorCount: 1, initialEarnedDisplay: 1000 });
     const a = set.spec.accounts[0];
     // PRECISION = 10^8. 1000 display = 100_000_000_000 fixed.
     assert.equal(a.earnedBalance, (BigInt(1000) * PRECISION).toString());
-    assert.equal(a.validator!.stake, (BigInt(250) * PRECISION).toString());
-    // bigint sanity
-    assert.equal(BigInt(a.earnedBalance), BigInt(1000) * PRECISION);
-    assert.equal(BigInt(a.validator!.stake), BigInt(250) * PRECISION);
+    assert.deepEqual(Object.keys(a.validator!).sort(), ['nodePublicKey', 'vrfPublicKey']);
   });
 
   // ── Input validation ─────────────────────────────────────────────────
@@ -145,29 +141,6 @@ describe('Phase 48: Genesis-set generator', () => {
   it('rejects validatorCount < 1', () => {
     assert.throws(() => buildGenesisSet({ networkId: 'ae-test', validatorCount: 0 }), /positive integer/);
     assert.throws(() => buildGenesisSet({ networkId: 'ae-test', validatorCount: -1 }), /positive integer/);
-  });
-
-  it('rejects stakeDisplay > initialEarnedDisplay', () => {
-    assert.throws(
-      () => buildGenesisSet({ networkId: 'ae-test', validatorCount: 1, initialEarnedDisplay: 100, stakeDisplay: 200 }),
-      /cannot exceed initialEarnedDisplay/,
-    );
-  });
-
-  it('rejects stakeDisplay below MIN_VALIDATOR_STAKE in fixed units', () => {
-    // MIN_VALIDATOR_STAKE is 10000n base units. With PRECISION = 10^8,
-    // that's 0.0001 points of display value. Anything smaller trips
-    // the floor. stakeDisplay 0.00005 converts to 5000n < 10000n.
-    assert.throws(
-      () =>
-        buildGenesisSet({ networkId: 'ae-test',
-          validatorCount: 1,
-          initialEarnedDisplay: 0.001,
-          stakeDisplay: 0.00005,
-        }),
-      /below MIN_VALIDATOR_STAKE/,
-    );
-    void MIN_VALIDATOR_STAKE; // referenced for future invariant-doc readers
   });
 
   it('rejects names array length mismatch', () => {

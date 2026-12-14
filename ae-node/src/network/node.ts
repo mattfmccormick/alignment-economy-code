@@ -35,6 +35,14 @@ import { getAccount } from '../core/account.js';
 import { chainDomain } from '../core/chain-domain.js';
 import { paramChangeProblem, enqueueParamChange, drainParamChanges, type ParamChange } from '../core/consensus/param-change.js';
 import {
+  enqueueValidatorChange,
+  pendingValidatorChanges,
+  validateValidatorChangeApplicable,
+  validatorChangeShapeProblem,
+  verifyValidatorChange,
+  type ValidatorChange,
+} from '../core/consensus/validator-change.js';
+import {
   evidenceAdmissionProblem,
   enqueueEvidence,
   type EquivocationEvidence,
@@ -74,8 +82,6 @@ export interface NodeConfig {
   identity: NodeIdentity;
   /** Live view of the validator table. */
   validatorSet: IValidatorSet;
-  /** This node's accountId in the validator set. Unset on an observer. */
-  localAccountId?: string;
   /** File to remember other nodes' addresses in across restarts (address-book.ts). Unset: not remembered. */
   knownPeersPath?: string;
 }
@@ -143,7 +149,6 @@ export class AENode {
     // production itself runs through BftDriver, wired by the runner.
     this.consensus = new BFTConsensus({
       validatorSet: config.validatorSet,
-      localAccountId: config.localAccountId,
       localNodePublicKey: config.identity.publicKey,
       initialHeight: blockHeight,
       initialSeed: latestBlock?.hash ?? '',
@@ -364,7 +369,7 @@ export class AENode {
       }
     });
 
-    // Approved parameter changes: check shape, approvals and stake against
+    // Approved parameter changes: check shape and approvals against
     // this node's chain state before queueing, so a peer cannot fill the
     // queue with bundles that would only be skipped.
     this.peerManager.on('param_change:received', (data: unknown, _senderId?: unknown, _senderPublicKey?: unknown, relay?: () => void) => {
@@ -381,6 +386,29 @@ export class AENode {
         }
       } catch (err) {
         logger.warn('p2p', `Rejected gossiped parameter change: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    });
+
+    // A computer's enrollment, or its word that it goes on or off duty. Checked
+    // against the chain first (one that cannot apply here is not passed on: the
+    // computer says it again if it has to), then the signatures. One per
+    // computer waits in the queue, so a flood of them replaces itself.
+    this.peerManager.on('validator_change:received', (data: unknown, _senderId?: unknown, senderPublicKey?: unknown, relay?: () => void) => {
+      try {
+        if (validatorChangeShapeProblem(data) !== null) return;
+        const change = data as ValidatorChange;
+        const account = getAccount(this.db, change.accountId);
+        if (!account || validateValidatorChangeApplicable(this.db, change) !== null) return;
+        if (!verifyValidatorChange(change, account.publicKey, chainDomain(this.db))) {
+          logger.warn('p2p', `Rejected gossiped duty message (${change.type}): a signature does not verify`);
+          return;
+        }
+        if (!enqueueValidatorChange(this.db, change, typeof senderPublicKey === 'string' ? senderPublicKey : 'unknown')) return;
+        relay?.();
+        logger.info('p2p', `Queued gossiped duty message (${change.type}) from ${change.accountId.slice(0, 12)}…`);
+        this.peerManager.emit('validator_change:queued', change);
+      } catch (err) {
+        logger.warn('p2p', `Rejected gossiped duty message: ${err instanceof Error ? err.message : String(err)}`);
       }
     });
 
@@ -442,6 +470,11 @@ export class AENode {
     this.peerManager.broadcast('new_param_change', change as unknown as Record<string, unknown>);
   }
 
+  /** Gossip a computer's enrollment or duty message so every node queues it for the next block. */
+  broadcastValidatorChange(change: ValidatorChange): void {
+    this.peerManager.broadcast('new_validator_change', change as unknown as Record<string, unknown>);
+  }
+
   /** Gossip double-sign evidence so every node queues it for the next block. */
   broadcastEvidence(ev: EquivocationEvidence): void {
     this.peerManager.broadcast('new_evidence', ev as unknown as Record<string, unknown>);
@@ -470,6 +503,7 @@ export class AENode {
     for (const op of drainTaggingOperations(this.db, MAX_RESEND)) this.broadcastTaggingOp(op);
     for (const { op } of pageCourtQueue(this.db, [], MAX_RESEND)) if (op) this.broadcastCourtOp(op);
     for (const change of drainParamChanges(this.db)) this.broadcastParamChange(change);
+    for (const change of pendingValidatorChanges(this.db, MAX_RESEND)) this.broadcastValidatorChange(change);
   }
 
   /** Start the P2P WebSocket server and connect to the network */

@@ -31,15 +31,14 @@
 //
 // Why only round 0 leaves a VRF output. From round PROPOSER_LIVE_ROUND on the
 // proposer is drawn from the live set block h-1 left (proposer-roster.ts),
-// which that block's proposer could shape: register a fresh seat (or re-key
+// which that block's proposer could shape: bring in a fresh seat (or re-key
 // one) whose VRF key it ground against seed(h-1), so that seat's output at h
 // picks the proposers of h+1, and so on. A group holding a third of the
-// validators can make every earlier round fail by refusing to vote. If such a
-// block's seed were its proposer's output, that grind would steer every seed
-// and every jury. And had rounds 1 to PROPOSER_LIVE_ROUND - 1 kept their
-// outputs, a group able to fail rounds could pick among the outputs of every
-// round it let pass, up to one per round; with only round 0 counted, every
-// later round leaves the same neutral seed.
+// validators can make round 0 fail by refusing to vote. If such a block's seed
+// were its proposer's output, that grind would steer every seed and every jury,
+// and a group able to fail rounds could pick among the outputs of every round
+// it let pass; with only round 0 counted, every later round leaves the same
+// neutral seed.
 //
 // The proof covers the round, so a proof a validator makes when it proposes
 // in a later round (published in that block) can never stand in for a round-0
@@ -329,8 +328,8 @@ export function blockVrfProblem(
   const proposer = set.findByAccountId(vrf.proposerId);
   if (!proposer || !proposer.isActive) return `block ${payload.number} names ${vrf.proposerId}, not an active validator`;
   if (opts.round !== undefined) {
-    // The round it names: drawn from the epoch's fixed roster (keys
-    // included), and from round PROPOSER_LIVE_ROUND on from the live set
+    // The round it names: round 0 is drawn from the epoch's fixed roster
+    // (keys included), later rounds from the live set
     // (proposer-roster.ts).
     if (vrf.proposerRound > opts.round) {
       return `block ${payload.number} says it was first proposed in round ${vrf.proposerRound}, after round ${opts.round}`;

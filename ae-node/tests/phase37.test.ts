@@ -44,7 +44,6 @@ import { selectProposer } from '../src/core/consensus/proposer-selection.js';
 import {
   RoundController,
   type LocalValidator,
-  type LockState,
   type RoundAction,
 } from '../src/core/consensus/round-controller.js';
 import {
@@ -55,7 +54,6 @@ import {
 } from '../src/core/consensus/bft-driver.js';
 import type { Proposal } from '../src/core/consensus/proposal.js';
 import type { Vote } from '../src/core/consensus/votes.js';
-import type { CommitCertificate } from '../src/core/consensus/commit-certificate.js';
 import { PRECISION } from '../src/core/constants.js';
 
 function freshDb(): DatabaseSync {
@@ -93,7 +91,6 @@ function setupValidators(count: number): {
       accountId: acct.account.id,
       nodePublicKey: identity.publicKey,
       vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
-      stake: pts(200),
     });
     validators.push({ accountId: acct.account.id, identity });
   }

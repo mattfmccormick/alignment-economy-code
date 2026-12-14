@@ -55,7 +55,7 @@ function setupValidatorSet(): {
     accountId: acct.account.id,
     nodePublicKey: identity.publicKey,
     vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
-    stake: pts(200),
+    now: 1_000, // the same on every node
   });
   return { db, set: new SqliteValidatorSet(db), accountId: acct.account.id, identity };
 }
@@ -73,7 +73,6 @@ describe('Phase 29: consensus wiring at AENode', () => {
       p2pPort: 0,
       identity: env.identity,
       validatorSet: env.set,
-      localAccountId: env.accountId,
     });
     assert.ok(node.consensus instanceof BFTConsensus);
     assert.equal(node.consensus.isLocalValidator(), true); // we're in the validator set
@@ -90,7 +89,6 @@ describe('Phase 29: consensus wiring at AENode', () => {
       p2pPort: 0,
       identity: env.identity,
       validatorSet: env.set,
-      localAccountId: env.accountId,
     });
     assert.ok(node.consensus instanceof BFTConsensus);
     if (node.consensus instanceof BFTConsensus) {
@@ -126,7 +124,6 @@ describe('Phase 29: consensus wiring at AENode', () => {
       p2pPort: 0,
       identity: generateNodeIdentity(),
       validatorSet: env.set,
-      localAccountId: 'candidate-account', // not in validator set
     });
     assert.equal(node.consensus.isLocalValidator(), false);
     assert.equal(node.consensus.canProduceBlock(), false);
@@ -141,7 +138,6 @@ describe('Phase 29: consensus wiring at AENode', () => {
       p2pPort: 0,
       identity: generateNodeIdentity(), // not the registered key
       validatorSet: env.set,
-      localAccountId: env.accountId,
     });
     assert.equal(node.consensus.isLocalValidator(), false);
     assert.equal(node.consensus.canProduceBlock(), false);

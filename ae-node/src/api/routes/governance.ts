@@ -2,8 +2,8 @@
 //
 // Settings are chain state. A network starts from its genesis file and every
 // later change rides a block as an approved bundle: more than 2/3 of the
-// validators, also holding more than 2/3 of the stake, each sign the same
-// change (network, genesis hash, proposal id, key, new value, the value it
+// people whose computers keep the record (on duty now or within the last 30
+// days, core/consensus/seats.ts rulesElectorate) each sign the same change (network, genesis hash, proposal id, key, new value, the value it
 // replaces, and an expiry height) with their account key
 // (core/consensus/param-change.ts). This route takes a bundle someone has
 // already collected approvals for, checks it against this node's chain state,

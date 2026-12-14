@@ -239,9 +239,10 @@ import type { Block } from '../types.js';
 import { BftRuntime } from './BftRuntime.js';
 import { BlockContentUnavailableError, type IBftClock } from './bft-driver.js';
 import type { IValidatorSet } from './IValidatorSet.js';
-import type { LocalValidator, TimeoutConfig } from './round-controller.js';
+import { localValidatorNow, type LocalValidator, type LocalValidatorSource, type TimeoutConfig } from './round-controller.js';
 import type { CommitCertificate } from './commit-certificate.js';
-import { computeCertHash, verifyCommitCertificate } from './commit-certificate.js';
+import { computeCertHash, verifyCommitCertificate, withLatePrecommits } from './commit-certificate.js';
+import type { Vote } from './votes.js';
 import { SnapshotValidatorSet } from './SnapshotValidatorSet.js';
 import { chainDomainFor } from './chain-domain.js';
 import {
@@ -255,6 +256,7 @@ import {
   type BlockVrf,
 } from './block-vrf.js';
 import { ensureProposerRoster, PROPOSER_EPOCH_BLOCKS, recordProposerRoster, scheduledProposer } from './proposer-roster.js';
+import { seatsOnDuty } from './seats.js';
 import type { ISignerGuard } from './signer-state.js';
 import type { ILockedBlockStore, LockedBlock } from './locked-block-store.js';
 import type { QuorumStatus } from './bft-driver.js';
@@ -269,6 +271,7 @@ const MAX_BLOCK_HALVINGS = 5;
 import { applyBlockAccountRegistrations, applyBlockOperations, applyBlockParamChanges } from './apply-operations.js';
 import {
   computeValidatorChangesHash,
+  handoverWaiting,
   type ValidatorChange,
 } from './validator-change.js';
 import type { PeerManager } from '../../network/peer.js';
@@ -319,8 +322,12 @@ export interface BftBlockProducerConfig {
   db: DatabaseSync;
   peerManager: PeerManager;
   validatorSet: IValidatorSet;
-  /** This node's validator credentials. Unset on an observer, which follows and commits but never votes or proposes. */
-  localValidator?: LocalValidator;
+  /**
+   * This node's validator credentials. Unset on an observer, which follows and
+   * commits but never votes or proposes. The runner passes a function that looks
+   * this computer up in the chain, and gives nothing while it is not on duty.
+   */
+  localValidator?: LocalValidatorSource;
   /** Day to stamp on produced blocks. Static for now; runner sets it from cycle state. */
   day: number;
   /** Per-phase timeouts for BftDriver. */
@@ -525,6 +532,10 @@ export class BftBlockProducer {
   private readonly provablyInvalid = new Set<string>();
   private static readonly MAX_NAMED = 256;
   private proposalHandler: ((data: unknown) => void) | null = null;
+  private precommitHandler: ((data: unknown) => void) | null = null;
+  /** Precommits for the newest block (latePrecommitsFor, its hash) that came in after its certificate, by account. */
+  private readonly latePrecommits = new Map<string, Vote>();
+  private latePrecommitsFor = '';
   /**
    * A block this node holds a commit certificate for but not the content of.
    * The driver is paused at its height (BlockContentUnavailableError) until the
@@ -598,9 +609,9 @@ export class BftBlockProducer {
     | ((regs: AccountRegistration[]) => void)
     | undefined;
   private readonly onTransactionsApplied: ((txs: WireTransaction[]) => void) | undefined;
-  private readonly localValidator: LocalValidator | undefined;
-  /** The VRF public key this node's key file makes, derived once (null without a usable one). */
-  private readonly localVrfPublicKey: string | null;
+  private readonly localValidatorSource: LocalValidatorSource | undefined;
+  /** The VRF public key this node's key file makes, derived once per secret (null without a usable one). */
+  private localVrfKey: { secret: string | undefined; publicKey: string | null } | null = null;
   /** Height of the last repeated cannot-propose warning (checkProposing), null while it can propose. */
   private proposingWarnedAt: number | null = null;
   /** Set when checkProposing stopped consensus: the only active validator cannot propose. */
@@ -644,8 +655,7 @@ export class BftBlockProducer {
 
     const latest = getLatestBlock(this.db);
     const initialHeight = (latest?.number ?? 0) + 1;
-    this.localValidator = config.localValidator;
-    this.localVrfPublicKey = vrfPublicKeyOf(config.localValidator?.vrfSecretKey);
+    this.localValidatorSource = config.localValidator;
     // A seated validator must be able to prove the blocks it proposes
     // (core/consensus/block-vrf.ts). Without its VRF key, or with one that
     // does not match its seat, it votes but never proposes (provideBlock),
@@ -698,12 +708,25 @@ export class BftBlockProducer {
       clock: config.clock,
       startupDelayMs: config.startupDelayMs,
       blockIntervalMs: config.blockIntervalMs,
+      skipPause: () => this.letsSomeoneGo(),
       chainDomain: this.chainDomain,
       signerGuard: config.signerGuard,
       keepLockedBlock: config.lockedBlockStore ? (lock) => this.keepLockedBlock(lock) : undefined,
       holdResendMs: config.holdResendMs,
       extraSigners: (h) => this.signersAt(h),
     });
+  }
+
+  /** This node's validator credentials right now. */
+  private get localValidator(): LocalValidator | undefined {
+    return localValidatorNow(this.localValidatorSource);
+  }
+
+  private localVrfPublicKey(secret: string | undefined): string | null {
+    if (this.localVrfKey?.secret !== secret || this.localVrfKey === null) {
+      this.localVrfKey = { secret, publicKey: vrfPublicKeyOf(secret) };
+    }
+    return this.localVrfKey.publicKey;
   }
 
   /** Write the block this node is about to lock on, with the votes for it, to disk. Throws if it cannot. */
@@ -762,10 +785,10 @@ export class BftBlockProducer {
    * Validators that may sign at `height` besides the live set, for the gossip
    * gate. For a decided height: the set recorded with that block (a validator
    * that left in it still signed its late precommits). Past the height being
-   * decided: the validators a candidate for that height registers, when the
-   * proposer selected for its round named it (or it is our own), which is the
-   * set the next height will run with if it commits. A node one block behind
-   * thereby still passes on a new validator's votes.
+   * decided: the computers standing by, and the ones a candidate for that height
+   * puts on duty, when the proposer selected for its round named it (or it is our
+   * own). Any of them may vote on the next height if it commits. A node one
+   * block behind thereby still passes on a new validator's votes.
    */
   private signersAt(height: number): Array<{ accountId: string; nodePublicKey: string }> {
     const headNumber = getLatestBlock(this.db)?.number ?? 0;
@@ -774,17 +797,56 @@ export class BftBlockProducer {
       return snap.filter((v) => v.isActive).map((v) => ({ accountId: v.accountId, nodePublicKey: v.nodePublicKey }));
     }
     if (height <= headNumber + 1) return [];
-    const out: Array<{ accountId: string; nodePublicKey: string }> = [];
+    // One standing by may be voting as soon as that block is applied.
+    const out = seatsOnDuty(this.db).map((s) => ({ accountId: s.accountId, nodePublicKey: s.nodePublicKey }));
     for (const [hash, e] of this.stash) {
       if (e.payload.number !== headNumber + 1) continue;
       if (!this.ownCandidates.has(hash) && !this.namedBlocks.get(hash)?.byExpectedProposer) continue;
       for (const c of e.payload.validatorChanges ?? []) {
-        if (c?.type === 'register' && typeof c.accountId === 'string' && typeof c.nodePublicKey === 'string') {
+        if (c?.type === 'on' && typeof c.accountId === 'string' && typeof c.nodePublicKey === 'string') {
           out.push({ accountId: c.accountId, nodePublicKey: c.nodePublicKey });
         }
       }
     }
     return out;
+  }
+
+  /** Is the network letting a computer go that is shutting down? See handoverWaiting. */
+  private letsSomeoneGo(): boolean {
+    return handoverWaiting(this.db);
+  }
+
+  /** A duty message was queued on this node: end the pause between blocks if a computer waits to be let go. */
+  hurry(): void {
+    if (this.letsSomeoneGo()) this.runtime.endPause();
+  }
+
+  /**
+   * A precommit for the newest block that arrived after this node had its
+   * certificate: kept for the certificate the next block seals (see
+   * withLatePrecommits). One per validator.
+   */
+  private onPrecommitSeen(data: unknown): void {
+    const height = (data as { height?: unknown } | null)?.height;
+    const head = getLatestBlock(this.db);
+    if (!head || height !== head.number) return;
+    if (this.latePrecommitsFor !== head.hash) {
+      this.latePrecommits.clear();
+      this.latePrecommitsFor = head.hash;
+    }
+    const verdict = this.runtime.admit('precommit', data);
+    if (!verdict.ok) return;
+    const vote = verdict.message as Vote;
+    if (vote.blockHash === head.hash) this.latePrecommits.set(vote.validatorAccountId, vote);
+  }
+
+  /** The certificate for this node's newest block, with the precommits that came in since. Null when it has none. */
+  private parentCertificate(parent: Block): CommitCertificate | null {
+    const store = blockStore(this.db);
+    const cert = store.findCommitCertificate(parent.number);
+    if (!cert || this.latePrecommitsFor !== parent.hash || this.latePrecommits.size === 0) return cert;
+    const recorded = store.findValidatorSnapshot(parent.number);
+    return recorded ? withLatePrecommits(cert, this.latePrecommits.values(), new SnapshotValidatorSet(recorded)) : cert;
   }
 
   start(): void {
@@ -814,10 +876,12 @@ export class BftBlockProducer {
     // reaches it.
     this.proposalHandler = (data: unknown) => this.onProposalSeen(data);
     this.peerManager.on('proposal:received', this.proposalHandler);
+    this.precommitHandler = (data: unknown) => this.onPrecommitSeen(data);
+    this.peerManager.on('precommit:received', this.precommitHandler);
 
     this.incomingBlockHandler = (
       data: unknown,
-      senderId?: unknown,
+      _senderId?: unknown,
       senderPublicKey?: unknown,
       relay?: unknown,
       reportInvalid?: unknown,
@@ -847,9 +911,7 @@ export class BftBlockProducer {
       }
       const relayer = typeof senderPublicKey === 'string' && senderPublicKey ? senderPublicKey : 'unknown';
       const fromValidator =
-        typeof senderId === 'string' &&
-        typeof senderPublicKey === 'string' &&
-        this.isActiveValidator(senderId, senderPublicKey);
+        typeof senderPublicKey === 'string' && this.isActiveValidator(senderPublicKey);
 
       // A copy of a block already held. The same copy (typically a locked
       // re-proposal under a later round tag) is passed on; a different copy
@@ -983,6 +1045,11 @@ export class BftBlockProducer {
       this.peerManager.off('proposal:received', this.proposalHandler);
       this.proposalHandler = null;
     }
+    if (this.precommitHandler) {
+      this.peerManager.off('precommit:received', this.precommitHandler);
+      this.precommitHandler = null;
+    }
+    this.latePrecommits.clear();
     this.namedBlocks.clear();
     this.stash.clear();
     this.dryRunCache.clear();
@@ -1045,10 +1112,9 @@ export class BftBlockProducer {
     return ok;
   }
 
-  /** Same test BFTConsensus.validateBlockProducer applies: active, and the key matches. */
-  private isActiveValidator(accountId: string, nodePublicKey: string): boolean {
-    const v = this.validatorSet.findByAccountId(accountId);
-    return !!v && v.isActive && v.nodePublicKey === nodePublicKey;
+  /** Same test BFTConsensus.validateBlockProducer applies: the node key of an active validator. */
+  private isActiveValidator(nodePublicKey: string): boolean {
+    return this.validatorSet.findByNodePublicKey(nodePublicKey)?.isActive === true;
   }
 
   /**
@@ -1678,9 +1744,7 @@ export class BftBlockProducer {
     // is genesis, no cert) and the first BFT block after an Authority-era
     // chain, parentCert will be null and prevCommitCertHash stays null —
     // backward-compatible with the legacy 5-arg hash form.
-    const parentCert = latest && latest.number >= 1
-      ? blockStore(this.db).findCommitCertificate(latest.number)
-      : null;
+    const parentCert = latest && latest.number >= 1 ? this.parentCertificate(latest) : null;
     const prevCommitCertHash = parentCert ? computeCertHash(parentCert) : null;
 
     // Session 48: pull pending validator changes for inclusion. The
@@ -1868,7 +1932,8 @@ export class BftBlockProducer {
     if (!local) return null;
     const seat = set.findByAccountId(local.accountId);
     if (!seat || !seat.isActive || seat.nodePublicKey !== local.publicKey) return null;
-    if (this.localVrfPublicKey !== null && seat.vrfPublicKey === this.localVrfPublicKey) return null;
+    const own = this.localVrfPublicKey(local.vrfSecretKey);
+    if (own !== null && seat.vrfPublicKey === own) return null;
     return vrfKeyStartProblem(seat, local.publicKey, local.vrfSecretKey, set.listActive().length);
   }
 
@@ -2118,12 +2183,12 @@ export class BftBlockProducer {
         // at the START of height N — i.e., the set as it was AT THE
         // END OF HEIGHT N-1, before any changes block N introduces.
         // A future verifier of cert(N) needs that pre-change set.
-        // (Order with insert() above is irrelevant — listAll() reads
-        // the validators table, not the blocks table.)
-        store.saveValidatorSnapshot(height, this.validatorSet.listAll());
+        // (Order with insert() above is irrelevant: this reads the validators
+        // table, not the blocks table.) Only the voters: the others could not
+        // sign, and there is a row for every miner that ever enrolled.
+        store.saveValidatorSnapshot(height, this.validatorSet.listActive());
         // Session 48: apply validator changes AFTER tx replay AND after
-        // snapshotting. Tx replay first so any earned-balance moves are
-        // visible when registerValidator checks `stake <= earnedBalance`.
+        // snapshotting.
         // Snapshot before so cert(N) verifies against the set that
         // actually signed it. Then apply, mutating the set for height
         // N+1 onward. block.timestamp as `now` keeps timestamps

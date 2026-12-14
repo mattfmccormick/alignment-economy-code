@@ -15,11 +15,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
 import { makeNetwork, openNode } from './helpers/lane-chain.js';
-import {
-  checkValidatorRegistration,
-  deregisterValidator,
-  MIN_VALIDATOR_STAKE,
-} from '../src/core/consensus/registration.js';
+import { createAccount } from '../src/core/account.js';
+import { registerValidator } from '../src/core/consensus/registration.js';
 import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
 import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js';
 import { validateContinuation, CONTINUATION_FORMAT } from '../src/node/continuation.js';
@@ -31,43 +28,23 @@ afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-describe('validator registration takes lower-case keys only', () => {
+describe('seating a computer takes lower-case keys only', () => {
   it("an upper-case copy of another validator's node key is refused, not treated as a new key", () => {
     const net = makeNetwork({ validators: 3 });
     const db = openNode(net);
-    const [v1, v2] = net.keystores;
-    // validator-2 steps down; its account is still a verified human with savings.
-    deregisterValidator(db, { accountId: v2.accountId, now: 1_790_000_100 });
-    const freshVrf = Ed25519VrfProvider.generateKeyPair().publicKey;
+    const [v1] = net.keystores;
+    const before = new SqliteValidatorSet(db).listActive().length;
+    const accountId = createAccount(db, 'individual', 1, 100).account.id;
+    const key = generateNodeIdentity().publicKey;
+    const vrf = Ed25519VrfProvider.generateKeyPair().publicKey;
+    const register = (nodePublicKey: string, vrfPublicKey: string) => registerValidator(db, { accountId, nodePublicKey, vrfPublicKey });
 
-    const taken = checkValidatorRegistration(db, {
-      accountId: v2.accountId,
-      nodePublicKey: v1.publicKey.toUpperCase(),
-      vrfPublicKey: freshVrf,
-      stake: MIN_VALIDATOR_STAKE,
-    });
-    assert.match(taken ?? 'accepted', /lower-case/, 'the same key in upper case is not a new key');
-
-    const vrfUpper = checkValidatorRegistration(db, {
-      accountId: v2.accountId,
-      nodePublicKey: generateNodeIdentity().publicKey,
-      vrfPublicKey: freshVrf.toUpperCase(),
-      stake: MIN_VALIDATOR_STAKE,
-    });
-    assert.match(vrfUpper ?? 'accepted', /vrfPublicKey .*lower-case/);
-
-    // The same registration in lower case is fine: only the spelling was wrong.
-    assert.equal(
-      checkValidatorRegistration(db, {
-        accountId: v2.accountId,
-        nodePublicKey: generateNodeIdentity().publicKey,
-        vrfPublicKey: freshVrf,
-        stake: MIN_VALIDATOR_STAKE,
-      }),
-      null,
-    );
-    // Nothing was seated by the refused checks.
-    assert.equal(new SqliteValidatorSet(db).listActive().length, 2);
+    assert.throws(() => register(v1.publicKey.toUpperCase(), vrf), /lower-case/, 'the same key in upper case is not a new key');
+    assert.throws(() => register(key, vrf.toUpperCase()), /vrfPublicKey .*lower-case/);
+    assert.equal(new SqliteValidatorSet(db).listActive().length, before, 'nothing was seated by the refused ones');
+    // The same in lower case is fine: only the spelling was wrong.
+    register(key, vrf);
+    assert.equal(new SqliteValidatorSet(db).listActive().length, before + 1);
   });
 });
 
@@ -77,7 +54,7 @@ describe('a continuation validator list takes lower-case keys only', () => {
       format: CONTINUATION_FORMAT,
       previous: { networkId: 'ae-old', height: 5, blockHash: 'ab'.repeat(32), stateRoot: 'cd'.repeat(32) },
       stateRootVersion: STATE_ROOT_VERSION,
-      validators: [{ accountId: 'ef'.repeat(20), nodePublicKey, vrfPublicKey, stake: '100' }],
+      validators: [{ accountId: 'ef'.repeat(20), nodePublicKey, vrfPublicKey }],
       state: {},
     };
   }
@@ -129,7 +106,7 @@ describe('a node key file', () => {
   });
 
   it('as the node writes it loads unchanged', () => {
-    const id = generateNodeIdentity();
+    const id = loadOrCreateNodeIdentity(keyFile(generateNodeIdentity()));
     assert.deepEqual(loadOrCreateNodeIdentity(keyFile(id)), id);
   });
 });

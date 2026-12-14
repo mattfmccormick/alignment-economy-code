@@ -28,7 +28,6 @@ import {
 import { createGenesisBlock, createBlock, blockStore, computeBlockHash, computeMerkleRoot, getLatestBlock } from '../src/core/block.js';
 import { computeCertHash } from '../src/core/consensus/commit-certificate.js';
 import { generateNodeIdentity } from '../src/network/node-identity.js';
-import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js';
 import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
 import { registerValidator } from '../src/core/consensus/registration.js';
 import { proveTestBlock, testVrfPublicKey, vrfKeyOf } from './helpers/block-vrf.js';
@@ -211,7 +210,6 @@ describe('payments expire', () => {
       accountId: v.id,
       nodePublicKey: identity.publicKey,
       vrfPublicKey: testVrfPublicKey(v.id),
-      stake: 200n * PRECISION,
     });
     createGenesisBlock(db);
     const pm = new PeerManager(identity, v.id, 'tx-expiry-genesis');

@@ -235,7 +235,13 @@ export function candidatePayload(opts: {
   return opts.proveOn ? proveTestBlock(opts.proveOn, payload, { round: opts.round, proposerId: opts.proposerId }) : payload;
 }
 
-/** Register `v` as a further validator (funded, 100% human) in this database. */
+/**
+ * Register `v` as a further validator (funded, 100% human) in this database.
+ * From here on the set stays as it is, however many there are: with no miner
+ * among them none is fit to vote, and then all of them keep voting (core/
+ * consensus/seats.ts). On a real chain two would become one voting and one
+ * standing by after the first block.
+ */
 export function addValidator(db: DatabaseSync, v: TestValidator): void {
   const acct = createAccount(db, 'individual', 1, 100);
   db.prepare('UPDATE accounts SET id = ? WHERE id = ?').run(v.accountId, acct.account.id);
@@ -244,8 +250,9 @@ export function addValidator(db: DatabaseSync, v: TestValidator): void {
     accountId: v.accountId,
     nodePublicKey: v.identity.publicKey,
     vrfPublicKey: v.vrfPublicKey,
-    stake: 200n * PRECISION,
+    now: 1_000, // the same on every node
   });
+  db.exec('UPDATE miners SET is_active = 0');
 }
 
 /**

@@ -77,12 +77,9 @@ export type ChangeType =
   | 'vouch_burn'
   | 'bounty'
   | 'court_burn'
-  // A double-sign slash: stake moved from the validator's locked balance into
-  // the fee pool (slashing.ts). Not a burn: the points stay in supply and go
-  // to miners, so it is kept apart from court_burn for supply audits.
-  | 'slash_to_fee_pool'
   // A court fee (a withdrawal, or a case no jury could be seated for) paid
-  // into the fee pool. Stays in supply, like slash_to_fee_pool.
+  // into the fee pool. Not a burn: the points stay in supply and go to miners,
+  // so it is kept apart from court_burn for supply audits.
   | 'court_fee_to_fee_pool'
   | 'court_compensation'
   | 'jury_reward'
@@ -222,16 +219,16 @@ export interface Block {
   /**
    * Double-sign evidence carried by this block (schema v25): pairs of
    * conflicting votes from one validator. Every node verifies each against the
-   * validator's key at the evidence height, then slashes, removes and jails
-   * (equivocation-evidence.ts). Optional and null/absent when none, so blocks
+   * validator's key at the evidence height, then takes the computer off duty
+   * and bars its owner for a month (equivocation-evidence.ts). Optional and null/absent when none, so blocks
    * without it keep their hash.
    */
   evidence?: EquivocationEvidence[] | null;
 
   /**
    * Protocol parameter changes carried by this block (schema v25), each with
-   * approvals from more than two thirds of the active validators, by count
-   * AND by stake (param-change.ts). Applied as the block's last lane. Optional and
+   * approvals from more than two thirds of the people whose computers keep the
+   * record (param-change.ts). Applied as the block's last lane. Optional and
    * null/absent when none.
    */
   paramChanges?: ParamChange[] | null;

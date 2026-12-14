@@ -9,17 +9,16 @@
 //
 // Verified:
 //   1. validateGenesisSpec accepts a well-formed spec and rejects every
-//      class of malformed input (version, types, hex lengths, balance
-//      vs. stake, duplicates).
+//      class of malformed input (version, types, hex lengths, duplicates,
+//      a stake, which a seat no longer has).
 //   2. genesisSpecHash is deterministic over (accounts ordered by
 //      publicKey) so spec authors can compare hashes out-of-band
 //      regardless of how they sorted their JSON.
 //   3. applyGenesisSpec creates the deterministic genesis block.
 //   4. applyGenesisSpec seeds accounts with the spec's balances at
 //      spec.genesisTimestamp (no Date.now() leakage).
-//   5. applyGenesisSpec registers validators from the spec, locking
-//      stake and producing audit-log entries with deterministic
-//      timestamps.
+//   5. applyGenesisSpec makes the founders miners and seats their computers,
+//      with deterministic timestamps.
 //   6. Two parallel DBs from the same spec are byte-identical across
 //      the blocks, accounts, validators, and transaction_log tables —
 //      this is the property that lets two laptops peer.
@@ -49,7 +48,7 @@ import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js'
 import { getLatestBlock, blockStore } from '../src/core/block.js';
 import { accountStore } from '../src/core/account.js';
 import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
-import { MIN_VALIDATOR_STAKE } from '../src/core/consensus/registration.js';
+import { getMinerByAccount } from '../src/mining/registration.js';
 import { PRECISION } from '../src/core/constants.js';
 
 function freshDb(): DatabaseSync {
@@ -94,7 +93,6 @@ function buildSpec(n: number, genesisTimestamp = 1714838400): {
       validator: {
         nodePublicKey: node.publicKey,
         vrfPublicKey: vrf.publicKey,
-        stake: pts(200).toString(),
       },
     });
   }
@@ -170,19 +168,11 @@ describe('Phase 47: Genesis configuration', () => {
     assert.throws(() => validateGenesisSpec(bad), /nodePublicKey must be 64 lower-case hex characters/);
   });
 
-  it('rejects stake below MIN_VALIDATOR_STAKE', () => {
+  it('rejects a stake: the file was made for an older version', () => {
     const { spec } = buildSpec(1);
     const bad = JSON.parse(JSON.stringify(spec));
-    bad.accounts[0].validator.stake = (MIN_VALIDATOR_STAKE - 1n).toString();
-    assert.throws(() => validateGenesisSpec(bad), /below MIN_VALIDATOR_STAKE/);
-  });
-
-  it('rejects stake exceeding earnedBalance', () => {
-    const { spec } = buildSpec(1);
-    const bad = JSON.parse(JSON.stringify(spec));
-    bad.accounts[0].earnedBalance = pts(50).toString();
     bad.accounts[0].validator.stake = pts(200).toString();
-    assert.throws(() => validateGenesisSpec(bad), /exceeds earnedBalance/);
+    assert.throws(() => validateGenesisSpec(bad), /older version of the software/);
   });
 
   // ── genesisSpecHash determinism ─────────────────────────────────────
@@ -231,14 +221,12 @@ describe('Phase 47: Genesis configuration', () => {
       assert.equal(account!.publicKey, a.publicKey);
       assert.equal(account!.percentHuman, a.percentHuman);
       assert.equal(account!.createdAt, spec.genesisTimestamp);
-      // earned was reduced by stake and locked balance equals stake
-      const expectedEarned = BigInt(a.earnedBalance) - BigInt(a.validator!.stake);
-      assert.equal(account!.earnedBalance, expectedEarned);
-      assert.equal(account!.lockedBalance, BigInt(a.validator!.stake));
+      assert.equal(account!.earnedBalance, BigInt(a.earnedBalance));
+      assert.equal(account!.lockedBalance, 0n);
     }
   });
 
-  it('registers validators with deterministic registered_at = genesisTimestamp', () => {
+  it('seats the founders, who are miners, with deterministic registered_at = genesisTimestamp', () => {
     const { spec } = buildSpec(3);
     const db = freshDb();
     applyGenesisSpec(db, spec);
@@ -250,6 +238,9 @@ describe('Phase 47: Genesis configuration', () => {
       assert.equal(v.registeredAt, spec.genesisTimestamp);
       assert.equal(v.isActive, true);
       assert.equal(v.deregisteredAt, null);
+      const miner = getMinerByAccount(db, v.accountId)!;
+      assert.equal(miner.isActive, true);
+      assert.equal(miner.registeredAt, spec.genesisTimestamp);
     }
   });
 

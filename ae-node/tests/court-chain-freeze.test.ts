@@ -18,7 +18,7 @@ import {
   type ReplayInput,
 } from '../src/core/transaction.js';
 import { dryRunBlockTransactions, selectApplicableTransactions } from '../src/core/consensus/BftBlockProducer.js';
-import { validateValidatorChangeApplicable } from '../src/core/consensus/validator-change.js';
+import { dutyProblem } from '../src/core/consensus/seats.js';
 import { createVouch } from '../src/verification/vouching.js';
 import { applyVouchOperation, validateVouchOperationApplicable, type VouchOperation } from '../src/verification/vouch-operation.js';
 import { claimInheritance } from '../src/core/inheritance.js';
@@ -26,7 +26,6 @@ import { checkBlockContentIntegrity, type WireTransaction } from '../src/network
 import { computeBlockHash, computeMerkleRoot, getLatestBlock } from '../src/core/block.js';
 import { chainBinding, computeCourtOperationsHash, deriveCaseId, type CourtOpFile } from '../src/court/court-operation.js';
 import { validateCourtOperationApplicable, getCourtCase, JURY_SEED_BLOCKS } from '../src/court/case-apply.js';
-import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js';
 import { eligibleJurors } from '../src/court/jury.js';
 import { isFrozen } from '../src/court/freeze.js';
 import { getFeePool } from '../src/core/fee-pool.js';
@@ -38,6 +37,8 @@ import {
   courtState,
   caseRow,
   balances,
+  seatComputer,
+  votingNames,
   type CourtNetwork,
 } from './helpers/court-chain.js';
 
@@ -124,17 +125,18 @@ describe('court freeze: one rule, every lane', () => {
     assert.match(String(res.error), /also carries an earned payment/);
   });
 
-  it('validator stake: a defendant cannot register as a validator', () => {
+  it('an open case does not take a computer off duty, or keep one off (filing one is cheap)', () => {
     const net = makeCourtNetwork();
-    const db = openCourtNode(net);
-    const ts = getLatestBlock(db)!.timestamp + 10;
-    const change = {
-      type: 'register', accountId: net.actor('bob').accountId, nodePublicKey: 'aa'.repeat(32), vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
-      stake: pts(1000).toString(), timestamp: ts, signature: 'cc'.repeat(32),
-    } as never;
-    assert.equal(validateValidatorChangeApplicable(db, change, ts), null);
-    openCase(net, [db]);
-    assert.match(String(validateValidatorChangeApplicable(db, change, ts + 20)), /frozen by court case/);
+    const nodes = [openCourtNode(net)];
+    for (const n of ['juror-1', 'juror-2', 'juror-3']) seatComputer(net, nodes, n);
+    commitCourt(nodes);
+    assert.deepEqual(votingNames(net, nodes[0]), ['juror-1', 'juror-2', 'juror-3']);
+    commitCourt(nodes, { court: [file(net, nodes[0], 'alice', 'juror-1')] });
+    const id = net.actor('juror-1').accountId;
+    assert.equal(isFrozen(nodes[0], id), true);
+    assert.equal(dutyProblem(nodes[0], id, getLatestBlock(nodes[0])!.number), null);
+    advanceBlocks(nodes, 2);
+    assert.deepEqual(votingNames(net, nodes[0]), ['juror-1', 'juror-2', 'juror-3']);
   });
 
   it('vouches: a defendant cannot lock savings into a new vouch', () => {

@@ -148,7 +148,7 @@ function setupNodeDbAtPinnedTime(
       accountId: spec.accountId,
       nodePublicKey: spec.identity.publicKey,
       vrfPublicKey: spec.vrfPublicKey,
-      stake: pts(200),
+      now: 1_000, // the same on every node
     });
   }
 

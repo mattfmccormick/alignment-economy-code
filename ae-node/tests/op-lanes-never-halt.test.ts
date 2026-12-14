@@ -2,11 +2,10 @@
 //
 // Before this, every operation lane's apply ran inside the committed block's
 // database transaction with no per-operation guard. One operation that threw
-// (a validator registration from an account with no balance, a miner sign-up
+// (a computer enrolled for a closed account, a miner sign-up
 // below the percent-human floor, a former miner signing up again) rolled the
 // whole block back on every node, stayed in the proposer's queue, and did the
-// same on every retry: the chain stopped for good. One trigger,
-// POST /validators/propose-register, needed no login.
+// same on every retry: the chain stopped for good.
 //
 // These tests feed each known trigger through applyBlockOperations, the one
 // function both the live commit path and the catch-up sync path now call, and
@@ -14,7 +13,6 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import http from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { initializeSchema } from '../src/db/schema.js';
 import { seedParams } from '../src/config/params.js';
@@ -22,18 +20,9 @@ import { runTransaction, runSavepoint } from '../src/db/connection.js';
 import { createAccount, getAccount } from '../src/core/account.js';
 import { generateKeyPair } from '../src/core/crypto.js';
 import { PRECISION } from '../src/core/constants.js';
-import { generateNodeIdentity } from '../src/network/node-identity.js';
-import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js';
-import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
-import {
-  MIN_VALIDATOR_STAKE,
-  registerValidator,
-} from '../src/core/consensus/registration.js';
-import {
-  signValidatorChangeRegister,
-  signValidatorChangeDeregister,
-  validateValidatorChangeApplicable,
-} from '../src/core/consensus/validator-change.js';
+import { generateNodeIdentity, generateVrfKeyPair } from '../src/network/node-identity.js';
+import { getSeat } from '../src/core/consensus/seats.js';
+import { signSeatConsent, signValidatorEnroll } from '../src/core/consensus/validator-change.js';
 import { applyBlockOperations, applyOrSkip } from '../src/core/consensus/apply-operations.js';
 import {
   signMinerRegister,
@@ -41,8 +30,6 @@ import {
   validateMinerOperationApplicable,
 } from '../src/mining/miner-operation.js';
 import { getMinerByAccount, registerMiner } from '../src/mining/registration.js';
-import { createApp } from '../src/api/server.js';
-import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
 import { chainDomain } from '../src/core/chain-domain.js';
 
 function freshDb(): DatabaseSync {
@@ -68,21 +55,18 @@ function account(db: DatabaseSync, earnedPoints: number, percentHuman = 100): Ac
   return { accountId: a.account.id, privateKey: kp.privateKey };
 }
 
-function keys() {
-  return {
-    nodePublicKey: generateNodeIdentity().publicKey,
-    vrfPublicKey: Ed25519VrfProvider.generateKeyPair().publicKey,
-  };
+/** A computer enrolled for this account. */
+function enrollChange(db: DatabaseSync, a: Acct, timestamp = 1_700_000_000) {
+  const domain = chainDomain(db);
+  const consent = signSeatConsent({ accountId: a.accountId, node: generateNodeIdentity(), vrf: generateVrfKeyPair(), timestamp, domain });
+  return signValidatorEnroll({ accountId: a.accountId, accountPrivateKey: a.privateKey, consent, domain });
 }
 
-function registerChange(a: Acct, stake: bigint, ts = 1_700_000_000, k = keys()) {
-  return signValidatorChangeRegister({
-    accountId: a.accountId,
-    ...k,
-    stake: stake.toString(),
-    timestamp: ts,
-    accountPrivateKey: a.privateKey,
-  });
+/** An account that was closed, so that nothing can be enrolled for it. */
+function closedAccount(db: DatabaseSync): Acct {
+  const a = account(db, 0);
+  db.prepare('UPDATE accounts SET is_active = 0 WHERE id = ?').run(a.accountId);
+  return a;
 }
 
 // Apply as the commit path does: inside one outer transaction for the block.
@@ -123,80 +107,14 @@ describe('runSavepoint', () => {
 });
 
 describe('validator changes that cannot apply are skipped, not fatal', () => {
-  it('a registration from an account with no balance is skipped and the rest of the block applies', () => {
+  it('one for a closed account is skipped and the rest of the block applies', () => {
     const db = freshDb();
-    const broke = account(db, 0);
-    const funded = account(db, 500);
-    const bad = registerChange(broke, MIN_VALIDATOR_STAKE);
-    const good = registerChange(funded, MIN_VALIDATOR_STAKE);
-
-    assert.doesNotThrow(() => commitOps(db, { validatorChanges: [bad, good] }));
-
-    const set = new SqliteValidatorSet(db);
-    assert.equal(set.findByAccountId(broke.accountId), null);
-    assert.equal(set.findByAccountId(funded.accountId)?.isActive, true);
-  });
-
-  it('a deregistered validator can register again (row reused, no UNIQUE crash)', () => {
-    const db = freshDb();
-    const a = account(db, 500);
-    const b = account(db, 500);
-    const k = keys();
-    registerValidator(db, { accountId: b.accountId, ...keys(), stake: MIN_VALIDATOR_STAKE, now: 1 });
-    commitOps(db, { validatorChanges: [registerChange(a, MIN_VALIDATOR_STAKE, 1_700_000_000, k)] });
-    commitOps(db, {
-      validatorChanges: [
-        signValidatorChangeDeregister({ accountId: a.accountId, timestamp: 1_700_000_200, accountPrivateKey: a.privateKey }),
-      ],
-    });
-    assert.equal(new SqliteValidatorSet(db).findByAccountId(a.accountId)?.isActive, false);
-
-    // Same account comes back, with its old keys. This used to throw
-    // "already a registered validator" at commit and halt the chain.
-    commitOps(db, { validatorChanges: [registerChange(a, MIN_VALIDATOR_STAKE, 1_700_000_300, k)] }, 1_700_000_300);
-    const v = new SqliteValidatorSet(db).findByAccountId(a.accountId)!;
-    assert.equal(v.isActive, true);
-    assert.equal(v.registeredAt, 1_700_000_300);
-    // Stake locked once per registration. The first seat's stake is still
-    // unbonding (locked and slashable for the evidence window), so both are
-    // locked now.
-    const acct = getAccount(db, a.accountId)!;
-    assert.equal(acct.lockedBalance, 2n * MIN_VALIDATOR_STAKE);
-    assert.equal(acct.earnedBalance, 500n * PRECISION - 2n * MIN_VALIDATOR_STAKE);
-  });
-
-  it('the last active validator cannot deregister (the chain would have nobody to sign)', () => {
-    const db = freshDb();
-    const solo = account(db, 500);
-    registerValidator(db, { accountId: solo.accountId, ...keys(), stake: MIN_VALIDATOR_STAKE, now: 1 });
-    const leave = signValidatorChangeDeregister({
-      accountId: solo.accountId,
-      timestamp: 1_700_000_000,
-      accountPrivateKey: solo.privateKey,
-    });
-    assert.match(validateValidatorChangeApplicable(db, leave, 1_700_000_100) ?? '', /last active validator/);
-    commitOps(db, { validatorChanges: [leave] });
-    assert.equal(new SqliteValidatorSet(db).findByAccountId(solo.accountId)?.isActive, true);
-  });
-
-  it('another account cannot take a key an existing validator already uses', () => {
-    const db = freshDb();
-    const a = account(db, 500);
-    const b = account(db, 500);
-    const k = keys();
-    registerValidator(db, { accountId: a.accountId, ...k, stake: MIN_VALIDATOR_STAKE, now: 1 });
-    const steal = registerChange(b, MIN_VALIDATOR_STAKE, 1_700_000_000, k);
-    assert.match(validateValidatorChangeApplicable(db, steal, 1_700_000_100) ?? '', /already used/);
-    assert.doesNotThrow(() => commitOps(db, { validatorChanges: [steal] }));
-    assert.equal(new SqliteValidatorSet(db).findByAccountId(b.accountId), null);
-  });
-
-  it('the minimum stake is 100 points, not 0.0001', () => {
-    assert.equal(MIN_VALIDATOR_STAKE, 100n * PRECISION);
-    const db = freshDb();
-    const a = account(db, 500);
-    const dust = registerChange(a, 10_000n);
-    assert.match(validateValidatorChangeApplicable(db, dust, 1_700_000_100) ?? '', /below minimum/);
+    const closed = closedAccount(db);
+    const open = account(db, 0);
+    registerMiner(db, open.accountId);
+    assert.doesNotThrow(() => commitOps(db, { validatorChanges: [enrollChange(db, closed), enrollChange(db, open)] }));
+    assert.equal(getSeat(db, closed.accountId), null);
+    assert.notEqual(getSeat(db, open.accountId), null);
   });
 });
 
@@ -238,81 +156,10 @@ describe('miner operations that cannot apply are skipped, not fatal', () => {
 
   it('one bad operation does not stop the good ones in other lanes of the same block', () => {
     const db = freshDb();
-    const broke = account(db, 0);
     const m = account(db, 0, 100);
-    const badValidator = registerChange(broke, MIN_VALIDATOR_STAKE);
+    const badValidator = enrollChange(db, closedAccount(db));
     const goodMiner = signMinerRegister({ domain: chainDomain(db), accountId: m.accountId, timestamp: 1_700_000_000, accountPrivateKey: m.privateKey });
     commitOps(db, { validatorChanges: [badValidator], minerOperations: [goodMiner] });
     assert.equal(getMinerByAccount(db, m.accountId)?.isActive, true);
-  });
-});
-
-// ── API: reject up front what the chain would only skip ─────────────────
-
-function post(app: ReturnType<typeof createApp>, path: string, body: unknown): Promise<{ status: number; data: any }> {
-  return new Promise((resolve, reject) => {
-    const server = http.createServer(app);
-    server.listen(0, () => {
-      const { port } = server.address() as { port: number };
-      const payload = JSON.stringify(body);
-      const req = http.request(
-        `http://127.0.0.1:${port}${path}`,
-        { method: 'POST', headers: { 'Content-Type': 'application/json' } },
-        (res) => {
-          let data = '';
-          res.on('data', (c) => (data += c));
-          res.on('end', () => {
-            server.close();
-            resolve({ status: res.statusCode!, data: JSON.parse(data) });
-          });
-        },
-      );
-      req.on('error', (e) => {
-        server.close();
-        reject(e);
-      });
-      req.write(payload);
-      req.end();
-    });
-  });
-}
-
-describe('validator routes', () => {
-  it('propose-register refuses a zero-balance account instead of queueing a block-breaker', async () => {
-    resetRateLimits();
-    const db = freshDb();
-    const broke = account(db, 0);
-    const app = createApp(db);
-    const res = await post(app, '/api/v1/validators/propose-register', {
-      change: registerChange(broke, MIN_VALIDATOR_STAKE),
-    });
-    assert.equal(res.status, 400);
-    assert.equal(res.data.error.code, 'CHANGE_NOT_APPLICABLE');
-    const queued = db.prepare('SELECT COUNT(*) AS c FROM pending_validator_changes').get() as { c: number };
-    assert.equal(queued.c, 0);
-  });
-
-  it('propose-deregister refuses the last validator', async () => {
-    resetRateLimits();
-    const db = freshDb();
-    const solo = account(db, 500);
-    registerValidator(db, { accountId: solo.accountId, ...keys(), stake: MIN_VALIDATOR_STAKE, now: 1 });
-    const app = createApp(db);
-    const res = await post(app, '/api/v1/validators/propose-deregister', {
-      change: signValidatorChangeDeregister({ accountId: solo.accountId, timestamp: Math.floor(Date.now() / 1000), accountPrivateKey: solo.privateKey }),
-    });
-    assert.equal(res.status, 400);
-    assert.equal(res.data.error.code, 'CHANGE_NOT_APPLICABLE');
-  });
-
-  it('on a BFT node the legacy direct-write routes are closed', async () => {
-    resetRateLimits();
-    const db = freshDb();
-    const app = createApp(db, { validatorDirectWrites: false });
-    for (const path of ['/api/v1/validators/register', '/api/v1/validators/deregister']) {
-      const res = await post(app, path, {});
-      assert.equal(res.status, 410, path);
-      assert.equal(res.data.error.code, 'USE_PROPOSE_ROUTE');
-    }
   });
 });

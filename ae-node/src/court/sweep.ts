@@ -8,7 +8,7 @@
 
 import type { DatabaseSync } from 'node:sqlite';
 import { getCourtCase, moveToJury, type CourtCaseRow } from './case-apply.js';
-import { drawJury, juryDrawHeight, MAX_JURY_DRAWS_PER_BLOCK } from './jury.js';
+import { drawJury, jurySeedEnd, MAX_JURY_DRAWS_PER_BLOCK } from './jury.js';
 import { appealCannotSeat, dismissCase, finishRound, settleCase } from './settlement.js';
 import { roundVotes, seatedJurors } from './votes.js';
 import { OPEN_CASE_STATUSES } from './freeze.js';
@@ -35,8 +35,8 @@ function stepCase(db: DatabaseSync, c: CourtCaseRow, now: number, height: number
       moveToJury(db, c.id, height, now);
       return;
     case 'jury_pending': {
-      const drawAt = juryDrawHeight(c);
-      if (drawAt === null || height < drawAt) return;
+      const lastSeedBlock = jurySeedEnd(db, c);
+      if (lastSeedBlock === null || height <= lastSeedBlock) return;
       if (budget.draws <= 0) return;
       budget.draws--;
       if (c.round === 1) {

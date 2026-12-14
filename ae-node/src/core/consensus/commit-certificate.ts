@@ -156,6 +156,31 @@ export function buildCommitCertificate(voteSet: VoteSet): CommitCertificate | nu
   };
 }
 
+/**
+ * The same certificate with precommits added that came in after it was made.
+ *
+ * A node has its certificate the moment a quorum signed, so the slowest
+ * validator's signature is never in it. Who signed is also how the chain knows
+ * which computers are there (seats.ts settleSeats), so whoever builds the next
+ * block adds the ones that arrived in the meantime. `late` were admitted by the
+ * gossip gate (signature checked); `signers` is the set recorded for the height.
+ */
+export function withLatePrecommits(cert: CommitCertificate, late: Iterable<Vote>, signers: IValidatorSet): CommitCertificate {
+  const precommits = [...cert.precommits];
+  const have = new Set(precommits.map((v) => v.validatorAccountId));
+  for (const vote of late) {
+    if (vote.kind !== 'precommit' || vote.height !== cert.height || vote.round !== cert.round || vote.blockHash !== cert.blockHash) continue;
+    if (have.has(vote.validatorAccountId) || precommits.length >= MAX_CERT_PRECOMMITS) continue;
+    const v = signers.findByAccountId(vote.validatorAccountId);
+    if (!v?.isActive || v.nodePublicKey !== vote.validatorPublicKey) continue;
+    have.add(vote.validatorAccountId);
+    precommits.push(normalizeVote(vote));
+  }
+  if (precommits.length === cert.precommits.length) return cert;
+  precommits.sort((a, b) => compareStrings(a.validatorAccountId, b.validatorAccountId));
+  return { ...cert, precommits };
+}
+
 function compareStrings(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }

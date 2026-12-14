@@ -133,7 +133,7 @@ describe('Phase 38: BFT catch-up sync', () => {
         accountId: validatorAccountId,
         nodePublicKey: validatorIdentity.publicKey,
         vrfPublicKey,
-        stake: pts(200),
+        now: 1_000, // the same on every node
       });
       if (genesis) blockStore(db).insert(genesis, /* isGenesis */ true);
       else createGenesisBlock(db);
@@ -230,7 +230,6 @@ describe('Phase 38: BFT catch-up sync', () => {
     // Source ChainSync: handles get_blocks responses
     const sourceConsensus = new BFTConsensus({
       validatorSet: source.set,
-      localAccountId: validatorAccountId,
       localNodePublicKey: validatorIdentity.publicKey,
       initialHeight: 1,
     });
@@ -239,7 +238,6 @@ describe('Phase 38: BFT catch-up sync', () => {
     // Follower ChainSync: in BFT mode, we set ONLY the sync handler
     const followerConsensus = new BFTConsensus({
       validatorSet: follower.set,
-      localAccountId: validatorAccountId,
       localNodePublicKey: followerIdentity.publicKey,
       initialHeight: 0,
     });

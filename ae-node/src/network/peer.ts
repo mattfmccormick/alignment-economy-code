@@ -124,6 +124,7 @@ export const DEFAULT_GOSSIP_RATES: Readonly<Partial<Record<NetworkMessage['type'
   new_court_op: { burst: 200, perSec: 20 },
   new_param_change: { burst: 20, perSec: 2 },
   new_evidence: { burst: 50, perSec: 5 },
+  new_validator_change: { burst: 200, perSec: 20 },
   get_blocks: { burst: 40, perSec: 4 },
   blocks: { burst: 40, perSec: 4 },
   get_peers: { burst: 10, perSec: 1 },
@@ -268,6 +269,7 @@ export class PeerManager extends EventEmitter {
   private seenTaggingOps = new Set<string>();
   private seenCourtOps = new Set<string>();
   private seenParamChanges = new Set<string>();
+  private seenValidatorChanges = new Set<string>();
   private seenEvidence = new Set<string>();
   private seenProposals = new Set<string>();
   private seenVotes = new Set<string>();
@@ -920,6 +922,14 @@ export class PeerManager extends EventEmitter {
         this.gossipAfterAccept('new_param_change', 'param_change:received', msg, this.seenParamChanges, 1000);
         break;
       }
+      case 'new_validator_change': {
+        // A computer's enrollment or duty message. The node checks the
+        // signatures and that it can apply before queueing it (node.ts), and
+        // relays it only then.
+        if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
+        this.gossipAfterAccept('new_validator_change', 'validator_change:received', msg, this.seenValidatorChanges, 5000);
+        break;
+      }
       case 'new_evidence': {
         // Double-sign evidence. Deduped on content: keyed on the offense slot
         // alone, a forged pair for a validator's slot, relayed before anyone
@@ -1497,6 +1507,8 @@ export class PeerManager extends EventEmitter {
         return mark(this.seenParamChanges, 1000);
       case 'new_evidence':
         return mark(this.seenEvidence, 1000);
+      case 'new_validator_change':
+        return mark(this.seenValidatorChanges, 5000);
       case 'proposal':
         return mark(this.seenProposals, 1000);
       case 'prevote':

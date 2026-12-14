@@ -137,12 +137,6 @@ export const COURT_CONSENSUS_TABLES: readonly StateTableSpec[] = [
     why: "Payouts from a frozen challenger's stakes, held until the challenger's own case ends (schema v32).",
   },
   {
-    table: 'court_validator_removals',
-    columns: ['account_id', 'case_id', 'found_at'],
-    orderBy: ['account_id'],
-    why: 'A last validator found not human: removed, and its bonded stake taken, once another validator is active (schema v34).',
-  },
-  {
     table: 'court_juror_escrow',
     columns: ['account_id', 'stake', 'amount'],
     orderBy: ['account_id'],

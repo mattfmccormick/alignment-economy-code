@@ -5,10 +5,9 @@ services:
   # node creates the chain on first start (network files under
   # /data/solo-network, kept in the volume) and produces blocks on its own.
   #
-  # To run a node on a real multi-validator network instead, mount that
-  # network's genesis.json and this node's keystore and set
-  # AE_GENESIS_CONFIG_PATH, AE_NODE_KEY_PATH, AE_BFT_LOCAL_ACCOUNT_ID,
-  # AE_NODE_ID and AE_SEED_NODES. See docs/running-a-node.md.
+  # To run a node on a real network instead, mount that network's genesis.json
+  # and set AE_GENESIS_CONFIG_PATH and AE_SEED_NODES. The node makes its own key
+  # file in /data the first time. See docs/running-a-node.md.
   ae-node:
     build: ./ae-node
     container_name: ae-node
@@ -30,6 +29,8 @@ services:
     volumes:
       - node-data:/data
     restart: unless-stopped
+    # The node hands over to the other computers before it stops: up to 30 s.
+    stop_grace_period: 40s
 
   # Wallet app
   ae-app:

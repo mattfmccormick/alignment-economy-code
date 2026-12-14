@@ -19,11 +19,14 @@ import { signTransactionPayload, verifyTransactionPayload } from '../src/core/cr
 import { processTransaction } from '../src/core/transaction.js';
 import { signSubscribe, verifySubscribeSignature } from '../src/core/request-signing.js';
 import {
-  signValidatorChangeRegister,
-  signValidatorChangeDeregister,
+  signDuty,
+  signSeatConsent,
+  signValidatorEnroll,
   verifyValidatorChange,
 } from '../src/core/consensus/validator-change.js';
+import { generateNodeIdentity, generateVrfKeyPair } from '../src/network/node-identity.js';
 import { createApp } from '../src/api/server.js';
+import { registerMiner } from '../src/mining/registration.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
 import { PRECISION } from '../src/core/constants.js';
 import { stateChainNetwork, openStateChainNode, type StateChainNetwork } from './helpers/state-chain.js';
@@ -125,32 +128,35 @@ describe('signatures name the chain, not just the network', () => {
     db.close();
   });
 
-  it('a validator intent signed for another chain is refused, by the check and by the route', async () => {
+  it('enrolling a computer, and coming on or off duty, signed for another chain is refused', async () => {
     resetRateLimits();
     const { net, db, here, elsewhere } = twoChainsOneName();
-    const v = net.keystores[1];
-    const fields = {
-      accountId: net.alice.id,
-      nodePublicKey: 'ab'.repeat(32),
-      vrfPublicKey: 'cd'.repeat(32),
-      stake: '1',
-      timestamp: Math.floor(Date.now() / 1000),
-      accountPrivateKey: net.alice.priv,
-    };
-    const forOther = signValidatorChangeRegister({ ...fields, domain: elsewhere });
+    const node = generateNodeIdentity();
+    const vrf = generateVrfKeyPair();
+    const enroll = (consentDomain: ChainDomain, accountDomain: ChainDomain) =>
+      signValidatorEnroll({
+        domain: accountDomain,
+        accountId: net.alice.id,
+        accountPrivateKey: net.alice.priv,
+        consent: signSeatConsent({ domain: consentDomain, accountId: net.alice.id, node, vrf, timestamp: Math.floor(Date.now() / 1000) }),
+      });
+    const forOther = enroll(elsewhere, elsewhere);
     assert.equal(verifyValidatorChange(forOther, net.alice.pub, here), false);
-    const leaveOther = signValidatorChangeDeregister({ accountId: v.accountId, timestamp: fields.timestamp, accountPrivateKey: v.account.privateKey, domain: elsewhere });
-    assert.equal(verifyValidatorChange(leaveOther, v.account.publicKey, here), false);
-    assert.equal(verifyValidatorChange(leaveOther, v.account.publicKey, elsewhere), true);
+    assert.equal(verifyValidatorChange(forOther, net.alice.pub, elsewhere), true);
+    // Both the account and its computer sign for a chain: one of them is not enough.
+    assert.equal(verifyValidatorChange(enroll(elsewhere, here), net.alice.pub, here), false);
+    assert.equal(verifyValidatorChange(enroll(here, elsewhere), net.alice.pub, here), false);
+    const duty = { type: 'off' as const, accountId: net.alice.id, nodePublicKey: node.publicKey, seq: 1, height: 0, blockHash: 'ab'.repeat(32), nodeSecretKey: node.secretKey };
+    assert.equal(verifyValidatorChange(signDuty({ ...duty, domain: elsewhere }), net.alice.pub, here), false);
+    assert.equal(verifyValidatorChange(signDuty({ ...duty, domain: here }), net.alice.pub, here), true);
 
+    registerMiner(db, net.alice.id);
     const app = createApp(db);
-    const refused = await post(app, '/api/v1/validators/propose-register', { change: forOther });
+    const refused = await post(app, '/api/v1/validators/enroll', { change: forOther });
     assert.equal(refused.status, 401);
     assert.equal(refused.data.error.code, 'INVALID_SIGNATURE');
-    // Signed for this chain the signature passes and the route moves on to the stake.
-    const forThis = signValidatorChangeRegister({ ...fields, domain: here });
-    const next = await post(app, '/api/v1/validators/propose-register', { change: forThis });
-    assert.equal(next.data.error?.code, 'STAKE_TOO_SMALL', JSON.stringify(next.data));
+    const taken = await post(app, '/api/v1/validators/enroll', { change: enroll(here, here) });
+    assert.equal(taken.status, 200, JSON.stringify(taken.data));
     db.close();
   });
 });

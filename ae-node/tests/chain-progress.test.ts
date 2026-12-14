@@ -111,7 +111,7 @@ describe('chainProgress', () => {
       `INSERT INTO blocks (number, day, timestamp, previous_hash, hash, merkle_root, transaction_count) VALUES (5, 1, ?, 'p', 'h', 'm', 0)`,
     ).run(old);
     const identity = {
-      accountId: null,
+      accountId: () => null,
       consensusMode: 'bft',
       blockIntervalMs: 10_000,
       chainActivity: () => activity({ startedAt: old, grewAt: old, quorum: { waiting: true, present: 1, needed: 2, total: 2 } }),

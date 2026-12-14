@@ -56,10 +56,11 @@ function atClock<T>(ms: number, fn: () => T): T {
 }
 
 describe('state root and the wall clock', () => {
+  // Three validators: with two, one of them would stand by after block 1.
   it('the same chain built on two databases three days apart has the same root at every height', () => {
     const realNow = Date.now();
     const t0 = Math.floor(realNow / 1000);
-    const { spec, keystores, alice } = stateChainNetwork({ networkId: NETWORK, genesisTimestamp: t0 - 600 });
+    const { spec, keystores, alice } = stateChainNetwork({ networkId: NETWORK, genesisTimestamp: t0 - 600, validatorCount: 3 });
     const [v1, v2] = keystores;
 
     // Node A runs on the real clock, node B three days ahead.
@@ -103,7 +104,7 @@ describe('state root and the wall clock', () => {
       voucherPrivateKey: v1.account.privateKey,
       domain,
     });
-    const miner = signMinerRegister({ accountId: v2.accountId, timestamp: t1 + 2, accountPrivateKey: v2.account.privateKey, domain });
+    const miner = signMinerRegister({ accountId: alice.id, timestamp: t1 + 2, accountPrivateKey: alice.priv, domain });
     step(t1 + 10, { vouchOperations: [vouch], minerOperations: [miner] });
 
     // 3. A verification panel, a product and a parameter change.
@@ -119,7 +120,7 @@ describe('state root and the wall clock', () => {
     const change = paramChangeFromAll(a, NETWORK, keystores, 'mining.panel_size', 5);
     step(t1 + 20, { panelOperations: [panel], taggingOperations: [product], paramChanges: [change] });
 
-    // 4. A panel score from the new miner, and a supportive tag for today.
+    // 4. A panel score from a miner, and a supportive tag for today.
     const score = signPanelScore({
       accountId: v2.accountId,
       panelId: derivePanelId(panel, domain),
@@ -149,11 +150,11 @@ describe('state root and the wall clock', () => {
     // The chain really exercised those lanes (otherwise agreeing proves little).
     for (const db of [a, b]) {
       assert.equal((db.prepare('SELECT COUNT(*) AS n FROM vouches').get() as { n: number }).n, 1, 'vouch applied');
-      assert.equal((db.prepare('SELECT COUNT(*) AS n FROM miners').get() as { n: number }).n, 1, 'miner applied');
+      assert.equal((db.prepare('SELECT COUNT(*) AS n FROM miners').get() as { n: number }).n, 4, 'miner applied');
       assert.equal((db.prepare('SELECT COUNT(*) AS n FROM verification_panels').get() as { n: number }).n, 1, 'panel applied');
       assert.equal((db.prepare('SELECT COUNT(*) AS n FROM products').get() as { n: number }).n, 1, 'product applied');
       assert.equal(getParam(db, 'mining.panel_size'), 5, 'param change applied');
-      assert.ok((db.prepare('SELECT COUNT(*) AS n FROM validator_liveness').get() as { n: number }).n >= 2, 'liveness recorded');
+      assert.ok((db.prepare('SELECT MAX(last_signed_height) AS n FROM validators').get() as { n: number }).n >= 2, 'who signed is recorded');
       const cycle = db.prepare('SELECT current_day, cycle_phase, phase_started_at FROM day_cycle_state').get() as {
         current_day: number;
         cycle_phase: string;

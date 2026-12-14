@@ -1,92 +1,64 @@
-// Validator set interface: the set of accounts authorized to propose and
-// vote on blocks under BFT consensus. A one-validator chain is the same thing
-// with a set of one.
+// Validator set interface: the computers that propose and vote on blocks. A
+// one-computer chain is the same thing with a set of one. How they come and go
+// is in seats.ts.
 //
-// Why three keys per validator:
-//   - accountId       : their AE account (ML-DSA-65). Identifies them
-//                       economically — what they staked, where rewards
-//                       and slashing apply.
-//   - nodePublicKey   : Ed25519 P2P key. Identifies them on the wire
-//                       (signed handshakes + signed gossip from Session 8).
-//   - vrfPublicKey    : Ed25519 VRF key (Ed25519VrfProvider). Used by the
-//                       lottery / proposer selection. Distinct from the
-//                       node key so a validator can rotate one without
-//                       the other.
-//
-// Stake semantics: when registering, the validator locks `stake` from
-// their account's earned balance into lockedBalance. On deregister the
-// stake unlocks. Slashing (forfeiting stake on misbehavior) is a separate
-// system and lives behind ICourtStore — when a court rules against a
-// validator, the lock is converted into a burn.
+// Why three keys per seat:
+//   - accountId     : the person's account (ML-DSA-65), whose computer it is.
+//   - nodePublicKey : Ed25519. Identifies the computer on the network and signs
+//                     its votes.
+//   - vrfPublicKey  : proves its blocks (block-vrf.ts). Apart from the node key
+//                     so one can change without the other.
 
-/** A validator's record. Stake is bigint in fixed precision. */
+/** One seat, as the voting code sees it. */
 export interface ValidatorInfo {
   accountId: string;
   nodePublicKey: string;
   vrfPublicKey: string;
-  stake: bigint;
   /**
-   * Proposer-selection weight derived from the validator's proof-of-human
-   * verification/jury accuracy (WP §8.4: validators are weighted by accuracy,
-   * "not on capital staked"). Populated by the live db-backed validator set
-   * from `getCompositeAccuracy`; a value in [1, 100]. When absent (a snapshot
-   * set, or a raw test fixture), proposer selection falls back to `stake`.
-   * Distinct from `stake`, which stays the locked/slashable capital.
+   * Weight in the draw for who proposes a block: the person's verification
+   * accuracy, 1 to 100 (white paper §8.4: by accuracy, "not on capital staked").
+   * Filled in by the live set (SqliteValidatorSet); left out (a snapshot, a test
+   * fixture) it counts as 100.
    */
   proposerWeight?: bigint;
+  /** Votes on blocks. */
   isActive: boolean;
   registeredAt: number;
   deregisteredAt: number | null;
 }
 
-/** Inputs to register a new validator. */
+/** Inputs to seat a computer directly (registration.ts). */
 export interface ValidatorRegistration {
   accountId: string;
   nodePublicKey: string;
   vrfPublicKey: string;
-  stake: bigint;
   registeredAt: number;
-  /**
-   * Height of the block that seats the validator (0 for genesis). The seat
-   * signs from the next block on; a double-sign slash takes only stake whose
-   * seat covered the offense height (unbonding.ts). Defaults to 0.
-   */
-  bondedHeight?: number;
+  /** The block that seats it (0 for genesis): it signs from the next one on. Defaults to 0. */
+  seatedHeight?: number;
 }
 
 export interface IValidatorSet {
-  /** Insert a fresh validator record. Throws if accountId already registered. */
+  /** Seat a computer. Throws if its keys are another seat's. */
   insert(info: ValidatorRegistration): void;
 
-  /** Mark a validator inactive at the given timestamp. */
+  /** Take a seat out of the voting. */
   markInactive(accountId: string, deregisteredAt: number): void;
 
-  /** Reactivate a previously deregistered validator. */
+  /** Put it back in. */
   markActive(accountId: string): void;
 
   /** Look up by account id. Returns null if no record exists. */
   findByAccountId(accountId: string): ValidatorInfo | null;
 
-  /** Look up by node-layer publicKey. Used by validateBlockProducer. */
+  /** Look up by node key. */
   findByNodePublicKey(publicKey: string): ValidatorInfo | null;
 
-  /** Every active validator, sorted ascending by accountId for determinism. */
+  /** Every voting seat, sorted ascending by accountId for determinism. */
   listActive(): ValidatorInfo[];
 
-  /** Every record (active + deregistered), for audit / observability. */
+  /** Every record, for audit / observability. */
   listAll(): ValidatorInfo[];
 
-  /** Sum of stake across active validators (used by proposer selection / quorum). */
-  totalActiveStake(): bigint;
-
-  /**
-   * Quorum threshold for BFT-style 2/3+ consensus over the active set.
-   *
-   *   quorum(N) = floor(2N/3) + 1
-   *
-   * For N=1 → 1, N=4 → 3, N=10 → 7. This is the count, not the stake-
-   * weighted threshold; stake-weighted quorum can replace this later
-   * without changing the interface shape if we add a `mode` parameter.
-   */
+  /** How many of the voting seats must sign for a block to commit (quorum.ts quorumOf). */
   quorumCount(): number;
 }

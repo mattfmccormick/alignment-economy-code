@@ -23,9 +23,7 @@
 // the finality decision (when is a block committed?). Those compose this
 // primitive in Sessions 16+.
 //
-// Quorum policy: count-based, matching IValidatorSet.quorumCount() which
-// is floor(2N/3) + 1. Stake-weighted quorum can plug in by replacing the
-// quorumCount() call without changing this module's interface.
+// Quorum policy: by count, IValidatorSet.quorumCount() (quorum.ts).
 
 import type { Vote } from './votes.js';
 import { verifyVote, voteId, normalizeVote, DEFAULT_CHAIN_DOMAIN } from './votes.js';
@@ -199,21 +197,6 @@ export class VoteSet {
     const out = new Map<string, number>();
     for (const [key, set] of this.tallyByBlock) out.set(key, set.size);
     return out;
-  }
-
-  /**
-   * Sum of stake of distinct validators who voted on `blockHash`. Returns
-   * 0n if no votes for that block. Pass null for the NIL bucket.
-   */
-  stakeFor(blockHash: string | null): bigint {
-    const set = this.tallyByBlock.get(blockKey(blockHash));
-    if (!set) return 0n;
-    let total = 0n;
-    for (const accountId of set) {
-      const v = this.validatorSet.findByAccountId(accountId);
-      if (v) total += v.stake;
-    }
-    return total;
   }
 
   /** True if the vote count for `blockHash` (or NIL) reaches quorumCount(). */

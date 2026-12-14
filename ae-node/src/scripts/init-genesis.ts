@@ -18,8 +18,7 @@
  *     --validators 2 \
  *     --names alice,bob \
  *     --output ./testnet \
- *     --initial-earned 500 \
- *     --stake 200
+ *     --initial-earned 500
  *
  *   # a test network of a few people, plus one custom starting param
  *   npm run genesis:init -- --output ./testnet --network-id ae-devnet-x \
@@ -44,7 +43,6 @@ interface ParsedArgs {
   validators: number;
   names?: string[];
   initialEarned: number;
-  stake: number;
   genesisTimestamp?: number;
   /** Starting protocol params written into the genesis file. */
   protocolParams: Record<string, unknown>;
@@ -77,7 +75,6 @@ Options:
   --validators, -n <count>     Number of validators. Default 2.
   --names <a,b,...>            Comma-separated friendly names. Default validator-1,validator-2,...
   --initial-earned <pts>       Initial earned balance per validator in display units. Default 500.
-  --stake <pts>                Stake per validator in display units. Default 200.
   --genesis-timestamp <unix>   Pin a specific genesis unix timestamp. Default = now.
   --small-network              Start with small-network params (panel of 1, jury of 1,
                                1 miner for a jury) so a few people can test everything.
@@ -120,10 +117,6 @@ function parseArgs(argv: string[]): ParsedArgs {
         out.initialEarned = parseFloat(next);
         i++;
         break;
-      case '--stake':
-        out.stake = parseFloat(next);
-        i++;
-        break;
       case '--genesis-timestamp':
         out.genesisTimestamp = parseInt(next, 10);
         i++;
@@ -160,7 +153,6 @@ function parseArgs(argv: string[]): ParsedArgs {
     validators: out.validators ?? 2,
     names: out.names,
     initialEarned: out.initialEarned ?? 500,
-    stake: out.stake ?? 200,
     genesisTimestamp: out.genesisTimestamp,
     protocolParams: { ...(smallNetwork ? SMALL_NETWORK_PARAMS : {}), ...params },
   };
@@ -182,7 +174,6 @@ function main(): void {
     validatorCount: args.validators,
     names: args.names,
     initialEarnedDisplay: args.initialEarned,
-    stakeDisplay: args.stake,
     genesisTimestamp: args.genesisTimestamp,
     protocolParams: args.protocolParams,
   });
@@ -220,8 +211,6 @@ function main(): void {
   console.log('Each operator boots their node with:');
   console.log('  AE_GENESIS_CONFIG_PATH=<path/to/genesis.json>');
   console.log('  AE_NODE_KEY_PATH=<path/to/keys/<accountId>.json>');
-  console.log('  AE_BFT_LOCAL_ACCOUNT_ID=<accountId>');
-  console.log('  AE_NODE_ID=<accountId>');
   console.log('');
   console.log('All operators must compare spec hashes out-of-band before trying to peer.');
   console.log('');

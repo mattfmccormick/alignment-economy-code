@@ -126,7 +126,6 @@ describe('the on-chain court on three validators', () => {
       validatorCount: 3,
       names: ['validator-1', 'validator-2', 'validator-3'],
       initialEarnedDisplay: 5000,
-      stakeDisplay: 200,
       protocolParams: {
         // Windows long enough to wait out the boundary, short enough for a test.
         'court.arbitration_response_days': 600 / 86_400,
@@ -241,9 +240,9 @@ describe('the on-chain court on three validators', () => {
       }
     };
 
-    // Every miner registers through the API (the miner lane), bob excepted.
+    // Everyone else registers as a miner through the API (the miner lane), bob excepted.
     const miners = ['validator-1', 'validator-2', 'validator-3', 'alice', 'juror-1', 'juror-2', 'juror-3', 'juror-4'];
-    for (const m of miners) {
+    for (const m of miners.slice(3)) { // the validators are miners from the start
       const op = signMinerRegister({ accountId: who(m).accountId, timestamp: Math.floor(Date.now() / 1000), accountPrivateKey: who(m).privateKey, domain: binding });
       await post(m, '/api/v1/miners/register', { op });
     }

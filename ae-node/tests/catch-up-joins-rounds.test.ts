@@ -11,7 +11,7 @@
 // The fix: BftDriver.advanceToHeight, reached through
 // BftBlockProducer.syncToChainHead after every block sync applies (the runner
 // calls it). These tests drive the producer by hand; the runner-level path is
-// covered by validator-join-after-sync.e2e.ts.
+// covered by any-computer-off.e2e.ts.
 
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -242,7 +242,6 @@ describe('A node that starts behind', () => {
         accountId: candidate.accountId,
         nodePublicKey: candidate.identity.publicKey,
         vrfPublicKey: candidate.vrfPublicKey,
-        stake: 200n * PRECISION,
         now: 1_000,
       });
     const fund = (db: DatabaseSync) => {

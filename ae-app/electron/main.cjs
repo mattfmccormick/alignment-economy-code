@@ -5,7 +5,7 @@
 //   2. Spawn it with Electron's built-in Node (ELECTRON_RUN_AS_NODE=1)
 //   3. Poll /api/v1/health until 200 (timeout: 30s)
 //   4. Create the wallet window pointing at the bundled React build
-//   5. On window-all-closed, send SIGTERM to the ae-node child
+//   5. On quit, ask the ae-node child to shut down and wait for it
 //
 // Dev mode (ELECTRON_DEV=1):
 //   - Skip the spawn. Assume the developer is running `npm run dev` in ae-node
@@ -176,25 +176,37 @@ function startAeNode() {
     console.log('[ae-network] booting a private one-validator chain (Solo)');
   }
 
-  nodeChild = spawn(process.execPath, [entry], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  // The 'ipc' channel is how we ask it to shut down (stopAeNode). Detached,
+  // because Windows ends the others together with us if we crash: like this the
+  // node sees that we are gone, hands over to the other computers and stops.
+  // Opened again right after a crash, the old node may still hold the port while
+  // it hands over (up to 30 s). Ours then ends at once, and is started again.
+  let ready = false;
+  const deadline = Date.now() + 45_000;
+  const launch = () => {
+    const child = spawn(process.execPath, [entry], { cwd, env, detached: true, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+    nodeChild = child;
+    child.stdout.on('data', (chunk) => process.stdout.write(`[ae-node] ${chunk}`));
+    child.stderr.on('data', (chunk) => process.stderr.write(`[ae-node] ${chunk}`));
+    child.on('exit', (code) => {
+      nodeChild = null;
+      if (code !== 0 && code !== null) {
+        console.error(`[ae-node] exited with code ${code}`);
+      }
+      if (ready || child.stopping || Date.now() > deadline) return;
+      setTimeout(() => {
+        if (!quitting && !nodeChild) launch();
+      }, 1000);
+    });
+  };
+  launch();
 
-  nodeChild.stdout.on('data', (chunk) => process.stdout.write(`[ae-node] ${chunk}`));
-  nodeChild.stderr.on('data', (chunk) => process.stderr.write(`[ae-node] ${chunk}`));
-
-  nodeChild.on('exit', (code) => {
-    nodeChild = null;
-    if (code !== 0 && code !== null) {
-      console.error(`[ae-node] exited with code ${code}`);
-    }
-  });
-
-  // Poll /health every 500ms until OUR node answers, max 30 seconds. A node
+  // Poll /health every 500ms until OUR node answers, max 45 seconds. A node
   // left over from an earlier launch can still hold the port and answer
   // /health; it does not know this launch's token, so it reports a mismatch
   // and we keep waiting instead of talking to the wrong node.
   let staleNodeSeen = false;
   return new Promise((resolve, reject) => {
-    const deadline = Date.now() + 30_000;
     const poll = () => {
       const req = http.get(HEALTH_URL, { timeout: 1000, headers: { 'X-AE-Desktop-Token': DESKTOP_ORIGIN_TOKEN } }, (res) => {
         let body = '';
@@ -203,7 +215,10 @@ function startAeNode() {
         res.on('end', () => {
           let tokenState = null;
           try { tokenState = JSON.parse(body).desktopToken; } catch { /* not JSON yet */ }
-          if (res.statusCode === 200 && tokenState === 'match') return resolve();
+          if (res.statusCode === 200 && tokenState === 'match') {
+            ready = true;
+            return resolve();
+          }
           if (tokenState === 'mismatch') staleNodeSeen = true;
           scheduleNext();
         });
@@ -215,7 +230,7 @@ function startAeNode() {
       if (Date.now() > deadline) {
         return reject(new Error(staleNodeSeen
           ? `Another copy of the Alignment Economy node is still running on port ${NODE_PORT}. Close it (or restart the computer) and open the app again.`
-          : 'ae-node did not respond on /api/v1/health within 30s'));
+          : 'ae-node did not respond on /api/v1/health within 45s'));
       }
       setTimeout(poll, 500);
     };
@@ -223,22 +238,29 @@ function startAeNode() {
   });
 }
 
-function stopAeNodeAndWait(timeoutMs = 5000) {
+// A node that helps keep the record tells the other computers before it stops,
+// and waits for them to take over (ae-node/src/node/seat-duty.ts): up to 30 s,
+// usually a few. It has to be asked: on Windows kill() ends a program at once,
+// whatever the signal.
+const NODE_STOP_MS = 35_000;
+
+function stopAeNode() {
+  const child = nodeChild;
+  if (!child || child.stopping) return;
+  child.stopping = true;
+  if (child.connected) child.send('shutdown', () => {});
+  else child.kill('SIGTERM');
+  setTimeout(() => { if (child.exitCode === null) child.kill('SIGKILL'); }, NODE_STOP_MS).unref();
+}
+
+function stopAeNodeAndWait() {
   const child = nodeChild;
   if (!child || child.exitCode !== null) return Promise.resolve();
   return new Promise((resolve) => {
-    const done = () => { clearTimeout(timer); resolve(); };
-    const timer = setTimeout(done, timeoutMs);
-    child.once('exit', done);
+    const timer = setTimeout(resolve, NODE_STOP_MS + 2_000);
+    child.once('exit', () => { clearTimeout(timer); resolve(); });
     stopAeNode();
   });
-}
-
-function stopAeNode() {
-  if (nodeChild && !nodeChild.killed) {
-    nodeChild.kill('SIGTERM');
-    setTimeout(() => { if (nodeChild && !nodeChild.killed) nodeChild.kill('SIGKILL'); }, 3000);
-  }
 }
 
 // ─── platform-server (the hosted email + password account track) ──────────
@@ -488,7 +510,23 @@ ipcMain.handle('aeNetwork:relaunch', async () => {
   app.exit(0);
 });
 
+// One copy at a time. Opened again while the first one is still handing over in
+// the background, its node would find the port taken and the new window would have
+// no node. So the first copy opens the app again itself once its node has stopped.
+let quitting = false;
+let openAgain = false;
+const firstCopy = isDev || app.requestSingleInstanceLock();
+if (!firstCopy) app.quit();
+app.on('second-instance', () => {
+  if (quitting) openAgain = true;
+  else if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+  }
+});
+
 app.whenReady().then(async () => {
+  if (!firstCopy) return;
   try {
     await startAeNode();
   } catch (err) {
@@ -523,13 +561,27 @@ app.whenReady().then(async () => {
   });
 });
 
+// On a Mac the app stays open without a window, and so does its node.
 app.on('window-all-closed', () => {
-  stopAeNode();
-  stopPlatformServer();
   if (process.platform !== 'darwin') app.quit();
 });
 
-app.on('before-quit', () => {
-  stopAeNode();
+// The windows go at once; the app stays in the background until its node has
+// handed over.
+app.on('before-quit', (event) => {
   stopPlatformServer();
+  const first = !quitting;
+  quitting = true;
+  if (!nodeChild) return;
+  event.preventDefault();
+  if (!first) return;
+  for (const w of BrowserWindow.getAllWindows()) w.hide();
+  stopAeNodeAndWait().then(() => {
+    nodeChild = null;
+    app.quit();
+  });
+});
+
+app.on('will-quit', () => {
+  if (openAgain) app.relaunch();
 });

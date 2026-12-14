@@ -107,10 +107,10 @@ export interface AENodeConfig {
   trustContinuationFile?: boolean;
 
   /**
-   * The accountId this node validates as. Must match a row in the validators
-   * table whose node_public_key equals the local node-identity public key, or
-   * an account that will register as a validator later. Unset means an
-   * observer: the node follows and serves the chain but never votes.
+   * The account this computer is expected to keep the record for. Optional, and
+   * only checked: the node warns when the chain has another computer enrolled
+   * for it. Which computers vote, and for whom, is on the chain
+   * (core/consensus/seats.ts); a computer is enrolled in the miner app.
    */
   bftLocalAccountId?: string;
 

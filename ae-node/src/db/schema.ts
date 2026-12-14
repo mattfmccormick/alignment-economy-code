@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { courtArgumentContentHash } from '../court/argument-hash.js';
 
-export const SCHEMA_VERSION = 34;
+export const SCHEMA_VERSION = 35;
 
 // Evidence files an applicant uploads for a verification panel do NOT live in
 // this database (schema v28). They sit in a separate evidence database next to
@@ -10,6 +10,11 @@ export const SCHEMA_VERSION = 34;
 // the v28 migration drops it.
 
 // Indexes on columns added in v31 (kept out of INDEXES, like the two below).
+// Computers standing by (core/consensus/seats.ts settleSeats reads them every block).
+const V35_INDEXES = `
+  CREATE INDEX IF NOT EXISTS idx_validators_ready ON validators(ready_height) WHERE ready_height IS NOT NULL;
+`;
+
 const V31_INDEXES = `
   CREATE INDEX IF NOT EXISTS idx_pending_panel_ops_type ON pending_panel_operations(op_type, source);
 `;
@@ -241,14 +246,6 @@ export const COURT_TABLES = `
     amount TEXT NOT NULL,
     kind TEXT NOT NULL,
     created_at INTEGER NOT NULL
-  );
-  -- A validator found not human while it was the last active validator (schema
-  -- v34). It keeps its seat until another validator is active; then the court
-  -- sweep removes it and takes its bonded stake by the guilty rules.
-  CREATE TABLE IF NOT EXISTS court_validator_removals (
-    account_id TEXT PRIMARY KEY,
-    case_id TEXT NOT NULL,
-    found_at INTEGER NOT NULL
   );
   -- This node's queue (schema v32 shape). source: 'local' (this node's API) or
   -- 'peer:<key>' (gossip, by the sender's authenticated key), for per-source
@@ -537,37 +534,17 @@ const TABLES = `
     evidence_hash TEXT PRIMARY KEY,
     validator_account_id TEXT NOT NULL,
     evidence_height INTEGER NOT NULL,
-    block_number INTEGER NOT NULL,
-    slashed_amount TEXT NOT NULL,
-    removed INTEGER NOT NULL
+    block_number INTEGER NOT NULL
   );
 
-  -- Validators that may not register again until a block height (schema v25):
-  -- removed for double-signing or for being offline. Chain state, written only
-  -- while applying a block.
+  -- Validators that may not go on duty again until a block height (schema v25):
+  -- caught double-signing. Being offline is not an offense and jails nobody
+  -- (since schema v35). Chain state, written only while applying a block.
   CREATE TABLE IF NOT EXISTS validator_jail (
     account_id TEXT PRIMARY KEY,
     jailed_at_height INTEGER NOT NULL,
     jailed_until_height INTEGER NOT NULL,
     reason TEXT NOT NULL
-  );
-
-  -- Stake of a validator that left the active set, still locked and slashable
-  -- until the double-sign evidence window has passed (schema v27,
-  -- core/consensus/unbonding.ts). Chain state, written and released only while
-  -- applying a block. amount is a fixed-precision bigint as text.
-  --
-  -- bonded_height (schema v31): the height of the block that seated the
-  -- validator for the stake in this record. The seat signed blocks
-  -- bonded_height+1 through started_height, so only an offense in that range
-  -- can slash the record (stake bonded after an offense is not touched).
-  CREATE TABLE IF NOT EXISTS validator_unbonding (
-    account_id TEXT NOT NULL,
-    amount TEXT NOT NULL,
-    started_height INTEGER NOT NULL,
-    reason TEXT NOT NULL,
-    bonded_height INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (account_id, started_height, reason)
   );
 
   CREATE TABLE IF NOT EXISTS verification_evidence (
@@ -803,39 +780,49 @@ ${REQUEST_NONCES_TABLE}
     FOREIGN KEY (transaction_id) REFERENCES transactions(id)
   );
 
-  -- Phase-3 BFT consensus validators.
+  -- Seats: which computer keeps the record for which person (schema v35,
+  -- core/consensus/seats.ts).
   --
-  -- A row in this table means: this account has staked some earned points
-  -- and registered cryptographic keys to participate in block proposing
-  -- and voting. The validator set is the set of rows where is_active=1.
+  -- A row means: this account's computer is enrolled. It takes no points. The
+  -- validator set is the rows where is_active=1: the computers on duty that
+  -- vote on blocks. The others are standing by (ready_height set) or off.
   --
-  -- Why three keys per validator:
+  -- Why three keys per seat:
   --   account_id          : ML-DSA-65 account, signs transactions (existing column)
   --   node_public_key     : Ed25519 P2P-layer key, signs handshakes + gossip
   --                         (Session 8). Identifies them on the wire.
   --   vrf_public_key      : Ed25519 VRF key, used by the lottery / proposer
   --                         selection. Same construction as Ed25519VrfProvider.
   --
-  -- Stake is locked when registering and unlocked on deregister. Slashing
-  -- (forfeiting stake for misbehavior) lives in a future session.
-  --
-  -- bonded_height (schema v31): the height of the block that seated this
-  -- validator (0 for a genesis validator). The seat signs from the next block
-  -- on, so a double-sign at height h can slash the active stake only when
-  -- bonded_height < h. double_sign_slashed: 1 once the active stake has been
-  -- slashed for double-signing in this seat (only the last validator keeps its
-  -- seat after a slash); it is not slashed again. Both reset when a returning
-  -- validator takes a new seat.
+  -- registered_at    : block time it was enrolled (with these keys).
+  -- deregistered_at  : block time it last stopped voting; NULL while voting or
+  --                    if it never voted.
+  -- seated_height    : the block that last made it a voter (0 for genesis). It
+  --                    signs from the next block on.
+  -- last_signed_height: the newest block whose certificate holds its signature
+  --                    (its seated_height until then).
+  -- duty_seq         : the newest on/off message applied; older ones are stale.
+  -- ready_height     : standing by: the block of its last check-in. NULL while
+  --                    voting or off.
+  -- present_since    : the block it came on duty in this unbroken spell
+  --                    (voting or standing by). NULL while off.
+  -- leaving          : 1 = voting, and asked to go off. It leaves as soon as
+  --                    the others can carry on without it.
+  -- off_height       : the block it last went off duty (0: never).
   CREATE TABLE IF NOT EXISTS validators (
     account_id TEXT PRIMARY KEY,
     node_public_key TEXT NOT NULL UNIQUE,
     vrf_public_key TEXT NOT NULL UNIQUE,
-    stake TEXT NOT NULL,
-    is_active INTEGER NOT NULL DEFAULT 1,
+    is_active INTEGER NOT NULL DEFAULT 0,
     registered_at INTEGER NOT NULL,
     deregistered_at INTEGER,
-    bonded_height INTEGER NOT NULL DEFAULT 0,
-    double_sign_slashed INTEGER NOT NULL DEFAULT 0,
+    seated_height INTEGER NOT NULL DEFAULT 0,
+    last_signed_height INTEGER NOT NULL DEFAULT 0,
+    duty_seq INTEGER NOT NULL DEFAULT 0,
+    ready_height INTEGER,
+    present_since INTEGER,
+    leaving INTEGER NOT NULL DEFAULT 0,
+    off_height INTEGER NOT NULL DEFAULT 0,
     FOREIGN KEY (account_id) REFERENCES accounts(id)
   );
 
@@ -854,23 +841,11 @@ ${REQUEST_NONCES_TABLE}
   -- see the queue, but they DO see the change once the block lands
   -- (and they apply it via the block payload, no queue interaction).
   --
-  -- The change_json field holds the full signed ValidatorChange. We
-  -- store as JSON because the shape varies by change.type (register
-  -- has nodePublicKey/vrfPublicKey/stake; deregister doesn't).
-  -- created_at gives the proposer a deterministic FIFO order to drain.
-  -- When each validator last signed a block, as recorded on-chain.
+  -- The change_json field holds the full signed ValidatorChange
+  -- (validator-change.ts): an enrollment, or a computer going on or off duty.
+  -- source: 'local' (this node) or 'peer:<key>' (gossip, by the sender's
+  -- authenticated key), for per-source shares of the queue.
   --
-  -- Every block carries the commit certificate of the block before it (the
-  -- signatures that finalized it), and that certificate is sealed into the
-  -- block's hash. At commit, every node marks each signer here with the
-  -- parent's height and this block's timestamp. A validator absent from every
-  -- certificate for a full day is taken out of the active set (see
-  -- core/consensus/validator-liveness.ts), so a machine that went offline for
-  -- good stops counting toward the signatures the chain needs.
-  --
-  -- Written only while applying committed blocks, from data inside those
-  -- blocks, so every node holds the same rows. No row means "not observed
-  -- yet": the next block sets the starting point instead of removing anyone.
   -- Facts about the chain this database holds, written once.
   -- network_id: bound on first boot (core/network-id.ts bindNetworkId), so a
   -- restart without the genesis file cannot quietly switch networks.
@@ -889,12 +864,6 @@ ${REQUEST_NONCES_TABLE}
     value TEXT NOT NULL
   );
 
-  CREATE TABLE IF NOT EXISTS validator_liveness (
-    account_id TEXT PRIMARY KEY,
-    last_signed_height INTEGER NOT NULL,
-    last_signed_at INTEGER NOT NULL
-  );
-
   -- The proposer roster in force from each epoch boundary (schema v34,
   -- core/consensus/proposer-roster.ts): the active validators and their
   -- proposer weights after that block, as JSON [[accountId, weight], ...].
@@ -908,7 +877,8 @@ ${REQUEST_NONCES_TABLE}
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     account_id TEXT NOT NULL,
     change_json TEXT NOT NULL,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    source TEXT NOT NULL DEFAULT 'local'
   );
 
   -- Account registrations (from POST /accounts or gossip) awaiting inclusion
@@ -1098,6 +1068,7 @@ export function initializeSchema(db: DatabaseSync): void {
       db.exec(V26_INDEXES);
       db.exec(V28_INDEXES);
       db.exec(V31_INDEXES);
+      db.exec(V35_INDEXES);
       db.exec(COURT_TABLES);
       // DELETE first so a retry after a partial init cannot leave two rows.
       db.prepare('DELETE FROM schema_version').run();
@@ -1441,9 +1412,8 @@ function runMigrations(db: DatabaseSync, from: number, _to: number): void {
     }
   }
   if (from < 23) {
-    // validator_liveness: when each validator last signed a block (offline
-    // validator removal); chain_meta: the bound network id. CREATE IF NOT
-    // EXISTS, so re-running TABLES adds both.
+    // chain_meta: the bound network id (and validator_liveness, gone again
+    // since v35). CREATE IF NOT EXISTS, so re-running TABLES adds it.
     db.exec(TABLES);
   }
   if (from < 24) {
@@ -1488,10 +1458,7 @@ function runMigrations(db: DatabaseSync, from: number, _to: number): void {
     db.exec(V26_INDEXES);
   }
   if (from < 27) {
-    // validator_unbonding: a departed validator's stake stays locked and
-    // slashable for the evidence window. CREATE IF NOT EXISTS, so re-running
-    // TABLES adds it and touches nothing else. Idempotent, so it is safe
-    // whatever number this migration ends up with.
+    // Added validator_unbonding, gone again since v35.
     db.exec(TABLES);
   }
   if (from < 28) {
@@ -1552,22 +1519,16 @@ function runMigrations(db: DatabaseSync, from: number, _to: number): void {
   }
   if (from < 31) {
     // Validator seats and the panel queue's shares:
-    //   - validators.bonded_height / double_sign_slashed and
-    //     validator_unbonding.bonded_height: a slash takes only stake that was
-    //     bonded at the offense, and the last validator is slashed once;
+    //   - validator stake columns, gone again since v35;
     //   - pending_panel_operations.op_type / source: a share of the queue per
     //     op type and per peer, this node's own users first;
     //   - pending_account_registrations.pow_bits / gossiped_at: the periodic
     //     queue re-check.
-    // Existing rows: bonded_height 0 (bonded since genesis, the old reading),
-    // op_type read from the queued JSON, source 'local'.
+    // Existing rows: op_type read from the queued JSON, source 'local'.
     const addColumn = (table: string, column: string, ddl: string) => {
       const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
       if (!cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl}`);
     };
-    addColumn('validators', 'bonded_height', 'bonded_height INTEGER NOT NULL DEFAULT 0');
-    addColumn('validators', 'double_sign_slashed', 'double_sign_slashed INTEGER NOT NULL DEFAULT 0');
-    addColumn('validator_unbonding', 'bonded_height', 'bonded_height INTEGER NOT NULL DEFAULT 0');
     addColumn('pending_account_registrations', 'pow_bits', 'pow_bits INTEGER');
     addColumn('pending_account_registrations', 'gossiped_at', 'gossiped_at INTEGER');
     addColumn('pending_panel_operations', 'op_type', 'op_type TEXT');
@@ -1631,5 +1592,36 @@ function runMigrations(db: DatabaseSync, from: number, _to: number): void {
     if (poolCols.some((c) => c.name === 'stake')) db.exec('ALTER TABLE court_jury_pool DROP COLUMN stake');
     db.exec(COURT_TABLES);
     db.exec('CREATE TABLE IF NOT EXISTS proposer_rosters (height INTEGER PRIMARY KEY, roster TEXT NOT NULL)');
+  }
+  if (from < 35) {
+    // Every miner's computer validates (core/consensus/seats.ts): a seat takes
+    // no points, and goes on and off duty with its computer. The stake,
+    // unbonding, liveness and court-removal records go. A database that holds
+    // blocks is refused anyway by the chain rules check (core/network-id.ts),
+    // so no stake is carried over.
+    const cols = (table: string) =>
+      new Set((db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name));
+    const seat = cols('validators');
+    if (seat.has('bonded_height')) db.exec('ALTER TABLE validators RENAME COLUMN bonded_height TO seated_height');
+    for (const c of ['stake', 'double_sign_slashed']) if (seat.has(c)) db.exec(`ALTER TABLE validators DROP COLUMN ${c}`);
+    for (const ddl of [
+      'seated_height INTEGER NOT NULL DEFAULT 0',
+      'last_signed_height INTEGER NOT NULL DEFAULT 0',
+      'duty_seq INTEGER NOT NULL DEFAULT 0',
+      'ready_height INTEGER',
+      'present_since INTEGER',
+      'leaving INTEGER NOT NULL DEFAULT 0',
+      'off_height INTEGER NOT NULL DEFAULT 0',
+    ]) {
+      if (!cols('validators').has(ddl.split(' ')[0])) db.exec(`ALTER TABLE validators ADD COLUMN ${ddl}`);
+    }
+    if (cols('applied_evidence').has('slashed_amount')) db.exec('ALTER TABLE applied_evidence DROP COLUMN slashed_amount');
+    if (cols('applied_evidence').has('removed')) db.exec('ALTER TABLE applied_evidence DROP COLUMN removed');
+    if (!cols('pending_validator_changes').has('source')) {
+      db.exec("ALTER TABLE pending_validator_changes ADD COLUMN source TEXT NOT NULL DEFAULT 'local'");
+    }
+    db.exec('DELETE FROM pending_validator_changes');
+    for (const t of ['validator_unbonding', 'validator_liveness', 'court_validator_removals']) db.exec(`DROP TABLE IF EXISTS ${t}`);
+    db.exec(V35_INDEXES);
   }
 }
