@@ -121,6 +121,27 @@ class FakeClock implements IBftClock {
 
 const HASH_X = '11'.repeat(32);
 
+/**
+ * Three of the four validators prevote in `round`, each for another block: a
+ * quorum takes part but agrees on nothing, so the round fails on its timeouts.
+ * (With fewer taking part it would not fail at all, see outage-recovery.test.ts.)
+ */
+function disagree(transport: FakeTransport, validators: ValidatorHandle[], round: number, except?: string): void {
+  validators
+    .filter((v) => v.accountId !== except)
+    .slice(0, 3)
+    .forEach((v, i) =>
+      transport.pushVote(
+        signVote({
+          kind: 'prevote', height: 1, round, blockHash: `${i + 2}${i + 2}`.repeat(32),
+          validatorAccountId: v.accountId,
+          validatorPublicKey: v.identity.publicKey,
+          validatorSecretKey: v.identity.secretKey,
+        }),
+      ),
+    );
+}
+
 describe('Phase 40: Dynamic timeouts per NIL round', () => {
   it('round 0 uses base timeouts; rounds 1+ add scaling step', () => {
     const env = setupValidators(4);
@@ -158,6 +179,7 @@ describe('Phase 40: Dynamic timeouts per NIL round', () => {
     clock.tick(500);
     // Now precommit-timeout scheduled at 500
     assert.deepEqual(clock.recordedDurations, [500, 500], 'round 0 precommit = base 500');
+    disagree(transport, env.validators, 0, proposer.accountId);
 
     clock.tick(500);
     // advance-round → round 1 starts. Non-proposer (seed/round changed)
@@ -207,6 +229,7 @@ describe('Phase 40: Dynamic timeouts per NIL round', () => {
     // tick through prevote-timeout → NIL precommit → precommit-timeout = 500
     clock.tick(500);
     assert.equal(clock.recordedDurations[2], 500, 'round 0 precommit = 500');
+    disagree(transport, env.validators, 0);
 
     // tick through precommit-timeout → advance to round 1. Round 1
     // propose timeout = 1000 + 100*1 = 1100
@@ -220,6 +243,7 @@ describe('Phase 40: Dynamic timeouts per NIL round', () => {
     // round 1 precommit-timeout = 550
     clock.tick(550);
     assert.equal(clock.recordedDurations[5], 550, 'round 1 precommit = 550');
+    disagree(transport, env.validators, 1);
 
     // advance to round 2; propose = 1000 + 100*2 = 1200
     clock.tick(550);
@@ -246,10 +270,12 @@ describe('Phase 40: Dynamic timeouts per NIL round', () => {
 
     // Tick through several rounds
     for (let r = 0; r < 4; r++) {
+      disagree(transport, env.validators, r);
       clock.tick(800); // propose timeout
       clock.tick(400); // prevote timeout
       clock.tick(400); // precommit timeout
     }
+    assert.equal(driver.getCurrentRound(), 4);
 
     // Every propose timeout should be 800, prevote 400, precommit 400.
     // Iterate the recorded sequence: pattern is [propose, prevote,
@@ -266,6 +292,29 @@ describe('Phase 40: Dynamic timeouts per NIL round', () => {
       );
     }
 
+    driver.stop();
+  });
+
+  it('growth stops at round 12, so a late round does not wait for minutes', () => {
+    const env = setupValidators(4);
+    const transport = new FakeTransport();
+    const clock = new FakeClock();
+    const driver = new BftDriver({
+      transport,
+      clock,
+      validatorSet: env.set,
+      initialHeight: 1,
+      proposerSeedFor: () => 'seed',
+      onCommit: () => {},
+      timeouts: { propose: 1000, prevote: 500, precommit: 500 },
+      timeoutScaling: { proposeStep: 100, prevoteStep: 50, precommitStep: 50 },
+    });
+    driver.start();
+    disagree(transport, env.validators, 60); // the others are in round 60: this node joins them
+    assert.equal(driver.getCurrentRound(), 60);
+    assert.equal(clock.recordedDurations.at(-1), 1000 + 100 * 12, 'round 60 propose = round 12 propose');
+    clock.tick(2200);
+    assert.equal(clock.recordedDurations.at(-1), 500 + 50 * 12);
     driver.stop();
   });
 

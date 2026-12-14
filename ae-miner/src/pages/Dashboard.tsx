@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { api, type MinerStatus, type Account, type NetworkStatus } from '../lib/api';
-import { loadMinerWallet } from '../lib/keys';
+import { clearMinerWallet, loadMinerWallet } from '../lib/keys';
 import { displayPoints } from '../lib/formatting';
 import {
   submitMinerRegistration,
@@ -21,7 +21,13 @@ import {
 // belongs to the person in the wallet, not to the miner). Each of those looked
 // like information and was not.
 
-type RegState = 'active' | 'deactivated' | 'pending' | 'stuck' | 'none';
+type RegState = 'active' | 'deactivated' | 'pending' | 'stuck' | 'none' | 'unknown';
+
+/** Did the node answer that it has no such account (and none waiting for a block)? */
+function isUnknownAccount(reason: unknown): boolean {
+  const e = reason as { code?: string; error?: { pending?: unknown } } | null;
+  return e?.code === 'NOT_FOUND' && e.error?.pending !== true;
+}
 
 export default function Dashboard() {
   const [minerStatus, setMinerStatus] = useState<MinerStatus | null>(null);
@@ -31,12 +37,14 @@ export default function Dashboard() {
   const [votesDue, setVotesDue] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [nodeDown, setNodeDown] = useState(false);
+  const [unknownAccount, setUnknownAccount] = useState(false);
   const [registering, setRegistering] = useState(false);
   const [registerError, setRegisterError] = useState('');
   const [showTiers, setShowTiers] = useState(false);
   // Bumped to re-render while a registration is in flight, so "pending" can
   // roll over to "stuck" on time even when no fetch result changes.
   const [, setTick] = useState(0);
+  const navigate = useNavigate();
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const fetchData = useCallback(async (): Promise<boolean> => {
@@ -60,7 +68,14 @@ export default function Dashboard() {
       isMiner = minerRes.value.data.isMiner;
       if (isMiner) clearRegistrationSent();
     }
-    if (accountRes.status === 'fulfilled' && accountRes.value.success) setAccount(accountRes.value.data);
+    if (accountRes.status === 'fulfilled' && accountRes.value.success) {
+      setAccount(accountRes.value.data);
+      setUnknownAccount(false);
+    } else if (accountRes.status === 'rejected') {
+      // The browser keeps a sign-in for good, so after a new network is set up
+      // on the same machine it is still signed in with an account of the old one.
+      setUnknownAccount(isUnknownAccount(accountRes.reason));
+    }
     if (networkRes.status === 'fulfilled' && networkRes.value.success) setNetwork(networkRes.value.data);
     if (panelsRes.status === 'fulfilled' && panelsRes.value.success) {
       setToReview(
@@ -106,6 +121,11 @@ export default function Dashboard() {
     fetchData().catch(() => {});
   }
 
+  function handleSignOut() {
+    clearMinerWallet();
+    navigate('/login');
+  }
+
   if (loading) {
     return (
       <div className="flex items-center justify-center h-64">
@@ -134,11 +154,13 @@ export default function Dashboard() {
     ? 'active'
     : miner
       ? 'deactivated'
-      : sentAgo === null
-        ? 'none'
-        : sentAgo < REGISTRATION_STUCK_AFTER_MS
-          ? 'pending'
-          : 'stuck';
+      : unknownAccount
+        ? 'unknown'
+        : sentAgo === null
+          ? 'none'
+          : sentAgo < REGISTRATION_STUCK_AFTER_MS
+            ? 'pending'
+            : 'stuck';
   const tier = miner?.tier === 2 ? 2 : 1;
   // Tier 2 needs the miner's own account verified as human (50% or more, the
   // same floor that keeps a miner active). A miner let in early under the
@@ -202,6 +224,25 @@ export default function Dashboard() {
           </p>
           <RegisterButton onClick={handleRegister} busy={registering} label="Register as Miner" />
           {registerError && <p className="text-sm text-red mt-3">{registerError}</p>}
+        </div>
+      )}
+
+      {regState === 'unknown' && (
+        <div className="bg-gold/10 border border-gold/30 rounded-lg p-5">
+          <h2 className="text-base font-semibold text-white">This network does not know the account you are signed in with</h2>
+          <p className="text-xs text-muted font-mono break-all mt-2">{loadMinerWallet()?.accountId}</p>
+          <p className="text-sm text-muted mt-2">
+            It was most likely made on another network, and this browser still remembers it. Sign out, then sign in with an account from this network. If your node was only just started, give it a minute to catch up first.
+          </p>
+          <p className="text-sm text-muted mt-2">
+            Signing out removes the account&apos;s keys from this browser. If you still need it, make sure you have its 12 words or its key file.
+          </p>
+          <button
+            onClick={handleSignOut}
+            className="mt-4 px-5 py-2.5 bg-teal text-white rounded-lg text-sm font-medium hover:bg-teal-dark transition-colors"
+          >
+            Sign out
+          </button>
         </div>
       )}
 

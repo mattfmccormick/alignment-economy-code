@@ -42,21 +42,22 @@ class FakePeerManager extends EventEmitter {
   getConnectedPeers(): FakePeer[] {
     return this.peers;
   }
-  sendTo(peerId: string, type: string, data: { fromHeight: number; toHeight: number }): void {
-    if (type === 'get_blocks') this.requests.push({ peer: peerId, from: data.fromHeight, to: data.toHeight });
+  sendTo(publicKey: string, type: string, data: { fromHeight: number; toHeight: number }): void {
+    const peer = this.peers.find((p) => p.publicKey === publicKey)!.id;
+    if (type === 'get_blocks') this.requests.push({ peer, from: data.fromHeight, to: data.toHeight });
   }
   sendToWs(): void {}
   setBlockHeight(): void {}
   banPeer(publicKey: string): void {
     this.bans.push(publicKey);
   }
-  recordPeerHeight(id: string, publicKey: string, height: number): void {
-    this.recorded.push({ id, height });
-    const p = this.peers.find((x) => x.id === id && x.publicKey === publicKey);
+  recordPeerHeight(publicKey: string, height: number): void {
+    const p = this.peers.find((x) => x.publicKey === publicKey);
+    this.recorded.push({ id: p?.id ?? publicKey, height });
     if (p && height > p.blockHeight) p.blockHeight = height;
   }
-  resetPeerHeight(id: string, publicKey: string, height: number): void {
-    const p = this.peers.find((x) => x.id === id && x.publicKey === publicKey);
+  resetPeerHeight(publicKey: string, height: number): void {
+    const p = this.peers.find((x) => x.publicKey === publicKey);
     if (p && height < p.blockHeight) p.blockHeight = height;
   }
 }

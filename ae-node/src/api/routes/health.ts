@@ -11,6 +11,7 @@ import {
   requiredRegistrationPowBits,
 } from '../../core/account-registration.js';
 import { getGenesisHash } from '../../core/chain-domain.js';
+import { chainProgress, type ChainActivity } from '../chain-progress.js';
 
 export interface NodeIdentitySummary {
   /** The account this node validates as, or null on an observer. */
@@ -25,6 +26,8 @@ export interface NodeIdentitySummary {
    * its seat is inactive or registered with another node key.
    */
   proposing?: () => { canPropose: boolean; problem: string | null; stopped: boolean } | null;
+  /** What the running node knows about its chain's progress (api/chain-progress.ts). */
+  chainActivity?: () => ChainActivity;
 }
 
 function proposingFields(identity: NodeIdentitySummary | undefined): {
@@ -132,6 +135,8 @@ export function healthRoutes(
           blockHeight: latest?.number ?? 0,
           latestBlockHash: latest?.hash ?? null,
           latestBlockTime: latest?.timestamp ?? null,
+          // Whether blocks are being made, and if not, why (chain-progress.ts).
+          ...chainProgress(latest, identity?.chainActivity?.() ?? null, identity?.blockIntervalMs),
         },
         cycle: {
           currentDay: cycleState.currentDay,
@@ -163,11 +168,18 @@ export function healthRoutes(
       const participants = countActiveParticipants(db);
       const wsClients = getConnectedClients();
       const mem = process.memoryUsage();
+      const progress = chainProgress(latest, identity?.chainActivity?.() ?? null, identity?.blockIntervalMs);
 
       const lines = [
         '# HELP ae_block_height Current block height',
         '# TYPE ae_block_height gauge',
         `ae_block_height ${latest?.number ?? 0}`,
+        '# HELP ae_seconds_since_block Seconds since the last block, -1 before the first',
+        '# TYPE ae_seconds_since_block gauge',
+        `ae_seconds_since_block ${progress.secondsSinceBlock ?? -1}`,
+        '# HELP ae_chain_paused 1 when no block has been made for a while or this node stopped following, 0 when not',
+        '# TYPE ae_chain_paused gauge',
+        `ae_chain_paused ${['paused', 'cut-off', 'halted'].includes(progress.state) ? 1 : 0}`,
         '# HELP ae_current_day Current day in the cycle',
         '# TYPE ae_current_day gauge',
         `ae_current_day ${cycleState.currentDay}`,

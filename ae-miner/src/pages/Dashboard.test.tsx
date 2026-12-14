@@ -10,7 +10,9 @@ import { api, type Account, type MinerStatus } from '../lib/api';
 // a miner let in early under the start-up exemption must be told that, not told
 // to keep working for a promotion that will not come.
 
+const { clearMinerWallet } = vi.hoisted(() => ({ clearMinerWallet: vi.fn() }));
 vi.mock('../lib/keys', () => ({
+  clearMinerWallet,
   loadMinerWallet: () => ({ accountId: 'miner-me', privateKey: 'priv', publicKey: 'pub' }),
 }));
 
@@ -104,5 +106,45 @@ describe('miner dashboard: tier card', () => {
 
     expect(await screen.findByText('Tier 2')).toBeTruthy();
     expect(screen.getByText(/Keep reviews accurate and never miss jury duty to stay here/)).toBeTruthy();
+  });
+});
+
+// A browser stays signed in after a new network is set up on the same machine.
+// The dashboard used to offer "Register as Miner" to an account this network
+// does not have, and answered the click with the node's raw error.
+describe('miner dashboard: an account this network does not have', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    sessionStorage.clear();
+    serve(1, 0);
+    mockApi.getMinerStatus.mockResolvedValue({ success: true, data: { isMiner: false, miner: null } } as never);
+  });
+  afterEach(() => cleanup());
+
+  const notFound = (pending: boolean) =>
+    Object.assign(new Error('Account not found: miner-me'), { status: 404, code: 'NOT_FOUND', error: { pending } });
+
+  it('says so, shows which account it is, and signs out', async () => {
+    mockApi.getAccount.mockRejectedValue(notFound(false));
+    renderDashboard();
+
+    expect(await screen.findByText(/This network does not know the account/)).toBeTruthy();
+    expect(screen.getByText('miner-me')).toBeTruthy();
+    expect(screen.getByText(/make sure you have its 12 words or its key file/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Register as Miner' })).toBeNull();
+
+    expect(clearMinerWallet).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+    expect(clearMinerWallet).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not say so of an account that waits for its block, or when the node gives another error', async () => {
+    for (const reason of [notFound(true), Object.assign(new Error('busy'), { status: 429, code: 'RATE_LIMITED' })]) {
+      mockApi.getAccount.mockRejectedValue(reason);
+      renderDashboard();
+      expect(await screen.findByRole('button', { name: 'Register as Miner' })).toBeTruthy();
+      expect(screen.queryByText(/This network does not know the account/)).toBeNull();
+      cleanup();
+    }
   });
 });

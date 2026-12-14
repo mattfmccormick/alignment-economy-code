@@ -376,6 +376,52 @@ describe('Phase 44: Polka unlock', () => {
     driver.stop();
   });
 
+  it('votes of an earlier round that arrive during this one free a locked validator at once', () => {
+    const transport = new FakeTransport();
+    const clock = new FakeClock();
+    const driver = new BftDriver({
+      transport,
+      clock,
+      validatorSet: env.set,
+      initialHeight: 1,
+      proposerSeedFor: () => 'polka-seed',
+      localValidator: asLocal(local),
+      onCommit: () => {},
+      timeouts: { propose: 100, prevote: 50, precommit: 50 },
+      timeoutScaling: { proposeStep: 0, prevoteStep: 0, precommitStep: 0 },
+    });
+    driver.start();
+    const all = (kind: Vote['kind'], round: number, blockHash: string | null) => {
+      for (const v of others) {
+        transport.pushVote(
+          signVote({
+            kind, height: 1, round, blockHash,
+            validatorAccountId: v.accountId,
+            validatorPublicKey: v.identity.publicKey,
+            validatorSecretKey: v.identity.secretKey,
+          }),
+        );
+      }
+    };
+    const myPrecommit = (round: number) => transport.votesOut.find((v) => v.kind === 'precommit' && v.round === round)?.blockHash;
+
+    clock.tick(100);
+    all('prevote', 0, HASH_A);
+    assert.equal(myPrecommit(0), HASH_A, 'locked on A');
+    all('precommit', 0, null);
+    assert.equal(driver.getCurrentRound(), 1);
+    clock.tick(100);
+    clock.tick(50);
+    all('precommit', 1, null); // round 1 fails, and this node has not heard that 2/3 prevoted B in it
+    assert.equal(driver.getCurrentRound(), 2);
+    assert.equal(driver.getCurrentLock()?.blockHash, HASH_A);
+
+    all('prevote', 1, HASH_B);
+    all('prevote', 2, HASH_B);
+    assert.equal(myPrecommit(2), HASH_B, 'already in round 2, not one round later');
+    driver.stop();
+  });
+
   it('latestPolka clears on commit (height advance)', () => {
     const transport = new FakeTransport();
     const clock = new FakeClock();

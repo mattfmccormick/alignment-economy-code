@@ -335,7 +335,7 @@ export class RoundController {
   /** Lock carried over from a prior round at this height. */
   private readonly priorLock: LockState | undefined;
   /** Highest-round polka observed at this height in prior rounds. */
-  private readonly priorPolka: PolkaState | undefined;
+  private priorPolka: PolkaState | undefined;
   /** Content-level validation gate (Session 45). Optional. */
   private readonly validateBlockContent:
     | ((blockHash: string, round: number) => { valid: boolean; error?: string })
@@ -389,6 +389,21 @@ export class RoundController {
    */
   getProposalHash(): string | null {
     return this.proposal?.blockHash ?? null;
+  }
+
+  /** The prevotes this round has counted for `blockHash`: the proof behind a lock taken on it. */
+  getPrevotesFor(blockHash: string): Vote[] {
+    return this.prevotes.allVotes().filter((v) => v.blockHash === blockHash);
+  }
+
+  /**
+   * The driver found out about a polka in ANOTHER round at this height (votes
+   * that arrived late, or that a peer sent again). Same rule as the one handed
+   * over at construction: only a newer one replaces it, and it only ever lifts
+   * a lock from an older round (lockBypassedByPolka).
+   */
+  notePriorPolka(polka: PolkaState): void {
+    if (!this.priorPolka || polka.round > this.priorPolka.round) this.priorPolka = polka;
   }
 
   /**

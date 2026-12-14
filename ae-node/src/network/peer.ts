@@ -1,4 +1,5 @@
 import { MAX_MESSAGE_BYTES, MAX_NEW_BLOCK_MESSAGE_BYTES, withoutUnreadBlockFields } from '../core/block-size.js';
+import { MAX_PROPOSER_ROUND } from '../core/consensus/block-vrf.js';
 import WebSocket from 'ws';
 import { EventEmitter } from 'events';
 import { randomBytes } from 'node:crypto';
@@ -7,30 +8,38 @@ import type { PeerInfo, Handshake, NetworkMessage } from './types.js';
 import type { NodeIdentity } from './node-identity.js';
 import { logger } from '../node/logger.js';
 import { blockContentDigest, contentDigest } from './content-digest.js';
+import { isDialable, isLoopback, isUsefulAt, normalizeHost } from './address-book.js';
+
+export { isDialable, normalizeHost };
 
 const HANDSHAKE_REPLAY_WINDOW_SEC = 300; // 5 minutes
 
+/** WebSocket close codes discovery acts on. */
+export const CLOSE_SELF_CONNECTION = 4003;
+export const CLOSE_DUPLICATE = 4005;
+export const CLOSE_FULL = 4010;
+
+/** How long a dial may take to connect, and then to be answered with a handshake. */
+const DIAL_TIMEOUT_MS = 10_000;
+
+/** Places kept for validators and for nodes this one dials: strangers that dial it cannot take them all. */
+const RESERVED_PLACES = 8;
+
+/** Longest name and version a peer may give itself: both are kept, logged and passed on. */
+const MAX_NODE_ID_LENGTH = 128;
+const MAX_VERSION_LENGTH = 64;
+const MAX_NONCE_LENGTH = 64;
+
 /**
- * Strip the IPv4-mapped IPv6 prefix Node reports for IPv4 sockets.
- *
- * A dual-stack listener hands back `::ffff:127.0.0.1` rather than `127.0.0.1`.
- * Left as-is it is neither a usable IPv4 literal nor a legal URL host (IPv6
- * literals need brackets), so `ws://::ffff:127.0.0.1:9302` throws Invalid URL.
- * Unwrapping to the plain IPv4 form is both correct and what an operator
- * expects to see in a log line.
+ * A close reason as it fits in a close frame. ws throws on one over 123 bytes,
+ * and the rest of what the caller was doing (ending a sync, say) was skipped.
  */
-export function normalizeHost(host: string): string {
-  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(host);
-  if (mapped) return mapped[1];
-  return host;
+function closeReason(text: string): string {
+  return Buffer.byteLength(text, 'utf8') <= 123 ? text : text.replace(/[^\x20-\x7e]/g, '?').slice(0, 120) + '...';
 }
 
-/** Can this address actually be dialed? Guards the port-0 case above all. */
-export function isDialable(host: string, port: number): boolean {
-  if (!host) return false;
-  if (!Number.isInteger(port) || port <= 0 || port > 65535) return false;
-  return true;
-}
+/** A peer that left this many pings in a row unanswered is gone, whatever its socket says. */
+export const MAX_UNANSWERED_PINGS = 3;
 
 /**
  * Build a WebSocket URL, bracketing bare IPv6 literals. `ws://::1:9000` is
@@ -58,8 +67,26 @@ export function blockDedupKey(data: unknown): string | undefined {
   const d = data as { hash?: unknown; proposalRound?: unknown } | null;
   if (!d || typeof d.hash !== 'string') return undefined;
   const r = d.proposalRound;
-  if (typeof r === 'number' && Number.isInteger(r) && r >= 0 && r <= 100_000) return `${d.hash}:${r}`;
+  if (typeof r === 'number' && Number.isInteger(r) && r >= 0 && r <= MAX_PROPOSER_ROUND) return `${d.hash}:${r}`;
   return d.hash;
+}
+
+/**
+ * The nonce of a handshake that opens a connection: the time first, so that
+ * both ends agree which of two connections is the newer one (addPeer).
+ */
+function dialNonce(): string {
+  return Date.now().toString(16).padStart(12, '0') + randomBytes(10).toString('hex');
+}
+
+/** Did dialNonce make this one, within the hour? An older version's is random all through. */
+function isRecentDialNonce(nonce: string): boolean {
+  return Math.abs(parseInt(nonce.slice(0, 12), 16) - Date.now()) < 3_600_000;
+}
+
+/** Bytes received over this connection so far. Undefined when it has no socket (any more). */
+function bytesReceived(ws: WebSocket): number | undefined {
+  return (ws as unknown as { _socket?: { bytesRead?: number } | null })._socket?.bytesRead;
 }
 
 /** The node key a proposal or vote says signed it (unchecked), or null when it names none. */
@@ -127,6 +154,15 @@ export const DEFAULT_SIGNER_RATES: Readonly<Record<ConsensusMessageType, GossipR
 };
 
 /**
+ * How often a vote for no block that this node has already had is shown to
+ * consensus again, per signer. Once would do: all it says is that its signer is
+ * still there, which is how validators far apart find each other. A limit,
+ * because unlike votes for a block (consensus-log.ts) not all of these are
+ * kept, and one that is not costs a signature check.
+ */
+const REPEATED_EMPTY_VOTE_RATE: GossipRate = { burst: 5, perSec: 1 };
+
+/**
  * What PeerManager asks the consensus engine about a proposal or vote before
  * passing it on (core/consensus/gossip-gate.ts implements it). `message` is
  * the normalized message, which is what gets handed to listeners and relayed;
@@ -152,8 +188,39 @@ export interface PeerManagerOptions {
    * may send within a minute before it is disconnected.
    */
   invalidMessageLimit?: number;
+  /** Is this the node key of an active validator? Those always find a place (hasRoomFor). Unset: none is. */
+  isValidator?: (publicKey: string) => boolean;
   /** Clock in milliseconds for rate limits and the refused set. Defaults to Date.now. */
   now?: () => number;
+}
+
+/** Tokens in a bucket at `now`. A clock put back adds none, and takes none away. */
+function refilled(b: { tokens: number; at: number }, rate: GossipRate, now: number): number {
+  return Math.min(rate.burst, b.tokens + (Math.max(0, now - b.at) / 1000) * rate.perSec);
+}
+
+/** What the caller of connectToPeer wants to hear about the dial. */
+export interface DialOptions {
+  /** Log a failure at debug level only: this address has been failing for a while. */
+  quiet?: boolean;
+  /**
+   * A node of this network answered with a valid handshake (its key). It may
+   * still turn the connection down as a duplicate, or for want of room.
+   */
+  onAnswer?: (publicKey: string) => void;
+  /** The socket closed, or never opened. */
+  onClosed?: (code: number) => void;
+}
+
+interface Peer {
+  info: PeerInfo;
+  ws: WebSocket;
+  /** Nonce of the handshake this connection was opened with. */
+  nonce: string;
+  /** Pings sent since anything came from this peer. */
+  unansweredPings: number;
+  /** bytesReceived at the last ping. */
+  bytesAtPing: number | undefined;
 }
 
 /**
@@ -183,7 +250,13 @@ export interface PeerManagerOptions {
 export type RelayFn = () => void;
 
 export class PeerManager extends EventEmitter {
-  private peers = new Map<string, { info: PeerInfo; ws: WebSocket }>();
+  /**
+   * Connected peers, by public key. The name a node gives itself (nodeId) is
+   * no key: a validator's is its public account id, and when peers were kept
+   * by it, a stranger that used a restarting validator's name kept the real
+   * one out for as long as it stayed connected.
+   */
+  private peers = new Map<string, Peer>();
   // Dedup sets for gossip relay. Each entry remembers a message we've
   // already received + relayed once, so we don't loop the network.
   // LRU eviction at the cap keeps memory bounded over long uptime.
@@ -202,11 +275,19 @@ export class PeerManager extends EventEmitter {
    * Candidate-block copies seen, per block hash: proposal round, then content
    * digest. A copy is new if its (round, digest) is; the caps stop one hash
    * from being replayed under endless round tags or endless copies.
+   *
+   * Past MAX_ROUNDS_PER_BLOCK rounds a new one is let through every
+   * BLOCK_REPEAT_MS, and the oldest forgotten. A block that 2/3 agreed on can
+   * take more rounds than that to commit, and whoever restarts without it gets
+   * it from a proposer sending it again, perhaps only through this node. The
+   * round is the sender's word, so 16 made-up ones used to end that for good.
+   * Now making them up only gets the block to everyone sooner.
    */
-  private blockVariants = new Map<string, Map<string, Set<string>>>();
+  private blockVariants = new Map<string, { rounds: Map<string, Set<string>>; newestAt: number }>();
   static readonly MAX_BLOCK_HASHES_TRACKED = 1000;
   static readonly MAX_ROUNDS_PER_BLOCK = 16;
   static readonly MAX_COPIES_PER_BLOCK_ROUND = 4;
+  static readonly BLOCK_REPEAT_MS = 15_000;
   /** Gossip token buckets, by `publicKey|type`. Only handshaken peers get one. */
   private buckets = new Map<string, { tokens: number; at: number }>();
   private readonly gossipRates: Partial<Record<NetworkMessage['type'], GossipRate>>;
@@ -237,6 +318,7 @@ export class PeerManager extends EventEmitter {
   static readonly PRE_HANDSHAKE_RATE: GossipRate = { burst: 4, perSec: 0.5 };
   private preHandshakeBuckets = new WeakMap<WebSocket, { tokens: number; at: number }>();
   private readonly now: () => number;
+  private readonly isValidator: (publicKey: string) => boolean;
   private maxPeers: number;
   private nodeId: string;
   private version: string;
@@ -255,13 +337,18 @@ export class PeerManager extends EventEmitter {
   // misbehaving peer while letting an honest node that relayed one bad payload
   // recover on its own. Strikes escalate the duration for a genuinely bad peer.
   private bannedKeys = new Map<string, { until: number; strikes: number }>();
-  // Sockets THIS node opened (outbound dials), as opposed to inbound accepts.
-  // Used only for the deterministic duplicate-connection tiebreak in addPeer.
-  private outboundSockets = new WeakSet<WebSocket>();
+  // Sockets THIS node opened (outbound dials) that have not closed, as opposed
+  // to inbound accepts. Used for the deterministic duplicate-connection
+  // tiebreak in addPeer, and to tell the dialer who answered.
+  private outboundSockets = new Map<WebSocket, { options: DialOptions; nonce: string; answered: boolean }>();
+  /** Port this node accepts connections on, told to peers in the handshake. 0: none known yet. */
+  private listenPort = 0;
+  private listensOnLoopbackOnly = false;
   // Inbound sockets that have connected but not yet completed a handshake, each
-  // with a deadline timer (audit #19). Bounds how many half-open connections an
-  // attacker can hold, and closes any socket that never handshakes.
-  private pendingHandshakes = new Map<WebSocket, ReturnType<typeof setTimeout>>();
+  // with a deadline timer (audit #19) and the address it came from, oldest
+  // first. Bounds how many half-open connections an attacker can hold, and
+  // closes any socket that never handshakes.
+  private pendingHandshakes = new Map<WebSocket, { deadline: ReturnType<typeof setTimeout>; host: string }>();
   private static readonly HANDSHAKE_DEADLINE_MS = 10_000;
   private static readonly MAX_PENDING_HANDSHAKES = 64;
 
@@ -285,6 +372,7 @@ export class PeerManager extends EventEmitter {
     this.signerRates = { ...DEFAULT_SIGNER_RATES, ...options.signerRates };
     this.invalidMessageLimit = options.invalidMessageLimit ?? PeerManager.DEFAULT_INVALID_MESSAGE_LIMIT;
     this.now = options.now ?? (() => Date.now());
+    this.isValidator = options.isValidator ?? (() => false);
     this.identity = identity;
     this.nodeId = nodeId;
     this.version = '0.1.0';
@@ -313,6 +401,30 @@ export class PeerManager extends EventEmitter {
   }
 
   /**
+   * The port this node accepts connections on, so peers can pass it on and
+   * reach this node again themselves. `loopbackOnly`: it listens on this
+   * machine's own address only, so there is no use telling other machines.
+   */
+  setListenPort(port: number, loopbackOnly = false): void {
+    this.listenPort = port;
+    this.listensOnLoopbackOnly = loopbackOnly;
+  }
+
+  /** This node's handshake, as a message for the peer at `host`. */
+  private handshakeMessage(type: 'handshake' | 'handshake_ack', host: string, nonce: string): string {
+    const handshake = buildHandshake(this.identity, {
+      nodeId: this.nodeId,
+      version: this.version,
+      blockHeight: this.blockHeight,
+      networkId: this.networkId,
+      genesisHash: this.genesisHash,
+      nonce,
+      listenPort: this.listensOnLoopbackOnly && !isLoopback(host) ? 0 : this.listenPort,
+    });
+    return createMessage(type, handshake, this.nodeId, this.identity);
+  }
+
+  /**
    * Update a connected peer's advertised block height from a height-bearing
    * message (e.g. a gossiped block). The handshake captures a peer's height
    * exactly once; without this, a peer that advances after we connect looks
@@ -320,9 +432,9 @@ export class PeerManager extends EventEmitter {
    * has moved ahead. publicKey-gated and monotonic so a peer can't spoof
    * another's height or roll one backward.
    */
-  recordPeerHeight(senderId: string, publicKey: string, height: number): void {
-    const peer = this.peers.get(senderId);
-    if (peer && peer.info.publicKey === publicKey && height > peer.info.blockHeight) {
+  recordPeerHeight(publicKey: string, height: number): void {
+    const peer = this.peers.get(publicKey);
+    if (peer && height > peer.info.blockHeight) {
       peer.info.blockHeight = height;
       peer.info.lastSeen = Math.floor(Date.now() / 1000);
     }
@@ -334,9 +446,9 @@ export class PeerManager extends EventEmitter {
    * to give: an empty or short reply, or none at all. Left in place, the claim
    * would make sync pick the same peer forever while honest peers sat idle.
    */
-  resetPeerHeight(senderId: string, publicKey: string, height: number): void {
-    const peer = this.peers.get(senderId);
-    if (peer && peer.info.publicKey === publicKey && height < peer.info.blockHeight) {
+  resetPeerHeight(publicKey: string, height: number): void {
+    const peer = this.peers.get(publicKey);
+    if (peer && height < peer.info.blockHeight) {
       peer.info.blockHeight = Math.max(0, height);
     }
   }
@@ -355,12 +467,11 @@ export class PeerManager extends EventEmitter {
     );
     this.bannedKeys.set(publicKey, { until: Date.now() + duration, strikes });
     // Disconnect any open connection from this key.
-    for (const [id, peer] of this.peers) {
-      if (peer.info.publicKey === publicKey) {
-        peer.ws.close(4002, reason ?? 'banned');
-        peer.info.status = 'disconnected';
-        this.peers.delete(id);
-      }
+    const peer = this.peers.get(publicKey);
+    if (peer) {
+      peer.ws.close(4002, closeReason(reason ?? 'banned'));
+      peer.info.status = 'disconnected';
+      this.peers.delete(publicKey);
     }
     this.emit('peer:banned', { publicKey, reason });
   }
@@ -388,7 +499,7 @@ export class PeerManager extends EventEmitter {
       .map(([k]) => k);
   }
 
-  connectToPeer(host: string, port: number): void {
+  connectToPeer(host: string, port: number, options: DialOptions = {}): void {
     if (!isDialable(host, port)) {
       // Almost always port 0, which is what an inbound peer's socket reports
       // as its source port. That is an ephemeral client port, not the port the
@@ -396,53 +507,50 @@ export class PeerManager extends EventEmitter {
       // stops a dead address from consuming a reconnect slot every interval
       // while real peers go unconnected.
       logger.debug('p2p', `skipping undialable peer address ${host}:${port}`);
+      options.onClosed?.(0);
       return;
     }
 
     const url = peerUrl(host, port);
+    const complain = (msg: string): void => (options.quiet ? logger.debug('p2p', msg) : logger.warn('p2p', msg));
 
     try {
       // The same message limit as inbound sockets (node.ts): ws would
       // otherwise accept 100 MiB on the sockets this node dials.
-      const ws = new WebSocket(url, { maxPayload: MAX_MESSAGE_BYTES });
-      this.outboundSockets.add(ws);
+      const ws = new WebSocket(url, { maxPayload: MAX_MESSAGE_BYTES, handshakeTimeout: DIAL_TIMEOUT_MS });
+      const dial = { options, nonce: dialNonce(), answered: false };
+      this.outboundSockets.set(ws, dial);
+      let deadline: ReturnType<typeof setTimeout> | undefined;
 
       ws.on('open', () => {
-        const handshake = buildHandshake(this.identity, {
-          nodeId: this.nodeId,
-          version: this.version,
-          blockHeight: this.blockHeight,
-          networkId: this.networkId,
-          genesisHash: this.genesisHash,
-          nonce: randomBytes(16).toString('hex'),
-        });
-        ws.send(createMessage('handshake', handshake, this.nodeId, this.identity));
+        ws.send(this.handshakeMessage('handshake', host, dial.nonce));
+        // Something that takes the connection and never answers is no peer.
+        deadline = setTimeout(() => {
+          if (!this.isAuthenticatedSocket(ws)) ws.terminate();
+        }, DIAL_TIMEOUT_MS);
       });
 
       ws.on('message', (data) => this.onRawMessage(ws, data, host, port));
 
-      // Track whether the close that follows is from a peer that completed
-      // the handshake (peer in this.peers) or from a connection that never
-      // got that far. The latter is what we want to surface — it's the only
-      // signal an operator gets when seed connections silently fail. close
-      // codes 4000-4004 carry the validateHandshake reason; lower codes
-      // (1006 abnormal closure) usually mean the dial itself failed.
+      // Track whether the close that follows is from a node that completed
+      // the handshake or from a connection that never got that far. The latter
+      // is what we want to surface — it's the only signal an operator gets
+      // when seed connections silently fail. close codes 4000-4004 carry the
+      // validateHandshake reason; lower codes (1006 abnormal closure) usually
+      // mean the dial itself failed. Discovery says so when it was ourselves.
+      //
+      // The peer is found by its socket, not its address: the same peer may be
+      // connected at this address over another socket (a duplicate that lost
+      // the tiebreak closes while the one that won stays).
       ws.on('close', (code, reasonBuf) => {
-        let knownPeer = false;
-        for (const [id, peer] of this.peers) {
-          if (peer.info.host === host && peer.info.port === port) {
-            peer.info.status = 'disconnected';
-            this.emit('peer:disconnected', peer.info);
-            this.peers.delete(id);
-            knownPeer = true;
-            logger.info('p2p', `peer disconnected ${id.slice(0, 10)}… (${host}:${port}); ${this.peers.size} peer(s) left`);
-            break;
-          }
-        }
-        if (!knownPeer) {
+        clearTimeout(deadline);
+        this.dropPeerOf(ws);
+        this.outboundSockets.delete(ws);
+        if (!dial.answered && code !== CLOSE_SELF_CONNECTION) {
           const reason = reasonBuf?.toString() || '(no reason)';
-          logger.warn('p2p', `outbound connect to ${host}:${port} closed before handshake (code=${code}, reason=${reason})`);
+          complain(`outbound connect to ${host}:${port} closed before handshake (code=${code}, reason=${reason})`);
         }
+        options.onClosed?.(code);
       });
 
       ws.on('error', (err) => {
@@ -450,26 +558,69 @@ export class PeerManager extends EventEmitter {
         // dial error here (ECONNREFUSED, ENOTFOUND, etc.) so operators
         // can tell "wrong port" from "handshake rejected."
         const msg = err instanceof Error ? err.message : String(err);
-        logger.warn('p2p', `outbound connect error to ${host}:${port}: ${msg}`);
+        complain(`outbound connect error to ${host}:${port}: ${msg}`);
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      logger.warn('p2p', `outbound connect threw for ${host}:${port}: ${msg}`);
+      complain(`outbound connect threw for ${host}:${port}: ${msg}`);
+      options.onClosed?.(0);
     }
   }
 
-  handleIncomingConnection(ws: WebSocket, remoteAddress: string): void {
-    // Reject if too many half-open connections are already pending (audit #19).
-    // A socket that has not handshaken consumes memory and a signature-verify
-    // slot; without a cap an attacker could open thousands and hold them.
-    if (this.pendingHandshakes.size >= PeerManager.MAX_PENDING_HANDSHAKES) {
-      try {
-        ws.close(4006, 'too many pending connections');
-      } catch {
-        /* already closing */
-      }
+  /** Forget the peer connected over this socket, if there is one. */
+  private dropPeerOf(ws: WebSocket): void {
+    for (const [publicKey, peer] of this.peers) {
+      if (peer.ws !== ws) continue;
+      peer.info.status = 'disconnected';
+      this.peers.delete(publicKey);
+      logger.info(
+        'p2p',
+        `peer disconnected ${peer.info.id.slice(0, 10)}… (${peer.info.host}:${peer.info.port}); ${this.peers.size} peer(s) left`,
+      );
+      this.emit('peer:disconnected', peer.info);
       return;
     }
+  }
+
+  /**
+   * Ping every peer, and drop those that nothing came from for several pings:
+   * no bytes at all, since on a slow line one large message (a batch of
+   * blocks) can take minutes, and the answer to a ping waits behind it. A machine that lost power or its network says no goodbye: its
+   * socket can look open for a quarter of an hour, and meanwhile the same
+   * machine, back at another address, was turned away as a duplicate. Counted
+   * in pings rather than seconds, so a node that was itself asleep or busy
+   * does not drop everyone when it comes to.
+   */
+  pingPeers(): void {
+    for (const peer of [...this.peers.values()]) {
+      const bytes = bytesReceived(peer.ws);
+      if (bytes !== peer.bytesAtPing) peer.unansweredPings = 0;
+      peer.bytesAtPing = bytes;
+      if (peer.unansweredPings < MAX_UNANSWERED_PINGS) {
+        peer.unansweredPings++;
+        continue;
+      }
+      logger.info('p2p', `peer ${peer.info.id.slice(0, 10)}… does not answer; closing the connection`);
+      this.dropPeerOf(peer.ws);
+      peer.ws.terminate();
+    }
+    this.broadcast('ping', null);
+  }
+
+  handleIncomingConnection(ws: WebSocket, remoteAddress: string): void {
+    const host = normalizeHost(remoteAddress);
+    // A frame the socket refuses (over MAX_MESSAGE_BYTES, or malformed) is
+    // reported here, and the socket closes. With no listener the error is
+    // thrown instead, and the CLI exits on an uncaught exception: one peer
+    // sending one bad frame took the node down. So before anything else.
+    ws.on('error', (err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      logger.warn('p2p', `inbound socket error from ${host}: ${msg}`);
+    });
+    // A socket that has not handshaken consumes memory and a signature-verify
+    // slot; without a cap an attacker could open thousands and hold them
+    // (audit #19).
+    if (this.pendingHandshakes.size >= PeerManager.MAX_PENDING_HANDSHAKES) this.dropOnePending();
     // Arm a deadline: if this socket has not become a peer (completed a
     // handshake) in time, close it. Cleared in addPeer on success and in the
     // close handler below.
@@ -484,39 +635,41 @@ export class PeerManager extends EventEmitter {
         }
       }
     }, PeerManager.HANDSHAKE_DEADLINE_MS);
-    this.pendingHandshakes.set(ws, deadline);
+    this.pendingHandshakes.set(ws, { deadline, host });
     // Port 0 is deliberate and means "we do not know this peer's listen port."
     // The socket's source port is an ephemeral client port, not something any
-    // node can dial. isDialable() keeps such entries out of both the dial path
-    // and the gossiped peer list; the connection itself works fine either way,
-    // since it is already open and bidirectional.
-    const host = normalizeHost(remoteAddress);
+    // node can dial. The handshake says where the peer does listen
+    // (addPeer); from one that does not say, isDialable() keeps the entry out
+    // of both the dial path and the gossiped peer list, and the connection
+    // itself works fine either way, since it is already open and bidirectional.
     ws.on('message', (data) => this.onRawMessage(ws, data, host, 0));
-    // A frame the socket refuses (over MAX_MESSAGE_BYTES, or malformed) is
-    // reported here, and the socket closes. With no listener the error was
-    // thrown instead, and the CLI exits on an uncaught exception: one peer
-    // sending one oversized message took the node down.
-    ws.on('error', (err) => {
-      const msg = err instanceof Error ? err.message : String(err);
-      logger.warn('p2p', `inbound socket error from ${host}: ${msg}`);
-    });
-
     ws.on('close', () => {
-      const pendingTimer = this.pendingHandshakes.get(ws);
-      if (pendingTimer) {
-        clearTimeout(pendingTimer);
-        this.pendingHandshakes.delete(ws);
-      }
-      for (const [id, peer] of this.peers) {
-        if (peer.ws === ws) {
-          peer.info.status = 'disconnected';
-          this.emit('peer:disconnected', peer.info);
-          this.peers.delete(id);
-          logger.info('p2p', `peer disconnected ${id.slice(0, 10)}…; ${this.peers.size} peer(s) left`);
-          break;
-        }
-      }
+      this.noLongerPending(ws);
+      this.dropPeerOf(ws);
     });
+  }
+
+  private noLongerPending(ws: WebSocket): void {
+    clearTimeout(this.pendingHandshakes.get(ws)?.deadline);
+    this.pendingHandshakes.delete(ws);
+  }
+
+  /**
+   * Make room among the sockets waiting for their handshake: the oldest one of
+   * the address that has the most. A real node is done within a second.
+   * Turning the new one away instead meant that 64 silent connections, opened
+   * again every ten seconds, kept every other node out.
+   */
+  private dropOnePending(): void {
+    const count = new Map<string, number>();
+    for (const { host } of this.pendingHandshakes.values()) count.set(host, (count.get(host) ?? 0) + 1);
+    const most = Math.max(...count.values());
+    for (const [ws, { host }] of this.pendingHandshakes) {
+      if (count.get(host) !== most) continue;
+      this.noLongerPending(ws);
+      ws.terminate();
+      return;
+    }
   }
 
   /**
@@ -526,6 +679,7 @@ export class PeerManager extends EventEmitter {
    * nothing but a handshake is answered before one completes anyway.
    */
   private onRawMessage(ws: WebSocket, data: WebSocket.RawData, host: string, port: number): void {
+    if (ws.readyState !== WebSocket.OPEN) return; // we closed it already
     if (!this.isAuthenticatedSocket(ws)) {
       let b = this.preHandshakeBuckets.get(ws);
       const now = this.now();
@@ -534,7 +688,7 @@ export class PeerManager extends EventEmitter {
         b = { tokens: rate.burst, at: now };
         this.preHandshakeBuckets.set(ws, b);
       } else {
-        b.tokens = Math.min(rate.burst, b.tokens + ((now - b.at) / 1000) * rate.perSec);
+        b.tokens = refilled(b, rate, now);
         b.at = now;
       }
       if (b.tokens < 1) {
@@ -549,7 +703,14 @@ export class PeerManager extends EventEmitter {
     }
     const text = data.toString();
     const msg = parseMessage(text);
+    if (msg) this.noteAlive(ws);
     if (msg) this.handleMessage(msg, ws, host, port, Buffer.isBuffer(data) ? data.length : Buffer.byteLength(text, 'utf8'));
+  }
+
+  private noteAlive(ws: WebSocket): void {
+    for (const peer of this.peers.values()) {
+      if (peer.ws === ws) peer.unansweredPings = 0;
+    }
   }
 
   /** `rawBytes`: the message's size on the wire, when known (else measured where needed). */
@@ -580,36 +741,44 @@ export class PeerManager extends EventEmitter {
 
     switch (msg.type) {
       case 'handshake': {
+        // One per connection, and from the side that opened it. One socket
+        // used to be able to sign in as twenty nodes and take every place.
+        if (this.outboundSockets.has(ws) || this.isAuthenticatedSocket(ws)) return;
         const hs = msg.data as Handshake;
         if (!this.validateHandshake(hs, msg.publicKey, ws)) return;
 
-        this.addPeer(hs, host, port, ws);
-
-        const ackHs = buildHandshake(this.identity, {
-          nodeId: this.nodeId,
-          version: this.version,
-          blockHeight: this.blockHeight,
-          networkId: this.networkId,
-          genesisHash: this.genesisHash,
-          nonce: randomBytes(16).toString('hex'),
-        });
-        ws.send(createMessage('handshake_ack', ackHs, this.nodeId, this.identity));
-        this.emit('peer:connected', this.peers.get(hs.nodeId)?.info);
+        // Answer first, also when this connection will not be kept: the dialer
+        // learns who is at this address and does not dial it again and again.
+        ws.send(this.handshakeMessage('handshake_ack', host, randomBytes(16).toString('hex')));
+        if (!this.hasRoomFor(hs.publicKey, false)) {
+          // No room, but point it at nodes that may have some. It used to be
+          // left on an open connection that nothing went over.
+          this.sendToWs(ws, 'peers', this.getPeerList(host));
+          ws.close(CLOSE_FULL, 'no room for another peer');
+          return;
+        }
+        this.addPeer(hs, host, port, ws, hs.nonce);
         break;
       }
       case 'handshake_ack': {
+        const dial = this.outboundSockets.get(ws);
+        if (!dial || dial.answered) return;
         const hs = msg.data as Handshake;
         if (!this.validateHandshake(hs, msg.publicKey, ws)) return;
-        this.addPeer(hs, host, port, ws);
-        this.emit('peer:connected', this.peers.get(hs.nodeId)?.info);
+        dial.answered = true;
+        dial.options.onAnswer?.(hs.publicKey);
+        if (!this.hasRoomFor(hs.publicKey, true)) {
+          ws.close(CLOSE_FULL, 'no room for another peer');
+          return;
+        }
+        this.addPeer(hs, host, port, ws, dial.nonce);
         break;
       }
       case 'get_peers': {
         // Only to a peer that completed a handshake: each answer is signed
         // (CPU), and the list is this node's topology.
         if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
-        const peerList = this.getPeerList();
-        ws.send(createMessage('peers', peerList, this.nodeId, this.identity));
+        this.sendToWs(ws, 'peers', this.getPeerList(host, msg.publicKey));
         break;
       }
       case 'peers': {
@@ -634,9 +803,10 @@ export class PeerManager extends EventEmitter {
               Number.isInteger((pp as { port: number }).port) &&
               (pp as { port: number }).port > 0 &&
               (pp as { port: number }).port <= 65535 &&
-              typeof (pp as { nodeId?: unknown }).nodeId === 'string',
+              typeof (pp as { nodeId?: unknown }).nodeId === 'string' &&
+              isUsefulAt(host, (pp as { host: string }).host),
           );
-        this.emit('peers:discovered', peerList);
+        this.emit('peers:discovered', peerList, msg.publicKey);
         break;
       }
       case 'new_block': {
@@ -678,7 +848,7 @@ export class PeerManager extends EventEmitter {
           if (relayed) return;
           relayed = true;
           this.recordBlockVariant(variant);
-          this.relayGossip('new_block', data, msg.senderId);
+          this.relayGossip('new_block', data, msg.publicKey);
         };
         const reportInvalid = (reason: string) => this.recordInvalid(msg.publicKey, ws, 'new_block', reason);
         this.emit('block:received', data, msg.senderId, msg.publicKey, relay, reportInvalid);
@@ -805,8 +975,8 @@ export class PeerManager extends EventEmitter {
         break;
       }
       case 'pong': {
-        const peer = this.peers.get(msg.senderId);
-        if (peer && peer.info.publicKey === msg.publicKey) {
+        const peer = this.peers.get(msg.publicKey);
+        if (peer?.ws === ws) {
           peer.info.lastSeen = Math.floor(Date.now() / 1000);
         }
         break;
@@ -816,6 +986,9 @@ export class PeerManager extends EventEmitter {
 
   /**
    * Defense-in-depth checks for an incoming handshake:
+   *   - every field this node uses has the type and size it should: a nodeId
+   *     that was a number got past the signature check, and the first use of
+   *     it as a string, in a timer or a close handler, ended the process
    *   - signature verifies against embedded publicKey
    *   - timestamp is within the replay window
    *   - genesis hash matches ours
@@ -829,12 +1002,27 @@ export class PeerManager extends EventEmitter {
       ws.close(4000, 'malformed handshake');
       return false;
     }
+    const wellFormed =
+      typeof hs.nodeId === 'string' &&
+      hs.nodeId.length <= MAX_NODE_ID_LENGTH &&
+      typeof hs.version === 'string' &&
+      hs.version.length <= MAX_VERSION_LENGTH &&
+      typeof hs.nonce === 'string' &&
+      hs.nonce.length <= MAX_NONCE_LENGTH &&
+      typeof hs.publicKey === 'string' &&
+      /^[0-9a-f]{64}$/.test(hs.publicKey) &&
+      Number.isSafeInteger(hs.blockHeight) &&
+      hs.blockHeight >= 0;
+    if (!wellFormed) {
+      ws.close(4000, 'malformed handshake');
+      return false;
+    }
     if (hs.publicKey !== envelopePublicKey) {
       ws.close(4001, 'handshake publicKey mismatch');
       return false;
     }
     if (hs.publicKey === this.identity.publicKey) {
-      ws.close(4003, 'self-connection');
+      ws.close(CLOSE_SELF_CONNECTION, 'self-connection');
       return false;
     }
     if (this.isBanned(hs.publicKey)) {
@@ -853,7 +1041,7 @@ export class PeerManager extends EventEmitter {
     if (hs.networkId !== this.networkId) {
       ws.close(
         4001,
-        `network mismatch: peer is on "${hs.networkId}", we are on "${this.networkId}"`,
+        closeReason(`network mismatch: peer is on "${hs.networkId}", we are on "${this.networkId}"`),
       );
       return false;
     }
@@ -864,18 +1052,41 @@ export class PeerManager extends EventEmitter {
     return true;
   }
 
+  /** A node that dialed us and is no validator: anyone can come with any number of those. */
+  private isStranger(peer: Peer): boolean {
+    return !this.outboundSockets.has(peer.ws) && !this.isValidator(peer.info.publicKey);
+  }
+
+  /**
+   * Is there a place for this node? Strangers get at most those that are not
+   * reserved. A validator takes a stranger's place when there is no other: its
+   * votes are what the chain runs on.
+   */
+  private hasRoomFor(publicKey: string, weDialed: boolean): boolean {
+    if (this.peers.has(publicKey)) return true;
+    const free = this.peers.size < this.maxPeers;
+    if (free && weDialed) return true;
+    const validator = this.isValidator(publicKey);
+    if (free && validator) return true;
+    const strangers = [...this.peers.values()].filter((p) => this.isStranger(p));
+    if (!validator) {
+      const reserved = Math.min(RESERVED_PLACES, Math.floor(this.maxPeers / 2));
+      return free && strangers.length < this.maxPeers - reserved;
+    }
+    const last = strangers.at(-1);
+    if (!last) return false;
+    this.dropPeerOf(last.ws);
+    last.ws.close(CLOSE_FULL, 'making room for a validator');
+    return true;
+  }
+
   /**
    * For non-handshake messages, confirm the sender's publicKey matches a peer
    * we've already shaken hands with on this WebSocket. This prevents a peer
    * from impersonating someone else after the handshake.
    */
   private isAuthenticatedSender(publicKey: string, ws: WebSocket): boolean {
-    for (const peer of this.peers.values()) {
-      if (peer.ws === ws) {
-        return peer.info.publicKey === publicKey;
-      }
-    }
-    return false;
+    return this.peers.get(publicKey)?.ws === ws;
   }
 
   /** True once this socket belongs to a peer that completed a handshake. */
@@ -886,35 +1097,25 @@ export class PeerManager extends EventEmitter {
     return false;
   }
 
-  private addPeer(hs: Handshake, host: string, port: number, ws: WebSocket): void {
-    if (hs.publicKey === this.identity.publicKey) return; // don't add self
-
-    // If a different connection already claims this nodeId with a different
-    // publicKey, prefer the existing one (first-claim wins for a given nodeId
-    // string within a session). The publicKey is the durable identity.
-    const existing = this.peers.get(hs.nodeId);
-    if (existing && existing.info.publicKey !== hs.publicKey) {
-      ws.close(4004, 'nodeId already claimed by different key');
-      return;
-    }
-
-    if (this.peers.size >= this.maxPeers && !this.peers.has(hs.nodeId)) return;
+  /**
+   * Register a peer that passed validateHandshake, unless there is a better
+   * connection to the same node already.
+   *
+   * `dialedPort` is 0 for a peer that dialed us: where it listens is what its
+   * handshake says (a claim about its own address only, `host`). `nonce`: of
+   * the handshake that opened this connection.
+   */
+  private addPeer(hs: Handshake, host: string, dialedPort: number, ws: WebSocket, nonce: string): void {
+    const port = dialedPort || (isDialable(host, hs.listenPort ?? 0) ? hs.listenPort! : 0);
+    const existing = this.peers.get(hs.publicKey);
 
     // Close the socket we are about to replace.
     //
     // This map.set silently dropped the previous WebSocket: the entry was
     // overwritten but the old TCP connection stayed ESTABLISHED forever, so
     // every reconnect leaked one. Measured on a real two-machine network — 33
-    // live connections between two nodes and still climbing — because discovery
-    // redials a peer it cannot tell it is already connected to. An inbound peer
-    // is recorded with its ephemeral source port (…:54073), which never matches
-    // the configured seed address (…:9000), so maintainConnections' "already
-    // connected" check misses every time.
-    //
-    // Fixing the redial itself needs the handshake to advertise a listen port,
-    // which changes the signed bytes. Closing the replaced socket is the half
-    // that stops the harm: it caps live connections at one per peer no matter
-    // how often we redial.
+    // live connections between two nodes and still climbing. Closing the
+    // replaced socket caps live connections at one per peer.
     if (existing && existing.ws !== ws) {
       // Deterministic duplicate-connection tiebreak (audit #22).
       //
@@ -931,22 +1132,29 @@ export class PeerManager extends EventEmitter {
       // The socket to KEEP is outbound-on-my-side iff I am the intended dialer.
       const keepOutbound = iAmDialer;
       let keepNew: boolean;
-      if (newIsOutbound !== existingIsOutbound) {
+      if (existing.unansweredPings >= 2) {
+        // The old connection has gone quiet: most likely the machine restarted
+        // or changed networks and this is it coming back.
+        keepNew = true;
+      } else if (newIsOutbound !== existingIsOutbound) {
         keepNew = newIsOutbound === keepOutbound;
       } else {
-        // Same direction on both (unusual) - fall back to keeping the newer.
-        keepNew = true;
+        // Same direction on both: one node dialed twice, at two addresses of
+        // the other or because it restarted. Keep the one dialed later, which
+        // is in the nonce. The one that ARRIVED later can be another one at
+        // each end, and then each closed the connection the other had kept.
+        keepNew = !isRecentDialNonce(existing.nonce) || !isRecentDialNonce(nonce) || nonce >= existing.nonce;
       }
       if (keepNew) {
         try {
-          existing.ws.close(4005, 'replaced by newer connection');
+          existing.ws.close(CLOSE_DUPLICATE, 'replaced by newer connection');
         } catch {
           /* already closing */
         }
       } else {
         // Keep the existing socket; drop the new one and do not re-register.
         try {
-          ws.close(4005, 'duplicate connection; keeping existing');
+          ws.close(CLOSE_DUPLICATE, 'duplicate connection; keeping existing');
         } catch {
           /* already closing */
         }
@@ -955,14 +1163,9 @@ export class PeerManager extends EventEmitter {
     }
 
     // Handshake completed for this socket - clear its deadline (audit #19).
-    const pendingTimer = this.pendingHandshakes.get(ws);
-    if (pendingTimer) {
-      clearTimeout(pendingTimer);
-      this.pendingHandshakes.delete(ws);
-    }
+    this.noLongerPending(ws);
 
-    const isNew = !this.peers.has(hs.nodeId);
-    this.peers.set(hs.nodeId, {
+    this.peers.set(hs.publicKey, {
       info: {
         id: hs.nodeId,
         publicKey: hs.publicKey,
@@ -974,25 +1177,30 @@ export class PeerManager extends EventEmitter {
         version: hs.version,
       },
       ws,
+      nonce,
+      unansweredPings: 0,
+      bytesAtPing: undefined,
     });
     // Log the mesh forming. Before this, whether two nodes had actually
     // connected was invisible, so a network that never peered looked identical
     // to one stuck in consensus.
-    if (isNew) {
+    if (!existing) {
       logger.info(
         'p2p',
         `peer connected ${hs.nodeId.slice(0, 10)}… (${host}:${port}, height ${hs.blockHeight}); ${this.peers.size} peer(s) total`,
       );
     }
+    this.emit('peer:connected', this.peers.get(hs.publicKey)?.info);
   }
 
-  broadcast(type: NetworkMessage['type'], data: unknown, excludeId?: string): void {
+  /** Send to every peer, except the one with the key `except`. */
+  broadcast(type: NetworkMessage['type'], data: unknown, except?: string): void {
     // Remember what we send, so a peer relaying it back is not news to us.
     this.markOwnGossip(type, data);
     const msg = createMessage(type, data, this.nodeId, this.identity);
     if (!this.fitsInMessage(msg, type)) return;
-    for (const [id, peer] of this.peers) {
-      if (id === excludeId) continue;
+    for (const [publicKey, peer] of this.peers) {
+      if (publicKey === except) continue;
       if (peer.ws.readyState === WebSocket.OPEN) {
         peer.ws.send(msg);
       }
@@ -1062,7 +1270,7 @@ export class PeerManager extends EventEmitter {
       relayed = true;
       if (digest !== undefined) this.remember(accepted, digest, cap);
       if (refusedKey !== undefined) this.refused.delete(refusedKey);
-      this.relayGossip(type, msg.data, msg.senderId);
+      this.relayGossip(type, msg.data, msg.publicKey);
     };
     this.emit(event, msg.data, msg.senderId, msg.publicKey, relay);
     if (!relayed && refusedKey !== undefined) this.noteRefused(refusedKey);
@@ -1081,33 +1289,41 @@ export class PeerManager extends EventEmitter {
 
   /**
    * True unless this candidate-block copy was already accepted, or accepting
-   * it would pass the caps (MAX_ROUNDS_PER_BLOCK round tags per hash,
-   * MAX_COPIES_PER_BLOCK_ROUND copies per round tag).
+   * it would pass the caps (MAX_ROUNDS_PER_BLOCK round tags per hash, then one
+   * per BLOCK_REPEAT_MS; MAX_COPIES_PER_BLOCK_ROUND copies per round tag).
    */
   private blockVariantIsNew(v: { hash: string; roundKey: string; digest: string }): boolean {
-    const rounds = this.blockVariants.get(v.hash);
-    if (!rounds) return true;
-    const copies = rounds.get(v.roundKey);
-    if (!copies) return rounds.size < PeerManager.MAX_ROUNDS_PER_BLOCK;
+    const seen = this.blockVariants.get(v.hash);
+    if (!seen) return true;
+    const copies = seen.rounds.get(v.roundKey);
+    if (!copies) return seen.rounds.size < PeerManager.MAX_ROUNDS_PER_BLOCK || this.mayRepeat(seen);
     return !copies.has(v.digest) && copies.size < PeerManager.MAX_COPIES_PER_BLOCK_ROUND;
+  }
+
+  private mayRepeat(seen: { newestAt: number }): boolean {
+    return Math.abs(this.now() - seen.newestAt) >= PeerManager.BLOCK_REPEAT_MS;
   }
 
   /** Record an accepted (or originated) candidate-block copy, within the caps. */
   private recordBlockVariant(v: { hash: string; roundKey: string; digest: string }): void {
-    let rounds = this.blockVariants.get(v.hash);
-    if (!rounds) {
-      rounds = new Map();
-      this.blockVariants.set(v.hash, rounds);
+    let seen = this.blockVariants.get(v.hash);
+    if (!seen) {
+      seen = { rounds: new Map(), newestAt: this.now() };
+      this.blockVariants.set(v.hash, seen);
       if (this.blockVariants.size > PeerManager.MAX_BLOCK_HASHES_TRACKED) {
         const oldest = this.blockVariants.keys().next().value;
         if (oldest !== undefined) this.blockVariants.delete(oldest);
       }
     }
-    let copies = rounds.get(v.roundKey);
+    let copies = seen.rounds.get(v.roundKey);
     if (!copies) {
-      if (rounds.size >= PeerManager.MAX_ROUNDS_PER_BLOCK) return;
+      if (seen.rounds.size >= PeerManager.MAX_ROUNDS_PER_BLOCK) {
+        if (!this.mayRepeat(seen)) return;
+        seen.rounds.delete(seen.rounds.keys().next().value!);
+      }
       copies = new Set();
-      rounds.set(v.roundKey, copies);
+      seen.rounds.set(v.roundKey, copies);
+      seen.newestAt = this.now();
     }
     if (copies.size < PeerManager.MAX_COPIES_PER_BLOCK_ROUND) copies.add(v.digest);
   }
@@ -1117,8 +1333,9 @@ export class PeerManager extends EventEmitter {
    * this type was taken in withinRate, before any work, so a peer cannot make
    * this node check junk without limit. Then:
    *
-   *   - a copy already accepted: dropped, the token given back (honest peers
-   *     each pass on every message once; duplicates are not their fault);
+   *   - a copy already accepted: not passed on, the token given back (honest
+   *     peers each pass on every message once; duplicates are not their
+   *     fault). Listeners see a vote again: cheap, they drop what they hold;
    *   - no gate installed: handed to listeners, never relayed;
    *   - refused by the gate: dropped, the token stays spent, and a provably
    *     invalid one counts toward disconnecting the peer (recordInvalid);
@@ -1140,12 +1357,32 @@ export class PeerManager extends EventEmitter {
    * on) and never on a faulty validator's flood (that is the signer's budget).
    */
   private handleConsensusGossip(type: ConsensusMessageType, msg: NetworkMessage, ws: WebSocket): void {
+    // A peer that votes on block N itself has block N-1. Catch-up sync must
+    // know that even when the peer proposes nothing: with too few validators
+    // around, no candidate block goes out at all, and a node that missed the
+    // last commit waited for its votes at the old height while its peer waited
+    // at the new one, for good. Only the peer's own claim, like the height in
+    // its handshake; a made-up one costs it its turn as a sync source.
+    const height = (msg.data as { height?: unknown } | null)?.height;
+    if (claimedConsensusSigner(type, msg.data) === msg.publicKey && Number.isSafeInteger(height) && (height as number) > 1) {
+      this.recordPeerHeight(msg.publicKey, (height as number) - 1);
+    }
     const event = `${type}:received`;
     const seen = type === 'proposal' ? this.seenProposals : this.seenVotes;
     const cap = type === 'proposal' ? 1000 : 5000;
     const rawKey = this.contentKey(msg.data);
     if (rawKey !== undefined && seen.has(rawKey)) {
       this.refundToken(msg.publicKey, type);
+      // Not passed on again, but consensus may want a vote for a block that it
+      // could not use the first time (consensus-log.ts), and any vote says that
+      // its signer is still there (routeVote in bft-driver.ts).
+      if (type !== 'proposal') {
+        const empty = (msg.data as { blockHash?: unknown }).blockHash === null;
+        const again = `${claimedConsensusSigner(type, msg.data)}|again`;
+        if (!empty || this.takeToken(this.signerBuckets, again, REPEATED_EMPTY_VOTE_RATE)) {
+          this.emit(event, msg.data, msg.senderId, msg.publicKey);
+        }
+      }
       return;
     }
     const gate = this.consensusAdmission;
@@ -1175,7 +1412,7 @@ export class PeerManager extends EventEmitter {
     this.refundToken(msg.publicKey, type);
     if (key !== undefined) this.remember(seen, key, cap);
     this.emit(event, verdict.message, msg.senderId, msg.publicKey);
-    this.relayGossip(type, verdict.message, msg.senderId);
+    this.relayGossip(type, verdict.message, msg.publicKey);
   }
 
   /**
@@ -1208,10 +1445,10 @@ export class PeerManager extends EventEmitter {
       'p2p',
       `disconnecting ${publicKey.slice(0, 10)}…: ${s.count} invalid messages in a minute (last: ${type}, ${reason})`,
     );
-    for (const [id, peer] of this.peers) {
-      if (peer.info.publicKey !== publicKey) continue;
+    const peer = this.peers.get(publicKey);
+    if (peer) {
       peer.info.status = 'disconnected';
-      this.peers.delete(id);
+      this.peers.delete(publicKey);
       this.emit('peer:disconnected', peer.info);
       if (peer.ws !== ws) {
         try {
@@ -1279,7 +1516,7 @@ export class PeerManager extends EventEmitter {
       b = { tokens: rate.burst, at: now };
       map.set(key, b);
     } else {
-      b.tokens = Math.min(rate.burst, b.tokens + ((now - b.at) / 1000) * rate.perSec);
+      b.tokens = refilled(b, rate, now);
       b.at = now;
     }
     if (b.tokens < 1) return false;
@@ -1291,8 +1528,7 @@ export class PeerManager extends EventEmitter {
   private signerOverBudget(key: string, rate: GossipRate): boolean {
     const b = this.signerBuckets.get(key);
     if (!b) return false;
-    const tokens = Math.min(rate.burst, b.tokens + ((this.now() - b.at) / 1000) * rate.perSec);
-    return tokens < 1;
+    return refilled(b, rate, this.now()) < 1;
   }
 
   /** Give back the token withinRate took for this peer and type. */
@@ -1334,17 +1570,14 @@ export class PeerManager extends EventEmitter {
   private relayGossip(
     type: NetworkMessage['type'],
     data: unknown,
-    senderId: string,
+    senderPublicKey: string,
   ): void {
-    this.broadcast(type, data, senderId);
+    this.broadcast(type, data, senderPublicKey);
   }
 
-  sendTo(nodeId: string, type: NetworkMessage['type'], data: unknown): void {
-    const peer = this.peers.get(nodeId);
-    if (peer && peer.ws.readyState === WebSocket.OPEN) {
-      const msg = createMessage(type, data, this.nodeId, this.identity);
-      if (this.fitsInMessage(msg, type)) peer.ws.send(msg);
-    }
+  sendTo(publicKey: string, type: NetworkMessage['type'], data: unknown): void {
+    const peer = this.peers.get(publicKey);
+    if (peer) this.sendToWs(peer.ws, type, data);
   }
 
   sendToWs(ws: WebSocket, type: NetworkMessage['type'], data: unknown): void {
@@ -1373,10 +1606,20 @@ export class PeerManager extends EventEmitter {
    * with port 0 (we know its source port, not its listen port), and gossiping
    * that would hand every other node an address it can only fail to dial —
    * one bad entry propagating across the whole mesh.
+   *
+   * `forHost`: where the asking peer (`asker`, its key) connects from. A
+   * machine's own address, or one on a private network, is of no use to a peer
+   * somewhere else (isUsefulAt).
    */
-  getPeerList(): Array<{ host: string; port: number; nodeId: string; publicKey: string }> {
+  getPeerList(forHost?: string, asker?: string): Array<{ host: string; port: number; nodeId: string; publicKey: string }> {
     return Array.from(this.peers.values())
-      .filter((p) => p.info.status === 'connected' && isDialable(p.info.host, p.info.port))
+      .filter(
+        (p) =>
+          p.info.status === 'connected' &&
+          isDialable(p.info.host, p.info.port) &&
+          p.info.publicKey !== asker &&
+          (forHost === undefined || isUsefulAt(forHost, p.info.host)),
+      )
       .map((p) => ({
         host: p.info.host,
         port: p.info.port,
@@ -1395,8 +1638,26 @@ export class PeerManager extends EventEmitter {
     return this.getConnectedPeers().length;
   }
 
+  /** Peers this node dialed itself, or that are validators. The others can be anyone's. */
+  getTrustedPeerCount(): number {
+    return [...this.peers.values()].filter((p) => !this.isStranger(p)).length;
+  }
+
+  getMaxPeers(): number {
+    return this.maxPeers;
+  }
+
+  isValidatorKey(publicKey: string): boolean {
+    return this.isValidator(publicKey);
+  }
+
   requestPeers(): void {
     this.broadcast('get_peers', null);
+  }
+
+  /** Ask one peer which nodes it is connected to. */
+  requestPeersFrom(publicKey: string): void {
+    this.sendTo(publicKey, 'get_peers', null);
   }
 
   getNodeId(): string {
@@ -1407,10 +1668,13 @@ export class PeerManager extends EventEmitter {
     return this.identity.publicKey;
   }
 
+  /** Close every connection, also those still being made: one that got through later stayed up for good. */
   disconnectAll(): void {
-    for (const [, peer] of this.peers) {
-      peer.ws.close();
-    }
+    const peers = [...this.peers.values()].map((p) => p.ws);
     this.peers.clear();
+    for (const ws of peers) ws.close();
+    for (const ws of [...this.outboundSockets.keys(), ...this.pendingHandshakes.keys()]) {
+      if (!peers.includes(ws)) ws.terminate();
+    }
   }
 }

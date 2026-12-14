@@ -1,33 +1,39 @@
 import { useState, useEffect } from 'react';
 import { Outlet } from 'react-router-dom';
 import Sidebar from './Sidebar';
-import { api, type NetworkStatus, type NodeStatus } from '../../lib/api';
+import { api, ApiError, type NetworkStatus } from '../../lib/api';
+import { chainLight, type ChainLight } from '../../lib/chain';
 import { formatBlockHeight } from '../../lib/formatting';
+
+const LIGHT: Record<ChainLight['color'], { pill: string; dot: string; text: string }> = {
+  green: { pill: 'bg-teal/10 border-teal/20', dot: 'bg-teal', text: 'text-teal' },
+  amber: { pill: 'bg-gold/10 border-gold/30', dot: 'bg-gold', text: 'text-gold' },
+  red: { pill: 'bg-red/10 border-red/20', dot: 'bg-red', text: 'text-red' },
+  grey: { pill: 'bg-muted/10 border-muted/20', dot: 'bg-muted', text: 'text-muted' },
+};
+
+/** The node answered, if only to refuse (asked too often, say). A 5xx is a proxy with no node behind it, or a broken one. */
+function answered(r: PromiseSettledResult<unknown>): boolean {
+  return r.status === 'fulfilled' || (r.reason instanceof ApiError && r.reason.status < 500);
+}
 
 export default function DashboardShell() {
   const [network, setNetwork] = useState<NetworkStatus | null>(null);
-  const [nodeStatus, setNodeStatus] = useState<NodeStatus | null>(null);
-  const [nodeHealthy, setNodeHealthy] = useState<boolean | null>(null);
+  const [nodeReached, setNodeReached] = useState<boolean | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
   useEffect(() => {
     async function fetchHeader() {
-      try {
-        const [networkRes, statusRes] = await Promise.allSettled([
-          api.getNetworkStatus(),
-          api.nodeStatus(),
-        ]);
-
-        if (networkRes.status === 'fulfilled' && networkRes.value.success) {
-          setNetwork(networkRes.value.data);
-        }
-        if (statusRes.status === 'fulfilled') {
-          setNodeStatus(statusRes.value);
-        }
-        setNodeHealthy(true);
-      } catch {
-        setNodeHealthy(false);
+      const results = await Promise.allSettled([
+        api.getNetworkStatus(),
+        // Not shown: api.ts reads it for a node that moved to another chain.
+        api.nodeStatus(),
+      ]);
+      const [networkRes] = results;
+      if (networkRes.status === 'fulfilled' && networkRes.value.success) {
+        setNetwork(networkRes.value.data);
       }
+      setNodeReached(results.some(answered));
     }
 
     fetchHeader();
@@ -35,8 +41,10 @@ export default function DashboardShell() {
     return () => clearInterval(interval);
   }, []);
 
-  const blockHeight = network?.blockHeight ?? nodeStatus?.chain?.blockHeight;
-  const currentDay = network?.currentDay ?? nodeStatus?.chain?.currentDay;
+  const blockHeight = network?.blockHeight;
+  const currentDay = network?.currentDay;
+  const light = chainLight(nodeReached, network?.chain ?? null);
+  const colors = LIGHT[light.color];
 
   return (
     <div className="flex min-h-screen">
@@ -65,26 +73,21 @@ export default function DashboardShell() {
             <h1 className="text-sm font-semibold text-white whitespace-nowrap">Alignment Economy Miner</h1>
           </div>
           <div className="flex items-center gap-4">
-            {/* Node status: is the local node answering? (Not a miner heartbeat; those no longer exist.) */}
-            <div className={`flex items-center gap-2 px-3 py-1.5 rounded-full border ${
-              nodeHealthy === true
-                ? 'bg-teal/10 border-teal/20'
-                : nodeHealthy === false
-                  ? 'bg-red/10 border-red/20'
-                  : 'bg-muted/10 border-muted/20'
-            }`}>
-              <span className="relative flex h-2.5 w-2.5">
-                {nodeHealthy === true && (
+            {/* Green only when the node answers AND its network is making
+                blocks: a node answers just the same when the chain has stopped. */}
+            <div
+              className={`flex items-center gap-2 px-3 py-1.5 rounded-full border ${colors.pill}`}
+              title={light.more ? `${light.label}, ${light.more}` : undefined}
+            >
+              <span className="relative flex h-2.5 w-2.5 flex-shrink-0">
+                {light.color === 'green' && (
                   <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-teal opacity-75"></span>
                 )}
-                <span className={`relative inline-flex rounded-full h-2.5 w-2.5 ${
-                  nodeHealthy === true ? 'bg-teal' : nodeHealthy === false ? 'bg-red' : 'bg-muted'
-                }`}></span>
+                <span className={`relative inline-flex rounded-full h-2.5 w-2.5 ${colors.dot}`}></span>
               </span>
-              <span className={`text-xs font-medium ${
-                nodeHealthy === true ? 'text-teal' : nodeHealthy === false ? 'text-red' : 'text-muted'
-              }`}>
-                {nodeHealthy === true ? 'Node running' : nodeHealthy === false ? 'Node offline' : 'Checking...'}
+              <span className={`text-xs font-medium whitespace-nowrap ${colors.text}`}>
+                {light.label}
+                {light.more && <span className="hidden lg:inline">, {light.more}</span>}
               </span>
             </div>
 
@@ -114,6 +117,12 @@ export default function DashboardShell() {
             )}
           </div>
         </header>
+        {light.detail && (
+          <div role="status" className={`border-b px-4 sm:px-6 py-2 text-xs ${colors.pill} ${colors.text}`}>
+            {light.more && <span className="lg:hidden">{light.more.replace(/^l/, 'L')}. </span>}
+            {light.detail}
+          </div>
+        )}
 
         {/* Content */}
         <main className="flex-1 overflow-auto p-6">

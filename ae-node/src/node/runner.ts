@@ -13,6 +13,7 @@ import {
 } from './genesis-config.js';
 import { resumeCycle, getCycleState, isInterruptedCyclePhase } from '../core/day-cycle.js';
 import { startServer } from '../api/server.js';
+import type { ChainActivity } from '../api/chain-progress.js';
 import { bindNetworkId, readStoredNetworkId } from '../core/network-id.js';
 import { AENode } from '../network/node.js';
 import { loadOrCreateNodeIdentity, type NodeIdentity } from '../network/node-identity.js';
@@ -26,6 +27,7 @@ import {
   SignerGuard,
   signerRecordAheadOfChain,
 } from '../core/consensus/signer-state.js';
+import { FileLockedBlockStore } from '../core/consensus/locked-block-store.js';
 import { declaredSoloNetwork } from './solo-network.js';
 import {
   drainValidatorChanges,
@@ -82,6 +84,10 @@ import type { AENodeConfig } from './config.js';
 /** How often every node re-checks its account registration queue. */
 const REGISTRATION_QUEUE_CHECK_MS = 60_000;
 
+/** How often the node notes the time (noteTime), and the gap that means the computer was asleep. */
+const CLOCK_CHECK_MS = 5_000;
+const ASLEEP_AFTER_SEC = 30;
+
 export class AENodeRunner {
   private config: AENodeConfig;
   private db!: DatabaseSync;
@@ -122,6 +128,11 @@ export class AENodeRunner {
    * never cleared at runtime: sync stops trying until the node is rebuilt.
    */
   private syncStoppedForStateRoot = false;
+  /** Unix seconds at which this node last committed a new block: for chainActivity. */
+  private lastBlockSeenAt: number | null = null;
+  /** What noteTime last saw, in Unix seconds: the time, since when the computer is awake, and when the chain last grew. */
+  private readonly clock = { at: 0, awakeSince: 0, height: -1, grewAt: 0 };
+  private clockTimer: ReturnType<typeof setInterval> | null = null;
   /** The once-a-minute re-check of the registration and panel queues (checkLocalQueues). */
   private registrationQueueTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -179,6 +190,9 @@ export class AENodeRunner {
     // them) and what validators missed is offered again (checkLocalQueues).
     this.registrationQueueTimer = setInterval(() => this.checkLocalQueues(), REGISTRATION_QUEUE_CHECK_MS);
     this.registrationQueueTimer.unref?.();
+    this.noteTime();
+    this.clockTimer = setInterval(() => this.noteTime(), CLOCK_CHECK_MS);
+    this.clockTimer.unref?.();
 
     // The day cycle needs no timer: it runs when a committed block crosses
     // 08:59 UTC, identically on every node (applyChainDayCycle).
@@ -484,6 +498,7 @@ export class AENodeRunner {
         blockIntervalMs: this.config.blockIntervalMs,
         // Deferred like getPeerCount: the producer starts after the API.
         proposing: () => this.bftBlockProducer?.proposingStatus() ?? null,
+        chainActivity: () => this.chainActivity(),
       },
       // Deferred, same reason as txBroadcaster above: startApiServer runs before
       // startP2P, so this.p2pNode does not exist yet. Returns 0 until the P2P
@@ -526,6 +541,9 @@ export class AENodeRunner {
       identity: this.nodeIdentity,
       validatorSet,
       localAccountId: this.config.bftLocalAccountId,
+      // Next to the database it belongs to. A private chain knows no other node.
+      knownPeersPath:
+        this.config.dbPath === ':memory:' || this.config.soloNetwork ? undefined : `${this.config.dbPath}.known-peers`,
     });
 
     // Block-apply handler, catch-up sync only.
@@ -621,6 +639,13 @@ export class AENodeRunner {
       validatorSet: this.bftValidatorSet,
       chainDomain,
       signerGuard,
+      // Next to the signing record, and like it not a .json file (openSignerGuard).
+      lockedBlockStore: signerGuard
+        ? new FileLockedBlockStore(`${this.nodeKeyPath}.locked-block`, {
+            chainDomain,
+            publicKey: this.nodeIdentity.publicKey,
+          })
+        : undefined,
       localValidator: localAccountId
         ? {
             accountId: localAccountId,
@@ -760,6 +785,7 @@ export class AENodeRunner {
         // advanced so observability stays current. notifyHeightAdvanced
         // / notifyFinalized are intentionally idempotent.
         this.p2pNode.consensus.notifyHeightAdvanced?.(block.number);
+        this.lastBlockSeenAt = Math.floor(Date.now() / 1000);
         eventBus.emit('block:new', block);
         logger.info(
           'blocks',
@@ -840,10 +866,50 @@ export class AENodeRunner {
     }
   }
 
-  /** The once-a-minute timer's work: both queues this node re-offers to peers. */
+  /**
+   * Note the time and the height, every few seconds. A gap means the computer
+   * was asleep: its last block is hours old, but that says nothing about the
+   * network yet. Returns the height.
+   */
+  private noteTime(): number {
+    const now = Math.floor(Date.now() / 1000);
+    const height = getLatestBlock(this.db)?.number ?? 0;
+    const c = this.clock;
+    if (now < c.at || now - c.at > ASLEEP_AFTER_SEC) c.awakeSince = now;
+    if (height !== c.height || c.grewAt > now) c.grewAt = now;
+    c.at = now;
+    c.height = height;
+    return height;
+  }
+
+  /** What GET /status needs to say whether the chain is moving (api/chain-progress.ts). */
+  private chainActivity(): ChainActivity {
+    const height = this.noteTime();
+    return {
+      startedAt: this.clock.awakeSince,
+      lastBlockSeenAt: this.lastBlockSeenAt,
+      grewAt: this.clock.grewAt,
+      peers: this.p2pNode?.peerManager.getPeerCount() ?? 0,
+      behind:
+        (this.p2pNode?.getStatus().isSyncing ?? false) ||
+        (this.p2pNode?.peerManager.getConnectedPeers().some((p) => p.blockHeight > height) ?? false),
+      halted:
+        this.consensusHalt !== null ||
+        this.syncStoppedForStateRoot ||
+        (this.bftBlockProducer?.proposingStatus()?.stopped ?? false),
+      quorum: this.bftBlockProducer?.getQuorumStatus() ?? null,
+    };
+  }
+
+  /** The once-a-minute timer's work: what waits for a block on this node is offered to peers again. */
   private checkLocalQueues(): void {
     this.checkRegistrationQueue();
     this.checkPanelOperationQueue();
+    try {
+      this.p2pNode?.resendWaiting();
+    } catch (err) {
+      logger.warn('p2p', `Could not send waiting payments and operations again: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   /**
@@ -877,6 +943,10 @@ export class AENodeRunner {
     if (this.registrationQueueTimer) {
       clearInterval(this.registrationQueueTimer);
       this.registrationQueueTimer = null;
+    }
+    if (this.clockTimer) {
+      clearInterval(this.clockTimer);
+      this.clockTimer = null;
     }
     if (this.bftBlockProducer) {
       this.bftBlockProducer.stop();

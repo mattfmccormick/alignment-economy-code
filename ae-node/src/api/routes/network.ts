@@ -8,8 +8,11 @@ import { computeStateTableDigests, stateRootFromTableDigests } from '../../core/
 import { transactionStore } from '../../core/transaction.js';
 import { publicTx } from '../public-tx.js';
 import { publicBlockRow, tagActivityCounts } from '../public-block.js';
+import { getLatestBlock } from '../../core/block.js';
+import { chainProgress } from '../chain-progress.js';
+import type { NodeIdentitySummary } from './health.js';
 
-export function networkRoutes(db: DatabaseSync): Router {
+export function networkRoutes(db: DatabaseSync, identity?: NodeIdentitySummary): Router {
   const router = Router();
 
   // GET /network/status
@@ -39,6 +42,8 @@ export function networkRoutes(db: DatabaseSync): Router {
           targetTotal: targetTotal.toString(),
           transactionsToday: txToday.cnt,
           feePoolBalance: feePool.currentBalance.toString(),
+          // Whether blocks are being made, and if not, why (chain-progress.ts).
+          chain: chainProgress(getLatestBlock(db), identity?.chainActivity?.() ?? null, identity?.blockIntervalMs),
         },
         meta: { timestamp: Math.floor(Date.now() / 1000) },
       });

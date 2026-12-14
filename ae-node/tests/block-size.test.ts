@@ -178,6 +178,32 @@ describe('proposers fill blocks to the build budget', () => {
     for (const b of peer.blocksBroadcast()) assert.ok(blockContentBytes(b) <= budgetBytes, `${blockContentBytes(b)} bytes`);
     assert.equal(transactionStore(db).findUnblockedTransactions().length, 0, 'every payment made it into a later block');
   });
+
+  it('a block first proposed after failed rounds is smaller, so it can cross a slow connection', () => {
+    const v = makeValidator('validator-1');
+    const { db, set } = freshValidatorDb(v);
+    const peer = new BusPeer();
+    const entries = Array.from({ length: 2000 }, (_, i) => ({ type: 'filler', i, text: 'x'.repeat(1000) }));
+    const producer = new BftBlockProducer({
+      db,
+      peerManager: peer.asPeerManager(),
+      validatorSet: set,
+      localValidator: { accountId: v.accountId, publicKey: v.identity.publicKey, secretKey: v.identity.secretKey, vrfSecretKey: v.vrfSecretKey },
+      day: 1,
+      clock: new ManualClock(),
+      startupDelayMs: 60_000,
+      blockBuildBudgetBytes: 1024 * 1024,
+      pendingVouchOperations: () => entries as unknown as never[],
+    });
+    cleanups.push(() => producer.stop());
+    const bytes = [0, 1, 2, 3, 40, 1_000_000].map((round) => {
+      producer['buildCandidateBlock'](1, round);
+      return blockContentBytes(peer.blocksBroadcast().at(-1)!);
+    });
+    assert.ok(bytes[0] > 900 * 1024 && bytes[0] <= 1024 * 1024, `${bytes}`);
+    for (let i = 1; i < 4; i++) assert.ok(bytes[i] < bytes[i - 1] * 0.6, `${bytes}`);
+    assert.ok(bytes[4] < 64 * 1024 && bytes[5] < 64 * 1024, `${bytes}`);
+  });
 });
 
 /** Just enough of PeerManager for two ChainSyncs to talk: each side delivers to the other on the next tick. */
@@ -211,7 +237,7 @@ class BridgePeerManager extends EventEmitter {
     this.bans.push(publicKey);
   }
   recordPeerHeight(): void {}
-  resetPeerHeight(_id: string, _key: string, height: number): void {
+  resetPeerHeight(_key: string, height: number): void {
     this.other.blockHeight = Math.min(this.other.blockHeight, height);
   }
 }

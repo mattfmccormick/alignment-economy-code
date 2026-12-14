@@ -335,10 +335,11 @@ describe('catch-up sync needs proof each block was finalized', () => {
     (pm as unknown as { banPeer: (k: string, r?: string) => void }).banPeer = (_k, r) => {
       bans.push(r ?? '');
     };
-    const internal = sync as unknown as { state: { isSyncing: boolean; syncPeer: string | null; targetHeight: number } };
+    const internal = sync as unknown as { state: { isSyncing: boolean; syncPeer: string | null; targetHeight: number }; syncPeerKey: string | null };
     internal.state.isSyncing = true;
     // The sender has to be an accepted block producer (the validator here).
     internal.state.syncPeer = vals[0].accountId;
+    internal.syncPeerKey = vals[0].identity.publicKey;
     internal.state.targetHeight = 5;
     return { db, vals, set, pm, applied, bans };
   }

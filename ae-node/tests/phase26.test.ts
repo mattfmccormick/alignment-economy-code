@@ -460,7 +460,7 @@ describe('Phase 26: BFT driver', () => {
 
   // ── precommit-timeout also advances the round ───────────────────────
 
-  it('precommit-timeout advances the round when no quorum forms', () => {
+  it('precommit-timeout advances the round when a quorum takes part but agrees on nothing', () => {
     const transport = new FakeTransport();
     const clock = new FakeClock();
 
@@ -481,6 +481,25 @@ describe('Phase 26: BFT driver', () => {
     driver.start();
     clock.tick(100); // propose-timeout → NIL prevote
     clock.tick(50); // prevote-timeout → NIL precommit
+    // Two others are here too (three of four take part), each for another
+    // block. With fewer here the round would wait for them instead of failing
+    // (outage-recovery.test.ts).
+    env.validators
+      .filter((v) => v.accountId !== nonProposer.accountId)
+      .slice(0, 2)
+      .forEach((v, i) =>
+        transport.pushVote(
+          signVote({
+            kind: 'prevote',
+            height: 1,
+            round: 0,
+            blockHash: `${i + 1}f`.repeat(32),
+            validatorAccountId: v.accountId,
+            validatorPublicKey: v.identity.publicKey,
+            validatorSecretKey: v.identity.secretKey,
+          }),
+        ),
+      );
     clock.tick(50); // precommit-timeout → advance-round
     assert.equal(driver.getCurrentRound(), 1);
     driver.stop();

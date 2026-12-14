@@ -13,6 +13,7 @@ import {
 import { consumeNonce, nonceSeen } from './middleware/nonce-cache.js';
 import { DESKTOP_TOKEN_HEADER, buildOriginPolicy, isOriginAllowed } from './origin-policy.js';
 import { publicBlockEvent } from './public-block.js';
+import { logger } from '../node/logger.js';
 
 export const eventBus = new EventEmitter();
 
@@ -81,6 +82,9 @@ function verifySubscribe(
   return { ok: true, accountId, role: role as 'participant' | 'miner' };
 }
 
+/** The apps send one kind of message, the signed subscribe (about 7 kB). The default is 100 MiB. */
+const MAX_CLIENT_MESSAGE_BYTES = 64 * 1024;
+
 // `db` is required: without it we cannot verify the subscribe signature,
 // and accepting an unverified `accountId` from the client would let
 // anyone tap any account's event stream. Every real call site (api/server.ts
@@ -106,6 +110,7 @@ export function setupWebSocket(
   const wss = new WebSocketServer({
     server,
     path: '/ws',
+    maxPayload: MAX_CLIENT_MESSAGE_BYTES,
     verifyClient: (info: { origin?: string; req: IncomingMessage }) =>
       !policy ||
       !info.origin ||
@@ -115,6 +120,13 @@ export function setupWebSocket(
   wss.on('connection', (ws) => {
     const client: ClientInfo = { ws, accountId: null, role: null };
     clients.push(client);
+
+    // A malformed or oversized frame, or a connection that breaks off. The
+    // socket closes by itself; but with no listener here the error is thrown,
+    // and the node exits on an uncaught exception.
+    ws.on('error', (err) => {
+      logger.warn('api', `live updates connection failed: ${err.message}`);
+    });
 
     ws.on('message', (data) => {
       try {

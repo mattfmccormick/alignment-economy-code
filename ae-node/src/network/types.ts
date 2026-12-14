@@ -33,6 +33,17 @@ export interface Handshake {
   nonce: string;
   /** Ed25519 signature over the canonical handshake payload. */
   signature: string;
+  /**
+   * The port this node accepts connections on, so that a peer it dialed can
+   * pass its address on and dial it back (discovery.ts). Missing: it accepts
+   * none, or runs an older version.
+   *
+   * Not part of the canonical payload above, so nodes with and without it can
+   * still talk to each other. It is signed all the same: by the signature over
+   * the whole message the handshake travels in (NetworkMessage), made with the
+   * same key (validateHandshake checks that it is).
+   */
+  listenPort?: number;
 }
 
 export type MessageType =

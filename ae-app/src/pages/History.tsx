@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { loadWallet } from '../lib/keys';
 import { api } from '../lib/api';
 import { displayPoints, timeAgo, pointTypeLabel } from '../lib/formatting';
+import { PendingLabel } from '../components/wallet/PendingLabel';
 import type { TransactionData } from '../lib/types';
 
 export function History() {
@@ -82,11 +83,7 @@ export function History() {
                           when the money actually moves. Drawing an unconfirmed
                           row identically to a settled one tells the user
                           something that is not true yet. */}
-                      {tx.blockNumber === null && (
-                        <span className="ml-2 text-[10px] uppercase tracking-wide text-gold border border-gold/40 rounded px-1.5 py-0.5">
-                          Pending
-                        </span>
-                      )}
+                      {tx.blockNumber === null && <PendingLabel />}
                     </p>
                     <p className="text-xs text-gray-500 mt-0.5">
                       {tx.blockNumber === null

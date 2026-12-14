@@ -12,11 +12,11 @@ Optimize for, in order:
 
 Deployment-stage and operations work (NAT traversal, public bootstrap nodes, picking a host, code-signing certs, running infrastructure, external audits) is explicitly the professional team's job. We make the code ready for that work and document the seams. We do not have to operate it ourselves.
 
-## Current state (December 11, 2026): read this first
+## Current state (December 14, 2026): read this first
 
 - **Versions:** `CHAIN_RULES_VERSION` `2026-12-09.18` (`ae-node/src/core/network-id.ts`), `SCHEMA_VERSION` 34 (`ae-node/src/db/schema.ts`).
 - **Fresh genesis required.** A node refuses to start on a database whose blocks were built under older chain rules. Every existing chain needs a fresh database and a new genesis file. Bump `CHAIN_RULES_VERSION` in any change that makes an existing chain replay differently.
-- **Tests (December 11):** 1,653 `ae-node` unit tests, plus 2 multi-node smoke chains; all 28 `*.e2e.ts` files pass run one at a time; wallet 126, miner 97, SDK 34, custody server (`platform-server`) 37. All green on `main`.
+- **Tests (December 14):** 1,767 `ae-node` unit tests, plus 2 multi-node smoke chains; all 29 `*.e2e.ts` files pass run one at a time; wallet 133, miner 104. SDK 34 and custody server (`platform-server`) 37 last run December 11, not changed since. Random outages on a simulated clock: `AE_OUTAGE_RUNS=100 npx tsx --test tests/outage-recovery.test.ts`.
 - **Test commands** (from `ae-node/`): `npm test` = unit suite + smoke chains (`smoke-multiblock`, `day-boundary`); `npm run test:unit`; `npm run test:smoke`; `npm run test:e2e` (every `*.e2e.ts`, one at a time); `npm run test:all` (unit + e2e). Never add `--test-force-exit` on Windows. Wallet and miner: `npx vitest run`. The SDK tests start a `platform-server` process and can leave it running; stop it afterwards.
 - **Run a local node:** `npm run dev:solo` (its own config, database and P2P port 9100; `-- --reset` starts over and clears the dev validator's signing record).
 - **Full status:** `docs/STATE-OF-THE-CODE-2026-10.md`, "December 2026 update" (what changed since October, what is open). Operator settings: `docs/running-a-node.md`, "Every setting".
@@ -47,7 +47,7 @@ Deployment-stage and operations work (NAT traversal, public bootstrap nodes, pic
 17. Verification accuracy is never recorded, so Tier 2 and proposer weight rest on the jury record alone.
 18. Evidence: any active miner can review; files are not end-to-end encrypted (the node operator can read them); court arguments are on chain, 5,000 characters max.
 
-**Known engineering limits** (for the team that takes this over): the BFT driver has no round fast-forward, so a node that falls behind by rounds catches up slowly (the likely cause of the occasional `phase35` failure); sync cannot serve an 8 MiB block once the validator set passes about 5,000; inheritance (`core/inheritance.ts`) signs and checks claims but no route or block lane calls it; the CometBFT migration recommended by an outside advisor is not started.
+**Known engineering limits** (for the team that takes this over): sync cannot serve an 8 MiB block once the validator set passes about 5,000; inheritance (`core/inheritance.ts`) signs and checks claims but no route or block lane calls it; the CometBFT migration recommended by an outside advisor is not started.
 
 The sections below are a history log. Where they disagree with this section, `docs/STATE-OF-THE-CODE-2026-10.md` (December update) or the code, those win.
 

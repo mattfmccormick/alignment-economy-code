@@ -22,7 +22,7 @@ variable and its default is in [Every setting](#every-setting) below.
 > **Every chain needs a fresh database and a new genesis after a chain-rules
 > change.** A node refuses to start on a database whose blocks were built
 > under older rules (`CHAIN_RULES_VERSION` in `ae-node/src/core/network-id.ts`,
-> currently `2026-12-09.12`).
+> currently `2026-12-09.18`).
 
 ---
 
@@ -69,7 +69,9 @@ notepad .\node-config.json
 - `bftLocalAccountId` and `nodeId`: your account id (the keystore filename
   without `.json`)
 - `seedNodes`: the IP and port of a node already on the network. Leave `[]` if
-  you are the first.
+  you are the first. One is enough: your node learns the others from it,
+  connects to them directly and remembers them (see [How nodes find each
+  other](#how-nodes-find-each-other)).
 - `apiHost`: already `"0.0.0.0"` in the example, because other operators
   call a validator's API (registration, snapshot checks). See "Who can reach
   the API" below before you leave it that way.
@@ -125,7 +127,10 @@ Get-NetConnectionProfile | Select-Object Name,NetworkCategory
 
 Fix in Settings > Network & internet > Wi-Fi > (your network) > Private.
 
-**3. Port 9000 allowed inbound**, on the machine others dial:
+**3. Port 9000 allowed inbound**, on **every** machine, not only the one the
+others have as their seed. Two machines that both refuse incoming connections
+cannot reach each other, and then the network depends on the machine in the
+middle:
 
 ```powershell
 New-NetFirewallRule -DisplayName "AE Node P2P 9000" -Direction Inbound `
@@ -143,6 +148,48 @@ ipconfig | Select-String 'IPv4'
 ```
 
 Set a DHCP reservation for each node in your router and this stops happening.
+
+---
+
+## How nodes find each other
+
+You give a new node one address (`seedNodes`). From then on it looks after
+itself:
+
+- Every node tells the nodes it connects to which port it listens on, and
+  passes on the addresses of the nodes it is connected to. Each node looks for
+  8 connections, so on a network of up to nine machines every machine is
+  connected to every other one, and any of them can go down without cutting
+  the rest off from each other.
+- Addresses that worked are kept in `<database>.known-peers`, next to the
+  database, and tried again after a restart, also when the seed is off. It is
+  a plain list; deleting it is harmless as long as `seedNodes` is right.
+- A node that stops answering for half a minute is dropped and dialed again
+  until it is back. The addresses in `seedNodes` are always dialed again,
+  however many other connections there are.
+- While no blocks come in, a node also tries the other addresses it knows, one
+  at a time. Two halves of a network that lost each other find each other
+  again that way.
+- Nodes that are not validators and connected on their own can take at most 12
+  of a node's 20 places. The rest are kept for validators and for nodes this
+  one dialed itself, so a crowd of strangers cannot shut the network out.
+- A home address (`192.168…`, `10…`) is only passed on to machines that are on
+  a home network too. Elsewhere it means nothing.
+
+`GET /api/v1/status` shows how many nodes yours is connected to
+(`network.peers`). On a small network that should be every other machine. If it
+is fewer, one of the machines is not reachable on its port 9000 (see the
+firewall step above), or it is on another network: a machine behind a home
+router needs port 9000 forwarded to it before machines outside can dial it.
+
+Two or more nodes behind the same router need a different port each
+(`p2pPort`), each forwarded to its own machine: from outside they share one
+address. Between themselves, list them in `seedNodes` by their home address
+(`192.168…`), because many routers do not let a machine reach its neighbor
+through the outside address.
+
+Machines on different versions of this can talk to each other, but only an
+updated one tells the others where it listens. Update all of them.
 
 ---
 
@@ -341,6 +388,14 @@ later round of that height.
 The file names do not end in `.json` on purpose: tools scan key folders for
 `*.json` key files.
 
+**The kept block.** Next to the record are `<keystore>.locked-block` and
+`<keystore>.locked-block.b`: the block this validator last voted to commit, and
+the votes that made it do so. After a crash it can vote for nothing else at that
+height until it learns that the others settled on another one, so it has to be
+able to show them that block. Leave the files alone. Losing them is never unsafe, but if every machine
+lost power in the same instant it can leave the network waiting for a block
+nobody has.
+
 ---
 
 ## When something is actually wrong
@@ -372,9 +427,27 @@ caused by check 1 above.
 
 **Block height not moving**: a block needs `floor(2n/3) + 1` of the `n`
 active validators, counted by head, not by stake. With two or three validators
-that means all of them; with four, any three. Check the other machines are actually up. If a validator is
-gone for good and the rest cannot reach that, the chain will not restart on its
-own: see [Recover a stopped chain](recover-a-stopped-chain.md).
+that means all of them; with four, any three. With fewer, the network is
+paused: the miner app's light turns amber, the wallet shows a banner, the log
+says `PAUSED ... 2 of 4 validators are taking part and 3 are needed` once a
+minute, and `GET /api/v1/status` gives the reason in `chain.state`:
+
+| `chain.state` | Meaning |
+|---|---|
+| `running` | Blocks are being made. |
+| `starting` | A new chain before its first block. |
+| `catching-up` | This node just started or is fetching blocks it missed. |
+| `paused` | No block for a minute. `validatorsPresent` and `validatorsNeeded` say how many are missing. |
+| `cut-off` | The same, and this node is connected to no other. Check its internet connection. |
+| `halted` | This node stopped following the chain (next entry). |
+
+Bring the missing machines back, in any order. Nothing has to be restarted or
+lined up: the network goes on by itself, normally within half a minute of
+enough validators being there. Payments made meanwhile settle then, except
+ones that waited more than an hour, which are cancelled and never leave the
+sender's account. If a validator is gone for good and the rest cannot reach the
+number needed, the chain will not restart on its own: see [Recover a stopped
+chain](recover-a-stopped-chain.md).
 
 **`State fingerprint mismatch` or `CONSENSUS HALTED`**: this node's state is
 not the state the rest of the network built on, so it stopped rather than carry

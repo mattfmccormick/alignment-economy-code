@@ -30,6 +30,7 @@ import {
   type SignerState,
 } from '../src/core/consensus/signer-state.js';
 import { RoundController } from '../src/core/consensus/round-controller.js';
+import type { ConsensusLog } from '../src/core/consensus/consensus-log.js';
 import { selectProposer } from '../src/core/consensus/proposer-selection.js';
 import type { Proposal } from '../src/core/consensus/proposal.js';
 import type { Vote } from '../src/core/consensus/votes.js';
@@ -302,9 +303,13 @@ describe('buffered proposals', () => {
     for (const v of [env.local, env.remote]) transport.deliverVote(voteFrom(v, 'prevote', 2, 0, Y));
     for (const v of [env.local, env.remote]) transport.deliverVote(voteFrom(v, 'precommit', 2, 0, Y));
     assert.deepEqual(commits, []);
-    // Rounds at height 1 time out and new ones start meanwhile: the kept
-    // messages survive each round start.
-    clock.advance(30_000);
+    // Rounds at height 1 fail and new ones start meanwhile (both validators
+    // take part and agree on nothing): the kept messages survive that.
+    for (let r = 0; r < 3; r++) {
+      transport.deliverVote(voteFrom(env.local, 'prevote', 1, r, X));
+      transport.deliverVote(voteFrom(env.remote, 'prevote', 1, r, Y));
+      clock.advance(12_000);
+    }
     assert.ok(observer.getCurrentRound() >= 1);
 
     observer.advanceToHeight(2); // sync applied block 1
@@ -317,12 +322,14 @@ describe('buffered proposals', () => {
     const env = pair();
     const { driver } = driverFor(env, { startupDelayMs: 1000 });
     driver.start();
-    const buffered = () => (driver as unknown as { preStartupProposals: Proposal[] }).preStartupProposals.length;
+    const log = (driver as unknown as { log: ConsensusLog }).log;
     driver['routeProposal'](proposalFrom(env.remote, 3, 0, X));
-    assert.equal(buffered(), 1);
+    const heard = (height: number) => log.newestRounds(height, () => true).length;
+    assert.equal(heard(3), 1);
     driver['routeProposal'](proposalFrom(env.remote, 4, 0, X));
     driver['routeProposal'](proposalFrom(env.remote, 1_000_000, 0, X));
-    assert.equal(buffered(), 1);
+    assert.equal(heard(4), 0);
+    assert.equal(heard(1_000_000), 0);
   });
 });
 

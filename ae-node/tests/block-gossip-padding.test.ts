@@ -33,6 +33,7 @@ import { MAX_CERT_PRECOMMITS } from '../src/core/consensus/commit-certificate.js
 import { getLatestBlock } from '../src/core/block.js';
 import { computeStateTableDigests, stateRootFromTableDigests } from '../src/core/state-root.js';
 import { chainDomainFor } from '../src/core/consensus/chain-domain.js';
+import { MAX_PROPOSER_ROUND } from '../src/core/consensus/block-vrf.js';
 import { makeValidator, freshValidatorDb } from './helpers/bft-chain.js';
 import { ManualClock, BusPeer, candidatePayload, voteFrom } from './helpers/consensus-harness.js';
 
@@ -64,7 +65,7 @@ function net(opts: { invalidMessageLimit?: number } = {}) {
   for (const id of ['sender', 'other']) {
     const identity = generateNodeIdentity();
     const ws = new FakeSocket();
-    table.set(id, {
+    table.set(identity.publicKey, {
       info: { id, publicKey: identity.publicKey, host: '127.0.0.1', port: 0, lastSeen: 0, status: 'connected', blockHeight: 0, version: '0.1.0' },
       ws,
     });
@@ -204,10 +205,10 @@ describe('a candidate block message has a cap, and an honest one always fits', (
     const v = makeValidator('validator-1');
     const { db } = freshValidatorDb(v);
     const vote = {
-      ...voteFrom(v, 'precommit', 41, 99_999, 'ab'.repeat(32), chainDomainFor(db)),
+      ...voteFrom(v, 'precommit', 41, MAX_PROPOSER_ROUND, 'ab'.repeat(32), chainDomainFor(db)),
       validatorAccountId: 'a'.repeat(128),
     };
-    const certificate = { height: 41, round: 99_999, blockHash: 'ab'.repeat(32), precommits: Array(MAX_CERT_PRECOMMITS).fill(vote) };
+    const certificate = { height: 41, round: MAX_PROPOSER_ROUND, blockHash: 'ab'.repeat(32), precommits: Array(MAX_CERT_PRECOMMITS).fill(vote) };
     const tables = computeStateTableDigests(db);
     const block = candidatePayload({ number: 42, previousHash: 'cd'.repeat(32), parentStateRoot: stateRootFromTableDigests(tables)! });
     const base = blockContentBytes(block);
@@ -216,7 +217,7 @@ describe('a candidate block message has a cap, and an honest one always fits', (
       padding: 'x'.repeat(MAX_BLOCK_BYTES - base - jsonBytes('padding') - jsonBytes('') - 2),
       parentCertificate: certificate,
       parentStateTables: tables,
-      proposalRound: 99_999,
+      proposalRound: MAX_PROPOSER_ROUND,
     };
     assert.equal(blockContentBytes(full), MAX_BLOCK_BYTES);
     const raw = createMessage('new_block', full, 'n'.repeat(128), v.identity);

@@ -269,7 +269,7 @@ export class ChainSync {
     const id = this.state.syncPeer;
     const key = this.syncPeerKey;
     if (id && key) {
-      this.peerManager.resetPeerHeight(id, key, deliveredHeight);
+      this.peerManager.resetPeerHeight(key, deliveredHeight);
       const strikes = (this.cooldowns.get(key)?.strikes ?? 0) + 1;
       const ms = Math.min(this.peerCooldownMs * 2 ** (strikes - 1), this.maxPeerCooldownMs);
       if (this.cooldowns.size >= 1000) this.cooldowns.clear();
@@ -285,12 +285,12 @@ export class ChainSync {
   }
 
   private requestNextBatch(): void {
-    if (!this.state.syncPeer) return;
+    if (!this.syncPeerKey) return;
 
     const fromHeight = this.state.currentHeight + 1;
     const toHeight = Math.min(fromHeight + BATCH_SIZE - 1, this.state.targetHeight);
 
-    this.peerManager.sendTo(this.state.syncPeer, 'get_blocks', {
+    this.peerManager.sendTo(this.syncPeerKey, 'get_blocks', {
       fromHeight,
       toHeight,
     });
@@ -341,7 +341,7 @@ export class ChainSync {
       'blocks:received',
       (data: unknown, senderId: string, senderPublicKey: string) => {
         if (!this.state.isSyncing) return;
-        if (senderId !== this.state.syncPeer) return;
+        if (senderPublicKey !== this.syncPeerKey) return;
 
         const blocks = data as Array<IncomingBlockPayload>;
         const expectedFrom = this.state.currentHeight + 1;
@@ -463,7 +463,7 @@ export class ChainSync {
               if (applied === 0) {
                 this.penalizeSyncPeer('sent a block with no commit certificate', this.state.currentHeight);
               } else {
-                this.peerManager.resetPeerHeight(senderId, senderPublicKey, this.state.currentHeight);
+                this.peerManager.resetPeerHeight(senderPublicKey, this.state.currentHeight);
                 this.finishSync();
               }
               return;
@@ -585,7 +585,7 @@ export class ChainSync {
     //    its checks, and anyone can build one that does (a block carries no
     //    producer signature), so honest nodes spread junk under their own
     //    names.
-    this.peerManager.on('block:received', (data: unknown, senderId: string, senderPublicKey: string) => {
+    this.peerManager.on('block:received', (data: unknown, _senderId: string, senderPublicKey: string) => {
       const blockData = data as IncomingBlockPayload;
       if (typeof blockData?.number !== 'number' || !Number.isSafeInteger(blockData.number)) return;
       // A gossiped block is a CANDIDATE: its sender has not committed it.
@@ -594,7 +594,7 @@ export class ChainSync {
       // own height (as this used to) made every node that saw a candidate
       // for the next height believe its sender was a block ahead, and start
       // a sync for a block that did not exist yet.
-      this.peerManager.recordPeerHeight(senderId, senderPublicKey, blockData.number - 1);
+      this.peerManager.recordPeerHeight(senderPublicKey, blockData.number - 1);
     });
   }
 

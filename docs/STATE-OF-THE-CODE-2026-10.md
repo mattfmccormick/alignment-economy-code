@@ -138,6 +138,27 @@ to 22 are still open.
 - **Signer guard.** A validator records what it last signed next to its key,
   on disk, before each vote leaves the machine, so a crash and restart cannot
   make it double-sign (`core/consensus/signer-state.ts`).
+- **A paused network starts again by itself** (December 12). In a dry run a
+  network of four that lost two machines for a minute never made another
+  block, also not after all four were restarted: each machine ran voting
+  rounds on its own clock and dropped every message for another round. Now
+  machines wait for each other, join the round the others are in, keep early
+  and late votes, and keep the block they are bound to across a crash
+  (`bft-driver.ts`, `consensus-log.ts`, `locked-block-store.ts`). Tested on a
+  simulated clock in `tests/outage-recovery.test.ts`, with thousands of random
+  outages (`AE_OUTAGE_RUNS`).
+- **No machine in the middle** (December 12). Nodes tell each other where they
+  listen, connect directly and remember it (`network/address-book.ts`,
+  `discovery.ts`). Before, machines seeded to one hub were connected only
+  through it, and losing it stopped the chain. Needs port 9000 open on every
+  machine.
+- **One bad message cannot stop a node** (December 12). A malformed WebSocket
+  frame on the apps' live-updates port (`/ws`), or on the peer port while 64
+  connections were waiting, ended the process. Also, connections that never
+  introduce themselves no longer keep others out (`tests/bad-frames.test.ts`).
+- **The apps say when the network is paused** (December 12): amber light in the
+  miner app, banner and "Pending" labels in the wallet, `chain.state` in
+  `GET /status` and `ae_chain_paused` in `/metrics`.
 - **Founder ceremony moves no private keys.** Each founding validator makes
   its own keys and sends a validator card of public keys.
 - **Consensus gossip is checked before it is passed on.** Proposals and votes
@@ -147,6 +168,14 @@ to 22 are still open.
 
 ### Still open
 
+- **Two voting machines: one that cheated can hold up the other** (December
+  14). On a network of exactly two voters, a machine that signed many votes for
+  far-off rounds while it was faulty, dated ahead, leaves those votes behind. An
+  outsider who has them can show them one at a time and hold up the chain, about
+  11 minutes per vote, even after the machine behaves. No block can be changed
+  by it, and three or more voters recover in about a minute. A fix was tried
+  and looks safe: in `consensus-log.ts` `add()`, count a signing time as no
+  later than the moment it arrived.
 - ~~**Ed25519 accepts non-canonical encodings.**~~ Fixed December 11:
   every verifier goes through `core/ed25519-strict.ts` (strict RFC 8032).
 - **Rebase dust is mostly handled.** A dust pass gives each lost unit back to
@@ -161,8 +190,10 @@ to 22 are still open.
 - **Verification accuracy is never recorded.** Nothing writes verification
   assignments since panels moved on chain, so Tier 2 and proposer weight rest
   on the jury record alone (comment in `mining/tiers.ts`).
-- **A chain that loses quorum cannot heal itself.** Recovery is a coordinated
-  restart (`chain:export`). Run at least 4 validators.
+- **A chain whose validators are gone for good cannot heal itself.** Recovery
+  is a coordinated restart (`chain:export`). Run at least 4 validators. (One
+  whose validators were only off for a while goes on by itself since December
+  12, see "A paused network" above.)
 - **Consensus keys are Ed25519, not post-quantum, and no key can be rotated**
   (item 21). Pruning exists (`pruneChain`) and nothing calls it (item 22).
 - **Rate limits are in memory** and reset on restart.

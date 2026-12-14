@@ -256,11 +256,16 @@ import {
 } from './block-vrf.js';
 import { ensureProposerRoster, PROPOSER_EPOCH_BLOCKS, recordProposerRoster, scheduledProposer } from './proposer-roster.js';
 import type { ISignerGuard } from './signer-state.js';
+import type { ILockedBlockStore, LockedBlock } from './locked-block-store.js';
+import type { QuorumStatus } from './bft-driver.js';
 import { blockContentDigest } from '../../network/content-digest.js';
 import { BlockByteBudget, BLOCK_BUILD_BUDGET_BYTES, jsonBytes } from '../block-size.js';
 
 /** Room kept for a candidate's header fields (hashes, roots, counts) out of the build budget. */
 const BLOCK_HEADER_ALLOWANCE_BYTES = 64 * 1024;
+
+/** How often a height's failed rounds halve the room in a fresh block (buildCandidateBlock). */
+const MAX_BLOCK_HALVINGS = 5;
 import { applyBlockAccountRegistrations, applyBlockOperations, applyBlockParamChanges } from './apply-operations.js';
 import {
   computeValidatorChangesHash,
@@ -282,7 +287,7 @@ import {
 import type { TransactionRow } from '../stores/ITransactionStore.js';
 import { serializeBlock } from '../../network/messages.js';
 
-function txRowToWire(tx: TransactionRow): WireTransaction {
+export function txRowToWire(tx: TransactionRow): WireTransaction {
   return {
     id: tx.id,
     from: tx.from,
@@ -440,6 +445,14 @@ export interface BftBlockProducerConfig {
    * different vote for a round it already voted in, and be slashed for it.
    */
   signerGuard?: ISignerGuard;
+  /**
+   * Where the block this validator last voted to commit is kept across a
+   * restart (locked-block-store.ts). The runner passes one backed by files next
+   * to the signing record.
+   */
+  lockedBlockStore?: ILockedBlockStore;
+  /** See BftDriverConfig.holdResendMs. */
+  holdResendMs?: number;
   /** Bytes a candidate block is filled to. Default BLOCK_BUILD_BUDGET_BYTES; tests set it lower. */
   blockBuildBudgetBytes?: number;
 }
@@ -520,6 +533,7 @@ export class BftBlockProducer {
    */
   private awaitingContent: { height: number; hash: string; cert: CommitCertificate } | null = null;
   private readonly blockIntervalMs: number | undefined;
+  private readonly lockedBlockStore: ILockedBlockStore | undefined;
   /** Set when sync applied a block other than the one this node holds a certificate for: consensus stays stopped. */
   private syncConflictHalted = false;
   /**
@@ -626,6 +640,7 @@ export class BftBlockProducer {
     this.onApplyFailed = config.onApplyFailed;
     this.chainDomain = config.chainDomain ?? chainDomainFor(config.db);
     this.blockIntervalMs = config.blockIntervalMs;
+    this.lockedBlockStore = config.lockedBlockStore;
 
     const latest = getLatestBlock(this.db);
     const initialHeight = (latest?.number ?? 0) + 1;
@@ -667,7 +682,7 @@ export class BftBlockProducer {
         const parent = blockStore(this.db).findByNumber(h - 1);
         return parent ? scheduledProposer(this.db, this.validatorSet, h, blockSeed(parent), r) : null;
       },
-      blockProviderFor: (h, r, lockedHash) => this.provideBlock(h, r, lockedHash),
+      blockProviderFor: (h, r, lockedHash, olderLock) => this.provideBlock(h, r, lockedHash, olderLock),
       // Content-validation gate (Session 45). The stash holds the only
       // local view of a candidate block's content (timestamp, txs, etc).
       // If a hash isn't in the stash the controller votes NIL — same
@@ -685,8 +700,62 @@ export class BftBlockProducer {
       blockIntervalMs: config.blockIntervalMs,
       chainDomain: this.chainDomain,
       signerGuard: config.signerGuard,
+      keepLockedBlock: config.lockedBlockStore ? (lock) => this.keepLockedBlock(lock) : undefined,
+      holdResendMs: config.holdResendMs,
       extraSigners: (h) => this.signersAt(h),
     });
+  }
+
+  /** Write the block this node is about to lock on, with the votes for it, to disk. Throws if it cannot. */
+  private keepLockedBlock(lock: Omit<LockedBlock, 'block'>): void {
+    const payload = this.stash.get(lock.blockHash)?.payload;
+    if (!payload) throw new Error('its content is not here');
+    this.lockedBlockStore!.save({ ...lock, block: serializeBlock(payload as unknown as Record<string, unknown>) });
+  }
+
+  /**
+   * After a restart in the middle of a height: take back the block this node
+   * was locked on and the votes for it (keepLockedBlock). Checked like a
+   * candidate from a peer; the votes go through the gossip gate.
+   */
+  private recallLockedBlock(): void {
+    const kept = this.lockedBlockStore?.load();
+    if (!kept || kept.height !== this.runtime.getCurrentHeight()) return;
+    const payload = kept.block as unknown as IncomingBlockPayload;
+    const head = getLatestBlock(this.db);
+    try {
+      if (payload.hash !== kept.blockHash || payload.number !== kept.height) return;
+      const integrity = checkBlockContentIntegrity(payload);
+      const seal = integrity.valid ? checkParentCertificateSeal(payload) : integrity;
+      const problem = seal.valid ? this.admissionProblem(payload, head?.hash ?? null, head?.number ?? 0) : seal.error;
+      if (problem) {
+        logger.warn('bft', `The block kept from before the restart cannot be used: ${problem}`);
+        return;
+      }
+      this.runtime.recallVotes(kept.prevotes);
+      this.addToStash(payload, 'self', true, blockContentDigest(payload));
+    } catch (err) {
+      logger.warn('bft', `The block kept from before the restart cannot be used: ${err instanceof Error ? err.message : String(err)}`);
+      return;
+    }
+    logger.info('bft', `h=${kept.height}: took back block ${kept.blockHash.slice(0, 12)}…, voted on before the restart`);
+  }
+
+  /**
+   * Is this timestamp one to vote for now? Close to this node's clock, or of a
+   * block 2/3 of the validators already agreed on when it was new
+   * (BftDriver.wasAgreedOn): after an outage such a block is old, and a
+   * validator locked on it can vote for no other. Never one from the future.
+   */
+  private checkCandidateTime(hash: string, timestamp: number): { valid: boolean; error?: string } {
+    const now = Math.floor(Date.now() / 1000);
+    const recent = validateBlockTimestamp(timestamp, now, DEFAULT_MAX_TIMESTAMP_DRIFT_SEC);
+    return !recent.valid && timestamp < now && this.runtime.wasAgreedOn(hash) ? { valid: true } : recent;
+  }
+
+  /** Is this node waiting for other validators? See BftDriver.getQuorumStatus. */
+  getQuorumStatus(): QuorumStatus {
+    return this.runtime.getQuorumStatus();
   }
 
   /**
@@ -798,12 +867,7 @@ export class BftBlockProducer {
       // the proof, so the clock-drift and admission checks below do not apply.
       const awaited = this.awaitingContent?.hash === payload.hash;
       if (!awaited) {
-        const ts = validateBlockTimestamp(
-          payload.timestamp,
-          Math.floor(Date.now() / 1000),
-          DEFAULT_MAX_TIMESTAMP_DRIFT_SEC,
-        );
-        if (!ts.valid) {
+        if (!this.checkCandidateTime(payload.hash, payload.timestamp).valid) {
           // Telemetry only; no throw. The block is silently dropped from
           // this validator's view. If the rest of the network agrees the
           // block is bad, no cert forms; if Byzantine quorum forces a
@@ -854,6 +918,7 @@ export class BftBlockProducer {
     };
     this.peerManager.on('block:received', this.incomingBlockHandler);
 
+    this.recallLockedBlock();
     this.runtime.start();
   }
 
@@ -1026,9 +1091,8 @@ export class BftBlockProducer {
    * then swap in a copy with altered transaction bodies under the same hash,
    * which the cached verdict waved through and the commit failed to apply,
    * halting the node. Now a different copy is refused, except that our own
-   * candidate replaces anything, and a copy the vote gate already refused may
-   * be replaced (it cannot have been voted for; the newcomer is validated from
-   * scratch). Returns whether `payload` is now the copy held.
+   * candidate replaces anything, and a copy the vote gate refused when it last
+   * looked may be replaced (the newcomer is validated from scratch). Returns whether `payload` is now the copy held.
    */
   private addToStash(payload: IncomingBlockPayload, relayer: string, fromValidator: boolean, digest: string): boolean {
     const existing = this.stash.get(payload.hash);
@@ -1095,7 +1159,7 @@ export class BftBlockProducer {
         heaviest !== undefined
           ? this.pickEvictionVictim(pinned, headNumber, (e) => onlyFrom(e, heaviest))
           : this.pickEvictionVictim(pinned, headNumber, () => true);
-      if (!victim) break; // only pinned entries left; they are bounded by rounds at one height
+      if (!victim) break; // only pinned entries left: a few rounds' worth (BftDriver.getPinnedHashes)
       this.stash.delete(victim);
     }
     return this.stash.has(payload.hash);
@@ -1283,12 +1347,12 @@ export class BftBlockProducer {
    */
   private validateStashedBlock(blockHash: string, round?: number): { valid: boolean; error?: string } {
     const result = this.checkStashedBlock(blockHash, round);
-    if (!result.valid) {
-      // Remember the refusal on the copy: only a refused copy may be replaced
-      // by a different copy of the same hash (addToStash).
-      const entry = this.stash.get(blockHash);
-      if (entry) entry.failedValidation = true;
-    }
+    // Remember the verdict on the copy: only a refused copy may be replaced by
+    // a different copy of the same hash (addToStash). One refused for its age
+    // can pass later, once 2/3 are known to have agreed on it, and be voted
+    // for: then it must stay.
+    const entry = this.stash.get(blockHash);
+    if (entry) entry.failedValidation = !result.valid;
     return result;
   }
 
@@ -1300,11 +1364,7 @@ export class BftBlockProducer {
     if (typeof payload.timestamp !== 'number') {
       return { valid: false, error: 'stashed payload has no timestamp' };
     }
-    const timestampCheck = validateBlockTimestamp(
-      payload.timestamp,
-      Math.floor(Date.now() / 1000),
-      DEFAULT_MAX_TIMESTAMP_DRIFT_SEC,
-    );
+    const timestampCheck = this.checkCandidateTime(blockHash, payload.timestamp);
     if (!timestampCheck.valid) return timestampCheck;
 
     // The block must be the one its hash names (stashing already checked
@@ -1476,13 +1536,15 @@ export class BftBlockProducer {
    * Re-proposing the locked value is always safe: a lock is only ever taken on a
    * value that already saw a prevote quorum (a polka), i.e. a value 2/3 of the
    * set found valid. Re-serving it can only help THAT value commit; it can never
-   * cause a different value to commit, so it cannot fork. Worst case (two nodes
-   * locked on different values across rounds) it does not resolve on its own -
-   * that needs the full valid-value / POL-round rule, which is a wire-format
-   * change tracked separately - but it strictly improves liveness and never
-   * risks safety.
+   * cause a different value to commit, so it cannot fork.
+   *
+   * Two nodes locked on different values across rounds settle on the newer one:
+   * the driver asks for the block of the newest polka it knows (`lockedHash`,
+   * with the block it is locked on as `olderLock` if that is another one) and
+   * sends the votes behind it along, which frees the node with the older lock.
    */
-  private provideBlock(height: number, round: number, lockedHash?: string): string | null {
+  private provideBlock(height: number, round: number, lockedHash?: string, olderLock?: string): string | null {
+    if (lockedHash && olderLock && !this.stash.has(lockedHash) && this.stash.has(olderLock)) lockedHash = olderLock;
     if (lockedHash) {
       const payload = this.stash.get(lockedHash)?.payload;
       if (payload) {
@@ -1493,7 +1555,7 @@ export class BftBlockProducer {
         this.broadcastBlock(payload, round);
         logger.info(
           'bft',
-          `re-proposing locked block ${lockedHash.slice(0, 10)}… at height ${height} instead of a fresh candidate`,
+          `re-proposing agreed block ${lockedHash.slice(0, 10)}… at height ${height} instead of a fresh candidate`,
         );
         return lockedHash;
       }
@@ -1502,7 +1564,7 @@ export class BftBlockProducer {
       // peer can validate from us.
       logger.warn(
         'bft',
-        `locked on ${lockedHash.slice(0, 10)}… but its payload is not stashed; building a fresh candidate`,
+        `should propose ${lockedHash.slice(0, 10)}… again but its payload is not stashed; building a fresh candidate`,
       );
     }
     // A fresh block needs this validator's VRF proof. Without a key that
@@ -1584,10 +1646,15 @@ export class BftBlockProducer {
     // block over MAX_BLOCK_BYTES, which could not cross the network in one
     // message. The court lane and the payments each leave room for the
     // lanes after them.
-    const budget = new BlockByteBudget(this.blockBuildBudgetBytes - BLOCK_HEADER_ALLOWANCE_BYTES);
+    //
+    // Each failed round halves the room, down to 1/32: the round may have
+    // failed because the block could not cross somebody's slow connection in
+    // the time a round gives it, and a full one would fail again every time.
+    const room = this.blockBuildBudgetBytes >> Math.min(round, MAX_BLOCK_HALVINGS);
+    const budget = new BlockByteBudget(room - BLOCK_HEADER_ALLOWANCE_BYTES);
     const courtOperations: CourtOperation[] = budget.fit(
       this.pendingCourtOperations ? this.pendingCourtOperations(timestamp) : [],
-      { reserve: Math.floor(this.blockBuildBudgetBytes / 2) },
+      { reserve: Math.floor(room / 2) },
     );
     const courtDefendants = new Set(courtOperations.flatMap((op) => (op.type === 'court_file' ? [op.defendantId] : [])));
     const applicableTxs = selectApplicableTransactions(
@@ -1600,7 +1667,7 @@ export class BftBlockProducer {
       height,
     );
     const txs = budget.fit(applicableTxs, {
-      reserve: Math.floor(this.blockBuildBudgetBytes / 3),
+      reserve: Math.floor(room / 3),
       // Each payment is in the block twice: its body and its id.
       cost: (t) => jsonBytes(t) + jsonBytes(t.id) + 2,
     });

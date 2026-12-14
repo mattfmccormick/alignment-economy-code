@@ -28,6 +28,7 @@ import { loadGenesisSpec } from './genesis-config.js';
 import { deriveAccountId } from '../core/crypto.js';
 import type { AENodeConfig } from './config.js';
 import { FileSignerStateStore } from '../core/consensus/signer-state.js';
+import { FileLockedBlockStore } from '../core/consensus/locked-block-store.js';
 
 /** The network id `npm run dev:solo` gives its chain (scripts/dev-solo.mjs). */
 export const DEV_SOLO_NETWORK_ID = 'ae-devnet-solo';
@@ -233,9 +234,12 @@ export function applySoloNetworkDefaults(config: AENodeConfig): SoloNetwork | nu
   // still says it signed up to the old height, and a one-validator chain
   // restarted from block 0 would never sign again (runner.ts refuses to start
   // on that). Nobody else ever held this chain, so the record protects
-  // nothing now: forget it with the database.
+  // nothing now: forget it with the database, and the block kept next to it.
   if (config.dbPath !== ':memory:' && !existsSync(config.dbPath)) {
-    for (const f of FileSignerStateStore.filesFor(`${solo.keystorePath}.last-signed`)) {
+    for (const f of [
+      ...FileSignerStateStore.filesFor(`${solo.keystorePath}.last-signed`),
+      ...FileLockedBlockStore.filesFor(`${solo.keystorePath}.locked-block`),
+    ]) {
       if (existsSync(f)) rmSync(f, { force: true });
     }
   }

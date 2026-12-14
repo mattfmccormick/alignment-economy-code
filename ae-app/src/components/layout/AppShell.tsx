@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { BottomNav } from './BottomNav';
-import { getNodeStatus, subscribeNodeStatus } from '../../lib/api';
+import { api, getNodeStatus, subscribeNodeStatus } from '../../lib/api';
+import { chainNotice, useChain } from '../../lib/chain';
 import { loadWallet } from '../../lib/keys';
 import { wsClient } from '../../lib/websocket';
 
@@ -18,11 +19,15 @@ function parentOf(pathname: string): string {
   return '/more';
 }
 
+/** How often the wallet asks whether the network is still making blocks. */
+const CHAIN_CHECK_MS = 15_000;
+
 export function AppShell() {
   const [nodeStatus, setNodeStatusState] = useState(getNodeStatus());
   const location = useLocation();
   const navigate = useNavigate();
   const isTabRoot = TAB_ROOTS.has(location.pathname);
+  const notice = chainNotice(useChain());
 
   function goBack() {
     // React Router gives the first page of a session the key 'default', so
@@ -49,6 +54,15 @@ export function AppShell() {
     return subscribeNodeStatus(setNodeStatusState);
   }, []);
 
+  // A node whose network has stopped still answers, so it has to be asked
+  // (api.getNetworkStatus passes the answer to lib/chain).
+  useEffect(() => {
+    const check = () => { void api.getNetworkStatus(); };
+    check();
+    const t = setInterval(check, CHAIN_CHECK_MS);
+    return () => clearInterval(t);
+  }, []);
+
   return (
     <div className="flex flex-col min-h-dvh bg-navy-dark">
       {nodeStatus === 'offline' && (
@@ -59,6 +73,12 @@ export function AppShell() {
       {nodeStatus === 'node-down' && (
         <div className="bg-red-900/40 border-b border-red-900/60 px-4 py-2 text-xs text-red-200 text-center">
           Can&apos;t reach the local node. Try restarting the app. If this just started, give it a few seconds.
+        </div>
+      )}
+      {notice && nodeStatus === 'ok' && (
+        <div role="status" className="bg-gold/15 border-b border-gold/40 px-4 py-2 text-xs text-gold text-center">
+          <p className="font-medium">{notice.title}</p>
+          <p className="text-gray-300 mt-0.5">{notice.text}</p>
         </div>
       )}
       <header className="px-4 py-3 flex items-center gap-3 border-b border-navy-light">

@@ -16,7 +16,7 @@
 // converge on the same onCommit event. That convergence is the core
 // proof that BFT works.
 
-import { BftDriver, RealClock, type IBftClock } from './bft-driver.js';
+import { BftDriver, RealClock, type BftDriverConfig, type IBftClock, type QuorumStatus } from './bft-driver.js';
 import { PeerManagerBftTransport } from './PeerManagerBftTransport.js';
 import type { IValidatorSet, ValidatorInfo } from './IValidatorSet.js';
 import type { LocalValidator, TimeoutConfig } from './round-controller.js';
@@ -24,6 +24,7 @@ import type { CommitCertificate } from './commit-certificate.js';
 import type { EquivocationEvidence } from './vote-aggregator.js';
 import type { PeerManager } from '../../network/peer.js';
 import type { ISignerGuard } from './signer-state.js';
+import type { Vote } from './votes.js';
 import { ConsensusGossipGate, type ConsensusGossipType, type ConsensusGossipVerdict, type ConsensusSigner } from './gossip-gate.js';
 
 export interface BftRuntimeConfig {
@@ -37,8 +38,8 @@ export interface BftRuntimeConfig {
   proposerSeedFor: (height: number) => string;
   /** Who proposes (height, round) under the chain's rule (proposer-roster.ts); see BftDriverConfig.proposerFor. */
   proposerFor?: (height: number, round: number) => ValidatorInfo | null;
-  /** When local is the proposer, returns the blockHash to put up for vote. */
-  blockProviderFor: (height: number, round: number, lockedHash?: string) => string | null;
+  /** When local is the proposer, returns the blockHash to put up for vote. See BftDriverConfig.blockProviderFor. */
+  blockProviderFor: (height: number, round: number, lockedHash?: string, olderLock?: string) => string | null;
   /**
    * Optional content-validation gate (Session 45). Forwarded to the
    * driver and on to each round's RoundController. Without it the
@@ -69,9 +70,8 @@ export interface BftRuntimeConfig {
   clock?: IBftClock;
   /**
    * Session 54: delay first round start by this many ms. Lets peer
-   * mesh establish before round 0 fires, avoiding the early-startup
-   * desync that left validators permanently out of sync (since
-   * RoundController drops messages from non-current rounds).
+   * mesh establish before round 0 fires, so the first round is not lost
+   * to validators that are not connected yet.
    */
   startupDelayMs?: number;
   /** Minimum gap between blocks. See BftDriverConfig.blockIntervalMs. */
@@ -80,6 +80,10 @@ export interface BftRuntimeConfig {
   chainDomain?: string;
   /** Double-sign guard. See BftDriverConfig.signerGuard. */
   signerGuard?: ISignerGuard;
+  /** Keep the block about to be locked on. See BftDriverConfig.keepLockedBlock. */
+  keepLockedBlock?: BftDriverConfig['keepLockedBlock'];
+  /** See BftDriverConfig.holdResendMs. */
+  holdResendMs?: number;
   /**
    * Validators admissible at a height besides the live set (see
    * ConsensusGossipGateConfig.extraSigners): the block producer supplies the
@@ -103,7 +107,6 @@ export class BftRuntime {
     this.gate = new ConsensusGossipGate({
       validatorSet: config.validatorSet,
       currentHeight: () => this.driver.getCurrentHeight(),
-      currentRound: () => this.driver.getCurrentRound(),
       proposerSeedFor: config.proposerSeedFor,
       proposerFor: config.proposerFor,
       extraSigners: config.extraSigners,
@@ -134,6 +137,8 @@ export class BftRuntime {
       blockIntervalMs: config.blockIntervalMs,
       chainDomain: config.chainDomain,
       signerGuard: config.signerGuard,
+      keepLockedBlock: config.keepLockedBlock,
+      holdResendMs: config.holdResendMs,
     });
   }
 
@@ -162,6 +167,21 @@ export class BftRuntime {
 
   getCurrentHeight(): number {
     return this.driver.getCurrentHeight();
+  }
+
+  /** Is this node waiting for other validators, and how many are there? See BftDriver.getQuorumStatus. */
+  getQuorumStatus(): QuorumStatus {
+    return this.driver.getQuorumStatus();
+  }
+
+  /** Did 2/3 already prevote this block at the current height? See BftDriver.wasAgreedOn. */
+  wasAgreedOn(blockHash: string): boolean {
+    return this.driver.wasAgreedOn(blockHash);
+  }
+
+  /** Votes kept on disk from before a restart. Call before start(). See BftDriver.recallVotes. */
+  recallVotes(votes: Vote[]): void {
+    this.driver.recallVotes(votes);
   }
 
   getCurrentRound(): number {

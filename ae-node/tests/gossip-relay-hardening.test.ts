@@ -58,14 +58,18 @@ interface Wired {
 }
 
 /** A PeerManager with two handshaken peers: `sender` delivers, `other` should get relays. */
-function wired(gossipRates?: Partial<Record<NetworkMessage['type'], GossipRate>>, gate?: ConsensusGossipGate): Wired {
-  const pm = new PeerManager(generateNodeIdentity(), 'self-node', 'gossip-genesis', 'ae-test', 20, { gossipRates });
+function wired(
+  gossipRates?: Partial<Record<NetworkMessage['type'], GossipRate>>,
+  gate?: ConsensusGossipGate,
+  now?: () => number,
+): Wired {
+  const pm = new PeerManager(generateNodeIdentity(), 'self-node', 'gossip-genesis', 'ae-test', 20, { gossipRates, now });
   if (gate) pm.setConsensusAdmission(gate);
   const peers = (pm as unknown as { peers: Map<string, { info: unknown; ws: FakeSocket }> }).peers;
   const join = (id: string) => {
     const identity = generateNodeIdentity();
     const ws = new FakeSocket();
-    peers.set(id, {
+    peers.set(identity.publicKey, {
       info: { id, publicKey: identity.publicKey, host: '127.0.0.1', port: 0, lastSeen: 0, status: 'connected', blockHeight: 0, version: '0.1.0' },
       ws,
     });
@@ -200,6 +204,30 @@ describe('gossip is deduplicated on its whole content', () => {
     for (let i = 0; i < 8; i++) deliver('new_block', { ...real, proposalRound: 0, merkleRoot: i.toString(16).padStart(64, '0') });
     assert.equal(got, 3, 'at most 4 copies per hash and round (the real copy was the first)');
   });
+
+  it('made-up round tags do not stop a block the others need from being passed on later', () => {
+    // A block 2/3 agreed on is proposed again in every round until it commits,
+    // and a validator that restarted without it may get it only through here.
+    const clock = { now: 1_800_000_000_000 };
+    const { pm, deliver } = wired({ new_block: { burst: 1000, perSec: 0 } }, undefined, () => clock.now);
+    const got: number[] = [];
+    pm.on('block:received', (d: { proposalRound: number }, _s: string, _k: string, relay: () => void) => {
+      got.push(d.proposalRound);
+      relay();
+    });
+    const real = candidatePayload({ number: 1, previousHash: '00'.repeat(32) });
+    for (let i = 0; i < 40; i++) deliver('new_block', { ...real, proposalRound: 1000 + i });
+    assert.equal(got.length, 16);
+
+    for (let round = 20; round < 60; round++) {
+      clock.now += 5000;
+      deliver('new_block', { ...real, proposalRound: round });
+      deliver('new_block', { ...real, proposalRound: round });
+    }
+    const later = got.slice(16);
+    assert.ok(later.length >= 10 && later.length <= 14, `one every 15 s in 200 s: ${later}`);
+    assert.equal(new Set(later).size, later.length, 'never the same one twice');
+  });
 });
 
 describe('consensus messages are checked, then deduplicated on their whole content', () => {
@@ -212,7 +240,7 @@ describe('consensus messages are checked, then deduplicated on their whole conte
   function gated() {
     const v = makeValidator('validator-2');
     const { set } = freshValidatorDb(v);
-    const gate = new ConsensusGossipGate({ validatorSet: set, currentHeight: () => 5, currentRound: () => 0 });
+    const gate = new ConsensusGossipGate({ validatorSet: set, currentHeight: () => 5 });
     return { v, ...wired(undefined, gate) };
   }
 
@@ -226,9 +254,9 @@ describe('consensus messages are checked, then deduplicated on their whole conte
     assert.equal(got.length, 0, 'forgeries are neither handed on nor passed on');
     assert.equal(other.ws.sent.length, 0);
     deliver('prevote', real);
-    deliver('prevote', real); // an exact repeat is still dropped
     assert.equal(got.length, 1);
-    assert.deepEqual(got[0], real);
+    deliver('prevote', real); // an exact repeat: consensus sees it again (its signer is still there), nobody else does
+    assert.deepEqual(got, [real, real]);
     assert.equal(other.ws.sent.filter((m) => m.type === 'prevote').length, 1, 'the real vote is passed on once');
   });
 

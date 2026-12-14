@@ -60,10 +60,11 @@
 // Windows offers no way to do: a crash could bring back an older record and
 // let the node sign a second, different vote, slashed at 100%.)
 
-import { closeSync, existsSync, fsyncSync, openSync, readFileSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, openSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname } from 'node:path';
 import { logger } from '../../node/logger.js';
+import { readRecordFile, writeRecordFile } from './record-file.js';
 import type { LockState } from './round-controller.js';
 
 export type SignStep = 'proposal' | 'prevote' | 'precommit';
@@ -137,11 +138,6 @@ function isLock(v: unknown): v is SignerState['lock'] {
   if (!v || typeof v !== 'object') return false;
   const o = v as Record<string, unknown>;
   return Number.isSafeInteger(o.height) && Number.isSafeInteger(o.round) && typeof o.blockHash === 'string';
-}
-
-/** Block the thread briefly (retrying a write Windows refused because something held the file). */
-function pause(ms: number): void {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
 /**
@@ -237,19 +233,6 @@ function parseRecord(text: string, legacyAllowed: boolean): StoredRecord | { bro
       `its format (${JSON.stringify(o.version ?? null)}) is not one this version reads and its checksum does not ` +
       'match: damaged (or written by a newer version of the node)',
   };
-}
-
-/** Read one copy, retrying briefly when something holds it (as save does); null if it is gone. Throws if it stays unreadable. */
-function readCopy(file: string): string | null {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return readFileSync(file, 'utf8');
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
-      if (attempt >= 5) throw err;
-      pause(20 * (attempt + 1));
-    }
-  }
 }
 
 /**
@@ -489,7 +472,7 @@ export class FileSignerStateStore implements ISignerStateStore {
       if (!existsSync(file)) return;
       let text: string | null;
       try {
-        text = readCopy(file);
+        text = readRecordFile(file);
       } catch (err) {
         // A copy that stays unreadable (a disk error, a program holding it)
         // counts as damaged: the other copy, if good, carries the record.
@@ -633,26 +616,8 @@ export class FileSignerStateStore implements ISignerStateStore {
     };
     const text = JSON.stringify({ ...JSON.parse(recordBody(record)), checksum: checksumOf(record) });
     const created = !existsSync(file);
-    // Windows refuses to open a file something else (an antivirus or sync
-    // tool) briefly holds. Retry a few times before giving up; the caller then
-    // refuses to sign, which is the safe failure.
-    for (let attempt = 0; ; attempt++) {
-      try {
-        const fd = openSync(file, 'w', 0o600);
-        try {
-          const bytes = Buffer.from(text, 'utf8');
-          for (let off = 0; off < bytes.length; ) off += writeSync(fd, bytes, off);
-          fsyncSync(fd);
-        } finally {
-          closeSync(fd);
-        }
-        break;
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException).code;
-        if (attempt >= 5 || (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES')) throw err;
-        pause(20 * (attempt + 1));
-      }
-    }
+    // If this throws, the caller refuses to sign, which is the safe failure.
+    writeRecordFile(file, text);
     if (created) fsyncDirectory(dirname(file));
     this.seq = record.seq;
     this.newest = index;

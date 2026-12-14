@@ -3,6 +3,7 @@ import { useState, useEffect } from 'react';
 import { loadWallet } from '../lib/keys';
 import { useAccount } from '../hooks/useAccount';
 import { api, getChainDomain, resetNetworkId } from '../lib/api';
+import { getChain, pendingPaymentText } from '../lib/chain';
 import { signTransaction } from '../lib/crypto';
 import { displayPoints, truncateId, toBaseUnits, pointTypeLabel } from '../lib/formatting';
 import type { AccountSearchResult } from '../lib/types';
@@ -207,7 +208,7 @@ export function Send() {
         setResult({
           success: true,
           message: res.data.pending
-            ? `Sending ${amountText}. It confirms when the next block commits, usually a few seconds.`
+            ? pendingPaymentText(getChain(), amountText)
             : `Sent ${amountText}`,
         });
         // Offer to save them, unless they are already a contact. Sending is

@@ -58,7 +58,7 @@ function oneValidator() {
   const v = makeValidator('validator-1');
   const { set } = freshValidatorDb(v);
   const gate = () =>
-    new ConsensusGossipGate({ validatorSet: set, currentHeight: () => 5, currentRound: () => 0, proposerSeedFor: () => 'ab'.repeat(32) });
+    new ConsensusGossipGate({ validatorSet: set, currentHeight: () => 5, proposerSeedFor: () => 'ab'.repeat(32) });
   return { v, set, gate };
 }
 
@@ -81,7 +81,7 @@ function node(
   for (const id of opts.peers ?? ['proposer', 'attacker', 'relay', 'other']) {
     const identity = generateNodeIdentity();
     const ws = new FakeSocket();
-    table.set(id, {
+    table.set(identity.publicKey, {
       info: { id, publicKey: identity.publicKey, host: '127.0.0.1', port: 0, lastSeen: 0, status: 'connected', blockHeight: 0, version: '0.1.0' },
       ws,
     });
@@ -206,7 +206,7 @@ describe("an honest relay does not pay for a faulty validator's excess (item 11)
     const b = makeValidator('validator-2');
     const { db, set } = freshValidatorDb(a);
     addValidator(db, b);
-    const gate = new ConsensusGossipGate({ validatorSet: set, currentHeight: () => 5, currentRound: () => 0 });
+    const gate = new ConsensusGossipGate({ validatorSet: set, currentHeight: () => 5 });
     // The relay may send 5 prevotes; validator-1 may sign 3.
     const y = node(gate, {
       peers: ['relay', 'other'],

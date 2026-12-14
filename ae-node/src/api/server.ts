@@ -324,7 +324,7 @@ export function createApp(db: DatabaseSync, opts: CreateAppOptions = {}) {
     '/api/v1/transactions',
     transactionRoutes(db, opts.txBroadcaster),
   );
-  app.use('/api/v1/network', networkRoutes(db));
+  app.use('/api/v1/network', networkRoutes(db, opts.nodeIdentity));
   const desktopPolicy = buildOriginPolicy([], desktopOriginTokenFor(opts));
   app.use(
     '/api/v1',

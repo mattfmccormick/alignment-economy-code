@@ -1,5 +1,6 @@
 import { randomNonce, signRequest } from './request-signing';
 import type { ChainDomain } from './crypto';
+import type { ChainProgress } from './chain';
 import { computeVoteCommitment, deriveVoteSalt, signCourtOp, type JuryVote, type UnsignedCourtOp } from './court-ops';
 import {
   EVIDENCE_FETCH_TIMEOUT_MS,
@@ -306,22 +307,8 @@ export interface NetworkStatus {
   minerCount: number;
   feePoolBalance?: string;
   transactionsToday?: number;
-}
-
-export interface NodeStatus {
-  chain: {
-    blockHeight: number;
-    currentDay: number;
-  };
-  memory: {
-    rss: number;
-    heapUsed: number;
-    heapTotal: number;
-  };
-  cycle: {
-    phase: string;
-    lastCycleAt: number;
-  };
+  /** Missing on a node older than December 2026. */
+  chain?: ChainProgress;
 }
 
 // The /evidence/score route returns `score` as the full breakdown object (not
@@ -674,7 +661,7 @@ export const api = {
 
   // Node status
   nodeStatus: () =>
-    request<NodeStatus>('GET', '/status'),
+    request<ApiResponse>('GET', '/status'),
 
   // Accounts
   getAccount: (id: string) =>

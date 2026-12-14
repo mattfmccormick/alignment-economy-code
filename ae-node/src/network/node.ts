@@ -6,11 +6,13 @@ import { PeerManager } from './peer.js';
 import {
   verifyVouchOperation,
   enqueueVouchOperation,
+  drainVouchOperations,
   type VouchOperation,
 } from '../verification/vouch-operation.js';
 import {
   verifyMinerOperation,
   enqueueMinerOperation,
+  drainMinerOperations,
   type MinerOperation,
 } from '../mining/miner-operation.js';
 import {
@@ -20,32 +22,36 @@ import {
   panelOperationShapeProblem,
   type PanelOperation,
 } from '../verification/panel-operation.js';
-import type { CourtOperation } from '../court/court-operation.js';
+import { pageCourtQueue, type CourtOperation } from '../court/court-operation.js';
 import { admitCourtOperation } from '../court/admission.js';
 import {
   verifyTaggingOperation,
   enqueueTaggingOperation,
+  drainTaggingOperations,
   checkTaggingAdmissionPolicy,
   type TaggingOperation,
 } from '../tagging/tagging-operation.js';
 import { getAccount } from '../core/account.js';
 import { chainDomain } from '../core/chain-domain.js';
-import { paramChangeProblem, enqueueParamChange, type ParamChange } from '../core/consensus/param-change.js';
+import { paramChangeProblem, enqueueParamChange, drainParamChanges, type ParamChange } from '../core/consensus/param-change.js';
 import {
   evidenceAdmissionProblem,
   enqueueEvidence,
   type EquivocationEvidence,
 } from '../core/consensus/equivocation-evidence.js';
+import { txRowToWire } from '../core/consensus/BftBlockProducer.js';
 import type { IConsensusEngine } from '../core/consensus/IConsensusEngine.js';
 import { BFTConsensus } from '../core/consensus/BFTConsensus.js';
 import type { IValidatorSet } from '../core/consensus/IValidatorSet.js';
 import { ChainSync } from './sync.js';
 import { PeerDiscovery, type DiscoveryConfig } from './discovery.js';
+import { isLoopback } from './address-book.js';
 import { getLatestBlock } from '../core/block.js';
 import { serializeBlock } from './messages.js';
 import type { NodeIdentity } from './node-identity.js';
 import type { WireTransaction } from './block-validator.js';
 import { acceptPendingTransaction, transactionStore } from '../core/transaction.js';
+import { txTimestampProblem } from '../core/tx-expiry.js';
 import { submitAccountRegistration, type AccountRegistration } from '../core/account-registration.js';
 import { logger } from '../node/logger.js';
 
@@ -70,7 +76,37 @@ export interface NodeConfig {
   validatorSet: IValidatorSet;
   /** This node's accountId in the validator set. Unset on an observer. */
   localAccountId?: string;
+  /** File to remember other nodes' addresses in across restarts (address-book.ts). Unset: not remembered. */
+  knownPeersPath?: string;
 }
+
+/** Without a new block for this long, the node looks for more peers than usual (discovery.ts). */
+const STALLED_SEC = 60;
+
+/** How long the list of validator keys is used before it is read again (validatorKeyCheck). */
+const VALIDATOR_KEYS_MS = 5000;
+
+/** Items of each kind sent to peers again at a time (resendWaiting). */
+const MAX_RESEND = 50;
+
+/**
+ * Is this the node key of an active validator? Connection handling asks that
+ * of every address it knows, so the list is read once every few seconds.
+ */
+function validatorKeyCheck(set: IValidatorSet): (publicKey: string) => boolean {
+  let keys = new Set<string>();
+  let readAt = -Infinity;
+  return (publicKey) => {
+    if (performance.now() - readAt > VALIDATOR_KEYS_MS) {
+      keys = new Set(set.listActive().map((v) => v.nodePublicKey));
+      readAt = performance.now();
+    }
+    return keys.has(publicKey);
+  };
+}
+
+/** How often peers are pinged. One that misses a few in a row is dropped (PeerManager.pingPeers). */
+const PING_INTERVAL_MS = 10_000;
 
 export class AENode {
   readonly peerManager: PeerManager;
@@ -98,6 +134,7 @@ export class AENode {
       config.genesisHash,
       config.networkId,
       config.maxPeers,
+      { isValidator: validatorKeyCheck(config.validatorSet) },
     );
     this.peerManager.setBlockHeight(blockHeight);
 
@@ -118,6 +155,9 @@ export class AENode {
 
     const discoveryConfig: Partial<DiscoveryConfig> = {
       seedNodes: config.seedNodes ?? [],
+      storePath: config.knownPeersPath,
+      network: config.genesisHash,
+      stalled: () => Date.now() / 1000 - (getLatestBlock(this.db)?.timestamp ?? 0) > STALLED_SEC,
     };
     this.discovery = new PeerDiscovery(this.peerManager, discoveryConfig);
 
@@ -407,6 +447,31 @@ export class AENode {
     this.peerManager.broadcast('new_evidence', ev as unknown as Record<string, unknown>);
   }
 
+  /**
+   * Send what is waiting for a block to peers again: the runner does this once
+   * a minute. Everything is sent once when it is made, so what was made while
+   * this node had no connection never left it, and a payment the wallet showed
+   * as waiting for the network was dropped after an hour although the network
+   * was back in a minute. A peer that has an item already ignores it.
+   * (Registrations and review operations have rules of their own: the runner's
+   * checkLocalQueues. Evidence is made by every node for itself.)
+   */
+  resendWaiting(): void {
+    if (this.peerManager.getPeerCount() === 0) return;
+    const now = Math.floor(Date.now() / 1000);
+    const payments = transactionStore(this.db)
+      .findUnblockedTransactions()
+      .filter((t) => txTimestampProblem(t.timestamp, now) === null);
+    // More than fit: another part of them each time.
+    const from = Math.floor(Math.random() * Math.max(1, payments.length - MAX_RESEND + 1));
+    for (const t of payments.slice(from, from + MAX_RESEND)) this.broadcastTransaction({ ...txRowToWire(t) });
+    for (const op of drainVouchOperations(this.db, MAX_RESEND)) this.broadcastVouchOp(op);
+    for (const op of drainMinerOperations(this.db, MAX_RESEND)) this.broadcastMinerOp(op);
+    for (const op of drainTaggingOperations(this.db, MAX_RESEND)) this.broadcastTaggingOp(op);
+    for (const { op } of pageCourtQueue(this.db, [], MAX_RESEND)) if (op) this.broadcastCourtOp(op);
+    for (const change of drainParamChanges(this.db)) this.broadcastParamChange(change);
+  }
+
   /** Start the P2P WebSocket server and connect to the network */
   start(): void {
     this.server = createServer();
@@ -424,16 +489,17 @@ export class AENode {
 
     const host = this.config.p2pHost;
     const onListening = () => {
-      logger.info('p2p', 'P2P node listening', { port: this.config.p2pPort, host: host || 'all interfaces' });
+      logger.info('p2p', 'P2P node listening', { port: this.getP2PPort(), host: host || 'all interfaces' });
+      // Tell peers where this node can be reached, and only then start
+      // looking for them: the handshake carries the port.
+      this.peerManager.setListenPort(this.getP2PPort(), host !== undefined && isLoopback(host));
+      this.discovery.start();
     };
     if (host && host !== '0.0.0.0') {
       this.server.listen(this.config.p2pPort, host, onListening);
     } else {
       this.server.listen(this.config.p2pPort, onListening);
     }
-
-    // Start peer discovery
-    this.discovery.start();
 
     // Start chain sync after a brief delay to allow connections, then keep
     // retrying on an interval. A single one-shot attempt was a race: a node
@@ -455,10 +521,8 @@ export class AENode {
       this.chainSync.startSync();
     }, 2000);
 
-    // Periodic ping to keep connections alive
-    this.pingInterval = setInterval(() => {
-      this.peerManager.broadcast('ping', null);
-    }, 30_000);
+    // Keep connections alive, and notice the ones that are not
+    this.pingInterval = setInterval(() => this.peerManager.pingPeers(), PING_INTERVAL_MS);
 
     // Tx-gossip handling lives in the constructor (above) so tests that
     // wire their own WebSocket server can use it without calling start().

@@ -3,12 +3,17 @@ import { Link } from 'react-router-dom';
 import { useAccount } from '../hooks/useAccount';
 import { loadWallet, clearWallet } from '../lib/keys';
 import { api } from '../lib/api';
+import { wsClient } from '../lib/websocket';
+import { PendingLabel } from '../components/wallet/PendingLabel';
 import { runDueRecurringTransfers } from '../lib/recurring';
 import { ShareDisplay } from '../components/wallet/ShareDisplay';
 import { BalanceCard } from '../components/wallet/BalanceCard';
 import { AllocationBar } from '../components/wallet/AllocationBar';
 import { displayPoints, timeAgo, truncateId, countdown, secondsUntilDailyExpiry } from '../lib/formatting';
 import type { TransactionData, NetworkStatus } from '../lib/types';
+
+/** While a payment is waiting for its block, look again this often. */
+const PENDING_REFRESH_MS = 10_000;
 
 export function Wallet() {
   const wallet = loadWallet();
@@ -57,6 +62,24 @@ export function Wallet() {
       });
     }
   }, [wallet?.accountId]);
+
+  // Settled payments lose their "Pending" label without leaving the screen: at
+  // once when the balance moves, and on a timer for one that was cancelled,
+  // which moves nothing.
+  const accountId = wallet?.accountId;
+  const anyPending = transactions.some((tx) => tx.blockNumber === null);
+  useEffect(() => {
+    if (!accountId) return;
+    const reload = () => {
+      api.getTransactions(accountId, 1, 5).then((r) => { if (r.success) setTransactions(r.data.transactions); });
+    };
+    const unsub = wsClient.on('balance:updated', (data) => { if (data.accountId === accountId) reload(); });
+    const t = anyPending ? setInterval(reload, PENDING_REFRESH_MS) : undefined;
+    return () => {
+      unsub();
+      clearInterval(t);
+    };
+  }, [accountId, anyPending]);
 
   if (!wallet) return null; // Should redirect to onboarding
 
@@ -187,8 +210,11 @@ export function Wallet() {
                         {' · '}
                         {truncateId(outgoing ? tx.to : tx.from)}
                       </span>
+                      {tx.blockNumber === null && <PendingLabel />}
                     </p>
-                    <p className="text-xs text-gray-500">{timeAgo(tx.timestamp)}</p>
+                    <p className="text-xs text-gray-500">
+                      {tx.blockNumber === null ? 'Waiting for the next block' : timeAgo(tx.timestamp)}
+                    </p>
                   </div>
                   <p
                     className={`text-sm tabular-nums shrink-0 ${

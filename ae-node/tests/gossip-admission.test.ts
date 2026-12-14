@@ -95,7 +95,7 @@ function net(opts: {
   for (const id of opts.peers ?? ['sender', 'other']) {
     const identity = generateNodeIdentity();
     const ws = new FakeSocket();
-    peers.set(id, {
+    peers.set(identity.publicKey, {
       info: { id, publicKey: identity.publicKey, host: '127.0.0.1', port: 0, lastSeen: 0, status: 'connected', blockHeight: 0, version: '0.1.0' },
       ws,
     });
@@ -131,7 +131,6 @@ function gated(height = 5) {
   const gate = new ConsensusGossipGate({
     validatorSet: set,
     currentHeight: () => height,
-    currentRound: () => 0,
     proposerSeedFor: (h) => (h === height ? seed : ''),
   });
   const proposerAt = (round: number) =>
@@ -180,6 +179,35 @@ describe('proposals and votes are checked before they are passed on', () => {
     assert.equal(sentOf(peers.other.ws, 'precommit').length, 2);
     assert.equal(sentOf(peers.other.ws, 'prevote').length, 2);
     assert.equal(sentOf(peers.other.ws, 'proposal').length, 3);
+  });
+
+  it('a vote that comes again is shown to consensus again, but passed on once', () => {
+    const { a, gate, proposerAt } = gated();
+    let now = 1_000_000;
+    const { pm, peers } = net({ gate, now: () => now });
+    const got: string[] = [];
+    for (const e of ['proposal', 'prevote', 'precommit']) pm.on(`${e}:received`, () => got.push(e));
+    const vote = voteFrom(a, 'prevote', 5, 0, 'aa'.repeat(32));
+    const empty = voteFrom(a, 'precommit', 5, 0, null);
+    const proposal = proposalFrom(proposerAt(0), 5, 0, 'aa'.repeat(32));
+    for (let i = 0; i < 3; i++) {
+      peers.sender.deliver('prevote', vote);
+      peers.sender.deliver('precommit', empty);
+      peers.sender.deliver('proposal', proposal);
+    }
+    assert.deepEqual(got, ['prevote', 'precommit', 'proposal', 'prevote', 'precommit', 'prevote', 'precommit']);
+    assert.equal(peers.other.ws.sent.length, 3);
+
+    // A vote for no block only says that its signer is still there, so a few copies are enough.
+    const copies = (n: number) => {
+      got.length = 0;
+      for (let i = 0; i < n; i++) peers.sender.deliver('precommit', empty);
+      return got.length;
+    };
+    assert.ok(copies(500) <= 5);
+    now += 10_000;
+    assert.ok(copies(1) === 1, 'and later again');
+    assert.equal(peers.other.ws.sent.length, 3);
   });
 
   it("consensus rate limits follow the signer: an honest relay carrying a busy round is not throttled", () => {
@@ -351,24 +379,23 @@ class RecordingTransport implements IBftTransport {
   }
 }
 
-describe('the round driver buffers only messages a coming round can use', () => {
-  it('junk for the next height cannot crowd out its real proposal', () => {
-    const a = makeValidator('validator-1');
-    const b = makeValidator('validator-2');
-    const { db, set } = freshValidatorDb(a);
-    addValidator(db, b);
+describe('the round driver keeps only messages a coming round can use', () => {
+  it('junk for the next height cannot crowd out its real proposal, nor move this node off its round', () => {
+    const all = ['validator-1', 'validator-2', 'validator-3', 'validator-4'].map((n) => makeValidator(n));
+    const { db, set } = freshValidatorDb(all[0]);
+    for (const v of all.slice(1)) addValidator(db, v);
     const seed = 'ef'.repeat(32);
-    // The local validator is not the proposer at height 2, round 0.
+    // The local validator is not the proposer at height 2, round 0, and
+    // neither is the faulty one.
     const p2 = selectProposer(set.listActive(), 2, seed, 0)!;
-    const remote = p2.accountId === a.accountId ? a : b;
-    const local = remote === a ? b : a;
+    const remote = all.find((v) => v.accountId === p2.accountId)!;
+    const [local, faulty] = all.filter((v) => v !== remote);
     const transport = new RecordingTransport();
     const clock = new ManualClock();
     let driver: BftDriver | null = null;
     const gate = new ConsensusGossipGate({
       validatorSet: set,
       currentHeight: () => driver!.getCurrentHeight(),
-      currentRound: () => driver!.getCurrentRound(),
     });
     driver = new BftDriver({
       transport,
@@ -389,16 +416,18 @@ describe('the round driver buffers only messages a coming round can use', () => 
     const realProposal = proposalFrom(remote, 2, 0, hash2);
     for (let i = 0; i < 300; i++) {
       transport.deliverVote({ ...real, signature: randomBytes(64).toString('hex') }); // forged
-      transport.deliverVote(voteFrom(remote, 'prevote', 2, 1 + (i % 50), null)); // rounds that will not start
       transport.deliverProposal({ ...realProposal, blockHash: randomBytes(32).toString('hex') }); // forged
-      transport.deliverProposal(proposalFrom(remote, 2, 1 + (i % 50), hash2)); // rounds that will not start
+      // Really signed by one faulty validator, for rounds nobody is in.
+      transport.deliverVote(voteFrom(faulty, 'prevote', 2, 1 + (i % 50), null));
+      transport.deliverProposal(proposalFrom(faulty, 2, 1 + (i % 50), hash2));
     }
     transport.deliverProposal(realProposal);
 
     driver.advanceToHeight(2);
     clock.advance(0);
+    assert.equal(driver.getCurrentRound(), 0, 'one faulty validator in round 50 moves nobody');
     const mine = transport.votes.filter((v) => v.height === 2 && v.round === 0 && v.validatorAccountId === local.accountId);
-    assert.equal(mine.at(-1)?.blockHash, hash2, 'the buffered real proposal reached the round, which prevoted it');
+    assert.equal(mine.at(-1)?.blockHash, hash2, 'the kept real proposal reached the round, which prevoted it');
     driver.stop();
   });
 });

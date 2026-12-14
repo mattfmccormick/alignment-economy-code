@@ -77,6 +77,7 @@ describe('discovery refuses to remember undialable addresses', () => {
       getNodeId: () => 'self',
       getPeerCount: () => 0,
       getConnectedPeers: () => [],
+      isValidatorKey: () => false,
       connectToPeer: () => {},
     } as unknown as PeerManager;
     return new PeerDiscovery(stub, { seedNodes: [] });

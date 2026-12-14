@@ -395,6 +395,17 @@ export interface NetworkStatus {
   targetTotal: string;
   transactionsToday: number;
   feePoolBalance: string;
+  /** Missing on a node older than December 2026. */
+  chain?: ChainProgress;
+}
+
+/** Whether blocks are being made (ae-node api/chain-progress.ts). */
+export interface ChainProgress {
+  state: 'running' | 'starting' | 'catching-up' | 'paused' | 'cut-off' | 'halted';
+  secondsSinceBlock: number | null;
+  validatorsPresent: number | null;
+  validatorsNeeded: number | null;
+  validatorsTotal: number | null;
 }
 
 /** A row from GET /network/blocks (snake_case, straight from the table). */

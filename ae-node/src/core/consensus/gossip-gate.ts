@@ -14,14 +14,22 @@
 //   - for a height near the one this node is deciding (one behind, so a peer
 //     still finishing that height gets the late precommits; up to two ahead,
 //     so a node one block behind still passes on the height it is catching up
-//     to) and a round not absurdly far ahead;
+//     to) and a round a block may name;
 //   - signed by a validator of that height: the live set, the set recorded
 //     for a decided height, or the set after the block being decided (a
 //     validator that block registers);
 //   - with a signature that verifies (provably junk otherwise);
-//   - fresh by this node's clock (the same replay window the round state uses);
+//   - not from the future by this node's clock and, for a proposal, not old
+//     either (the replay window the round state uses);
 //   - for a proposal at the height being decided, from the proposer selected
 //     for its round.
+//
+// A vote may be old. A validator that waits out a long outage sends the votes
+// it cast at the start of it again (bft-driver.ts hold), and one locked on a
+// block sends the votes that made it so. The others need them to learn which
+// round it is in and what was agreed before they came back. A signed vote
+// names its chain, height and round, so an old one can never pass for
+// anything but what it is; the round state still counts only recent ones.
 //
 // Signature verdicts are cached, so a copy arriving from every peer costs one
 // check. A refusal says whether it is provable (bad shape, bad signature from
@@ -46,6 +54,7 @@ import {
   type Proposal,
 } from './proposal.js';
 import { selectProposer } from './proposer-selection.js';
+import { MAX_PROPOSER_ROUND } from './block-vrf.js';
 
 export type ConsensusGossipType = 'proposal' | 'prevote' | 'precommit';
 
@@ -76,8 +85,6 @@ export interface ConsensusGossipGateConfig {
   validatorSet: IValidatorSet;
   /** Height this node is deciding (the driver's current height). */
   currentHeight: () => number;
-  /** Round this node is in at that height. */
-  currentRound: () => number;
   /** Seed for proposer selection at a height ('' when unknown: the parent is not held yet). */
   proposerSeedFor?: (height: number) => string;
   /** Who proposes (height, round) under the chain's rule (proposer-roster.ts); see BftDriverConfig.proposerFor. */
@@ -101,8 +108,13 @@ export class ConsensusGossipGate {
   static readonly HEIGHTS_BEHIND = 1;
   /** Heights above the one being decided that are passed on (and buffered). */
   static readonly HEIGHTS_AHEAD = 2;
-  /** Rounds above this node's current round that are still passed on. */
-  static readonly MAX_ROUND_LEAD = 100;
+  /**
+   * Highest round passed on: the last one a block may name. Not a distance
+   * from the round this node is in: it has to hear the others however far they
+   * got without it, or it could never join them. What is kept is bounded per
+   * validator (consensus-log.ts).
+   */
+  static readonly MAX_ROUND = MAX_PROPOSER_ROUND;
   private static readonly MAX_SIG_VERDICTS = 8192;
   private static readonly MAX_PROPOSER_ENTRIES = 512;
 
@@ -143,7 +155,7 @@ export class ConsensusGossipGate {
     // A strike only for a verdict reached on this message: one remembered from
     // an earlier copy says nothing new about this sender.
     if (!sig.ok) return refuse(!sig.cached, 'signature does not verify');
-    if (!this.fresh(vote.timestamp)) return refuse(false, 'outside the replay window by this node\'s clock');
+    if (this.secondsAhead(vote.timestamp) > this.window()) return refuse(false, 'from the future by this node\'s clock');
     return { ok: true, message: vote, signer: vote.validatorPublicKey };
   }
 
@@ -165,7 +177,9 @@ export class ConsensusGossipGate {
       verifyProposal(proposal, { nowSec: proposal.timestamp, chainDomain: this.chainDomain }),
     );
     if (!sig.ok) return refuse(!sig.cached, 'signature does not verify');
-    if (!this.fresh(proposal.timestamp)) return refuse(false, 'outside the replay window by this node\'s clock');
+    if (Math.abs(this.secondsAhead(proposal.timestamp)) > this.window()) {
+      return refuse(false, 'outside the replay window by this node\'s clock');
+    }
     // At the height being decided the seed (the parent's VRF output) is known and
     // so is the validator set, so only the selected proposer's proposal is
     // news. Further ahead this node cannot tell yet; membership has to do.
@@ -188,9 +202,7 @@ export class ConsensusGossipGate {
     if (height < h - ConsensusGossipGate.HEIGHTS_BEHIND || height > h + ConsensusGossipGate.HEIGHTS_AHEAD) {
       return `height ${height} is outside ${h - ConsensusGossipGate.HEIGHTS_BEHIND}..${h + ConsensusGossipGate.HEIGHTS_AHEAD}`;
     }
-    const r = Math.max(0, this.config.currentRound());
-    if (round > r + ConsensusGossipGate.MAX_ROUND_LEAD) return `round ${round} is too far ahead of round ${r}`;
-    return null;
+    return round > ConsensusGossipGate.MAX_ROUND ? `no height gets to round ${round}` : null;
   }
 
   /** A validator of `height` as far as this node can tell (see extraSigners). */
@@ -218,9 +230,13 @@ export class ConsensusGossipGate {
     return { ok, cached: false };
   }
 
-  private fresh(timestamp: number): boolean {
-    const now = this.config.nowSec?.() ?? Math.floor(Date.now() / 1000);
-    return Math.abs(now - timestamp) <= (this.config.replayWindowSec ?? 600);
+  /** How far `timestamp` is ahead of this node's clock (negative: in the past). */
+  private secondsAhead(timestamp: number): number {
+    return timestamp - (this.config.nowSec?.() ?? Math.floor(Date.now() / 1000));
+  }
+
+  private window(): number {
+    return this.config.replayWindowSec ?? 600;
   }
 
   /** "accountId|nodePublicKey" of the proposer for (height, round), '' for none, undefined if the seed is unknown. */

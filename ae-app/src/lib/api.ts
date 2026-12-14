@@ -32,6 +32,7 @@ import type {
 } from './types';
 import { signCourtOp, type UnsignedCourtOp } from './court-ops';
 import { randomNonce, signRequest } from './request-signing';
+import { setChain } from './chain';
 import { deriveAccountId, type ChainDomain } from './crypto';
 import {
   buildAccountRegistration,
@@ -198,7 +199,12 @@ function watchChain(method: string, path: string, res: ApiResponse<unknown>): vo
     if (isSignatureRefused(res.error)) resetNetworkId();
     return;
   }
-  if (method !== 'GET' || path !== '/status') return;
+  if (method !== 'GET') return;
+  if (path === '/network/status') {
+    setChain((res.data as NetworkStatus | undefined)?.chain ?? null);
+    return;
+  }
+  if (path !== '/status') return;
   const d = res.data as { networkId?: unknown; genesisHash?: unknown } | undefined;
   const networkId = typeof d?.networkId === 'string' ? d.networkId : null;
   const genesisHash = typeof d?.genesisHash === 'string' ? d.genesisHash : null;

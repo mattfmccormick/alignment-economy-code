@@ -97,7 +97,7 @@ describe('Phase 36: Gossip relay', () => {
     const c = new PeerManager(cId, 'node-c', 'star-gen');
     pms.push(a, b, c);
     for (const pm of [b, c]) {
-      pm.setConsensusAdmission(new ConsensusGossipGate({ validatorSet: set, currentHeight: () => 5, currentRound: () => 0 }));
+      pm.setConsensusAdmission(new ConsensusGossipGate({ validatorSet: set, currentHeight: () => 5 }));
     }
 
     const srvB = await createWsServer();

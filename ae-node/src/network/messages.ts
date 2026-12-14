@@ -135,6 +135,8 @@ export function buildHandshake(
     networkId: string;
     genesisHash: string;
     nonce: string;
+    /** See Handshake.listenPort. */
+    listenPort?: number;
   },
 ): Handshake {
   const unsigned: Omit<Handshake, 'signature'> = {
@@ -151,7 +153,7 @@ export function buildHandshake(
     new TextEncoder().encode(canonicalHandshakeBytes(unsigned)),
     hexToBytes(identity.secretKey),
   );
-  return { ...unsigned, signature: bytesToHex(sig) };
+  return { ...unsigned, signature: bytesToHex(sig), ...(fields.listenPort ? { listenPort: fields.listenPort } : {}) };
 }
 
 /**

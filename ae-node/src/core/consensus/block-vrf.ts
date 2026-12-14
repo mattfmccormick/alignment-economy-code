@@ -97,8 +97,18 @@ export const BLOCK_NEUTRAL_SEED_TAG = 'ae-block-seed-neutral-v1';
 /** The last round whose blocks leave their proposer's VRF output as their seed (see the top of this file). */
 export const VRF_SEED_LAST_ROUND = 0;
 
-/** The highest round a block may name (bounds the hash input; no chain gets near it). */
-export const MAX_PROPOSER_ROUND = 1_000_000;
+/**
+ * The highest round a block may name (bounds the hash input). Votes for a later
+ * round are refused, so a height that got there could never end: it has to be
+ * out of reach. A million was not, and four billion neither: on a network of two
+ * or three, a faulty validator can take the others 10,000 rounds further with
+ * every failed one (MAX_LONE_JOIN in bft-driver.ts), and make 30 fail a second.
+ * At that pace this takes a century. Still small enough to count on from
+ * exactly (Number.MAX_SAFE_INTEGER is nine times as much).
+ * (Raised in December 2026 under the same CHAIN_RULES_VERSION: no block was ever
+ * made in a round between the two.)
+ */
+export const MAX_PROPOSER_ROUND = 1_000_000_000_000_000;
 
 const SEED_RE = /^[0-9a-f]{64}$/;
 

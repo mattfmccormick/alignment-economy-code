@@ -49,8 +49,9 @@ class SilentPeerManager {
   getConnectedPeers(): Array<{ id: string; publicKey: string; blockHeight: number }> {
     return this.peers;
   }
-  sendTo(peerId: string, type: string, data: { fromHeight: number; toHeight: number }): void {
-    if (type === 'get_blocks') this.sentBatches.push({ peer: peerId, from: data.fromHeight, to: data.toHeight });
+  sendTo(publicKey: string, type: string, data: { fromHeight: number; toHeight: number }): void {
+    const peer = this.peers.find((p) => p.publicKey === publicKey)!.id;
+    if (type === 'get_blocks') this.sentBatches.push({ peer, from: data.fromHeight, to: data.toHeight });
   }
   setBlockHeight(): void {}
   banPeer(): void {}

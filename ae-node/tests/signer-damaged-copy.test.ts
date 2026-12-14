@@ -67,6 +67,7 @@ class Node {
   readonly commits = new Map<number, string>();
   /** Everything this validator's key signed, across restarts. */
   readonly signed: Signed[] = [];
+  private readonly signatures = new Set<string>();
   /** Each record file's earlier contents, oldest first (null: the file did not exist yet). */
   readonly history = new Map<string, Array<string | null>>();
   private proposalHandler: ((p: Proposal) => void) | null = null;
@@ -100,9 +101,16 @@ class Node {
   }
 
   private sent(s: Signed, msg: Proposal | Vote): void {
-    this.signed.push(s);
+    // A node also sends votes of others, and its own old ones again: signed
+    // is what this key made a new signature for.
+    const signer = 'kind' in msg ? msg.validatorPublicKey : msg.proposerPublicKey;
+    const isNew = signer === this.v.identity.publicKey && !this.signatures.has(msg.signature);
+    if (isNew) {
+      this.signatures.add(msg.signature);
+      this.signed.push(s);
+    }
     if (this.up) this.net.broadcast(this, s.kind === 'proposal' ? { proposal: msg as Proposal } : { vote: msg as Vote });
-    this.afterSign?.(s);
+    if (isNew) this.afterSign?.(s);
   }
 
   deliver(m: Message): void {
