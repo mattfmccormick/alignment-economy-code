@@ -1,6 +1,7 @@
-import { api, getChainDomain, resetNetworkId } from './api';
+import { api, getChainDomain, resetNetworkId, type ApiResponse, type Signer } from './api';
 import { signTransaction } from './crypto';
-import type { RecurringTransferData } from './types';
+import { dayOf, isDue, secondsIntoDay } from './schedule';
+import type { NetworkStatus, RecurringTransferData } from './types';
 
 /**
  * Execute any recurring transfers that are due today.
@@ -21,34 +22,77 @@ import type { RecurringTransferData } from './types';
  * So the wallet does it, with the user's key, producing ordinary signed
  * transactions that flow through the normal path and replicate like any other.
  *
- * THE COST, STATED PLAINLY: transfers only fire while the wallet is open. A
- * user who does not open the app that day does not send. For daily points that
- * expire in 24 hours this is a real limitation, not a detail. Closing it needs
- * a signed standing mandate the node can replay — a protocol feature, not a
- * scheduling one.
+ * THE COST, STATED PLAINLY: transfers only fire while the wallet is open. One
+ * whose day passed while it was closed goes out, once, when it is opened next
+ * (schedule.ts). For daily points that expire in 24 hours this is a real
+ * limitation, not a detail. Closing it needs a signed standing mandate the node
+ * can replay — a protocol feature, not a scheduling one.
  */
 export interface RecurringRunResult {
   executed: number;
-  failed: Array<{ id: string; reason: string }>;
+  /** Transfers whose day is used up although the payment was refused or got no answer. */
+  failed: Array<{ id: string; toId: string; amount: string; reason: string }>;
 }
 
-export async function runDueRecurringTransfers(
-  accountId: string,
-  privateKey: string,
-  currentDay: number,
-): Promise<RecurringRunResult> {
+/** The chain's day number, and the calendar day it belongs to (schedule.ts). */
+export interface ChainDay {
+  currentDay: number;
+  today: number;
+}
+
+/** Time for the chain to turn over its day: a block past 4:00 AM EST does it, not the clock. */
+const TURNOVER_SEC = 120;
+
+/**
+ * Which day it is on the chain, or null while that is unsure: the chain stands
+ * still or this node is catching up (its day is an old one), or the day is
+ * turning over. Transfers then wait for the next look.
+ */
+export function chainDay(status: ApiResponse<NetworkStatus>): ChainDay | null {
+  if (!status.success || !status.data.currentDay) return null;
+  if (status.data.chain && status.data.chain.state !== 'running') return null;
+  const now = status.meta?.timestamp ?? Math.floor(Date.now() / 1000);
+  const into = secondsIntoDay(now);
+  if (into < TURNOVER_SEC || into >= 86_400 - TURNOVER_SEC) return null;
+  return { currentDay: status.data.currentDay, today: dayOf(now) };
+}
+
+/**
+ * One run at a time, in all open tabs. Two runs that read the list together
+ * both find the same transfer due and both send it: React's StrictMode starts
+ * every effect twice, so on December 20, 2026 every scheduled transfer on the
+ * live network was paid twice. A page without navigator.locks (plain http from
+ * another machine) still queues its own runs; the node refuses the second claim
+ * of a day either way (ae-node api/routes/recurring.ts).
+ */
+let lastRun: Promise<unknown> = Promise.resolve();
+function oneAtATime<T>(run: () => Promise<T>): Promise<T> {
+  if (typeof navigator !== 'undefined' && navigator.locks) {
+    return navigator.locks.request('ae-recurring-transfers', run) as Promise<T>;
+  }
+  const next = lastRun.then(run);
+  lastRun = next.catch(() => {});
+  return next;
+}
+
+export function runDueRecurringTransfers(signer: Signer, day: ChainDay): Promise<RecurringRunResult> {
+  return oneAtATime(() => sendDue(signer, day));
+}
+
+async function sendDue(signer: Signer, { currentDay, today }: ChainDay): Promise<RecurringRunResult> {
+  const { accountId, privateKey } = signer;
   const result: RecurringRunResult = { executed: 0, failed: [] };
 
-  const signer = { accountId, privateKey };
   const listRes = await api.getRecurring(signer);
   if (!listRes.success) return result;
 
   const due = (listRes.data.transfers ?? []).filter(
-    (t: RecurringTransferData) =>
-      t.is_active === 1 && (t.last_executed_day == null || t.last_executed_day < currentDay),
+    (t: RecurringTransferData) => t.is_active === 1 && isDue(t, currentDay, today),
   );
 
   for (const t of due) {
+    const fail = (reason: string) => result.failed.push({ id: t.id, toId: t.to_id, amount: String(t.amount), reason });
+    let claimed = false;
     try {
       // CLAIM THE DAY FIRST.
       //
@@ -58,10 +102,9 @@ export async function runDueRecurringTransfers(
       // failure: a missed transfer is recoverable by sending manually, a
       // duplicate payment is not.
       const claim = await api.updateRecurring(t.id, signer, { lastExecutedDay: currentDay });
-      if (!claim.success) {
-        result.failed.push({ id: t.id, reason: claim.error?.message ?? 'could not claim the day' });
-        continue;
-      }
+      // Refused: another device has it. No answer: the next look tries again.
+      if (!claim.success) continue;
+      claimed = true;
 
       // `amount` is stored in BASE UNITS (10^8 per point), matching every other
       // money value that crosses this boundary. Rows written before the column
@@ -102,10 +145,10 @@ export async function runDueRecurringTransfers(
         // A bad signature can mean the node switched chains since the network id
         // and genesis hash were cached. Forget them so the next run signs fresh.
         if (send.error?.code === 'INVALID_SIGNATURE') resetNetworkId();
-        result.failed.push({ id: t.id, reason: send.error?.message ?? 'send rejected' });
+        fail(send.error?.message ?? 'The payment was refused.');
       }
     } catch (e) {
-      result.failed.push({ id: t.id, reason: e instanceof Error ? e.message : 'network error' });
+      if (claimed) fail(e instanceof Error ? e.message : 'network error');
     }
   }
 

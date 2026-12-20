@@ -3,6 +3,7 @@ import { act, render, screen, cleanup } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { Wallet } from './Wallet';
 import { api } from '../lib/api';
+import { runDueRecurringTransfers } from '../lib/recurring';
 import type { TransactionData } from '../lib/types';
 
 // Recent Activity on the home screen. A payment no block carries yet was drawn
@@ -22,7 +23,7 @@ vi.mock('../hooks/useAccount', () => ({
   }),
 }));
 vi.mock('../components/wallet/ShareDisplay', () => ({ ShareDisplay: () => null }));
-vi.mock('../lib/recurring', () => ({ runDueRecurringTransfers: vi.fn().mockResolvedValue({ executed: 0 }) }));
+vi.mock('../lib/recurring', () => ({ chainDay: () => ({ currentDay: 7, today: 20_000 }), runDueRecurringTransfers: vi.fn() }));
 const ws = vi.hoisted(() => ({ handler: null as ((d: Record<string, unknown>) => void) | null }));
 vi.mock('../lib/websocket', () => ({
   wsClient: { on: (_: string, h: (d: Record<string, unknown>) => void) => { ws.handler = h; return () => {}; } },
@@ -74,5 +75,40 @@ describe('Recent Activity on the wallet home screen', () => {
     serve();
     await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
     expect(screen.getByText('No transactions yet')).toBeTruthy();
+  });
+});
+
+describe('recurring transfers on the wallet home screen', () => {
+  const run = vi.mocked(runDueRecurringTransfers);
+  beforeEach(() => {
+    vi.clearAllMocks();
+    serve();
+    mockApi.getNetworkStatus.mockResolvedValue({ success: true, data: { currentDay: 7 } } as never);
+    run.mockResolvedValue({ executed: 0, failed: [] });
+  });
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  it('says so when one did not go out', async () => {
+    run.mockResolvedValue({ executed: 0, failed: [{ id: 'r1', toId: 'you', amount: '70000000000', reason: 'Not enough points' }] });
+    show();
+    const note = await screen.findByRole('alert');
+    expect(note.textContent).toContain('may not have gone out');
+    expect(note.textContent).toContain('Not enough points');
+  });
+
+  it('a wallet left open looks again, and stops when the screen is left', async () => {
+    vi.useFakeTimers();
+    const { unmount } = show();
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('alert')).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(10 * 60_000); });
+    expect(run).toHaveBeenCalledTimes(2);
+    unmount();
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    expect(run).toHaveBeenCalledTimes(2);
   });
 });

@@ -2,21 +2,14 @@ import { useState, useEffect } from 'react';
 import { loadWallet } from '../lib/keys';
 import { api } from '../lib/api';
 import { truncateId, toBaseUnits, displayPoints, baseUnitsToExactDisplay, pointTypeLabel } from '../lib/formatting';
+import { chainDay, type ChainDay } from '../lib/recurring';
+import { HowOften } from '../components/wallet/HowOften';
+import { describeRule, formatDay, formatSchedule, nextPayment, parseSchedule, type Rule } from '../lib/schedule';
+import type { RecurringTransferData } from '../lib/types';
 
 // Every recurring-transfer route is signed, reads included (standing payments
 // are private). api.* signs each request with the wallet passed in, and the
 // node derives the caller from the signature, not the body.
-
-interface RecurringTransfer {
-  id: string;
-  fromId: string;
-  toId: string;
-  amount: number;
-  pointType: string;
-  schedule: string;
-  isActive: boolean;
-  toNickname?: string;
-}
 
 interface Contact {
   id: string;
@@ -26,7 +19,8 @@ interface Contact {
 
 export function Recurring() {
   const wallet = loadWallet();
-  const [transfers, setTransfers] = useState<RecurringTransfer[]>([]);
+  const [transfers, setTransfers] = useState<RecurringTransferData[]>([]);
+  const [day, setDay] = useState<ChainDay | null>(null);
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -35,14 +29,15 @@ export function Recurring() {
   const [newToId, setNewToId] = useState('');
   const [newAmount, setNewAmount] = useState('');
   const [newPointType, setNewPointType] = useState<'active' | 'earned'>('earned');
-  const [newSchedule, setNewSchedule] = useState('daily');
+  const [newRule, setNewRule] = useState<Rule>({ every: 'day' });
   const [createLoading, setCreateLoading] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
   // Edit state
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editAmount, setEditAmount] = useState('');
-  const [editSchedule, setEditSchedule] = useState('daily');
+  const [editRule, setEditRule] = useState<Rule>({ every: 'day' });
+  const [changeError, setChangeError] = useState<string | null>(null);
 
   useEffect(() => {
     loadData();
@@ -50,28 +45,15 @@ export function Recurring() {
 
   async function loadData() {
     if (!wallet?.accountId) return;
-    setLoading(true);
     try {
-      const [recurRes, contactRes] = await Promise.all([
+      const [recurRes, contactRes, status] = await Promise.all([
         api.getRecurring(wallet),
         api.getContacts(wallet),
+        api.getNetworkStatus(),
       ]);
+      setDay(chainDay(status));
       if (recurRes.success && recurRes.data) {
-        // Map the route's snake_case rows to the camelCase shape the UI uses.
-        // (Reading t.isActive / t.toId / t.pointType off the raw rows silently
-        // returned undefined before this mapping — the toggle, recipient, and
-        // point-type were all broken.)
-        setTransfers(
-          (recurRes.data.transfers ?? []).map((r) => ({
-            id: r.id,
-            fromId: r.from_id,
-            toId: r.to_id,
-            amount: Number(r.amount),
-            pointType: r.point_type,
-            schedule: r.schedule,
-            isActive: r.is_active === 1,
-          })),
-        );
+        setTransfers(recurRes.data.transfers ?? []);
       }
       if (contactRes.success && contactRes.data) {
         // Map the route's snake_case rows to the camelCase shape the UI uses.
@@ -102,12 +84,13 @@ export function Recurring() {
           // every stored transfer by 100,000,000.
           amount: Number(toBaseUnits(Number(newAmount))),
           pointType: newPointType,
-          schedule: newSchedule,
+          schedule: formatSchedule(newRule),
       });
       if (res.success) {
         setShowCreate(false);
         setNewToId('');
         setNewAmount('');
+        setNewRule({ every: 'day' });
         loadData();
       } else {
         setCreateError(res.error?.message || 'Failed to create');
@@ -118,35 +101,61 @@ export function Recurring() {
     setCreateLoading(false);
   }
 
-  async function handleToggleActive(transfer: RecurringTransfer) {
-    if (!wallet?.accountId) return;
-    try {
-      await api.updateRecurring(transfer.id, wallet, { isActive: !transfer.isActive });
-      setTransfers(prev => prev.map(t => t.id === transfer.id ? { ...t, isActive: !t.isActive } : t));
-    } catch { /* ignore */ }
+  // A refused change used to look done: a transfer shown as paused kept paying.
+  async function change(send: () => ReturnType<typeof api.updateRecurring>): Promise<boolean> {
+    setChangeError(null);
+    const res = await send().catch(() => null);
+    if (!res?.success) setChangeError(res?.error?.message || 'That did not work. Nothing was changed.');
+    await loadData();
+    return res?.success === true;
   }
 
-  async function handleSaveEdit(id: string) {
+  /**
+   * Turned on again, or given other days, a transfer starts from today: the days
+   * before are settled, so it does not at once pay for one that passed while it
+   * was paused or that only the new schedule names.
+   */
+  async function fromToday(t: RecurringTransferData): Promise<{ lastExecutedDay?: number } | null> {
+    const now = chainDay(await api.getNetworkStatus());
+    if (!now) {
+      setChangeError('The network is not making blocks right now, so nothing was changed. Try again in a few minutes.');
+      return null;
+    }
+    const before = now.currentDay - 1;
+    return t.last_executed_day == null || t.last_executed_day < before ? { lastExecutedDay: before } : {};
+  }
+
+  async function handleToggleActive(t: RecurringTransferData) {
     if (!wallet?.accountId) return;
-    try {
-      // editAmount is in DISPLAY units (what the user sees and types); the API
-      // and the stored row are in BASE units. Convert on the way out, exactly as
-      // handleCreate does. Before this, the edit field was seeded with the raw
-      // base-unit number and sent back unconverted, so any edit divided the
-      // transfer by 100,000,000 (audit #21).
-      const baseAmount = Number(toBaseUnits(Number(editAmount)));
-      await api.updateRecurring(id, wallet, { amount: baseAmount, schedule: editSchedule });
-      setTransfers(prev => prev.map(t => t.id === id ? { ...t, amount: baseAmount, schedule: editSchedule } : t));
-      setEditingId(null);
-    } catch { /* ignore */ }
+    const start = t.is_active === 1 ? {} : await fromToday(t);
+    if (start) await change(() => api.updateRecurring(t.id, wallet, { isActive: t.is_active !== 1, ...start }));
+  }
+
+  async function handleSaveEdit(t: RecurringTransferData) {
+    if (!wallet?.accountId) return;
+    // editAmount is in DISPLAY units (what the user sees and types); the API
+    // and the stored row are in BASE units. Convert on the way out, exactly as
+    // handleCreate does. Before this, the edit field was seeded with the raw
+    // base-unit number and sent back unconverted, so any edit divided the
+    // transfer by 100,000,000 (audit #21).
+    const amount = Number(toBaseUnits(Number(editAmount)));
+    const schedule = formatSchedule(editRule);
+    const was = parseSchedule(t.schedule, t.created_at);
+    const start = was && formatSchedule(was) === schedule ? {} : await fromToday(t);
+    if (start && await change(() => api.updateRecurring(t.id, wallet, { amount, schedule, ...start }))) setEditingId(null);
   }
 
   async function handleDelete(id: string) {
     if (!wallet?.accountId) return;
-    try {
-      await api.deleteRecurring(id, wallet);
-      setTransfers(prev => prev.filter(t => t.id !== id));
-    } catch { /* ignore */ }
+    await change(() => api.deleteRecurring(id, wallet));
+  }
+
+  /** "1st Tuesday of every month. Next: Tue, Jan 5" */
+  function when(t: RecurringTransferData): string {
+    const rule = parseSchedule(t.schedule, t.created_at);
+    if (!rule) return 'This schedule is not understood, so nothing is sent. Edit it to pick the days again.';
+    const next = day && t.is_active === 1 ? nextPayment(t, day.currentDay, day.today) : null;
+    return describeRule(rule) + (next === null || !day ? '' : `. Next: ${formatDay(next, day.today)}`);
   }
 
   function getContactName(accountId: string): string {
@@ -165,6 +174,14 @@ export function Recurring() {
           {showCreate ? 'Cancel' : '+ New'}
         </button>
       </div>
+
+      <p className="text-xs text-gray-400">
+        Your wallet sends these itself, so it has to be open. If it is closed on the day, the
+        payment goes out when you open it next. Days you miss are not added up. A new day
+        starts at 4:00 AM EST.
+      </p>
+
+      {changeError && <p role="alert" className="text-xs text-red-400">{changeError}</p>}
 
       {/* Create form */}
       {showCreate && (
@@ -216,18 +233,7 @@ export function Recurring() {
             </div>
           </div>
 
-          <div>
-            <label className="text-xs text-gray-400 block mb-1">Schedule</label>
-            <select
-              value={newSchedule}
-              onChange={(e) => setNewSchedule(e.target.value)}
-              className="w-full bg-navy-dark border border-navy-light rounded-lg px-3 py-2.5 text-white text-sm focus:border-teal focus:outline-none"
-            >
-              <option value="daily">Daily</option>
-              <option value="weekly">Weekly</option>
-              <option value="monthly">Monthly</option>
-            </select>
-          </div>
+          <HowOften rule={newRule} onChange={setNewRule} today={day?.today} />
 
           {createError && <p className="text-xs text-red-400">{createError}</p>}
 
@@ -256,31 +262,18 @@ export function Recurring() {
             <div key={t.id} className="bg-navy rounded-xl p-4 border border-navy-light">
               {editingId === t.id ? (
                 <div className="space-y-3">
-                  <div className="flex gap-3">
-                    <div className="flex-1">
-                      <label className="text-xs text-gray-400 block mb-1">Amount</label>
-                      <input
-                        type="number"
-                        value={editAmount}
-                        onChange={(e) => setEditAmount(e.target.value)}
-                        className="w-full bg-navy-dark border border-navy-light rounded-lg px-3 py-2 text-white text-sm focus:border-teal focus:outline-none"
-                      />
-                    </div>
-                    <div className="flex-1">
-                      <label className="text-xs text-gray-400 block mb-1">Schedule</label>
-                      <select
-                        value={editSchedule}
-                        onChange={(e) => setEditSchedule(e.target.value)}
-                        className="w-full bg-navy-dark border border-navy-light rounded-lg px-3 py-2 text-white text-sm focus:border-teal focus:outline-none"
-                      >
-                        <option value="daily">Daily</option>
-                        <option value="weekly">Weekly</option>
-                        <option value="monthly">Monthly</option>
-                      </select>
-                    </div>
+                  <div>
+                    <label className="text-xs text-gray-400 block mb-1">Amount</label>
+                    <input
+                      type="number"
+                      value={editAmount}
+                      onChange={(e) => setEditAmount(e.target.value)}
+                      className="w-full bg-navy-dark border border-navy-light rounded-lg px-3 py-2 text-white text-sm focus:border-teal focus:outline-none"
+                    />
                   </div>
+                  <HowOften rule={editRule} onChange={setEditRule} today={day?.today} />
                   <div className="flex gap-2">
-                    <button onClick={() => handleSaveEdit(t.id)} className="text-xs text-teal px-3 py-1.5">Save</button>
+                    <button onClick={() => handleSaveEdit(t)} disabled={!editAmount} className="text-xs text-teal px-3 py-1.5">Save</button>
                     <button onClick={() => setEditingId(null)} className="text-xs text-gray-500 px-3 py-1.5">Cancel</button>
                   </div>
                 </div>
@@ -288,27 +281,28 @@ export function Recurring() {
                 <>
                   <div className="flex items-center justify-between mb-2">
                     <div>
-                      <p className="text-sm text-white font-medium">{getContactName(t.toId)}</p>
-                      <p className="text-xs text-gray-500 font-mono">{truncateId(t.toId)}</p>
+                      <p className="text-sm text-white font-medium">{getContactName(t.to_id)}</p>
+                      <p className="text-xs text-gray-500 font-mono">{truncateId(t.to_id)}</p>
                     </div>
                     <div className="text-right">
                       <p className="text-sm text-white tabular-nums">{displayPoints(String(t.amount))} pts</p>
-                      <p className="text-xs text-gray-500 capitalize">{pointTypeLabel(t.pointType)} / {t.schedule}</p>
+                      <p className="text-xs text-gray-500">{pointTypeLabel(t.point_type)} points</p>
                     </div>
                   </div>
+                  <p className="text-xs text-gray-300 mb-2">{when(t)}</p>
                   <div className="flex items-center gap-2 pt-2 border-t border-navy-light">
                     <button
                       onClick={() => handleToggleActive(t)}
                       className={`text-xs px-3 py-1.5 rounded-lg transition-colors ${
-                        t.isActive
+                        t.is_active === 1
                           ? 'bg-teal/20 text-teal hover:bg-teal/30'
                           : 'bg-gray-800 text-gray-400 hover:bg-gray-700'
                       }`}
                     >
-                      {t.isActive ? 'Active' : 'Paused'}
+                      {t.is_active === 1 ? 'On (press to pause)' : 'Paused (press to turn on)'}
                     </button>
                     <button
-                      onClick={() => { setEditingId(t.id); setEditAmount(baseUnitsToExactDisplay(String(t.amount))); setEditSchedule(t.schedule); }}
+                      onClick={() => { setEditingId(t.id); setEditAmount(baseUnitsToExactDisplay(String(t.amount))); setEditRule(parseSchedule(t.schedule, t.created_at) ?? { every: 'day' }); }}
                       className="text-xs text-gray-400 hover:text-white px-2 py-1.5"
                     >
                       Edit

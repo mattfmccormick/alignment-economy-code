@@ -5,7 +5,7 @@ import { loadWallet, clearWallet } from '../lib/keys';
 import { api } from '../lib/api';
 import { wsClient } from '../lib/websocket';
 import { PendingLabel } from '../components/wallet/PendingLabel';
-import { runDueRecurringTransfers } from '../lib/recurring';
+import { chainDay, runDueRecurringTransfers, type RecurringRunResult } from '../lib/recurring';
 import { ShareDisplay } from '../components/wallet/ShareDisplay';
 import { BalanceCard } from '../components/wallet/BalanceCard';
 import { AllocationBar } from '../components/wallet/AllocationBar';
@@ -14,12 +14,15 @@ import type { TransactionData, NetworkStatus } from '../lib/types';
 
 /** While a payment is waiting for its block, look again this often. */
 const PENDING_REFRESH_MS = 10_000;
+/** A wallet left open overnight looks this often whether a recurring transfer is due. */
+const RECURRING_CHECK_MS = 10 * 60_000;
 
 export function Wallet() {
   const wallet = loadWallet();
   const { account, loading, error } = useAccount(wallet?.accountId ?? null);
   const [network, setNetwork] = useState<NetworkStatus | null>(null);
   const [transactions, setTransactions] = useState<TransactionData[]>([]);
+  const [notSent, setNotSent] = useState<RecurringRunResult['failed']>([]);
   // Real countdown to the 08:59 UTC expiry boundary. This was the literal
   // string "Expires in 14h", shown at every hour of every day — so someone
   // opening the app ten minutes before the boundary was told they had
@@ -32,19 +35,21 @@ export function Wallet() {
   }, []);
 
   useEffect(() => {
-    api.getNetworkStatus().then((r) => {
+    const look = () => api.getNetworkStatus().then((r) => {
       if (!r.success) return;
       setNetwork(r.data);
 
-      // Fire any scheduled transfers due today.
+      // Fire any recurring transfers that are due.
       //
       // This runs in the WALLET, not the node, because every transaction needs
       // the user's ML-DSA signature and the node neither holds that key nor
       // should. See lib/recurring.ts for the full reasoning, including the cost:
       // transfers only fire while the app is open.
-      if (wallet?.accountId && wallet.privateKey && r.data.currentDay) {
-        runDueRecurringTransfers(wallet.accountId, wallet.privateKey, r.data.currentDay)
+      const day = chainDay(r);
+      if (wallet?.accountId && wallet.privateKey && day) {
+        runDueRecurringTransfers(wallet, day)
           .then((out) => {
+            if (out.failed.length > 0) setNotSent((before) => [...before, ...out.failed]);
             // Refresh the list so a transfer that just fired shows up rather
             // than appearing on the next visit.
             if (out.executed > 0 && wallet.accountId) {
@@ -56,11 +61,14 @@ export function Wallet() {
           .catch(() => { /* scheduled sends must never block the wallet loading */ });
       }
     });
+    look();
+    const t = setInterval(look, RECURRING_CHECK_MS);
     if (wallet?.accountId) {
       api.getTransactions(wallet.accountId, 1, 5).then((r) => {
         if (r.success) setTransactions(r.data.transactions);
       });
     }
+    return () => clearInterval(t);
   }, [wallet?.accountId]);
 
   // Settled payments lose their "Pending" label without leaving the screen: at
@@ -155,6 +163,21 @@ export function Wallet() {
               </Link>
             </div>
           </div>
+        </div>
+      )}
+
+      {notSent.length > 0 && (
+        <div role="alert" className="mx-4 bg-gold/10 rounded-xl p-4 border border-gold/40">
+          <p className="text-sm font-medium text-gold">A recurring transfer may not have gone out</p>
+          {notSent.map((f) => (
+            <p key={f.id} className="text-xs text-gray-300 mt-1">
+              {displayPoints(f.amount)} points to {truncateId(f.toId)}: {f.reason}
+            </p>
+          ))}
+          <p className="text-xs text-gray-400 mt-1">
+            It will not be tried again for this date. <Link to="/history" className="text-teal">Check your history</Link>, and if
+            it is not there, <Link to="/send" className="text-teal">send it yourself</Link>.
+          </p>
         </div>
       )}
 
