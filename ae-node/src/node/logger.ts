@@ -8,6 +8,11 @@
 // when it's an Error, and placed under `data` otherwise. `logger.child(fields)`
 // returns a logger that stamps those fields on every line (used to bind a
 // requestId per HTTP request).
+//
+// AE_LOG_STYLE=plain shows everyday words instead (plain-log.ts), for the window
+// of somebody who runs a node at home.
+
+import { PlainLog } from './plain-log.js';
 
 const LEVELS = { debug: 0, info: 1, warn: 2, error: 3 } as const;
 type Level = keyof typeof LEVELS;
@@ -25,8 +30,20 @@ export function setLogLevel(level: Level): void {
 
 type Fields = Record<string, unknown>;
 
+const plain = process.env.AE_LOG_STYLE === 'plain' ? new PlainLog() : null;
+const ownWindow = plain !== null && process.stdout.isTTY === true;
+if (plain && ownWindow) process.title = plain.title;
+
+function showPlain(log: PlainLog, level: Level, tag: string, msg: string, data: unknown): void {
+  const before = log.title;
+  const line = log.line(level, tag, msg, data instanceof Error ? data.message : typeof data === 'string' ? data : undefined);
+  if (ownWindow && log.title !== before) process.title = log.title;
+  if (line !== null) console.log(line);
+}
+
 function emit(level: Level, tag: string, msg: string, bound: Fields, data?: unknown): void {
   if (LEVELS[level] < LEVELS[currentLevel]) return;
+  if (plain) return showPlain(plain, level, tag, msg, data);
 
   const record: Fields = { time: new Date().toISOString(), level, tag, msg, ...bound };
 

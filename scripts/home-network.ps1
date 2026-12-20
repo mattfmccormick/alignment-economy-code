@@ -11,7 +11,8 @@
 #   -BuildOnly    write the settings and build, start nothing
 #   -From <dir>   look for genesis.json here instead of in Downloads
 #   -Seed <addr>  the address of a computer already on the network (asked for otherwise)
-param([switch]$SetupOnly, [switch]$BuildOnly, [string]$From = "$HOME\Downloads", [string]$Seed, [string]$Root = (Split-Path $PSScriptRoot))
+#   -Technical    show the technical log in the windows instead of plain English
+param([switch]$SetupOnly, [switch]$BuildOnly, [switch]$Technical, [string]$From = "$HOME\Downloads", [string]$Seed, [string]$Root = (Split-Path $PSScriptRoot))
 $ErrorActionPreference = 'Stop'
 $node = Join-Path $Root 'ae-node'
 $genesis = Join-Path $node 'testnet\family\genesis.json'
@@ -90,9 +91,16 @@ if ($BuildOnly) { exit 0 }
 function Open-Window([string]$folder, [string]$title, [string]$command) {
   Start-Process powershell -WorkingDirectory (Join-Path $Root $folder) -ArgumentList '-NoExit', '-Command', "`$Host.UI.RawUI.WindowTitle='$title'; $command"
 }
-if (-not (Test-Port 3000)) { Open-Window 'ae-node' '1 NODE - press Ctrl+C here before you turn this computer off' 'node dist/node/cli.js --config=./node-config.family.json' }
-if (-not (Test-Port 5173)) { Open-Window 'ae-app' '2 WALLET - keep open' 'npm.cmd run dev -- --strictPort' }
-if (-not (Test-Port 5174)) { Open-Window 'ae-miner' '3 MINER APP - keep open' 'npm.cmd run dev -- --strictPort' }
+$runNode = 'node dist/node/cli.js --config=./node-config.family.json'
+$runWallet = $runMiner = 'npm.cmd run dev -- --strictPort'
+if (-not $Technical) {
+  $runNode = "`$env:AE_LOG_STYLE='plain'; $runNode"
+  $runWallet = 'node ../scripts/app-window.mjs Wallet 5173'
+  $runMiner = "node ../scripts/app-window.mjs 'Miner app' 5174"
+}
+if (-not (Test-Port 3000)) { Open-Window 'ae-node' 'Node - press Ctrl+C here before you turn this computer off' $runNode }
+if (-not (Test-Port 5173)) { Open-Window 'ae-app' 'Wallet - keep this window open' $runWallet }
+if (-not (Test-Port 5174)) { Open-Window 'ae-miner' 'Miner app - keep this window open' $runMiner }
 foreach ($url in 'http://127.0.0.1:3000/api/v1/status', 'http://localhost:5173', 'http://localhost:5174') {
   foreach ($i in 1..60) { try { $null = Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 $url; break } catch { Start-Sleep 1 } }
 }

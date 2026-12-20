@@ -549,7 +549,8 @@ some nodes and not others) stops itself at the next block and says so.
 address of a computer that is already on, installs, builds, and opens the node, the
 wallet and the miner app. Use it every time you start. After a `git pull` it builds
 again by itself, and when Downloads holds the genesis file of a newer network it offers
-to change to that one (`scripts/home-network.ps1`). The rest of this section is the same
+to change to that one (`scripts/home-network.ps1`). Its windows say in plain English
+what happens; `start-home-network.cmd -Technical` shows the technical log. The rest of this section is the same
 by hand.
 
 **A computer that only follows** can sync and serve reads: clone, build, copy
@@ -692,6 +693,7 @@ with `--config=<path>` or `AE_CONFIG_FILE`. The source of truth is
 
 | Variable | Default | What it does |
 |---|---|---|
+| `AE_LOG_STYLE` | unset (one JSON object per line) | `plain` shows everyday words instead, one line per block, and the block number in the window's title. `start-home-network.cmd` sets it; `start-home-network.cmd -Technical` does not. |
 | `AE_ADMIN_SECRET` | unset (admin routes answer `403 ADMIN_DISABLED`) | Turns on `POST /api/v1/admin/*` behind an `X-Admin-Secret` header. `advance-day` works only on a private chain where this node is the one validator and nobody is connected. Use a long random value. |
 | `AE_FOUNDER_ROUTES_REMOTE` | unset | Set to `1` to let other machines call the founder routes (`/founder/validator-keys`, `/founder/generate-genesis`). Unset, only this computer can, with no proxy in between. |
 | `AE_VALIDATOR_KEY_DIR` | `validator-keys` next to the database | Where `POST /founder/validator-keys` writes the key files it makes. It returns only public keys. |
