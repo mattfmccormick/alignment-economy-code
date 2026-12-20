@@ -13,10 +13,11 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { networkInterfaces, tmpdir } from 'node:os';
 import type { DatabaseSync } from 'node:sqlite';
 
 import { AENode } from '../src/network/node.js';
+import { DEFAULT_CONFIG } from '../src/node/config.js';
 import { PeerManager, CLOSE_FULL, MAX_UNANSWERED_PINGS } from '../src/network/peer.js';
 import { buildHandshake, createMessage } from '../src/network/messages.js';
 import { generateNodeIdentity } from '../src/network/node-identity.js';
@@ -55,8 +56,18 @@ interface Machine {
   peers(): number;
 }
 
-/** `n` machines. Every one but the first is given only the first one's address. */
-async function network(n: number, opts: { maxPeers?: number[] } = {}): Promise<Machine[]> {
+/** This computer's address on its own network, as another computer there would dial it. */
+const lanAddress = Object.values(networkInterfaces())
+  .flat()
+  .find((a) => a && a.family === 'IPv4' && !a.internal && !a.address.startsWith('169.254.'))?.address;
+
+/**
+ * `n` machines. Every one but the first is given only the first one's address.
+ * `lan`: they listen the way a node does when nothing is set (every address it
+ * has), and dial each other at this computer's address on its own network.
+ */
+async function network(n: number, opts: { maxPeers?: number[]; lan?: string } = {}): Promise<Machine[]> {
+  const host = opts.lan ?? '127.0.0.1';
   const dir = mkdtempSync(join(tmpdir(), 'ae-mesh-'));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   const ports = await Promise.all(Array.from({ length: n }, freePort));
@@ -73,8 +84,8 @@ async function network(n: number, opts: { maxPeers?: number[] } = {}): Promise<M
           genesisHash: 'mesh-genesis',
           networkId: 'ae-test',
           p2pPort: port,
-          p2pHost: '127.0.0.1',
-          seedNodes: i === 0 ? [] : [{ host: '127.0.0.1', port: ports[0] }],
+          p2pHost: opts.lan ? DEFAULT_CONFIG.p2pHost : host,
+          seedNodes: i === 0 ? [] : [{ host, port: ports[0] }],
           maxPeers: opts.maxPeers?.[i],
           identity: v.identity,
           validatorSet: set,
@@ -123,6 +134,18 @@ describe('machines that were all given the same one as their seed', () => {
       const ids = m.node!.peerManager.getConnectedPeers().map((p) => p.id);
       assert.equal(new Set(ids).size, 3);
     }
+  });
+
+  // With the setting every real node has, 0.0.0.0, a node took its own listening
+  // address for one only this machine can reach and told nobody its port. Three
+  // computers in one house were connected to the first one only (December 20,
+  // 2026). The test above could not see it: it listens on 127.0.0.1.
+  it('also with the default settings and real network addresses', { skip: lanAddress ? false : 'no network' }, async () => {
+    const all = await network(3, { lan: lanAddress });
+    for (const m of all) m.start();
+    await until('everyone connected to everyone', () => all.every((m) => m.peers() === 2));
+    all[0].stop();
+    await until('the other two still have each other', () => all[1].peers() === 1 && all[2].peers() === 1);
   });
 
   it('a machine that finds the seed full is sent on to the others', async () => {

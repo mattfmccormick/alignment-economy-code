@@ -8,7 +8,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
-import { AddressBook, isLoopback, isUsefulAt } from '../src/network/address-book.js';
+import { AddressBook, isLoopback, isUsefulAt, listensOnThisMachineOnly } from '../src/network/address-book.js';
+import { DEFAULT_CONFIG } from '../src/node/config.js';
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -221,6 +222,18 @@ describe('isLoopback', () => {
   it('also when they are written in an unusual way', () => {
     const odd = ['2130706433', '0x7f.1', '0177.0.0.1', '::ffff:7f00:1', '0:0:0:0:0:0:0:1', '0.0.0.0', '::', 'localhost.', 'LOCALHOST', '[::1]', 'a.localhost'];
     for (const h of odd) assert.equal(isLoopback(h), true, h);
+  });
+});
+
+describe('listensOnThisMachineOnly', () => {
+  it('is false for the default setting, and for every way to write "all addresses"', () => {
+    for (const h of [DEFAULT_CONFIG.p2pHost, undefined, '', '0.0.0.0', '0', '::', '[::]', '0:0:0:0:0:0:0:0', '::ffff:0.0.0.0', '192.168.1.5']) {
+      assert.equal(listensOnThisMachineOnly(h), false, String(h));
+    }
+  });
+
+  it('is true for an address only this machine can dial', () => {
+    for (const h of ['127.0.0.1', '127.1.2.3', '::1', 'localhost']) assert.equal(listensOnThisMachineOnly(h), true, h);
   });
 });
 

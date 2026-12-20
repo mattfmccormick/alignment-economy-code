@@ -206,7 +206,7 @@ export function parseCorsOrigins(str: string): string[] {
  */
 export const DEFAULT_SOLO_DB_PATH = './data/solo/ae-node.db';
 
-const DEFAULT_CONFIG: AENodeConfig = {
+export const DEFAULT_CONFIG: AENodeConfig = {
   nodeId: '',
   apiPort: 3000,
   p2pPort: 9000,

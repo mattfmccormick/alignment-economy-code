@@ -7,7 +7,7 @@
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { blockStore } from '../src/core/block.js';
-import { RealNet } from './helpers/real-net.js';
+import { lanAddress, RealNet } from './helpers/real-net.js';
 
 let net: RealNet | null = null;
 afterEach(async () => {
@@ -18,8 +18,8 @@ afterEach(async () => {
 const say = (text: string) => console.log(`    ${text}`);
 
 /** Every computer on, each of its owners registered as a miner on it, all voting. */
-async function everyoneOn(people: string[]): Promise<RealNet> {
-  const n = (net = new RealNet(people));
+async function everyoneOn(people: string[], home?: string): Promise<RealNet> {
+  const n = (net = new RealNet(people, undefined, home));
   await n.get('founder').start();
   for (const name of people) await n.get(name).start();
   await n.moreBlocks(2, 60, 'the founder alone makes blocks');
@@ -49,6 +49,30 @@ describe('any computer may be switched off', () => {
       await n.moreBlocks(2, 60, `with ${name} back`);
     }
     n.assertOneChain();
+  });
+
+  // Every test above tells each computer where all the others are. At home each
+  // one is given the first one's address, and has to find the rest by itself:
+  // when they did not, the network depended on the first one after all.
+  it('three in one house, each given only the first one\'s address: whichever one goes off, also the first', { skip: lanAddress ? false : 'no network' }, async () => {
+    const n = await everyoneOn(['bob', 'carol'], lanAddress);
+    const all = ['founder', 'bob', 'carol'];
+    const peers = (name: string) => n.get(name).runner!.getP2PNode().peerManager.getPeerCount();
+    for (const name of all) await n.untilActivity(name, 'voting', 60);
+    say(`each connected to both others after ${(await n.until(() => all.every((c) => peers(c) === 2), 30, 'each connected to both others')).toFixed(1)} s`);
+    for (const name of all) {
+      n.get(name).cutPower();
+      say(`${name} off without a word: 5 blocks in ${(await n.moreBlocks(5, 90, `without ${name}`)).toFixed(1)} s`);
+      await n.get(name).start();
+      await n.untilActivity(name, 'voting', 90);
+      say(`${name} back: each connected to both others after ${(await n.until(() => all.every((c) => peers(c) === 2), 60, 'all connected again')).toFixed(1)} s`);
+    }
+    // Shut down properly, the first one too: the two left find each other without it.
+    assert.equal(await n.get('founder').shutDown(), 'off');
+    await n.until(() => peers('bob') === 1 && peers('carol') === 1, 10, 'bob and carol connected to each other only');
+    say(`the first one shut down: 5 blocks in ${(await n.moreBlocks(5, 60, 'bob and carol')).toFixed(1)} s`);
+    n.assertOneChain();
+    assert.deepEqual(n.bans, []);
   });
 
   it('shut down one after another: the last one left carries on alone, and the others come back on duty', async () => {

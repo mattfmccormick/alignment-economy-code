@@ -53,7 +53,7 @@ import { BFTConsensus } from '../core/consensus/BFTConsensus.js';
 import type { IValidatorSet } from '../core/consensus/IValidatorSet.js';
 import { ChainSync } from './sync.js';
 import { PeerDiscovery, type DiscoveryConfig } from './discovery.js';
-import { isLoopback } from './address-book.js';
+import { listensOnThisMachineOnly } from './address-book.js';
 import { getLatestBlock } from '../core/block.js';
 import { serializeBlock } from './messages.js';
 import type { NodeIdentity } from './node-identity.js';
@@ -526,7 +526,7 @@ export class AENode {
       logger.info('p2p', 'P2P node listening', { port: this.getP2PPort(), host: host || 'all interfaces' });
       // Tell peers where this node can be reached, and only then start
       // looking for them: the handshake carries the port.
-      this.peerManager.setListenPort(this.getP2PPort(), host !== undefined && isLoopback(host));
+      this.peerManager.setListenPort(this.getP2PPort(), listensOnThisMachineOnly(host));
       this.discovery.start();
     };
     if (host && host !== '0.0.0.0') {

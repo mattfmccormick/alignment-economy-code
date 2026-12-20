@@ -5,12 +5,12 @@
 
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { AENodeRunner } from '../../src/node/runner.js';
 import { resetRateLimits } from '../../src/api/middleware/rateLimit.js';
-import type { AENodeConfig } from '../../src/node/config.js';
+import { DEFAULT_CONFIG, type AENodeConfig } from '../../src/node/config.js';
 import type { SignOffResult, SeatStatus } from '../../src/node/seat-duty.js';
 import { buildGenesisSet, writeGenesisSet } from '../../src/node/genesis-init.js';
 import { generateKeyPair, deriveAccountId } from '../../src/core/crypto.js';
@@ -22,6 +22,11 @@ import { PRECISION } from '../../src/core/constants.js';
 import { signedBody } from './auth.js';
 import { wait, waitForCondition } from './wait.js';
 
+/** This machine's address on its own network, as another computer there would dial it. */
+export const lanAddress = Object.values(networkInterfaces())
+  .flat()
+  .find((a) => a && a.family === 'IPv4' && !a.internal && !a.address.startsWith('169.254.'))?.address;
+
 interface Owner {
   accountId: string;
   publicKey: string;
@@ -30,6 +35,8 @@ interface Owner {
 
 export class Computer {
   runner: AENodeRunner | null = null;
+  /** Kept across restarts, as a real computer's is. 0 until it has started once. */
+  port = 0;
 
   constructor(
     readonly name: string,
@@ -46,15 +53,23 @@ export class Computer {
     return getLatestBlock(this.runner!.getDb())?.number ?? 0;
   }
 
-  /** Switch it on, with the computers that are on as its seeds. */
+  /**
+   * Switch it on, with the computers that are on as its seeds. On a home network
+   * (RealNet's `home`) with what is in people's settings instead: the founder's
+   * address and nothing else, and for the founder nobody's.
+   */
   async start(): Promise<void> {
-    const seeds = this.net.on().map((c) => ({ host: '127.0.0.1', port: c.runner!.getP2PPort() }));
+    const { home } = this.net;
+    const founder = this.net.get('founder');
+    const seeds = home
+      ? founder === this ? [] : [{ host: home, port: founder.port }]
+      : this.net.on().map((c) => ({ host: '127.0.0.1', port: c.runner!.getP2PPort() }));
     const config: AENodeConfig = {
       nodeId: `computer-of-${this.name}`,
       apiPort: 0,
-      p2pPort: 0,
+      p2pPort: home ? this.port : 0,
       apiHost: '127.0.0.1',
-      p2pHost: '127.0.0.1',
+      p2pHost: home ? DEFAULT_CONFIG.p2pHost : '127.0.0.1',
       dbPath: join(this.dir, 'node.db'),
       nodeKeyPath: join(this.dir, 'node-key.json'),
       genesisConfigPath: this.net.specPath,
@@ -67,6 +82,7 @@ export class Computer {
     runner.start();
     await runner.waitForReady();
     this.runner = runner;
+    this.port = runner.getP2PPort();
     runner.getP2PNode().peerManager.on('peer:banned', (e: { reason?: string }) => this.net.bans.push(`${this.name}: ${e.reason ?? '?'}`));
   }
 
@@ -128,10 +144,15 @@ export class RealNet {
   readonly bans: string[] = [];
   private readonly dirs: string[] = [];
 
-  /** A founder plus `people`, all verified as human. Only the founder's computer is in the genesis file. */
+  /**
+   * A founder plus `people`, all verified as human. Only the founder's computer is in the genesis file.
+   * `home`: this machine's address on its own network. The computers then listen the way they do when
+   * nothing is set, dial each other there, and are given the founder's address only.
+   */
   constructor(
     people: string[],
     readonly blockIntervalMs = 1_000,
+    readonly home?: string,
   ) {
     const set = buildGenesisSet({ networkId: 'ae-test', validatorCount: 1, names: ['founder'] });
     const owners = people.map((name) => {

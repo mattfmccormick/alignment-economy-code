@@ -106,6 +106,17 @@ export function isLoopback(host: string): boolean {
 }
 
 /**
+ * Does a node listening on `host` (its p2pHost setting) take connections from
+ * this machine only? 0.0.0.0 and :: mean "this machine" to whoever dials them,
+ * but listening there is listening on every address the machine has.
+ */
+export function listensOnThisMachineOnly(host: string | undefined): boolean {
+  if (!host) return false;
+  const h = plainHost(host);
+  return h !== '0.0.0.0' && h !== '::' && isLoopback(host);
+}
+
+/**
  * Is `address` of use between this node and one at `peerHost`? 127.0.0.1 from
  * another machine means that machine, and 192.168.1.5 from across the internet
  * is something in its own house, or something in ours that it would like us to

@@ -183,7 +183,10 @@ itself:
 (`network.peers`). On a small network that should be every other machine. If it
 is fewer, one of the machines is not reachable on its port 9000 (see the
 firewall step above), or it is on another network: a machine behind a home
-router needs port 9000 forwarded to it before machines outside can dial it.
+router needs port 9000 forwarded to it before machines outside can dial it. It
+can also be running code from before December 20, 2026: with the default
+`p2pHost` a node did not tell the others its port, so every machine was connected
+to the seed only.
 
 Two or more nodes behind the same router need a different port each
 (`p2pPort`), each forwarded to its own machine: from outside they share one
