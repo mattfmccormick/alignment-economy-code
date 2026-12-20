@@ -1,106 +1,178 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { Recurring } from './Recurring';
 import { api } from '../lib/api';
 
-vi.mock('../lib/keys', () => ({ loadWallet: () => ({ accountId: 'me', privateKey: 'priv', publicKey: 'pub' }) }));
+const me = { accountId: 'me', privateKey: 'priv', publicKey: 'pub' };
+vi.mock('../lib/keys', () => ({ loadWallet: () => me }));
+vi.mock('../lib/crypto', () => ({ signTransaction: vi.fn(), signStandingOperation: (op: object) => ({ ...op, signature: 'sig' }) }));
 vi.mock('../lib/api', () => ({
-  getChainDomain: vi.fn(), resetNetworkId: vi.fn(),
+  getChainDomain: vi.fn(async () => ({ networkId: 'ae-test', genesisHash: 'ab' })), resetNetworkId: vi.fn(),
   api: {
-    getRecurring: vi.fn(), getContacts: vi.fn(), getNetworkStatus: vi.fn(),
-    createRecurring: vi.fn(), updateRecurring: vi.fn(), deleteRecurring: vi.fn(),
+    getStandingOrders: vi.fn(), sendStandingOperation: vi.fn(), getAccount: vi.fn(),
+    getRecurring: vi.fn(), getContacts: vi.fn(), getNetworkStatus: vi.fn(), updateRecurring: vi.fn(), deleteRecurring: vi.fn(),
   },
 }));
 const mockApi = vi.mocked(api);
 const at = (iso: string) => Date.parse(iso) / 1000;
-const ok = (data: unknown = {}) => ({ success: true, data }) as never;
-
 // Sunday, December 20, 2026 is day 7 of the chain.
-const network = (state = 'running') => mockApi.getNetworkStatus.mockResolvedValue(
-  { success: true, data: { currentDay: 7, chain: { state } }, meta: { timestamp: at('2026-12-20T18:00:00Z') } } as never);
-const rows = (over: Record<string, unknown>) => mockApi.getRecurring.mockResolvedValue(ok({ transfers: [{
-  id: 'r1', from_id: 'me', to_id: 'you', amount: '70000000000', point_type: 'earned', schedule: 'daily',
-  is_active: 1, created_at: at('2026-12-16T18:00:00Z'), last_executed_day: null, ...over,
-}] }));
+const NOW = at('2026-12-20T18:00:00Z');
+const ok = (data: unknown = {}) => ({ success: true, data, meta: { timestamp: NOW } }) as never;
+
+const order = { id: 'o1', from: 'me', to: 'you', kind: 'all', pointType: 'active', amount: null, schedule: 'daily', createdAt: NOW - 90_000, updatedAt: NOW - 90_000, lastDay: 7, lastResult: 'paid' };
+const standing = (over: Record<string, unknown> = {}) => mockApi.getStandingOrders.mockResolvedValue(
+  ok({ orders: [], pending: [], lastChangeAt: null, currentDay: 7, network: { state: 'open', computers: 3, outdated: 0 }, ...over }));
+const running = (state = 'running') => mockApi.getNetworkStatus.mockResolvedValue(ok({ currentDay: 7, chain: { state } }));
+const human = (percentHuman: number) => mockApi.getAccount.mockResolvedValue(ok({ percentHuman }));
+const show = () => render(<MemoryRouter><Recurring /></MemoryRouter>);
+const choose = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 
 describe('the recurring transfers page', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    network();
-    rows({ schedule: 'monthly-weekday:1:2' });
+    running();
+    standing();
+    human(100);
     mockApi.getContacts.mockResolvedValue(ok({ contacts: [] }));
-    for (const call of [mockApi.createRecurring, mockApi.updateRecurring, mockApi.deleteRecurring]) call.mockResolvedValue(ok());
+    mockApi.getRecurring.mockResolvedValue(ok({ transfers: [] }));
+    for (const call of [mockApi.sendStandingOperation, mockApi.updateRecurring, mockApi.deleteRecurring]) call.mockResolvedValue(ok());
   });
   afterEach(cleanup);
 
-  it('sets one up for the 1st Tuesday, and says when that is', async () => {
-    render(<Recurring />);
-    expect(await screen.findByText('1st Tuesday of every month. Next: Tue, Jan 5')).toBeTruthy();
-    fireEvent.click(screen.getByText('+ New'));
-    fireEvent.change(screen.getByPlaceholderText('Account ID'), { target: { value: 'you' } });
-    fireEvent.change(screen.getByPlaceholderText('0.00'), { target: { value: '700' } });
-    fireEvent.change(screen.getByLabelText('How often'), { target: { value: 'month-weekday' } });
-    fireEvent.change(screen.getByLabelText('Weekday'), { target: { value: '2' } });
-    expect(screen.getAllByText('1st Tuesday of every month. Next: Tue, Jan 5')).toHaveLength(2);
+  it('sends all daily points to a family member in three steps, starting tomorrow', async () => {
+    show();
+    fireEvent.click(await screen.findByText('+ New'));
+    fireEvent.change(screen.getByPlaceholderText('Account ID'), { target: { value: ' you ' } });
+    expect(screen.getByText('Every day. Next: Mon, Dec 21 at 4:00 AM EST')).toBeTruthy();
+    standing({ pending: [{ type: 'standing_order_set', accountId: 'me', orderId: null, to: 'you', kind: 'all', pointType: 'active', amount: null, schedule: 'daily', timestamp: NOW }] });
+    mockApi.getStandingOrders.mockResolvedValueOnce(ok({ orders: [], pending: [], lastChangeAt: null, currentDay: 7, network: { state: 'open', computers: 3, outdated: 0 } }));
     fireEvent.click(screen.getByText('Create Recurring Transfer'));
-    await waitFor(() => expect(mockApi.createRecurring).toHaveBeenCalledWith(expect.anything(),
-      { toId: 'you', amount: 70_000_000_000, pointType: 'earned', schedule: 'monthly-weekday:1:2' }));
+    expect(await screen.findByText('Waiting for the next block (a few seconds)')).toBeTruthy();
+    expect(mockApi.sendStandingOperation).toHaveBeenCalledWith({
+      type: 'standing_order_set', accountId: 'me', orderId: null, to: 'you', kind: 'all', pointType: 'active', amount: null, schedule: 'daily', timestamp: NOW, signature: 'sig',
+    });
+    expect(screen.queryByText('Create Recurring Transfer')).toBeNull();
   });
 
-  it('turned on again it starts from today, not from the days it was paused', async () => {
-    rows({ is_active: 0, last_executed_day: 3 });
-    render(<Recurring />);
-    fireEvent.click(await screen.findByText(/^Paused/));
-    await waitFor(() => expect(mockApi.updateRecurring).toHaveBeenCalledWith('r1', expect.anything(), { isActive: true, lastExecutedDay: 6 }));
+  it('a set amount, from earned points, on the 1st Tuesday', async () => {
+    show();
+    fireEvent.click(await screen.findByText('+ New'));
+    fireEvent.change(screen.getByPlaceholderText('Account ID'), { target: { value: 'you' } });
+    choose('What to send', 'amount');
+    const create = screen.getByText('Create Recurring Transfer') as HTMLButtonElement;
+    expect(create.disabled).toBe(true);
+    choose('Amount', '2000');
+    expect(screen.getByText(/the most you can send/)).toBeTruthy();
+    expect(create.disabled).toBe(true);
+    choose('Pay from', 'earned');
+    choose('How often', 'month-weekday');
+    choose('Weekday', '2');
+    expect(screen.getByText('1st Tuesday of every month. Next: Tue, Jan 5 at 4:00 AM EST')).toBeTruthy();
+    fireEvent.click(create);
+    await waitFor(() => expect(mockApi.sendStandingOperation).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'amount', pointType: 'earned', amount: '200000000000', schedule: 'monthly-weekday:1:2' })));
   });
 
-  it('other days start from today, another amount leaves the days alone', async () => {
-    render(<Recurring />);
-    fireEvent.click(await screen.findByText('Edit'));
-    fireEvent.change(screen.getByDisplayValue('700'), { target: { value: '5' } });
+  it('shows how the last one went, changes it, and stops it', async () => {
+    standing({ orders: [order], lastChangeAt: NOW });
+    show();
+    expect(await screen.findByText('All daily points')).toBeTruthy();
+    expect(screen.getByText('Every day. Next: Mon, Dec 21 at 4:00 AM EST')).toBeTruthy();
+    expect(screen.getByText('Sent today')).toBeTruthy();
+    fireEvent.click(screen.getByText('Edit'));
+    choose('What to send', 'rest');
+    expect(screen.getByText('Every day. Next: Mon, Dec 21 at 3:59 AM EST')).toBeTruthy();
     fireEvent.click(screen.getByText('Save'));
-    await waitFor(() => expect(mockApi.updateRecurring).toHaveBeenLastCalledWith('r1', expect.anything(), { amount: 500_000_000, pointType: 'earned', schedule: 'monthly-weekday:1:2' }));
-    fireEvent.click(await screen.findByText('Edit'));
-    fireEvent.change(screen.getByLabelText('How often'), { target: { value: 'week' } });
-    fireEvent.click(screen.getByText('Save'));
-    await waitFor(() => expect(mockApi.updateRecurring).toHaveBeenLastCalledWith('r1', expect.anything(), { amount: 70_000_000_000, pointType: 'earned', schedule: 'weekly:1', lastExecutedDay: 6 }));
+    await waitFor(() => expect(mockApi.sendStandingOperation).toHaveBeenCalledWith(expect.objectContaining({ orderId: 'o1', to: 'you', kind: 'rest', timestamp: NOW })));
+    fireEvent.click(await screen.findByText('Stop'));
+    await waitFor(() => expect(mockApi.sendStandingOperation).toHaveBeenLastCalledWith({ type: 'standing_order_cancel', accountId: 'me', orderId: 'o1', timestamp: NOW, signature: 'sig' }));
   });
 
-  it('can be changed from earned to daily points, and back', async () => {
-    for (const [from, to] of [['earned', 'active'], ['active', 'earned']]) {
-      rows({ point_type: from });
-      render(<Recurring />);
-      fireEvent.click(await screen.findByText('Edit'));
-      expect((screen.getByLabelText('Pay from') as HTMLSelectElement).value).toBe(from);
-      fireEvent.change(screen.getByLabelText('Pay from'), { target: { value: to } });
-      fireEvent.click(screen.getByText('Save'));
-      await waitFor(() => expect(mockApi.updateRecurring).toHaveBeenLastCalledWith('r1', expect.anything(), { amount: 70_000_000_000, pointType: to, schedule: 'daily' }));
-      cleanup();
-    }
-  });
-
-  it('does not say today when today\'s payment is out', async () => {
-    rows({ last_executed_day: 7 });
-    render(<Recurring />);
-    fireEvent.click(await screen.findByText('Edit'));
-    expect(screen.getByText('Every day. Next: Mon, Dec 21')).toBeTruthy();
-    expect(screen.queryByText(/Next: today/)).toBeNull();
-  });
-
-  it('a pause the node refused is not shown as paused', async () => {
-    mockApi.updateRecurring.mockResolvedValue({ success: false, data: {}, error: { code: 'X', message: 'No answer' } } as never);
-    render(<Recurring />);
-    fireEvent.click(await screen.findByText(/^On/));
+  it('a change the node refused says so, and the order stays as it was', async () => {
+    standing({ orders: [{ ...order, lastResult: 'nothing_left' }] });
+    mockApi.sendStandingOperation.mockResolvedValue({ success: false, data: {}, error: { code: 'X', message: 'No answer' } } as never);
+    show();
+    expect((await screen.findByText(/^Not sent today: there were no daily points left/))).toBeTruthy();
+    fireEvent.click(screen.getByText('Stop'));
     expect((await screen.findByRole('alert')).textContent).toBe('No answer');
-    expect(screen.getByText(/^On/)).toBeTruthy();
+    expect(screen.getByText('On')).toBeTruthy();
   });
 
-  it('does not guess the day while the network stands still', async () => {
-    network('paused');
-    rows({ is_active: 0 });
-    render(<Recurring />);
-    fireEvent.click(await screen.findByText(/^Paused/));
-    expect((await screen.findByRole('alert')).textContent).toContain('nothing was changed');
-    expect(mockApi.updateRecurring).not.toHaveBeenCalled();
+  it('warns someone whose points burn', async () => {
+    human(60);
+    show();
+    fireEvent.click(await screen.findByText('+ New'));
+    expect(screen.getByText(/You are 60% human, so 40% of the daily points you send burns/)).toBeTruthy();
+  });
+
+  it('cannot be set up before enough computers have the update', async () => {
+    standing({ network: { state: 'blocked', computers: 3, outdated: 2 } });
+    show();
+    expect((await screen.findByRole('status')).textContent).toMatch(/^2 of the 3 computers .* Update them first/);
+    expect(screen.queryByText('+ New')).toBeNull();
+  });
+
+  it('asks for a restart when this computer\'s own node is the older one', async () => {
+    mockApi.getStandingOrders.mockResolvedValue({ success: false, data: {}, error: { code: 'OLDER_NODE', message: 'older' } } as never);
+    show();
+    expect((await screen.findByRole('status')).textContent).toMatch(/older version/);
+    expect(screen.queryByText('+ New')).toBeNull();
+  });
+
+  const oldRow = { id: 'r1', from_id: 'me', to_id: 'you', amount: '70000000000', point_type: 'active', schedule: 'daily', is_active: 1, created_at: NOW - 400_000, last_executed_day: 7 };
+  const sameOnChain = { ...order, kind: 'amount', amount: '70000000000' };
+
+  it('hands over one the wallet has been sending, and removes it once the network has it', async () => {
+    mockApi.getRecurring.mockResolvedValue(ok({ transfers: [oldRow] }));
+    show();
+    expect(await screen.findByText('Every day. Next: Mon, Dec 21')).toBeTruthy();
+    fireEvent.click(screen.getByText('Let the network send it'));
+    await waitFor(() => expect(mockApi.sendStandingOperation).toHaveBeenCalledWith(
+      expect.objectContaining({ to: 'you', kind: 'amount', pointType: 'active', amount: '70000000000', schedule: 'daily' })));
+    expect(mockApi.updateRecurring).toHaveBeenCalledWith('r1', me, { isActive: false });
+    expect(mockApi.deleteRecurring).not.toHaveBeenCalled();
+    cleanup();
+    mockApi.getRecurring.mockResolvedValue(ok({ transfers: [{ ...oldRow, is_active: 0 }] }));
+    standing({ orders: [sameOnChain] });
+    show();
+    await waitFor(() => expect(mockApi.deleteRecurring).toHaveBeenCalledWith('r1', me));
+    expect(await screen.findByText('700.00 daily points')).toBeTruthy();
+    expect(screen.queryByText('Let the network send it')).toBeNull();
+  });
+
+  it('a paused one says nobody sends it, and turned on again it starts from today', async () => {
+    mockApi.getRecurring.mockResolvedValue(ok({ transfers: [{ ...oldRow, is_active: 0, last_executed_day: 3 }] }));
+    show();
+    expect(await screen.findByText('Every day. Paused, so nobody sends it')).toBeTruthy();
+    fireEvent.click(screen.getByText('Turn on'));
+    await waitFor(() => expect(mockApi.updateRecurring).toHaveBeenCalledWith('r1', me, { isActive: true, lastExecutedDay: 6 }));
+  });
+
+  it('warns when both the wallet and the network send the same', async () => {
+    mockApi.getRecurring.mockResolvedValue(ok({ transfers: [oldRow] }));
+    standing({ orders: [sameOnChain] });
+    show();
+    expect(await screen.findByText(/it is paid twice/)).toBeTruthy();
+    expect(mockApi.deleteRecurring).not.toHaveBeenCalled();
+  });
+
+  it.each([['the network stands still', 'paused', 'open'], ['other computers are still on the older version', 'running', 'waiting']])('cannot be handed over while %s', async (_, chain, state) => {
+    running(chain);
+    mockApi.getRecurring.mockResolvedValue(ok({ transfers: [oldRow] }));
+    standing({ network: { state, computers: 3, outdated: 1 } });
+    show();
+    expect(((await screen.findByText('Let the network send it')) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(/once the network is running and every computer is updated/)).toBeTruthy();
+  });
+
+  it('one that has not started can be stopped, and the wait is named for what it is', async () => {
+    running('paused');
+    standing({ pending: [{ ...order, type: 'standing_order_set', accountId: 'me', orderId: null, timestamp: NOW, newId: 'n1' }] });
+    show();
+    expect(await screen.findByText(/it is not making blocks right now/)).toBeTruthy();
+    fireEvent.click(screen.getByText('Stop'));
+    await waitFor(() => expect(mockApi.sendStandingOperation).toHaveBeenCalledWith(
+      { type: 'standing_order_cancel', accountId: 'me', orderId: 'n1', timestamp: NOW + 1, signature: 'sig' }));
   });
 });

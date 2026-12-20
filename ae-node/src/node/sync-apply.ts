@@ -121,6 +121,7 @@ export function applySyncedBlock(
         panelOperations: payload.panelOperations ?? [],
         taggingOperations: payload.taggingOperations ?? [],
         courtOperations: payload.courtOperations ?? [],
+        standingOperations: payload.standingOperations ?? [],
         parentCertificate: parentCert ?? null,
       },
       block.timestamp,

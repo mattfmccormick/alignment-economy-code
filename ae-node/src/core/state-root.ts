@@ -33,9 +33,10 @@
 // excludedColumns with a reason (tests/state-root-registry.test.ts enforces
 // both). A column set from this computer's clock, or by a path that runs on
 // one node only, must never be hashed: it would stop honest nodes. To add a
-// table, append a spec (the on-chain court's tables live in court/tables.ts);
-// changing the registry changes every root, so it needs a CHAIN_RULES_VERSION
-// bump.
+// table, append a spec (the on-chain court's tables live in court/tables.ts).
+// Changing the registry changes every root, so it needs a CHAIN_RULES_VERSION
+// bump and a new network, unless the table is marked countsOnceUsed: then a
+// running network takes it along.
 //
 // Cost
 // ----
@@ -64,6 +65,12 @@ export interface StateTableSpec {
   readonly where?: string;
   /** Columns of the table that are deliberately not hashed, with the reason. */
   readonly excludedColumns?: Readonly<Record<string, string>>;
+  /**
+   * Added after networks were already running: it enters the root only while it
+   * holds rows, so a network that never used it keeps the roots it had. (A table
+   * from the start needs no flag: an empty one has a digest of its own.)
+   */
+  readonly countsOnceUsed?: boolean;
   /** Why the table is consensus state. */
   readonly why: string;
 }
@@ -266,6 +273,13 @@ export const STATE_TABLES: readonly StateTableSpec[] = [
       'Which validators, with what weights, each epoch draws its block proposers from (core/consensus/proposer-roster.ts). ' +
       'Written and pruned only by block apply, from chain tables.',
   },
+  {
+    table: 'standing_orders',
+    columns: ['id', 'from_id', 'to_id', 'kind', 'point_type', 'amount', 'schedule', 'created_at', 'updated_at', 'last_day', 'last_result'],
+    orderBy: ['id'],
+    countsOnceUsed: true,
+    why: 'Payments the network makes by itself (core/standing-order.ts). Written while applying blocks; times are block timestamps.',
+  },
   // The on-chain court (schema v30): cases, parties, jurors, sealed votes,
   // arguments, held voucher stakes, juror duty and miner jury service. Kept
   // last, as one block.
@@ -303,6 +317,10 @@ export const EXCLUDED_TABLES: Readonly<Record<string, string>> = {
   panel_call_messages: 'Chat messages kept by the node that relayed them.',
   contacts: 'A wallet user\'s address book on this node.',
   recurring_transfers: 'A wallet user\'s schedule on this node; each payment it makes is an ordinary signed transaction.',
+  standing_payments:
+    'What standing orders paid, kept for people\'s history. Derived from standing_orders, balances and the day, the ' +
+    'effects are in balances and the fee pool, and it grows every day.',
+  pending_standing_operations: 'This node\'s queue of operations waiting for a block.',
   vouch_requests: 'Requests between users, kept by the node that received them.',
   pending_court_operations: "This node's queue of operations waiting for a block (created_at is this node's clock).",
   miner_verification_assignments:
@@ -384,24 +402,33 @@ function tableDigest(db: DatabaseSync, spec: StateTableSpec): string {
  */
 export function computeStateTableDigests(db: DatabaseSync): StateTableDigests {
   const out: StateTableDigests = {};
-  for (const spec of STATE_TABLES) out[spec.table] = tableDigest(db, spec);
+  for (const spec of STATE_TABLES) if (countsNow(db, spec)) out[spec.table] = tableDigest(db, spec);
   return out;
+}
+
+/** Is this table part of the root right now? (countsOnceUsed) A database from before the table existed has no use of it. */
+export function countsNow(db: DatabaseSync, spec: StateTableSpec): boolean {
+  if (!spec.countsOnceUsed) return true;
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(spec.table)) return false;
+  return db.prepare(`SELECT 1 FROM "${spec.table}" LIMIT 1`).get() !== undefined;
 }
 
 /**
  * The root over a set of per-table digests, or null when the set does not
- * name exactly the registered tables (a malformed or foreign sidecar).
+ * name exactly the registered tables (a malformed or foreign sidecar). One that
+ * countsOnceUsed may be missing; the root says by its value whether it was.
  */
 export function stateRootFromTableDigests(digests: unknown): string | null {
   if (!digests || typeof digests !== 'object' || Array.isArray(digests)) return null;
   const d = digests as Record<string, unknown>;
-  if (Object.keys(d).length !== STATE_TABLES.length) return null;
   const lines: string[] = [];
   for (const spec of STATE_TABLES) {
     const v = d[spec.table];
+    if (v === undefined && spec.countsOnceUsed) continue;
     if (typeof v !== 'string' || !/^[0-9a-f]{64}$/.test(v)) return null;
     lines.push(`${spec.table}=${v}`);
   }
+  if (Object.keys(d).length !== lines.length) return null;
   return createHash('sha256').update(`${STATE_ROOT_VERSION}\n${lines.join('\n')}`).digest('hex');
 }
 

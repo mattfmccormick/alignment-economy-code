@@ -1,34 +1,20 @@
-import { useState, useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { loadWallet } from '../lib/keys';
-import { api } from '../lib/api';
-import { truncateId, toBaseUnits, displayPoints, baseUnitsToExactDisplay, pointTypeLabel } from '../lib/formatting';
+import { api, type ApiResponse } from '../lib/api';
+import { baseUnitsToExactDisplay, displayPoints, pointTypeLabel, toBaseUnits } from '../lib/formatting';
 import { chainDay, type ChainDay } from '../lib/recurring';
-import { HowOften } from '../components/wallet/HowOften';
+import { clearHandedOver, describeTerms, handOver, lastTime, networkHas, nextTime, setUpStandingOrder, stopStandingOrder, type Terms } from '../lib/standing';
 import { describeRule, formatDay, formatSchedule, nextPayment, parseSchedule, type Rule } from '../lib/schedule';
-import type { RecurringTransferData } from '../lib/types';
+import { HowOften } from '../components/wallet/HowOften';
+import type { RecurringTransferData, StandingOrder, StandingOrders } from '../lib/types';
 
-// Every recurring-transfer route is signed, reads included (standing payments
-// are private). api.* signs each request with the wallet passed in, and the
-// node derives the caller from the signature, not the body.
-
-type Source = 'earned' | 'active';
-
-/** Which points a transfer is paid from. */
-function PayFrom({ value, onChange }: { value: Source; onChange: (value: Source) => void }) {
-  return (
-    <label className="text-xs text-gray-400 block flex-1">
-      Pay from
-      <select
-        value={value}
-        onChange={(e) => onChange(e.target.value as Source)}
-        className="w-full mt-1 bg-navy-dark border border-navy-light rounded-lg px-3 py-2.5 text-white text-sm focus:border-teal focus:outline-none"
-      >
-        <option value="earned">Earned points</option>
-        <option value="active">Daily points</option>
-      </select>
-    </label>
-  );
-}
+const FIELD = 'w-full mt-1 bg-navy-dark border border-navy-light rounded-lg px-3 py-2.5 text-white text-sm placeholder-gray-600 focus:border-teal focus:outline-none';
+const DAILY_POINTS = 1440;
+/** How often to look whether a change is in a block yet. */
+const WAITING_REFRESH_MS = 4_000;
+/** A page left open overnight must not go on saying "Sent today". */
+const REFRESH_MS = 60_000;
 
 interface Contact {
   id: string;
@@ -36,224 +22,281 @@ interface Contact {
   nickname: string;
 }
 
+/** Daily points sent by someone who is not fully verified do not all arrive. */
+function BurnNotice({ percentHuman }: { percentHuman: number }) {
+  if (percentHuman >= 100) return null;
+  return (
+    <p className="text-xs text-gold">
+      {percentHuman === 0
+        ? 'You are not verified yet, so every daily point you send burns. '
+        : `You are ${percentHuman}% human, so ${100 - percentHuman}% of the daily points you send burns. `}
+      <Link to="/verify" className="underline">Get verified</Link>
+    </p>
+  );
+}
+
+/** What to send, how often, and (for a new one) to whom. */
+function TransferForm({ start, contacts, day, percentHuman, submitLabel, onSubmit, onCancel }: {
+  /** The order being changed, or null for a new one. */
+  start: StandingOrder | null;
+  contacts: Contact[];
+  day: ChainDay | null;
+  percentHuman: number;
+  submitLabel: string;
+  onSubmit: (terms: Terms) => Promise<string | null>;
+  onCancel?: () => void;
+}) {
+  const [to, setTo] = useState(start?.to ?? '');
+  const [kind, setKind] = useState<StandingOrder['kind']>(start?.kind ?? 'all');
+  const [amount, setAmount] = useState(start?.amount ? baseUnitsToExactDisplay(start.amount) : '');
+  const [from, setFrom] = useState<StandingOrder['pointType']>(start?.pointType ?? 'active');
+  const [rule, setRule] = useState<Rule>((start && parseSchedule(start.schedule, start.createdAt)) ?? { every: 'day' });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const pointType = kind === 'amount' ? from : 'active';
+  const points = Number(amount);
+  const tooMuch = kind === 'amount' && pointType === 'active' && points > DAILY_POINTS;
+  const ready = to.trim() !== '' && (kind !== 'amount' || (points > 0 && !tooMuch));
+  const schedule = formatSchedule(rule);
+
+  async function submit() {
+    setBusy(true);
+    setError(null);
+    setError(await onSubmit({ to: to.trim(), kind, pointType, amount: kind === 'amount' ? toBaseUnits(amount) : null, schedule }));
+    setBusy(false);
+  }
+
+  return (
+    <div className="space-y-3">
+      {!start && (
+        <label className="text-xs text-gray-400 block">
+          Recipient
+          {contacts.length > 0 ? (
+            <select value={to} onChange={(e) => setTo(e.target.value)} className={FIELD}>
+              <option value="">Select a contact...</option>
+              {contacts.map((c) => <option key={c.id} value={c.contactAccountId}>{c.nickname}</option>)}
+            </select>
+          ) : (
+            <input value={to} onChange={(e) => setTo(e.target.value)} placeholder="Account ID" className={`${FIELD} font-mono`} />
+          )}
+        </label>
+      )}
+
+      <label className="text-xs text-gray-400 block">
+        What to send
+        <select value={kind} onChange={(e) => setKind(e.target.value as StandingOrder['kind'])} className={FIELD}>
+          <option value="all">All my daily points, as soon as I get them</option>
+          <option value="rest">The daily points I have left at the end of the day</option>
+          <option value="amount">A set amount</option>
+        </select>
+      </label>
+
+      {kind === 'amount' && (
+        <div className="flex gap-3">
+          <label className="text-xs text-gray-400 block flex-1">
+            Amount
+            <input type="number" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0.00" className={FIELD} />
+          </label>
+          <label className="text-xs text-gray-400 block flex-1">
+            Pay from
+            <select value={from} onChange={(e) => setFrom(e.target.value as StandingOrder['pointType'])} className={FIELD}>
+              <option value="active">Daily points</option>
+              <option value="earned">Earned points</option>
+            </select>
+          </label>
+        </div>
+      )}
+      {tooMuch && <p className="text-xs text-red-400">You get {DAILY_POINTS.toLocaleString('en-US')} daily points a day, so that is the most you can send.</p>}
+      {kind === 'all' && <p className="text-xs text-gray-400">Set amounts you send on the same day go out first. This sends the rest.</p>}
+
+      <HowOften rule={rule} onChange={setRule} next={day && nextTime(kind, schedule, day.today)} />
+
+      {pointType === 'active' && <BurnNotice percentHuman={percentHuman} />}
+      {error && <p role="alert" className="text-xs text-red-400">{error}</p>}
+
+      <div className="flex gap-2">
+        <button
+          onClick={submit}
+          disabled={busy || !ready}
+          className="flex-1 py-2.5 bg-teal text-white rounded-lg text-sm font-medium hover:bg-teal-dark transition-colors disabled:opacity-50"
+        >
+          {busy ? 'Signing...' : submitLabel}
+        </button>
+        {onCancel && <button onClick={onCancel} className="text-sm text-gray-400 px-3">Cancel</button>}
+      </div>
+    </div>
+  );
+}
+
+/** Who gets it: the name in your contacts over the full account ID. */
+function Recipient({ id, name }: { id: string; name: string | undefined }) {
+  return (
+    <div className="min-w-0">
+      {name && <p className="text-sm text-white font-medium">{name}</p>}
+      <p className={`font-mono break-all ${name ? 'text-[10px] text-gray-500' : 'text-xs text-white'}`}>{id}</p>
+    </div>
+  );
+}
+
+/** Why transfers the network makes cannot start yet: other computers still run the version before them. */
+function UpdateNotice({ network }: { network: StandingOrders['network'] }) {
+  if (network.state === 'open') return null;
+  const { outdated, computers, state } = network;
+  return (
+    <p role="status" className="text-xs text-gold bg-gold/10 rounded-lg p-3">
+      {state === 'blocked'
+        ? `${outdated} of the ${computers} computers on the network still ${outdated === 1 ? 'runs' : 'run'} the older version, which does not know these transfers. Update ${outdated === 1 ? 'it' : 'them'} first. Then you can set this up.`
+        : outdated > 0
+          ? `${outdated} of the ${computers} computers on the network still ${outdated === 1 ? 'runs' : 'run'} the older version. What you set up now starts once ${outdated === 1 ? 'it is' : 'they are'} updated, or after 12 hours if all the others have the update.`
+          : 'This computer cannot see yet whether all the others have the update. What you set up now starts once it can, usually within minutes.'}
+    </p>
+  );
+}
+
 export function Recurring() {
   const wallet = loadWallet();
-  const [transfers, setTransfers] = useState<RecurringTransferData[]>([]);
+  const accountId = wallet?.accountId;
+  const [standing, setStanding] = useState<StandingOrders | null>(null);
+  const [olderNode, setOlderNode] = useState(false);
+  const [byWallet, setByWallet] = useState<RecurringTransferData[]>([]);
   const [day, setDay] = useState<ChainDay | null>(null);
+  const [standingStill, setStandingStill] = useState(false);
   const [contacts, setContacts] = useState<Contact[]>([]);
+  const [percentHuman, setPercentHuman] = useState(100);
   const [loading, setLoading] = useState(true);
-
-  // Create form
   const [showCreate, setShowCreate] = useState(false);
-  const [newToId, setNewToId] = useState('');
-  const [newAmount, setNewAmount] = useState('');
-  const [newPointType, setNewPointType] = useState<Source>('earned');
-  const [newRule, setNewRule] = useState<Rule>({ every: 'day' });
-  const [createLoading, setCreateLoading] = useState(false);
-  const [createError, setCreateError] = useState<string | null>(null);
-
-  // Edit state
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [editAmount, setEditAmount] = useState('');
-  const [editPointType, setEditPointType] = useState<Source>('earned');
-  const [editRule, setEditRule] = useState<Rule>({ every: 'day' });
-  const [changeError, setChangeError] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    const signer = loadWallet();
+    if (!signer?.accountId) return;
+    const [orders, old, people, status, me] = await Promise.all([
+      api.getStandingOrders(signer.accountId),
+      api.getRecurring(signer),
+      api.getContacts(signer),
+      api.getNetworkStatus(),
+      api.getAccount(signer.accountId),
+    ]);
+    setOlderNode(orders.error?.code === 'OLDER_NODE');
+    if (orders.success) setStanding(orders.data);
+    if (old.success) {
+      const rows = old.data.transfers ?? [];
+      setByWallet(orders.success ? await clearHandedOver(signer, rows, orders.data) : rows);
+    }
+    if (people.success) {
+      setContacts((people.data.contacts ?? []).map((c) => ({ id: c.id, contactAccountId: c.contact_account_id, nickname: c.nickname })));
+    }
+    if (me.success) setPercentHuman(me.data.percentHuman);
+    setDay(chainDay(status));
+    setStandingStill(status.success && status.data.chain !== undefined && status.data.chain.state !== 'running');
+    setLoading(false);
+  }, []);
 
   useEffect(() => {
-    loadData();
-  }, [wallet?.accountId]);
+    void load();
+  }, [load, accountId]);
 
-  async function loadData() {
-    if (!wallet?.accountId) return;
+  const waiting = (standing?.pending.length ?? 0) > 0;
+  useEffect(() => {
+    const timer = setInterval(() => void load(), waiting ? WAITING_REFRESH_MS : REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [waiting, load]);
+
+  /** Send a change. Returns what went wrong, or null. */
+  async function send(change: () => Promise<ApiResponse<unknown>>): Promise<string | null> {
+    let problem: string | null = null;
     try {
-      const [recurRes, contactRes, status] = await Promise.all([
-        api.getRecurring(wallet),
-        api.getContacts(wallet),
-        api.getNetworkStatus(),
-      ]);
-      setDay(chainDay(status));
-      if (recurRes.success && recurRes.data) {
-        setTransfers(recurRes.data.transfers ?? []);
-      }
-      if (contactRes.success && contactRes.data) {
-        // Map the route's snake_case rows to the camelCase shape the UI uses.
-        setContacts(
-          (contactRes.data.contacts ?? []).map((c) => ({
-            id: c.id,
-            contactAccountId: c.contact_account_id,
-            nickname: c.nickname,
-          })),
-        );
-      }
-    } catch { /* ignore */ }
-    setLoading(false);
-  }
-
-  async function handleCreate() {
-    if (!wallet?.accountId || !newToId.trim() || !newAmount) return;
-    setCreateLoading(true);
-    setCreateError(null);
-    try {
-      const res = await api.createRecurring(wallet, {
-          toId: newToId.trim(),
-          // BASE UNITS on the wire, matching every other money value.
-          // This form used to send display units into a column nothing read,
-          // so the unit was never pinned down. Base units is also the safe
-          // direction to settle on: a legacy display-unit row now reads as a
-          // negligibly small amount, where the reverse would have multiplied
-          // every stored transfer by 100,000,000.
-          amount: Number(toBaseUnits(Number(newAmount))),
-          pointType: newPointType,
-          schedule: formatSchedule(newRule),
-      });
-      if (res.success) {
-        setShowCreate(false);
-        setNewToId('');
-        setNewAmount('');
-        setNewRule({ every: 'day' });
-        loadData();
-      } else {
-        setCreateError(res.error?.message || 'Failed to create');
-      }
-    } catch {
-      setCreateError('Network error');
+      const res = await change();
+      if (!res.success) problem = res.error?.message ?? 'That did not work. Nothing was changed.';
+    } catch (e) {
+      problem = e instanceof Error ? e.message : 'Network error';
     }
-    setCreateLoading(false);
+    await load();
+    return problem;
   }
 
-  // A refused change used to look done: a transfer shown as paused kept paying.
-  async function change(send: () => ReturnType<typeof api.updateRecurring>): Promise<boolean> {
-    setChangeError(null);
-    const res = await send().catch(() => null);
-    if (!res?.success) setChangeError(res?.error?.message || 'That did not work. Nothing was changed.');
-    await loadData();
-    return res?.success === true;
+  async function act(id: string, change: () => Promise<ApiResponse<unknown>>) {
+    setBusyId(id);
+    setError(await send(change));
+    setBusyId(null);
   }
 
-  /**
-   * Turned on again, or given other days, a transfer starts from today: the days
-   * before are settled, so it does not at once pay for one that passed while it
-   * was paused or that only the new schedule names.
-   */
-  async function fromToday(t: RecurringTransferData): Promise<{ lastExecutedDay?: number } | null> {
-    const now = chainDay(await api.getNetworkStatus());
-    if (!now) {
-      setChangeError('The network is not making blocks right now, so nothing was changed. Try again in a few minutes.');
-      return null;
-    }
+  const nameOf = (id: string) => contacts.find((c) => c.contactAccountId === id)?.nickname;
+  const blocked = olderNode || standing?.network.state === 'blocked';
+  const orders = standing?.orders ?? [];
+  const pending = standing?.pending ?? [];
+  // Handed over and waiting for a block: shown once, as the new one.
+  const old = byWallet.filter((t) => t.is_active === 1 || !standing || networkHas(t, standing) === 'no');
+  const waitingText = standingStill
+    ? 'Waiting for the network: it is not making blocks right now'
+    : standing?.network.state === 'open' ? 'Waiting for the next block (a few seconds)' : 'Waiting for the other computers';
+
+  /** Turned on again, a transfer starts from today, not from the days it was paused. */
+  function turnOn(t: RecurringTransferData, now: ChainDay) {
     const before = now.currentDay - 1;
-    return t.last_executed_day == null || t.last_executed_day < before ? { lastExecutedDay: before } : {};
+    const start = t.last_executed_day == null || t.last_executed_day < before ? { lastExecutedDay: before } : {};
+    return api.updateRecurring(t.id, wallet!, { isActive: true, ...start });
   }
 
-  async function handleToggleActive(t: RecurringTransferData) {
-    if (!wallet?.accountId) return;
-    const start = t.is_active === 1 ? {} : await fromToday(t);
-    if (start) await change(() => api.updateRecurring(t.id, wallet, { isActive: t.is_active !== 1, ...start }));
-  }
+  if (!wallet) return null;
 
-  async function handleSaveEdit(t: RecurringTransferData) {
-    if (!wallet?.accountId) return;
-    // editAmount is in DISPLAY units (what the user sees and types); the API
-    // and the stored row are in BASE units. Convert on the way out, exactly as
-    // handleCreate does. Before this, the edit field was seeded with the raw
-    // base-unit number and sent back unconverted, so any edit divided the
-    // transfer by 100,000,000 (audit #21).
-    const amount = Number(toBaseUnits(Number(editAmount)));
-    const schedule = formatSchedule(editRule);
-    const was = parseSchedule(t.schedule, t.created_at);
-    const start = was && formatSchedule(was) === schedule ? {} : await fromToday(t);
-    if (start && await change(() => api.updateRecurring(t.id, wallet, { amount, pointType: editPointType, schedule, ...start }))) setEditingId(null);
-  }
-
-  async function handleDelete(id: string) {
-    if (!wallet?.accountId) return;
-    await change(() => api.deleteRecurring(id, wallet));
-  }
-
-  /** "1st Tuesday of every month. Next: Tue, Jan 5" */
-  function when(t: RecurringTransferData): string {
-    const rule = parseSchedule(t.schedule, t.created_at);
-    if (!rule) return 'This schedule is not understood, so nothing is sent. Edit it to pick the days again.';
-    const next = day && t.is_active === 1 ? nextPayment(t, day.currentDay, day.today) : null;
-    return describeRule(rule) + (next === null || !day ? '' : `. Next: ${formatDay(next, day.today)}`);
-  }
-
-  function getContactName(accountId: string): string {
-    const c = contacts.find(c => c.contactAccountId === accountId);
-    return c?.nickname || truncateId(accountId);
-  }
+  // Only when the network takes it over within seconds: until then the wallet goes on sending.
+  const canHandOver = standing?.network.state === 'open' && day !== null && !olderNode;
+  const stopButton = (id: string) => (
+    <button
+      onClick={() => act(id, () => stopStandingOrder(wallet, id))}
+      disabled={busyId !== null}
+      className="text-xs text-red-400 hover:text-red-300 px-2 py-1.5 ml-auto disabled:opacity-50"
+    >
+      Stop
+    </button>
+  );
 
   return (
     <div className="p-4 space-y-4">
       <div className="flex items-center justify-between">
         <h2 className="text-xl font-serif text-white">Recurring Transfers</h2>
-        <button
-          onClick={() => setShowCreate(!showCreate)}
-          className="text-sm text-teal hover:text-teal-dark transition-colors"
-        >
-          {showCreate ? 'Cancel' : '+ New'}
-        </button>
+        {!blocked && !loading && (
+          <button onClick={() => setShowCreate(!showCreate)} className="text-sm text-teal hover:text-teal-dark transition-colors">
+            {showCreate ? 'Cancel' : '+ New'}
+          </button>
+        )}
       </div>
 
       <p className="text-xs text-gray-400">
-        Your wallet sends these itself, so it has to be open. If it is closed on the day, the
-        payment goes out when you open it next. Days you miss are not added up. A new day
-        starts at 4:00 AM EST.
+        Set it once and it keeps going until you change it. The network sends these by itself, so
+        your wallet can be closed. Your computer can be off too, as long as others keep the
+        network running. A new day starts at 4:00 AM EST. Like everything on the network, anyone
+        can look them up.
       </p>
 
-      {changeError && <p role="alert" className="text-xs text-red-400">{changeError}</p>}
+      {olderNode && (
+        <p role="status" className="text-xs text-gold bg-gold/10 rounded-lg p-3">
+          The node on this computer still runs the older version. Stop it and start it again with the
+          new code, and you can set up transfers the network sends by itself.
+        </p>
+      )}
+      {standing && <UpdateNotice network={standing.network} />}
+      {!showCreate && orders.some((o) => o.pointType === 'active') && <BurnNotice percentHuman={percentHuman} />}
+      {error && <p role="alert" className="text-xs text-red-400">{error}</p>}
 
-      {/* Create form */}
-      {showCreate && (
-        <div className="bg-navy rounded-xl p-4 border border-navy-light space-y-3">
-          <div>
-            <label className="text-xs text-gray-400 block mb-1">Recipient</label>
-            {contacts.length > 0 ? (
-              <select
-                value={newToId}
-                onChange={(e) => setNewToId(e.target.value)}
-                className="w-full bg-navy-dark border border-navy-light rounded-lg px-3 py-2.5 text-white text-sm focus:border-teal focus:outline-none"
-              >
-                <option value="">Select a contact...</option>
-                {contacts.map(c => (
-                  <option key={c.id} value={c.contactAccountId}>{c.nickname}</option>
-                ))}
-              </select>
-            ) : (
-              <input
-                value={newToId}
-                onChange={(e) => setNewToId(e.target.value)}
-                placeholder="Account ID"
-                className="w-full bg-navy-dark border border-navy-light rounded-lg px-3 py-2.5 text-white text-sm font-mono placeholder-gray-600 focus:border-teal focus:outline-none"
-              />
-            )}
-          </div>
-
-          <div className="flex gap-3">
-            <div className="flex-1">
-              <label className="text-xs text-gray-400 block mb-1">Amount</label>
-              <input
-                type="number"
-                value={newAmount}
-                onChange={(e) => setNewAmount(e.target.value)}
-                placeholder="0.00"
-                className="w-full bg-navy-dark border border-navy-light rounded-lg px-3 py-2.5 text-white text-sm placeholder-gray-600 focus:border-teal focus:outline-none"
-              />
-            </div>
-            <PayFrom value={newPointType} onChange={setNewPointType} />
-          </div>
-
-          <HowOften rule={newRule} onChange={setNewRule} today={day?.today} />
-
-          {createError && <p className="text-xs text-red-400">{createError}</p>}
-
-          <button
-            onClick={handleCreate}
-            disabled={createLoading || !newToId.trim() || !newAmount}
-            className="w-full py-2.5 bg-teal text-white rounded-lg text-sm font-medium hover:bg-teal-dark transition-colors disabled:opacity-50"
-          >
-            {createLoading ? 'Creating...' : 'Create Recurring Transfer'}
-          </button>
+      {showCreate && !blocked && (
+        <div className="bg-navy rounded-xl p-4 border border-navy-light">
+          <TransferForm
+            start={null}
+            contacts={contacts}
+            day={day}
+            percentHuman={percentHuman}
+            submitLabel="Create Recurring Transfer"
+            onSubmit={async (terms) => {
+              const problem = await send(() => setUpStandingOrder(wallet, terms));
+              if (!problem) setShowCreate(false);
+              return problem;
+            }}
+          />
         </div>
       )}
 
@@ -261,82 +304,124 @@ export function Recurring() {
         <div className="flex justify-center py-8">
           <div className="w-6 h-6 border-2 border-teal border-t-transparent rounded-full animate-spin" />
         </div>
-      ) : transfers.length === 0 ? (
+      ) : orders.length + pending.length + old.length === 0 ? (
         <div className="text-center py-12">
           <p className="text-gray-500 text-sm mb-1">No recurring transfers</p>
-          <p className="text-gray-600 text-xs">Set up automatic transfers to contacts</p>
+          <p className="text-gray-600 text-xs">Send your daily points to family, or a set amount to anyone, without thinking about it</p>
         </div>
       ) : (
         <div className="space-y-2">
-          {transfers.map(t => (
-            <div key={t.id} className="bg-navy rounded-xl p-4 border border-navy-light">
-              {editingId === t.id ? (
-                <div className="space-y-3">
-                  <p className="text-sm text-white font-medium">To {getContactName(t.to_id)}</p>
-                  <div className="flex gap-3">
-                    <div className="flex-1">
-                      <label className="text-xs text-gray-400 block mb-1">Amount</label>
-                      <input
-                        type="number"
-                        value={editAmount}
-                        onChange={(e) => setEditAmount(e.target.value)}
-                        className="w-full bg-navy-dark border border-navy-light rounded-lg px-3 py-2.5 text-white text-sm focus:border-teal focus:outline-none"
-                      />
-                    </div>
-                    <PayFrom value={editPointType} onChange={setEditPointType} />
-                  </div>
-                  <HowOften
-                    rule={editRule}
-                    onChange={setEditRule}
-                    today={day?.today}
-                    sentToday={day !== null && t.last_executed_day != null && t.last_executed_day >= day.currentDay}
-                  />
-                  <div className="flex gap-2">
-                    <button onClick={() => handleSaveEdit(t)} disabled={!editAmount} className="text-xs text-teal px-3 py-1.5">Save</button>
-                    <button onClick={() => setEditingId(null)} className="text-xs text-gray-500 px-3 py-1.5">Cancel</button>
-                  </div>
+          {orders.map((o) => {
+            const change = pending.filter((p) => p.orderId === o.id).at(-1);
+            const rule = parseSchedule(o.schedule, o.createdAt);
+            const next = day && nextTime(o.kind, o.schedule, day.today);
+            const last = day && lastTime(o, day);
+            return (
+              <div key={o.id} className="bg-navy rounded-xl p-4 border border-navy-light">
+                <div className="flex items-start justify-between gap-3 mb-2">
+                  <Recipient id={o.to} name={nameOf(o.to)} />
+                  <p className="text-sm text-white tabular-nums text-right shrink-0 max-w-[45%]">{describeTerms(o)}</p>
                 </div>
-              ) : (
-                <>
-                  <div className="flex items-center justify-between mb-2">
-                    <div>
-                      <p className="text-sm text-white font-medium">{getContactName(t.to_id)}</p>
-                      <p className="text-xs text-gray-500 font-mono">{truncateId(t.to_id)}</p>
+                {editingId === o.id && !change ? (
+                  <TransferForm
+                    start={o}
+                    contacts={contacts}
+                    day={day}
+                    percentHuman={percentHuman}
+                    submitLabel="Save"
+                    onCancel={() => setEditingId(null)}
+                    onSubmit={async (terms) => {
+                      const problem = await send(() => setUpStandingOrder(wallet, terms, o.id));
+                      if (!problem) setEditingId(null);
+                      return problem;
+                    }}
+                  />
+                ) : (
+                  <>
+                    <p className="text-xs text-gray-300">{rule ? describeRule(rule) : o.schedule}{next ? `. Next: ${next}` : ''}</p>
+                    {last && <p className={`text-xs mt-1 ${last.ok ? 'text-gray-500' : 'text-red-400'}`}>{last.text}</p>}
+                    <div className="flex items-center gap-2 pt-2 mt-2 border-t border-navy-light">
+                      {change ? (
+                        <p className="text-xs text-gold py-1.5">{change.type === 'standing_order_cancel' ? 'Stopping' : 'Changing'}. {waitingText}</p>
+                      ) : (
+                        <>
+                          <span className="text-xs px-3 py-1.5 rounded-lg bg-teal/20 text-teal">On</span>
+                          <button onClick={() => setEditingId(o.id)} className="text-xs text-gray-400 hover:text-white px-2 py-1.5">Edit</button>
+                        </>
+                      )}
+                      {change?.type !== 'standing_order_cancel' && stopButton(o.id)}
                     </div>
-                    <div className="text-right">
-                      <p className="text-sm text-white tabular-nums">{displayPoints(String(t.amount))} pts</p>
-                      <p className="text-xs text-gray-500">{pointTypeLabel(t.point_type)} points</p>
-                    </div>
-                  </div>
-                  <p className="text-xs text-gray-300 mb-2">{when(t)}</p>
-                  <div className="flex items-center gap-2 pt-2 border-t border-navy-light">
-                    <button
-                      onClick={() => handleToggleActive(t)}
-                      className={`text-xs px-3 py-1.5 rounded-lg transition-colors ${
-                        t.is_active === 1
-                          ? 'bg-teal/20 text-teal hover:bg-teal/30'
-                          : 'bg-gray-800 text-gray-400 hover:bg-gray-700'
-                      }`}
-                    >
-                      {t.is_active === 1 ? 'On (press to pause)' : 'Paused (press to turn on)'}
-                    </button>
-                    <button
-                      onClick={() => { setEditingId(t.id); setEditAmount(baseUnitsToExactDisplay(String(t.amount))); setEditPointType(t.point_type === 'active' ? 'active' : 'earned'); setEditRule(parseSchedule(t.schedule, t.created_at) ?? { every: 'day' }); }}
-                      className="text-xs text-gray-400 hover:text-white px-2 py-1.5"
-                    >
-                      Edit
-                    </button>
-                    <button
-                      onClick={() => handleDelete(t.id)}
-                      className="text-xs text-red-400 hover:text-red-300 px-2 py-1.5 ml-auto"
-                    >
-                      Delete
-                    </button>
-                  </div>
-                </>
-              )}
+                  </>
+                )}
+              </div>
+            );
+          })}
+
+          {pending.map((p) => p.type === 'standing_order_set' && p.orderId === null && (
+            <div key={`new-${p.timestamp}`} className="bg-navy rounded-xl p-4 border border-gold/40">
+              <div className="flex items-start justify-between gap-3">
+                <Recipient id={p.to} name={nameOf(p.to)} />
+                <p className="text-sm text-white tabular-nums text-right shrink-0 max-w-[45%]">{describeTerms(p)}</p>
+              </div>
+              <div className="flex items-center gap-2 mt-2">
+                {p.newId && pending.some((c) => c.type === 'standing_order_cancel' && c.orderId === p.newId)
+                  ? <p className="text-xs text-gold py-1.5">Stopping. {waitingText}</p>
+                  : <><p className="text-xs text-gold py-1.5">{waitingText}</p>{p.newId && stopButton(p.newId)}</>}
+              </div>
             </div>
           ))}
+
+          {old.length > 0 && (
+            <p className="text-xs text-gray-400 pt-3">
+              The older kind: this wallet sends these, so it has to be open on the day. Hand them over and the network does it.
+              {!olderNode && !canHandOver && ' You can do that once the network is running and every computer is updated.'}
+            </p>
+          )}
+          {old.map((t) => {
+            const rule = parseSchedule(t.schedule, t.created_at);
+            const next = day && t.is_active === 1 ? nextPayment(t, day.currentDay, day.today) : null;
+            return (
+              <div key={t.id} className="bg-navy rounded-xl p-4 border border-navy-light">
+                <div className="flex items-start justify-between gap-3 mb-2">
+                  <Recipient id={t.to_id} name={nameOf(t.to_id)} />
+                  <p className="text-sm text-white tabular-nums text-right shrink-0 max-w-[45%]">
+                    {displayPoints(String(t.amount))} {pointTypeLabel(t.point_type).toLowerCase()} points
+                  </p>
+                </div>
+                <p className="text-xs text-gray-300">
+                  {!rule
+                    ? 'This schedule is not understood, so nothing is sent.'
+                    : `${describeRule(rule)}${t.is_active !== 1 ? '. Paused, so nobody sends it' : next !== null && day ? `. Next: ${formatDay(next, day.today)}` : ''}`}
+                </p>
+                {standing && t.is_active === 1 && networkHas(t, standing) !== 'no' && (
+                  <p className="text-xs text-red-400 mt-1">The network sends this one too, so it is paid twice. Delete it here.</p>
+                )}
+                <div className="flex items-center gap-2 pt-2 mt-2 border-t border-navy-light">
+                  <button
+                    onClick={() => day && act(t.id, () => handOver(wallet, t))}
+                    disabled={!canHandOver || busyId !== null}
+                    className="text-xs px-3 py-1.5 rounded-lg bg-teal/20 text-teal hover:bg-teal/30 transition-colors disabled:opacity-50"
+                  >
+                    {busyId === t.id ? 'One moment...' : 'Let the network send it'}
+                  </button>
+                  <button
+                    onClick={() => act(t.id, () => (t.is_active === 1 ? api.updateRecurring(t.id, wallet, { isActive: false }) : turnOn(t, day!)))}
+                    disabled={busyId !== null || (t.is_active !== 1 && !day)}
+                    className="text-xs text-gray-400 hover:text-white px-2 py-1.5 disabled:opacity-50"
+                  >
+                    {t.is_active === 1 ? 'Pause' : 'Turn on'}
+                  </button>
+                  <button
+                    onClick={() => act(t.id, () => api.deleteRecurring(t.id, wallet))}
+                    disabled={busyId !== null}
+                    className="text-xs text-red-400 hover:text-red-300 px-2 py-1.5 ml-auto disabled:opacity-50"
+                  >
+                    Delete
+                  </button>
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
     </div>

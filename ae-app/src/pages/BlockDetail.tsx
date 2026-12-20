@@ -15,6 +15,8 @@ const OPERATION_LABELS: Record<string, string> = {
   panel_create: 'Asked miners to verify',
   panel_score: 'Miner set a score',
   panel_withdraw: 'Verification request withdrawn',
+  standing_order_set: 'Recurring transfer set up or changed',
+  standing_order_cancel: 'Recurring transfer stopped',
 };
 
 /**

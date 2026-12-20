@@ -14,13 +14,14 @@ import {
 } from './account.js';
 import { recordLog, transactionStore } from './transaction.js';
 import { cycleStateStore } from './stores/SqliteCycleStateStore.js';
-import { runTransaction } from '../db/connection.js';
+import { isLocalDatabaseFailure, runTransaction } from '../db/connection.js';
 import { rebalanceVouchLocks, rebaseVouchStakes } from '../verification/vouching.js';
 import { rebaseCourtStakes } from '../court/stakes.js';
 import { expireOverdueAssignments } from '../mining/fifo-queue.js';
 import { runMinerTierEvaluation } from '../mining/tiers.js';
 import { finalizeSupportiveTags } from '../tagging/supportive.js';
 import { finalizeAmbientTags } from '../tagging/ambient.js';
+import { runStandingOrders } from './standing-order.js';
 import { logger } from '../node/logger.js';
 import type { CyclePhase, RebaseEvent } from './types.js';
 
@@ -122,6 +123,8 @@ export function finalizeDailyTags(
       burned += s.burned + a.burned;
       fees += s.fees + a.fees;
     } catch (err) {
+      // This computer's own trouble (a full disk) stops the block, as everywhere.
+      if (isLocalDatabaseFailure(err)) throw err;
       failed++;
       logger.error(
         'cycle',
@@ -446,7 +449,11 @@ export function rebase(db: DatabaseSync, nowSec: number = Math.floor(Date.now() 
 
 // `blockTimestampSec` is the committing block's timestamp when the chain drives
 // the cycle (applyChainDayCycle). Tag payouts stamp their ledger rows with it.
-export function runExpireAndRebase(db: DatabaseSync, blockTimestampSec?: number): RebaseEvent | null {
+//
+// `boundarySec` is the moment of the schedule this step stands for. One block
+// can make up several missed days, so the block's own time does not say which
+// day is ending; standing orders need to know.
+export function runExpireAndRebase(db: DatabaseSync, blockTimestampSec?: number, boundarySec?: number): RebaseEvent | null {
   finalizeDailyTags(db, blockTimestampSec); // pay supportive/ambient BEFORE expiry zeroes them
   // Court deadlines are not here: the on-chain court steps every block from
   // the block timestamp (court/sweep.ts, run by applyBlockOperations).
@@ -465,6 +472,9 @@ export function runExpireAndRebase(db: DatabaseSync, blockTimestampSec?: number)
   // state and the block's timestamp only, so every node (and a node replaying
   // this boundary days later) reaches the same tiers. See mining/tiers.ts.
   runMinerTierEvaluation(db, nowSec);
+  // "Whatever is left at the end of the day" goes out before it would expire,
+  // and arrives before the rebase.
+  runStandingOrders(db, 'end', boundarySec ?? nowSec, nowSec);
   expireDaily(db, nowSec);                  // phase: expiring
   const event = rebase(db, nowSec);         // phase: rebasing
   rebalanceVouchLocks(db);                  // WP v2: percentage-based locks scale with balance
@@ -472,9 +482,10 @@ export function runExpireAndRebase(db: DatabaseSync, blockTimestampSec?: number)
   return event;
 }
 
-export function runMintAndAdvance(db: DatabaseSync, nowSec: number = Math.floor(Date.now() / 1000)): void {
+export function runMintAndAdvance(db: DatabaseSync, nowSec: number = Math.floor(Date.now() / 1000), boundarySec?: number): void {
   advanceDay(db);                   // currentDay++ inside same intent group
   mintDaily(db, nowSec);            // phase: minting, then active
+  runStandingOrders(db, 'start', boundarySec ?? nowSec, nowSec);
 }
 
 // Combined: run the full cycle in one shot. Used by tests and by the
@@ -681,13 +692,13 @@ export function applyChainDayCycle(
     if (nextAt === null) break;
 
     if (shouldTriggerExpireAndRebase(blockTimestampSec, cycleState.cyclePhase, nextAt)) {
-      runExpireAndRebase(db, blockTimestampSec);
+      runExpireAndRebase(db, blockTimestampSec, nextAt);
       expirePhasesRan++;
       continue;
     }
 
     if (shouldTriggerMintAndAdvance(blockTimestampSec, cycleState.cyclePhase, nextAt)) {
-      runMintAndAdvance(db, blockTimestampSec);
+      runMintAndAdvance(db, blockTimestampSec, nextAt + 60);
       // Advance the schedule by 24h so the predicate fires correctly for
       // the next day.
       setNextCycleAt(db, nextAt + 86400, blockTimestampSec);

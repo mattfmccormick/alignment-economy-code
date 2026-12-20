@@ -80,7 +80,8 @@ export function describeRule(rule: Rule): string {
   return `${rule.nth === LAST_NTH ? 'Last' : ordinal(rule.nth)} ${WEEKDAYS[rule.weekday]} of every month`;
 }
 
-function falls(rule: Rule, day: number): boolean {
+/** Does the rule name this day? */
+export function falls(rule: Rule, day: number): boolean {
   if (rule.every === 'day') return true;
   const c = calendar(day);
   if (rule.every === 'week') return c.weekday === rule.weekday;

@@ -67,6 +67,37 @@ const PARAM_CHANGE_BODY: Record<string, unknown> = {
   },
 };
 
+// A signed standing order operation (core/standing-order.ts StandingOperation).
+const STANDING_OPERATION_BODY: Record<string, unknown> = {
+  type: 'object',
+  description:
+    'The account signs the operation over the chain domain (core/standing-order.ts canonicalBytesFor). ' +
+    'To stop an order: type standing_order_cancel with accountId, orderId, timestamp and signature only.',
+  required: ['op'],
+  properties: {
+    op: {
+      type: 'object',
+      required: ['type', 'accountId', 'orderId', 'timestamp', 'signature'],
+      properties: {
+        type: { type: 'string', enum: ['standing_order_set', 'standing_order_cancel'] },
+        accountId: { type: 'string', description: 'The account that pays and signs' },
+        orderId: { type: ['string', 'null'], description: 'The order to change or stop; null sets up a new one' },
+        to: { type: 'string', description: 'The account that is paid' },
+        kind: {
+          type: 'string',
+          enum: ['amount', 'all', 'rest'],
+          description: 'A set amount or all daily points when the day starts (4:00 AM EST), or the daily points left just before they expire (3:59 AM EST)',
+        },
+        pointType: { type: 'string', enum: ['active', 'earned'], description: 'active for all and rest' },
+        amount: { type: ['string', 'null'], description: 'Base units for kind amount, else null' },
+        schedule: { type: 'string', description: 'daily, weekly:2 (0 is Sunday), monthly:15 (31 is the last day) or monthly-weekday:1:2 (5 is the last one)' },
+        timestamp: { type: 'integer', description: 'Unix seconds, later than the account\'s last change' },
+        signature: { type: 'string', description: 'ML-DSA-65 signature by the account key, lower-case hex' },
+      },
+    },
+  },
+};
+
 // Write endpoints validated by validateBody(). The payload here is exactly the
 // schema enforced at runtime.
 const ENDPOINTS: Endpoint[] = [
@@ -90,6 +121,7 @@ const ENDPOINTS: Endpoint[] = [
   { method: 'put', path: '/miners/vouch-requests/{id}', summary: 'Respond to a vouch request', auth: true, payload: schemas.respondVouchRequest },
   { method: 'post', path: '/recurring', summary: 'Create a recurring transfer', auth: true, payload: schemas.createRecurring },
   { method: 'post', path: '/contacts', summary: 'Add a contact', auth: true, payload: schemas.createContact },
+  { method: 'post', path: '/standing-orders', summary: 'Set up, change or stop a standing order: a payment the network then makes by itself, from the next block on (answers 202 pending)', auth: false, body: STANDING_OPERATION_BODY },
 
   // Representative read endpoints (no request body). Reads marked auth are
   // owner-only signed GETs: the envelope travels in X-AE-* headers.
@@ -97,6 +129,7 @@ const ENDPOINTS: Endpoint[] = [
   { method: 'get', path: '/status', summary: 'Node status, including the networkId clients sign with', auth: false },
   { method: 'get', path: '/contacts/{ownerId}', summary: 'List my contacts (owner only)', auth: true },
   { method: 'get', path: '/recurring/{accountId}', summary: 'List my recurring transfers (owner only)', auth: true },
+  { method: 'get', path: '/standing-orders/{accountId}', summary: 'List the standing orders of an account, and what waits for a block', auth: false },
   { method: 'get', path: '/miners/vouch-requests/{accountId}', summary: 'List my vouch requests (owner only)', auth: true },
   { method: 'get', path: '/tags/supportive/{owner}/{day}', summary: 'List my supportive tags for a day (owner only)', auth: true },
   { method: 'get', path: '/tags/ambient/{owner}/{day}', summary: 'List my ambient tags for a day (owner only)', auth: true },

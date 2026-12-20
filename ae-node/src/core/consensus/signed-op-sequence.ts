@@ -10,7 +10,8 @@
 // timestamp is strictly later. It must also have been signed recently (within
 // a day before the block's time, at most five minutes ahead), so a signed
 // change cannot sit unused for months either. A day, not the hour payments
-// get, so that one made while the network was paused still counts.
+// get, so that one made while the network was paused still counts. (Standing
+// orders use it for new orders only, with 30 days: core/standing-order.ts.)
 //
 // Tag submissions use the same table for ordering only (see
 // tagging-operation.ts): an older submission must never overwrite a newer one.
@@ -19,7 +20,7 @@
 // node decides the same way.
 
 import type { DatabaseSync } from 'node:sqlite';
-export type SignedOpLane = 'validator' | 'miner' | 'tag_supportive' | 'tag_ambient';
+export type SignedOpLane = 'validator' | 'miner' | 'tag_supportive' | 'tag_ambient' | 'standing_order';
 
 /** How long a signed validator or miner change stays usable. */
 export const SIGNED_OP_MAX_AGE_SEC = 86_400;

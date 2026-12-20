@@ -1,5 +1,6 @@
 import { MAX_MESSAGE_BYTES, MAX_NEW_BLOCK_MESSAGE_BYTES, withoutUnreadBlockFields } from '../core/block-size.js';
 import { MAX_PROPOSER_ROUND } from '../core/consensus/block-vrf.js';
+import { NODE_VERSION } from '../core/network-id.js';
 import WebSocket from 'ws';
 import { EventEmitter } from 'events';
 import { randomBytes } from 'node:crypto';
@@ -122,6 +123,7 @@ export const DEFAULT_GOSSIP_RATES: Readonly<Partial<Record<NetworkMessage['type'
   new_panel_op: { burst: 200, perSec: 20 },
   new_tagging_op: { burst: 200, perSec: 20 },
   new_court_op: { burst: 200, perSec: 20 },
+  new_standing_op: { burst: 200, perSec: 20 },
   new_param_change: { burst: 20, perSec: 2 },
   new_evidence: { burst: 50, perSec: 5 },
   new_validator_change: { burst: 200, perSec: 20 },
@@ -268,6 +270,7 @@ export class PeerManager extends EventEmitter {
   private seenPanelOps = new Set<string>();
   private seenTaggingOps = new Set<string>();
   private seenCourtOps = new Set<string>();
+  private seenStandingOps = new Set<string>();
   private seenParamChanges = new Set<string>();
   private seenValidatorChanges = new Set<string>();
   private seenEvidence = new Set<string>();
@@ -377,7 +380,7 @@ export class PeerManager extends EventEmitter {
     this.isValidator = options.isValidator ?? (() => false);
     this.identity = identity;
     this.nodeId = nodeId;
-    this.version = '0.1.0';
+    this.version = NODE_VERSION;
     this.blockHeight = 0;
     this.genesisHash = genesisHash;
     this.networkId = networkId;
@@ -890,6 +893,13 @@ export class PeerManager extends EventEmitter {
         // cannot use this node to spread operations that cannot apply.
         if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
         this.gossipAfterAccept('new_court_op', 'court_op:received', msg, this.seenCourtOps, 5000);
+        break;
+      }
+      case 'new_standing_op': {
+        // Standing orders set, changed or stopped (core/standing-order.ts). Same
+        // discipline: relayed only once the handler checked it in full and queued it.
+        if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
+        this.gossipAfterAccept('new_standing_op', 'standing_op:received', msg, this.seenStandingOps, 5000);
         break;
       }
       case 'new_panel_op': {
@@ -1501,6 +1511,8 @@ export class PeerManager extends EventEmitter {
         return mark(this.seenTaggingOps, 5000);
       case 'new_court_op':
         return mark(this.seenCourtOps, 5000);
+      case 'new_standing_op':
+        return mark(this.seenStandingOps, 5000);
       case 'new_vouch_op':
         return mark(this.seenVouchOps, 5000);
       case 'new_param_change':

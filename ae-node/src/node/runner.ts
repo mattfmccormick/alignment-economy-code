@@ -14,11 +14,19 @@ import {
 import { resumeCycle, getCycleState, isInterruptedCyclePhase } from '../core/day-cycle.js';
 import { startServer } from '../api/server.js';
 import type { ChainActivity } from '../api/chain-progress.js';
-import { bindNetworkId, readStoredNetworkId } from '../core/network-id.js';
+import { NODE_VERSION, bindNetworkId, isOutdatedVersion, readStoredNetworkId } from '../core/network-id.js';
+import {
+  pruneStandingQueue,
+  standingLaneOpen,
+  standingOperationsForBlock,
+  standingPaymentsOfBlock,
+  type StandingReadiness,
+} from '../core/standing-order.js';
 import { AENode } from '../network/node.js';
 import { loadOrCreateNodeIdentity, type NodeIdentity } from '../network/node-identity.js';
 import { type IncomingBlockPayload } from '../network/block-validator.js';
 import { runTransaction } from '../db/connection.js';
+import { seatsOnDuty } from '../core/consensus/seats.js';
 import { SqliteValidatorSet } from '../core/consensus/SqliteValidatorSet.js';
 import { BftBlockProducer } from '../core/consensus/BftBlockProducer.js';
 import { chainDomainFor } from '../core/consensus/chain-domain.js';
@@ -532,6 +540,10 @@ export class AENodeRunner {
       panelOpBroadcaster: (op) => this.p2pNode?.broadcastPanelOp(op as never),
       taggingOpBroadcaster: (op) => this.p2pNode?.broadcastTaggingOp(op as never),
       courtOpBroadcaster: (op) => this.p2pNode?.broadcastCourtOp(op),
+      standingOrders: {
+        broadcast: (op) => this.p2pNode?.broadcastStandingOp(op),
+        readiness: () => this.standingReadiness(),
+      },
       paramChangeBroadcaster: (change) => this.p2pNode?.broadcastParamChange(change),
     });
     logger.info('api', `API server listening on ${this.config.apiHost}:${this.config.apiPort}`);
@@ -589,6 +601,7 @@ export class AENodeRunner {
           // Tell API clients, as the live commit path does: the block is now
           // part of this node's chain.
           eventBus.emit('block:new', block);
+          this.afterStandingOrders(block);
           // Move the consensus loop up to the new head, or a node that started
           // behind keeps running rounds for a height the network has left and
           // never votes again (BftBlockProducer.syncToChainHead).
@@ -788,6 +801,8 @@ export class AENodeRunner {
           void err;
         }
       },
+      pendingStandingOperations: (blockTs) =>
+        this.standingReadiness().state === 'open' ? standingOperationsForBlock(this.db, blockTs) : [],
       pendingEvidence: (height) => drainEvidence(this.db, height),
       onEvidenceApplied: (list) => {
         removeAppliedEvidence(this.db, list);
@@ -807,6 +822,7 @@ export class AENodeRunner {
         this.p2pNode.consensus.notifyHeightAdvanced?.(block.number);
         this.lastBlockSeenAt = Math.floor(Date.now() / 1000);
         eventBus.emit('block:new', block);
+        this.afterStandingOrders(block);
         logger.info(
           'blocks',
           `BFT committed block ${block.number} (${block.transactionCount} txs)`,
@@ -849,6 +865,34 @@ export class AENodeRunner {
     });
     this.bftBlockProducer.start();
     logger.info('blocks', 'BFT consensus loop started');
+  }
+
+  /** After a block: clear this node's queue, and tell open wallets about payments the network made by itself. */
+  private afterStandingOrders(block: { number: number; timestamp: number }): void {
+    try {
+      pruneStandingQueue(this.db, block.timestamp);
+      for (const p of standingPaymentsOfBlock(this.db, block.number)) {
+        for (const accountId of [p.from, p.to]) {
+          eventBus.emit('balance:updated', { accountId, reason: 'standing-order', transactionId: p.id });
+        }
+      }
+    } catch (err) {
+      // The block is committed; nothing here may disturb that.
+      logger.warn('cycle', `After block ${block.number}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  /** Can the computers on duty follow a block with standing orders? (core/standing-order.ts) */
+  private standingReadiness(): StandingReadiness {
+    const versions = new Map(this.p2pNode?.peerManager.getConnectedPeers().map((p) => [p.publicKey, p.version]) ?? []);
+    return standingLaneOpen(
+      this.db,
+      seatsOnDuty(this.db).map((seat) => {
+        const self = seat.nodePublicKey === this.nodeIdentity.publicKey;
+        const version = self ? NODE_VERSION : versions.get(seat.nodePublicKey);
+        return { votes: seat.voting, outdated: version === undefined ? null : isOutdatedVersion(version) };
+      }),
+    );
   }
 
   /** The seat this computer is enrolled for, as the chain has it right now. */

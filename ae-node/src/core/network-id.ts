@@ -73,7 +73,7 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
   const storedRules = (
     db.prepare("SELECT value FROM chain_meta WHERE key = 'chain_rules'").get() as { value: string } | undefined
   )?.value;
-  if (storedRules !== CHAIN_RULES_VERSION) {
+  if (!carriesOn(storedRules)) {
     const history = db.prepare('SELECT 1 AS x FROM blocks WHERE number > 0 LIMIT 1').get();
     if (history) {
       throw new Error(
@@ -102,6 +102,8 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
           'needs a fresh genesis.',
       );
     }
+  }
+  if (storedRules !== CHAIN_RULES_VERSION) {
     db.prepare(
       `INSERT INTO chain_meta (key, value) VALUES ('chain_rules', ?)
        ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
@@ -304,4 +306,28 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
 // lane of their own any more: a closed account's computer is unfit for duty. A
 // jury waits for 16 blocks first proposed in round 0 (160 blocks at most): the
 // seeds other blocks leave can be computed by anyone.
-export const CHAIN_RULES_VERSION = '2026-12-14.1';
+// 2026-12-20.1 (standing orders): a new lane and a new table, both in the hashes
+// only once used (core/standing-order.ts). Every chain of 2026-12-14.1 replays
+// exactly as it was, so such a database carries on and no network starts over.
+export const CHAIN_RULES_VERSION = '2026-12-20.1';
+
+/** Older rules whose blocks this version replays to the last bit as they did. */
+const REPLAYED_UNCHANGED: readonly string[] = ['2026-12-14.1'];
+
+/** Can this version carry on a chain built under `rules`? */
+export function carriesOn(rules: string | undefined): boolean {
+  return rules === CHAIN_RULES_VERSION || (rules !== undefined && REPLAYED_UNCHANGED.includes(rules));
+}
+
+/**
+ * What this node tells others in its handshake, so that they know which rules
+ * it follows (network/peer.ts). Versions before standing orders say '0.1.0'.
+ */
+export const NODE_VERSION = `0.2.0+rules.${CHAIN_RULES_VERSION}`;
+
+/** Is a node that gave this version too old to follow a block that carries standing orders? */
+export function isOutdatedVersion(version: string): boolean {
+  const rules = /\+rules\.(\d{4}-\d\d-\d\d)\.(\d{1,4})$/.exec(version);
+  if (!rules) return true;
+  return rules[1] < '2026-12-20';
+}

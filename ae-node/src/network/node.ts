@@ -24,6 +24,7 @@ import {
 } from '../verification/panel-operation.js';
 import { pageCourtQueue, type CourtOperation } from '../court/court-operation.js';
 import { admitCourtOperation } from '../court/admission.js';
+import { admitStandingOperation, pendingStandingOperations, type StandingOperation } from '../core/standing-order.js';
 import {
   verifyTaggingOperation,
   enqueueTaggingOperation,
@@ -310,6 +311,21 @@ export class AENode {
       }
     });
 
+    this.peerManager.on('standing_op:received', (data: unknown, _senderId?: unknown, _senderPublicKey?: unknown, relay?: () => void) => {
+      try {
+        const result = admitStandingOperation(this.db, data);
+        if (!result.ok) {
+          logger.warn('p2p', `Rejected gossiped standing order: ${result.error}`);
+          return;
+        }
+        if (!result.fresh) return;
+        relay?.();
+        logger.info('p2p', `Queued gossiped standing order from ${(data as StandingOperation).accountId.slice(0, 12)}…`);
+      } catch (err) {
+        logger.warn('p2p', `Rejected gossiped standing order: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    });
+
     // Gossiped panel ops meet the same rules as ones sent to this node's API
     // (panel-operation.ts panelOperationProblem: an individual, one open
     // review, an open panel to score, a day's validity) plus this node's queue
@@ -455,6 +471,11 @@ export class AENode {
     this.peerManager.broadcast('new_court_op', op as unknown as Record<string, unknown>);
   }
 
+  /** Gossip a signed standing order operation (already admitted here) so every node queues it for the next block. */
+  broadcastStandingOp(op: StandingOperation): void {
+    this.peerManager.broadcast('new_standing_op', op as unknown as Record<string, unknown>);
+  }
+
   /** Gossip a signed panel operation so every node queues it for the next block. */
   broadcastPanelOp(op: PanelOperation): void {
     this.peerManager.broadcast('new_panel_op', op as unknown as Record<string, unknown>);
@@ -502,6 +523,7 @@ export class AENode {
     for (const op of drainMinerOperations(this.db, MAX_RESEND)) this.broadcastMinerOp(op);
     for (const op of drainTaggingOperations(this.db, MAX_RESEND)) this.broadcastTaggingOp(op);
     for (const { op } of pageCourtQueue(this.db, [], MAX_RESEND)) if (op) this.broadcastCourtOp(op);
+    for (const op of pendingStandingOperations(this.db, undefined, MAX_RESEND)) this.broadcastStandingOp(op);
     for (const change of drainParamChanges(this.db)) this.broadcastParamChange(change);
     for (const change of pendingValidatorChanges(this.db, MAX_RESEND)) this.broadcastValidatorChange(change);
   }

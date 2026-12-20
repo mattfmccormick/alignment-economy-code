@@ -117,6 +117,13 @@ import {
   isCourtPoolOperation,
   type CourtOperation,
 } from '../court/court-operation.js';
+import {
+  computeStandingOperationsHash,
+  standingOperationShapeProblem,
+  verifyStandingOperation,
+  MAX_STANDING_OPS_PER_BLOCK,
+  type StandingOperation,
+} from '../core/standing-order.js';
 
 /**
  * Wire shape of a single transaction inside a block payload. bigint fields
@@ -269,6 +276,8 @@ export interface IncomingBlockPayload {
    * apply, where a misfit skips.
    */
   courtOperations?: CourtOperation[];
+  /** Standing orders set, changed or stopped (core/standing-order.ts). */
+  standingOperations?: StandingOperation[];
   /**
    * The proposer and its ECVRF proof (schema v34, core/consensus/block-vrf.ts).
    * Shape and hash checked here; whether the proof verifies against the
@@ -762,6 +771,14 @@ function checkBlockOperationSignaturesInner(
     }
   }
 
+  for (const [i, op] of (payload.standingOperations ?? []).entries()) {
+    const account = signerKey(op.accountId);
+    if (!account) return { valid: false, error: `standingOperations[${i}] is not signed by a known account` };
+    if (!verifyStandingOperation(op, account, domain)) {
+      return { valid: false, error: `standingOperations[${i}] signature does not verify against ${op.accountId}` };
+    }
+  }
+
   return { valid: true };
 }
 
@@ -819,6 +836,7 @@ export function payloadToBlock(payload: IncomingBlockPayload): Block {
     proposerRound: typeof payload.proposerRound === 'number' ? payload.proposerRound : null,
     vrfProof: typeof payload.vrfProof === 'string' ? payload.vrfProof : null,
     parentSeed: typeof payload.parentSeed === 'string' ? payload.parentSeed : null,
+    standingOperations: payload.standingOperations && payload.standingOperations.length > 0 ? payload.standingOperations : null,
   };
 }
 
@@ -894,6 +912,7 @@ const OPERATION_LANES = [
   'panelOperations',
   'taggingOperations',
   'courtOperations',
+  'standingOperations',
 ] as const;
 
 /**
@@ -946,6 +965,9 @@ function checkOperationListShapes(payload: IncomingBlockPayload): ValidationResu
       const size = blockPanelLaneSizeProblem(list);
       if (size) return { valid: false, error: size };
     }
+    if (lane === 'standingOperations' && list.length > MAX_STANDING_OPS_PER_BLOCK) {
+      return { valid: false, error: `${lane} carries ${list.length} entries, more than ${MAX_STANDING_OPS_PER_BLOCK}` };
+    }
     for (let i = 0; i < list.length; i++) {
       const op = list[i] as Record<string, unknown> | null;
       if (op === null || typeof op !== 'object' || Array.isArray(op) || typeof op.signature !== 'string') {
@@ -961,7 +983,9 @@ function checkOperationListShapes(payload: IncomingBlockPayload): ValidationResu
             ? taggingOperationShapeProblem(op)
             : lane === 'courtOperations'
               ? courtOperationShapeProblem(op)
-              : null;
+              : lane === 'standingOperations'
+                ? standingOperationShapeProblem(op)
+                : null;
       if (problem) return { valid: false, error: `${lane}[${i}]: ${problem}` };
     }
   }
@@ -1053,6 +1077,10 @@ export function computeBlockPayloadHash(payload: IncomingBlockPayload): string {
   const courtOperationsHash =
     payload.courtOperations && payload.courtOperations.length > 0 ? computeCourtOperationsHash(payload.courtOperations) : null;
   const vrf = blockVrfOf(payload);
+  const standingOperationsHash =
+    payload.standingOperations && payload.standingOperations.length > 0
+      ? computeStandingOperationsHash(payload.standingOperations)
+      : null;
   return computeBlockHash(
     payload.number,
     payload.previousHash,
@@ -1071,6 +1099,7 @@ export function computeBlockPayloadHash(payload: IncomingBlockPayload): string {
     parentStateRoot,
     courtOperationsHash,
     vrf,
+    standingOperationsHash,
   );
 }
 

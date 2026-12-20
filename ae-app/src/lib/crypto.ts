@@ -2,6 +2,7 @@ import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { generateMnemonic, mnemonicToSeedSync, validateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
+import type { StandingOperation, StandingOrderCancel, StandingOrderSet } from './types';
 
 function hexToBytes(hex: string): Uint8Array {
   const bytes = new Uint8Array(hex.length / 2);
@@ -148,6 +149,18 @@ export function signPanelWithdraw(
 // tagging-operation.ts canonicalBytesFor byte-for-byte, or signatures fail to
 // verify. JSON.stringify over a positional array is unambiguous and identical in
 // V8 here and on the node. A cross-repo byte-match test pins it.
+
+// Recurring transfers the network makes by itself. Byte-identical to ae-node's
+// core/standing-order.ts canonicalBytesFor (standing.test.ts pins the bytes).
+export function standingCanonical(op: StandingOrderSet | StandingOrderCancel): string {
+  return op.type === 'standing_order_set'
+    ? JSON.stringify([op.type, op.accountId, op.orderId, op.to, op.kind, op.pointType, op.amount, op.schedule, op.timestamp])
+    : JSON.stringify([op.type, op.accountId, op.orderId, op.timestamp]);
+}
+
+export function signStandingOperation(op: StandingOrderSet | StandingOrderCancel, privateKeyHex: string, domain: ChainDomain): StandingOperation {
+  return { ...op, signature: signOp(domain, standingCanonical(op), privateKeyHex) };
+}
 
 export interface SupportiveTagEntry { productId: string; minutesUsed: number }
 export interface AmbientTagEntry { spaceId: string; minutesOccupied: number }

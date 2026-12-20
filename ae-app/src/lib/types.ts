@@ -197,6 +197,58 @@ export interface AccountSearchResult {
  * A recurring-transfer row from `GET /recurring/:accountId`. Snake_case — the
  * route returns raw joined DB columns (`SELECT r.*, a.public_key …`).
  */
+/** A recurring transfer on the chain: the network makes the payments by itself (ae-node core/standing-order.ts). */
+export interface StandingOrder {
+  id: string;
+  from: string;
+  to: string;
+  /** A set amount, all daily points as they arrive, or the daily points left at the end of the day. */
+  kind: 'amount' | 'all' | 'rest';
+  pointType: 'active' | 'earned';
+  /** Base units, for kind "amount" only. */
+  amount: string | null;
+  /** See schedule.ts. */
+  schedule: string;
+  createdAt: number;
+  updatedAt: number;
+  /** The chain's day it last came due, and 'paid' or why not. The result is null again after a change. */
+  lastDay: number | null;
+  lastResult: string | null;
+}
+
+export interface StandingOrderSet {
+  type: 'standing_order_set';
+  accountId: string;
+  /** Null sets up a new one. */
+  orderId: string | null;
+  to: string;
+  kind: StandingOrder['kind'];
+  pointType: StandingOrder['pointType'];
+  amount: string | null;
+  schedule: string;
+  timestamp: number;
+}
+
+export interface StandingOrderCancel {
+  type: 'standing_order_cancel';
+  accountId: string;
+  orderId: string;
+  timestamp: number;
+}
+
+export type StandingOperation = (StandingOrderSet | StandingOrderCancel) & { signature: string };
+
+export interface StandingOrders {
+  orders: StandingOrder[];
+  /** Signed and waiting for a block. `newId` is the id a new order will have, so it can be stopped before it starts. */
+  pending: Array<(StandingOrderSet & { newId?: string }) | StandingOrderCancel>;
+  /** When the newest change the chain applied was signed. */
+  lastChangeAt: number | null;
+  currentDay: number;
+  /** Whether the other computers have the update this needs: 'blocked' when too few do. */
+  network: { state: 'open' | 'waiting' | 'blocked'; computers: number; outdated: number };
+}
+
 export interface RecurringTransferData {
   id: string;
   from_id: string;

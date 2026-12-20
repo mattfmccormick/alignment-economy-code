@@ -8,6 +8,7 @@ import type { VouchOperation } from '../verification/vouch-operation.js';
 import type { MinerOperation } from '../mining/miner-operation.js';
 import type { PanelOperation } from '../verification/panel-operation.js';
 import type { TaggingOperation } from '../tagging/tagging-operation.js';
+import type { StandingOperation } from './standing-order.js';
 import type { EquivocationEvidence } from './consensus/vote-aggregator.js';
 import type { ParamChange } from './consensus/param-change.js';
 import type { CourtOperation } from '../court/court-operation.js';
@@ -247,6 +248,8 @@ export interface Block {
    * evidence. Optional and null/absent when none.
    */
   courtOperations?: CourtOperation[] | null;
+  /** Standing orders set, changed or stopped in this block (core/standing-order.ts). */
+  standingOperations?: StandingOperation[] | null;
 
   /**
    * The validator that proposed this block and its ECVRF proof over the seed

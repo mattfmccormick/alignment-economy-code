@@ -65,6 +65,7 @@ import type { CourtOperation } from '../../court/court-operation.js';
 import { applyCourtOperation, pruneClosedCaseArguments } from '../../court/case-apply.js';
 import { newCourtSweepBudget, openCaseIdsInOrder, stepCourtCase } from '../../court/sweep.js';
 import { pruneScoreHistory } from '../../court/jury.js';
+import { applyStandingOperation, orderStandingOperationsForApply, type StandingOperation } from '../standing-order.js';
 import { isCourtPoolOperation, MAX_COURT_POOL_OPS_PER_BLOCK } from '../../court/court-operation.js';
 
 export type OperationLane =
@@ -77,7 +78,8 @@ export type OperationLane =
   | 'seats'
   | 'evidence'
   | 'param_change'
-  | 'court';
+  | 'court'
+  | 'standing_order';
 
 /**
  * Run one operation's apply inside a savepoint. Returns true if it applied
@@ -195,6 +197,8 @@ export interface BlockOperations {
   taggingOperations?: TaggingOperation[];
   /** Signed court operations (court/court-operation.ts), applied in shipped order. */
   courtOperations?: CourtOperation[] | null;
+  /** Standing orders set, changed or stopped (core/standing-order.ts), applied in the order they were signed. */
+  standingOperations?: StandingOperation[] | null;
   /**
    * The parent block's commit certificate, as sealed into this block's hash.
    * Read last, to record which computers signed (seats.ts settleSeats).
@@ -219,6 +223,8 @@ export interface BlockOperations {
  *      deletion of this node's evidence files for closed panels (local only)
  *   6. tags, in canonical order (matches the sorted hash, so a proposer cannot
  *      fork followers by shipping two orderings that hash the same)
+ *      then standing orders, in the order they were signed. The payments they
+ *      make are the day cycle's, after this whole list
  *   7. the court sweep: every case whose deadline this block passes takes its
  *      next step (jury draw, end of voting, verdict, settlement), one case per
  *      savepoint
@@ -288,6 +294,9 @@ export function applyBlockOperations(
   purgeLocalEvidence(db, closedPanels, blockTimestampSec, height);
   for (const op of orderTaggingOperationsForApply(asList(ops.taggingOperations))) {
     applyOrSkip(db, 'tagging', () => shortRef(op), height, () => applyTaggingOperation(db, op, blockTimestampSec));
+  }
+  for (const op of orderStandingOperationsForApply(asList(ops.standingOperations ?? []))) {
+    applyOrSkip(db, 'standing_order', () => shortRef(op), height, () => applyStandingOperation(db, op, blockTimestampSec));
   }
   // Every block: court deadlines pass with the clock, like panel deadlines.
   const courtBudget = newCourtSweepBudget();

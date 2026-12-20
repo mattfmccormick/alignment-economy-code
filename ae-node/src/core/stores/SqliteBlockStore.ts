@@ -19,6 +19,7 @@ import type { TaggingOperation } from '../../tagging/tagging-operation.js';
 import type { EquivocationEvidence } from '../consensus/vote-aggregator.js';
 import type { ParamChange } from '../consensus/param-change.js';
 import type { CourtOperation } from '../../court/court-operation.js';
+import type { StandingOperation } from '../standing-order.js';
 
 /**
  * A block's validator set as stored with it: who they were and their keys. Not
@@ -59,6 +60,7 @@ function rowToBlock(row: Record<string, unknown>): Block {
   const rawEvidence = row.evidence as string | null | undefined;
   const rawParamChanges = row.param_changes as string | null | undefined;
   const rawCourtOps = row.court_operations as string | null | undefined;
+  const rawStandingOps = row.standing_operations as string | null | undefined;
   return {
     number: row.number as number,
     day: row.day as number,
@@ -85,6 +87,7 @@ function rowToBlock(row: Record<string, unknown>): Block {
     proposerRound: row.proposer_round === null || row.proposer_round === undefined ? null : Number(row.proposer_round),
     vrfProof: (row.vrf_proof as string | null | undefined) ?? null,
     parentSeed: (row.parent_seed as string | null | undefined) ?? null,
+    standingOperations: rawStandingOps ? (JSON.parse(rawStandingOps) as StandingOperation[]) : null,
   };
 }
 
@@ -136,6 +139,11 @@ function courtOperationsToColumn(block: Block): string | null {
   return JSON.stringify(block.courtOperations);
 }
 
+function standingOperationsToColumn(block: Block): string | null {
+  if (!block.standingOperations || block.standingOperations.length === 0) return null;
+  return JSON.stringify(block.standingOperations);
+}
+
 function rebaseEventToColumn(block: Block): string | null {
   if (!block.rebaseEvent) return null;
   // bigint values must be stringified to survive JSON.stringify.
@@ -170,10 +178,10 @@ export class SqliteBlockStore implements IBlockStore {
     const cols =
       'number, day, timestamp, previous_hash, hash, merkle_root, transaction_count, ' +
       'rebase_event, prev_commit_cert_hash, validator_changes, account_registrations, vouch_operations, miner_operations, panel_operations, tagging_operations, ' +
-      'evidence, param_changes, parent_state_root, court_operations, proposer_id, vrf_proof, proposer_round, parent_seed';
+      'evidence, param_changes, parent_state_root, court_operations, proposer_id, vrf_proof, proposer_round, parent_seed, standing_operations';
     const sql = isGenesis
-      ? `INSERT OR IGNORE INTO blocks (${cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      : `INSERT INTO blocks (${cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+      ? `INSERT OR IGNORE INTO blocks (${cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      : `INSERT INTO blocks (${cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
     this.db
       .prepare(sql)
       .run(
@@ -200,6 +208,7 @@ export class SqliteBlockStore implements IBlockStore {
         block.vrfProof ?? null,
         block.proposerRound ?? null,
         block.parentSeed ?? null,
+        standingOperationsToColumn(block),
       );
   }
 

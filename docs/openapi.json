@@ -3284,6 +3284,166 @@
         ]
       }
     },
+    "/api/v1/standing-orders": {
+      "post": {
+        "summary": "Set up, change or stop a standing order: a payment the network then makes by itself, from the next block on (answers 202 pending)",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "The account signs the operation over the chain domain (core/standing-order.ts canonicalBytesFor). To stop an order: type standing_order_cancel with accountId, orderId, timestamp and signature only.",
+                "required": [
+                  "op"
+                ],
+                "properties": {
+                  "op": {
+                    "type": "object",
+                    "required": [
+                      "type",
+                      "accountId",
+                      "orderId",
+                      "timestamp",
+                      "signature"
+                    ],
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "enum": [
+                          "standing_order_set",
+                          "standing_order_cancel"
+                        ]
+                      },
+                      "accountId": {
+                        "type": "string",
+                        "description": "The account that pays and signs"
+                      },
+                      "orderId": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "description": "The order to change or stop; null sets up a new one"
+                      },
+                      "to": {
+                        "type": "string",
+                        "description": "The account that is paid"
+                      },
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "amount",
+                          "all",
+                          "rest"
+                        ],
+                        "description": "A set amount or all daily points when the day starts (4:00 AM EST), or the daily points left just before they expire (3:59 AM EST)"
+                      },
+                      "pointType": {
+                        "type": "string",
+                        "enum": [
+                          "active",
+                          "earned"
+                        ],
+                        "description": "active for all and rest"
+                      },
+                      "amount": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "description": "Base units for kind amount, else null"
+                      },
+                      "schedule": {
+                        "type": "string",
+                        "description": "daily, weekly:2 (0 is Sunday), monthly:15 (31 is the last day) or monthly-weekday:1:2 (5 is the last one)"
+                      },
+                      "timestamp": {
+                        "type": "integer",
+                        "description": "Unix seconds, later than the account's last change"
+                      },
+                      "signature": {
+                        "type": "string",
+                        "description": "ML-DSA-65 signature by the account key, lower-case hex"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/health": {
       "get": {
         "summary": "Liveness check",
@@ -3740,6 +3900,90 @@
         "security": [
           {
             "signedEnvelope": []
+          }
+        ]
+      }
+    },
+    "/api/v1/standing-orders/{accountId}": {
+      "get": {
+        "summary": "List the standing orders of an account, and what waits for a block",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "accountId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
           }
         ]
       }

@@ -62,7 +62,7 @@ describe('sending recurring transfers', () => {
   it('does not pay for a day another device took between the list and the claim', async () => {
     node.afterList = () => { node.rows[0].last_executed_day = 9; };
     const out = await runDueRecurringTransfers(signer, { currentDay: 9, today: tuesday });
-    expect(out).toEqual({ executed: 0, failed: [] });
+    expect(out).toEqual({ executed: 0, sent: [], failed: [] });
     expect(node.send).not.toHaveBeenCalled();
   });
 

@@ -4,7 +4,9 @@ import { dayOf, isDue, secondsIntoDay } from './schedule';
 import type { NetworkStatus, RecurringTransferData } from './types';
 
 /**
- * Execute any recurring transfers that are due today.
+ * Execute any recurring transfers of the older kind that are due today. New ones
+ * are standing orders the network pays by itself (standing.ts); these go on until
+ * their owner hands them over.
  *
  * WHY THIS LIVES IN THE WALLET AND NOT THE NODE
  *
@@ -24,12 +26,12 @@ import type { NetworkStatus, RecurringTransferData } from './types';
  *
  * THE COST, STATED PLAINLY: transfers only fire while the wallet is open. One
  * whose day passed while it was closed goes out, once, when it is opened next
- * (schedule.ts). For daily points that expire in 24 hours this is a real
- * limitation, not a detail. Closing it needs a signed standing mandate the node
- * can replay — a protocol feature, not a scheduling one.
+ * (schedule.ts). Standing orders exist because of this.
  */
 export interface RecurringRunResult {
   executed: number;
+  /** The transfers that went out. */
+  sent: string[];
   /** Transfers whose day is used up although the payment was refused or got no answer. */
   failed: Array<{ id: string; toId: string; amount: string; reason: string }>;
 }
@@ -81,7 +83,7 @@ export function runDueRecurringTransfers(signer: Signer, day: ChainDay): Promise
 
 async function sendDue(signer: Signer, { currentDay, today }: ChainDay): Promise<RecurringRunResult> {
   const { accountId, privateKey } = signer;
-  const result: RecurringRunResult = { executed: 0, failed: [] };
+  const result: RecurringRunResult = { executed: 0, sent: [], failed: [] };
 
   const listRes = await api.getRecurring(signer);
   if (!listRes.success) return result;
@@ -141,6 +143,7 @@ async function sendDue(signer: Signer, { currentDay, today }: ChainDay): Promise
 
       if (send.success) {
         result.executed += 1;
+        result.sent.push(t.id);
       } else {
         // A bad signature can mean the node switched chains since the network id
         // and genesis hash were cached. Forget them so the next run signs fresh.

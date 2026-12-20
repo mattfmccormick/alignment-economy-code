@@ -84,7 +84,7 @@ describe('recurring transfers on the wallet home screen', () => {
     vi.clearAllMocks();
     serve();
     mockApi.getNetworkStatus.mockResolvedValue({ success: true, data: { currentDay: 7 } } as never);
-    run.mockResolvedValue({ executed: 0, failed: [] });
+    run.mockResolvedValue({ executed: 0, sent: [], failed: [] });
   });
   afterEach(() => {
     cleanup();
@@ -92,7 +92,7 @@ describe('recurring transfers on the wallet home screen', () => {
   });
 
   it('says so when one did not go out', async () => {
-    run.mockResolvedValue({ executed: 0, failed: [{ id: 'r1', toId: 'you', amount: '70000000000', reason: 'Not enough points' }] });
+    run.mockResolvedValue({ executed: 0, sent: [], failed: [{ id: 'r1', toId: 'you', amount: '70000000000', reason: 'Not enough points' }] });
     show();
     const note = await screen.findByRole('alert');
     expect(note.textContent).toContain('may not have gone out');

@@ -61,6 +61,7 @@ const KNOWN_ORPHANS: Record<string, string> = {
   signSpaceRegister: 'client-side (ae-app) + test signing of a tagging operation',
   signSupportiveSubmit: 'client-side (ae-app) + test signing of a tagging operation',
   signAmbientSubmit: 'client-side (ae-app) + test signing of a tagging operation',
+  signStandingOperation: 'client-side (ae-app) + test signing of a standing order operation',
   pendingTaggingOperationCount: 'test/observability helper for the tagging-op queue',
   proposalId: 'helper used by consensus tests and callers outside src',
   resetRateLimits: 'test-only reset hook for a module-level map',

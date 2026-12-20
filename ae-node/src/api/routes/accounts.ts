@@ -13,6 +13,7 @@ import {
 import { getNetworkId } from '../../core/network-id.js';
 import { transactionStore } from '../../core/transaction.js';
 import { publicTx } from '../public-tx.js';
+import { standingPaymentsOf } from '../../core/standing-order.js';
 import { validateBody } from '../middleware/validate.js';
 import * as schemas from '../schemas.js';
 import type { AccountType } from '../../core/types.js';
@@ -232,8 +233,16 @@ export function accountRoutes(db: DatabaseSync, accountBroadcaster?: AccountBroa
 
       const txStore = transactionStore(db);
       const accountId = req.params.id as string;
-      const total = txStore.countTransactionsByAccount(accountId);
-      const txs = txStore.findTransactionsByAccount(accountId, { limit, offset });
+      // What standing orders paid is not a transaction (nobody signed that one
+      // payment), but it belongs in a person's history like any other.
+      const paid = standingPaymentsOf(db, accountId, offset + limit);
+      const total = txStore.countTransactionsByAccount(accountId) + paid.total;
+      const txs =
+        paid.total === 0
+          ? txStore.findTransactionsByAccount(accountId, { limit, offset }).map(publicTx)
+          : [...txStore.findTransactionsByAccount(accountId, { limit: offset + limit, offset: 0 }).map(publicTx), ...paid.payments]
+              .sort((a, b) => Number(b.timestamp) - Number(a.timestamp))
+              .slice(offset, offset + limit);
 
       res.json({
         success: true,
@@ -244,7 +253,7 @@ export function accountRoutes(db: DatabaseSync, accountBroadcaster?: AccountBroa
           // anyone a replayable transaction AND, within the 5-minute auth window,
           // a usable login token for the signer. Nothing legitimate needs these
           // over the API; the chain keeps them, the client never re-reads them.
-          transactions: txs.map(publicTx),
+          transactions: txs,
           total,
           page,
           limit,

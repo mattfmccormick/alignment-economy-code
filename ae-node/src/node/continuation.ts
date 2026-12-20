@@ -77,7 +77,8 @@ import type { IConsensusEngine } from '../core/consensus/IConsensusEngine.js';
 import { deriveAccountId } from '../core/crypto.js';
 import { carryCourtIntoContinuation } from '../court/continuation.js';
 import { getLatestBlock } from '../core/block.js';
-import { CHAIN_RULES_VERSION, readStoredNetworkId, setNetworkId } from '../core/network-id.js';
+import { initializeSchema } from '../db/schema.js';
+import { CHAIN_RULES_VERSION, carriesOn, readStoredNetworkId, setNetworkId } from '../core/network-id.js';
 import { canonicalHexToBytes } from '../core/hex.js';
 import { vrfPublicKeyProblem } from '../core/consensus/ecvrf.js';
 import { blockVrfProblem } from '../core/consensus/block-vrf.js';
@@ -86,6 +87,8 @@ import { ELECTORATE_WINDOW_BLOCKS, dutyProblem, getSeat, seatsOnDuty } from '../
 import { canonicalParamJson, registeredParamKeys } from '../config/governance.js';
 import {
   STATE_TABLES,
+  countsNow,
+  type StateTableSpec,
   STATE_ROOT_VERSION,
   computeStateRoot,
   iterateStateRows,
@@ -240,6 +243,7 @@ export function validateContinuation(raw: unknown, newNetworkId: string): Contin
   const state: Record<string, ContinuationTable> = {};
   for (const spec of STATE_TABLES) {
     const t = stateRaw[spec.table] as Record<string, unknown> | undefined;
+    if (t === undefined && spec.countsOnceUsed) continue;
     if (!t || typeof t !== 'object') throw new Error(`continuation.state is missing table ${spec.table}`);
     const columns = t.columns;
     if (!Array.isArray(columns) || columns.length === 0 || !columns.every((x) => typeof x === 'string')) {
@@ -307,12 +311,17 @@ export function continuationDigest(c: ContinuationSpec): string {
       validators,
     ]),
   );
-  for (const spec of STATE_TABLES) {
+  for (const spec of carriedTables(c)) {
     const t = c.state[spec.table];
     h.update(`\n#${spec.table}\n${JSON.stringify(t.columns)}`);
     for (const row of t.rows) h.update(`\n${JSON.stringify(row)}`);
   }
   return h.digest('hex');
+}
+
+/** The registered tables a file holds: all, except one the stopped chain never used (StateTableSpec.countsOnceUsed). */
+function carriedTables(c: Pick<ContinuationSpec, 'state'>): StateTableSpec[] {
+  return STATE_TABLES.filter((s) => c.state[s.table] !== undefined);
 }
 
 // ── Export ──────────────────────────────────────────────────────────────
@@ -471,7 +480,7 @@ export function buildContinuationSpec(db: DatabaseSync, opts: BuildContinuationO
   }
 
   const state: Record<string, ContinuationTable> = {};
-  for (const spec of STATE_TABLES) {
+  for (const spec of STATE_TABLES.filter((s) => countsNow(db, s))) {
     const columns = tableColumns(db, spec.table);
     const rows: ContinuationValue[][] = [];
     for (const values of iterateStateRows(db, spec, columns)) {
@@ -646,13 +655,15 @@ function replayPreviousBlock(
     const rules = (
       copy.prepare("SELECT value FROM chain_meta WHERE key = 'chain_rules'").get() as { value: string } | undefined
     )?.value;
-    if (rules !== CHAIN_RULES_VERSION) {
+    if (!carriesOn(rules)) {
       fail(
         `that database was built under chain rules ${rules ?? '(unrecorded)'}, and this software uses ` +
           `${CHAIN_RULES_VERSION}, so it cannot replay block ${height} the way the stopped chain applied it. Check ` +
           'the file with the software version the stopped chain ran, or sync your old node up to that block first.',
       );
     }
+    // A database of older rules this version carries on lacks what was added since.
+    initializeSchema(copy);
     const networkId = readStoredNetworkId(copy);
     if (!networkId) fail('that database does not record which network it belongs to (is it really a node database?).');
     // Signatures name the network: verify for the one the database belongs to.
@@ -836,6 +847,10 @@ function checkAgainstStoppedChain(old: DatabaseSync, spec: ContinuationGenesisHe
   // such as account public keys), exactly as the old database holds it.
   for (const tableSpec of STATE_TABLES) {
     const t = c.state[tableSpec.table];
+    if (!t) {
+      if (countsNow(old, tableSpec)) fail(`it has no ${tableSpec.table} table, and that database has rows in it. The file was edited.`);
+      continue;
+    }
     const oldColumns = tableColumns(old, tableSpec.table);
     if (oldColumns.length !== t.columns.length || !t.columns.every((col) => oldColumns.includes(col))) {
       fail(
@@ -881,7 +896,7 @@ function checkAgainstStoppedChain(old: DatabaseSync, spec: ContinuationGenesisHe
  */
 export function importContinuationState(db: DatabaseSync, c: ContinuationSpec, genesisTimestamp: number): void {
   // 1. Rows, exactly as exported.
-  for (const spec of STATE_TABLES) {
+  for (const spec of carriedTables(c)) {
     const t = c.state[spec.table];
     const local = tableColumns(db, spec.table);
     const sameColumns = local.length === t.columns.length && t.columns.every((col) => local.includes(col));
@@ -1064,7 +1079,8 @@ export function formatContinuationSpec(spec: ContinuationGenesisSpec): string {
   });
   out.push('    ],');
   out.push('    "state": {');
-  STATE_TABLES.forEach((spec2, ti) => {
+  const tables = carriedTables(c);
+  tables.forEach((spec2, ti) => {
     const t = c.state[spec2.table];
     out.push(`      ${j(spec2.table)}: {`);
     out.push(`        "columns": ${j(t.columns)},`);
@@ -1075,7 +1091,7 @@ export function formatContinuationSpec(spec: ContinuationGenesisSpec): string {
       t.rows.forEach((row, ri) => out.push(`          ${j(row)}${ri < t.rows.length - 1 ? ',' : ''}`));
       out.push('        ]');
     }
-    out.push(`      }${ti < STATE_TABLES.length - 1 ? ',' : ''}`);
+    out.push(`      }${ti < tables.length - 1 ? ',' : ''}`);
   });
   if (c.previousBlock) {
     out.push('    },');

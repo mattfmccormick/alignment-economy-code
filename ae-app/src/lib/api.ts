@@ -22,6 +22,8 @@ import type {
   AmbientTagData,
   AccountSearchResult,
   RecurringTransferData,
+  StandingOperation,
+  StandingOrders,
   PanelSummary,
   EvidenceFile,
   MyEvidence,
@@ -133,6 +135,11 @@ async function fetchJson<T>(
   try {
     json = await res.json();
   } catch {
+    // A node that is up but older than this wallet: it has no such address yet.
+    if (res.status === 404) {
+      setNodeStatus('ok');
+      return { success: false, data: {} as T, error: { code: 'OLDER_NODE', message: 'The node on this computer runs an older version. Restart it to get this.' } };
+    }
     setNodeStatus('node-down');
     return { success: false, data: {} as T, error: { code: 'PARSE_ERROR', message: `Server returned ${res.status}` } };
   }
@@ -638,12 +645,10 @@ export const api = {
     request<{ accounts: AccountSearchResult[] }>('GET', `/contacts/search/accounts?q=${encodeURIComponent(query)}`),
 
   // Recurring Transfers. Private like contacts: reads are signed GETs.
+  // The older kind, which the wallet sends itself (lib/recurring.ts). New ones are
+  // standing orders, below.
   getRecurring: (signer: Signer) =>
     signedRequest<{ transfers: RecurringTransferData[] }>('GET', `/recurring/${signer.accountId}`, signer),
-
-  // The signed account is the sender. fromId is implicit.
-  createRecurring: (signer: Signer, payload: { toId: string; amount: number | string; pointType: string; schedule: string }) =>
-    signedRequest<{ id: string; fromId: string; toId: string; amount: string; pointType: string; schedule: string; isActive: boolean }>('POST', '/recurring', signer, payload),
 
   // Ownership-checked: only the recurring-transfer creator can modify.
   updateRecurring: (id: string, signer: Signer, payload: { amount?: number | string; pointType?: string; schedule?: string; isActive?: boolean; lastExecutedDay?: number }) =>
@@ -651,6 +656,14 @@ export const api = {
 
   deleteRecurring: (id: string, signer: Signer) =>
     signedRequest<SuccessResponse>('DELETE', `/recurring/${id}`, signer, {}),
+
+  // Recurring transfers the network makes by itself. Public, like everything on
+  // the chain. A change is an operation the account signed (lib/standing.ts).
+  getStandingOrders: (accountId: string) =>
+    request<StandingOrders>('GET', `/standing-orders/${accountId}`),
+
+  sendStandingOperation: (op: StandingOperation) =>
+    request<{ status: string }>('POST', '/standing-orders', { op }),
 
   // Miners
   // Only the account being registered can register itself. The payload

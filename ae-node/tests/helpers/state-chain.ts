@@ -31,6 +31,7 @@ import {
   signParamApproval,
   type ParamChange,
 } from '../../src/core/consensus/param-change.js';
+import { computeStandingOperationsHash, type StandingOperation } from '../../src/core/standing-order.js';
 import type { IncomingBlockPayload, WireTransaction } from '../../src/network/block-validator.js';
 import { proveTestBlock, rememberVrfKey } from './block-vrf.js';
 
@@ -121,6 +122,7 @@ export interface Lanes {
   panelOperations?: PanelOperation[];
   taggingOperations?: TaggingOperation[];
   paramChanges?: ParamChange[];
+  standingOperations?: StandingOperation[];
 }
 
 /** The next block on `db`'s head, carrying the root of `db`'s state, as an honest proposer builds it. */
@@ -154,6 +156,9 @@ export function nextStateChainBlock(
     null,
     h(lanes.paramChanges, computeParamChangesHash),
     parentStateRoot,
+    null,
+    null,
+    h(lanes.standingOperations, computeStandingOperationsHash),
   );
   // Named and VRF-proven by its proposer (helpers/block-vrf.ts).
   return proveTestBlock(db, {

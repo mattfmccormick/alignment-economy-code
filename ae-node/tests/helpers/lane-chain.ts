@@ -32,6 +32,7 @@ import { computeVouchOperationsHash, type VouchOperation } from '../../src/verif
 import { computeMinerOperationsHash, type MinerOperation } from '../../src/mining/miner-operation.js';
 import { computePanelOperationsHash, type PanelOperation } from '../../src/verification/panel-operation.js';
 import { computeTaggingOperationsHash, type TaggingOperation } from '../../src/tagging/tagging-operation.js';
+import { computeStandingOperationsHash, type StandingOperation } from '../../src/core/standing-order.js';
 import type { CommitCertificate } from '../../src/core/consensus/commit-certificate.js';
 import {
   checkBlockContentIntegrity,
@@ -102,6 +103,7 @@ export interface Lanes {
   minerOperations?: MinerOperation[];
   panelOperations?: PanelOperation[];
   taggingOperations?: TaggingOperation[];
+  standingOperations?: StandingOperation[];
   /** Who signed the parent: fed to settleSeats only (not hashed). */
   parentCertificate?: CommitCertificate;
   /** Block timestamp; defaults to the parent's plus 10 seconds. */
@@ -122,6 +124,7 @@ export function buildPayload(db: DatabaseSync, lanes: Lanes = {}): IncomingBlock
   const mo = lanes.minerOperations ?? [];
   const po = lanes.panelOperations ?? [];
   const to = lanes.taggingOperations ?? [];
+  const so = lanes.standingOperations ?? [];
   const hash = computeBlockHash(
     number,
     prev.hash,
@@ -137,6 +140,10 @@ export function buildPayload(db: DatabaseSync, lanes: Lanes = {}): IncomingBlock
     to.length > 0 ? computeTaggingOperationsHash(to) : null,
     ev.length > 0 ? computeEvidenceListHash(ev) : null,
     pc.length > 0 ? computeParamChangesHash(pc) : null,
+    null,
+    null,
+    null,
+    so.length > 0 ? computeStandingOperationsHash(so) : null,
   );
   return proveTestBlock(db, {
     number,
@@ -156,6 +163,7 @@ export function buildPayload(db: DatabaseSync, lanes: Lanes = {}): IncomingBlock
     ...(mo.length > 0 ? { minerOperations: mo } : {}),
     ...(po.length > 0 ? { panelOperations: po } : {}),
     ...(to.length > 0 ? { taggingOperations: to } : {}),
+    ...(so.length > 0 ? { standingOperations: so } : {}),
     ...(lanes.parentCertificate ? { parentCertificateForTest: lanes.parentCertificate } : {}),
   } as IncomingBlockPayload);
 }
@@ -188,6 +196,7 @@ export function applyPayload(db: DatabaseSync, payload: IncomingBlockPayload, op
         minerOperations: payload.minerOperations ?? [],
         panelOperations: payload.panelOperations ?? [],
         taggingOperations: payload.taggingOperations ?? [],
+        standingOperations: payload.standingOperations ?? [],
         parentCertificate: cert,
       },
       block.timestamp,

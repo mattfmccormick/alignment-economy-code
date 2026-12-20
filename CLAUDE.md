@@ -14,12 +14,14 @@ Deployment-stage and operations work (NAT traversal, public bootstrap nodes, pic
 
 ## Current state (December 14, 2026): read this first
 
-- **Versions:** `CHAIN_RULES_VERSION` `2026-12-14.1` (`ae-node/src/core/network-id.ts`), `SCHEMA_VERSION` 35 (`ae-node/src/db/schema.ts`).
+- **Versions:** `CHAIN_RULES_VERSION` `2026-12-20.1` (`ae-node/src/core/network-id.ts`), `SCHEMA_VERSION` 36 (`ae-node/src/db/schema.ts`).
+- **Standing orders: set-and-forget transfers the network pays** (December 20). An account signs once ("all my daily points to X", "what is left of them", or a set amount, on a schedule) and every node makes the payment in the block that turns the day, with the owner's wallet and computer off. Rules `core/standing-order.ts` (10 per account), days `core/standing-schedule.ts` (the wallet's `lib/schedule.ts` must name the same days), run from `core/day-cycle.ts`: leftovers just before the 3:59 AM expiry, everything else right after the 4:00 AM mint, set daily-point amounts first, then "all", then earned points. A payment that cannot be made is skipped, not owed. An order pays only for moments after it was signed, the same transfer cannot be set up twice, and a signed change stays valid for 30 days, so a Stop made while the network is down still counts. A Stop needs only the order to exist and always wins; a change must be signed after the order's current terms; new orders of one account go in the order they were signed (that is what stops a copy of an old set-up). So operations reaching blocks in another order on another computer can never make a Stop count as old. `standing_orders` is in the state root once the first order exists; `standing_payments` is each node's own record.
+- **Added to a running chain without a reset.** A chain built under the rules in `REPLAYED_UNCHANGED` (`network-id.ts`) carries on: until its first standing order, hashes and state roots are the ones the older code makes (pinned in `standing-orders-chain.test.ts`). No order goes into a block while too many of the computers on duty, voting or standing by, run the older version (`standingLaneOpen`); one left behind stops at that block and catches up once updated. Use the same pattern for the next addition.
 - **The white paper is the spec** (the clean June 29, 2026 version). When the code, a setup or a default departs from it, say so plainly and fix the code. Until December 14 only the computers in the genesis file voted on blocks, and people had to stake points and type commands to join them; the paper never asked for either.
 - **Every miner's computer keeps the record** (December 14). Registering as a miner in the miner app signs up the computer it runs on. From then on the node goes on duty when it is caught up and its owner is at least 90% human (50% is enough to stay, so that nobody can clear the network by taking back vouches; for the same reason only someone at 50% or more can vouch), and hands over when it is shut down. No stake, no typed commands, no removal of offline validators. A block takes `floor((n + floor((n-1)/3))/2) + 1` votes of `n` (1 of 1, 2 of 3, 3 of 4, 4 of 6), so three computers survive losing any one. With exactly two on, one votes and the other stands by. Signing twice: off duty for about 30 days, costs no points. Rules `core/consensus/seats.ts`, `quorum.ts`, `validator-change.ts`; the node's part `node/seat-duty.ts`; for operators `docs/running-a-node.md`, "Who keeps the record". Gate tests: `tests/seats.test.ts`, `tests/any-computer-off.e2e.ts` (real nodes, any one switched off).
   - *Known limits:* with two on, if the one keeping the record vanishes without signing off (power cut, sleep, Windows itself shutting down), the network pauses until it is back; if everything is off, the last one that was on has to come back first; with exactly three, one cheater can split the record while the other two cannot reach each other; more than `floor((n-1)/3)` vanishing in the same moment pauses it; a computer left on alone overnight writes the record alone and could keep the others out (they see a warning, and the way out is a continuation, `docs/recover-a-stopped-chain.md`); settings cannot change once more than about 380 people were on duty within 30 days (`MAX_APPROVALS_PER_CHANGE`). The packaged desktop apps cannot join a shared network with the miner's computer yet (`docs/join-a-network.md`): run from source. Tier 1 pay is not tied to node uptime yet (the paper says 90%).
 - **Every computer connects to every other one** (December 20). With the default `p2pHost` (0.0.0.0) a node took itself for reachable from its own machine only and told nobody its port, so a home network hung off the first computer. Fixed in `listensOnThisMachineOnly` (`network/address-book.ts`); no chain rule changed. Tests that use 127.0.0.1 or give every node all the addresses cannot see this kind of bug: use `new RealNet(people, undefined, lanAddress)` (`tests/helpers/real-net.ts`), which is set up like people's homes.
-- **Fresh genesis required.** A node refuses to start on a database whose blocks were built under older chain rules. Every existing chain needs a fresh database and a new genesis file. Bump `CHAIN_RULES_VERSION` in any change that makes an existing chain replay differently.
+- **Fresh genesis for rules that replay differently.** A node refuses to start on a database whose blocks were built under older chain rules, except those in `REPLAYED_UNCHANGED`. Bump `CHAIN_RULES_VERSION` in any change that makes an existing chain replay differently.
 - **Tests (December 14):** 1,739 `ae-node` unit tests, plus 2 multi-node smoke chains; all 26 `*.e2e.ts` files pass run one at a time; wallet 133, miner 113. SDK 34 and custody server (`platform-server`) 37 last run December 11, not changed since. Random outages on a simulated clock: `AE_OUTAGE_RUNS=100 npx tsx --test tests/outage-recovery.test.ts`.
 - **Test commands** (from `ae-node/`): `npm test` = unit suite + smoke chains (`smoke-multiblock`, `day-boundary`); `npm run test:unit`; `npm run test:smoke`; `npm run test:e2e` (every `*.e2e.ts`, one at a time); `npm run test:all` (unit + e2e). Never add `--test-force-exit` on Windows. Wallet and miner: `npx vitest run`. The SDK tests start a `platform-server` process and can leave it running; stop it afterwards.
 - **Home network on Windows:** `start-home-network.cmd` (`scripts/home-network.ps1`): settings, build, node, wallet and miner app with a double-click. One database per network. Its windows speak plain English (node: `AE_LOG_STYLE=plain`, `src/node/plain-log.ts`; apps: `scripts/app-window.mjs`); `-Technical` shows the JSON log. Rewording a log message can need a change in `plain-log.ts`.
@@ -1578,20 +1580,10 @@ code implies the first and implements the third.
 These are not bugs. Each needs a protocol capability that does not exist yet, so
 none can be closed by wiring up what is already there.
 
-**Scheduled transfers need a signed standing mandate.** The recurring-transfer
-executor lives in the wallet (`ae-app/src/lib/recurring.ts`) and fires only
-while the app is open. That is a constraint, not laziness: every transaction
-carries an ML-DSA signature made with the user's private key, the node does not
-hold that key and must never hold it, and `recurring_transfers` rows are not
-replicated between nodes — so a node-side scheduler would have to either forge
-an unsigned transfer or move balances from state its peers cannot see.
-
-For points that expire every 24 hours, "only fires when you open the app" is a
-real limitation. Closing it properly means a **signed standing mandate**: the
-user signs an authorisation once ("up to N points/day to account X until I
-revoke"), it rides on-chain like a validator change, and any node can execute
-against it without ever holding the key. That is a new operation type with its
-own canonical bytes, replay rules and revocation path.
+**~~Scheduled transfers need a signed standing mandate.~~** Built December 20,
+2026: standing orders (`ae-node/src/core/standing-order.ts`, see "Current state").
+The older wallet-sent transfers (`ae-app/src/lib/recurring.ts`) go on until
+their owner hands them over on the Recurring Transfers page.
 
 **Internationalisation is a picker with nothing behind it.** Both apps ship 12
 locale files (`src/locales/`), both depend on `i18next`, both render a language

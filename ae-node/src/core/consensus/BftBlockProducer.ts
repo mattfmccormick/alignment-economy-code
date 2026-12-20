@@ -77,6 +77,7 @@ import {
 import { computeEvidenceListHash, type EquivocationEvidence } from './equivocation-evidence.js';
 import { computeParamChangesHash, type ParamChange } from './param-change.js';
 import { computeCourtOperationsHash, type CourtOperation } from '../../court/court-operation.js';
+import { computeStandingOperationsHash, type StandingOperation } from '../standing-order.js';
 
 /**
  * Sentinel thrown to unwind a successful dry run so runTransaction rolls it
@@ -395,6 +396,8 @@ export interface BftBlockProducerConfig {
   pendingCourtOperations?: (blockTimestampSec: number) => CourtOperation[];
   /** Fired after a block's court operations applied locally; must be idempotent. */
   onCourtOperationsApplied?: (ops: CourtOperation[]) => void;
+  /** Standing order operations to carry in a block at this time (core/standing-order.ts). */
+  pendingStandingOperations?: (blockTimestampSec: number) => StandingOperation[];
   /**
    * Pull double-sign evidence for the block this node is about to propose at
    * `height`. Only evidence for earlier heights may go in (the validator set
@@ -600,6 +603,7 @@ export class BftBlockProducer {
   private readonly onTaggingOperationsApplied: ((ops: TaggingOperation[]) => void) | undefined;
   private readonly pendingCourtOperations: ((blockTimestampSec: number) => CourtOperation[]) | undefined;
   private readonly onCourtOperationsApplied: ((ops: CourtOperation[]) => void) | undefined;
+  private readonly pendingStandingOperations: ((blockTimestampSec: number) => StandingOperation[]) | undefined;
   private readonly pendingEvidence: ((height: number) => EquivocationEvidence[]) | undefined;
   private readonly onEvidenceApplied: ((evidence: EquivocationEvidence[]) => void) | undefined;
   private readonly pendingParamChanges: (() => ParamChange[]) | undefined;
@@ -643,6 +647,7 @@ export class BftBlockProducer {
     this.onTaggingOperationsApplied = config.onTaggingOperationsApplied;
     this.pendingCourtOperations = config.pendingCourtOperations;
     this.onCourtOperationsApplied = config.onCourtOperationsApplied;
+    this.pendingStandingOperations = config.pendingStandingOperations;
     this.pendingEvidence = config.pendingEvidence;
     this.onEvidenceApplied = config.onEvidenceApplied;
     this.pendingParamChanges = config.pendingParamChanges;
@@ -1808,6 +1813,9 @@ export class BftBlockProducer {
     const taggingOperationsHash =
       taggingOperations.length > 0 ? computeTaggingOperationsHash(taggingOperations) : null;
 
+    const standingOperations: StandingOperation[] = budget.fit(this.pendingStandingOperations?.(timestamp) ?? []);
+    const standingOperationsHash = standingOperations.length > 0 ? computeStandingOperationsHash(standingOperations) : null;
+
     // Double-sign evidence for earlier heights, and approved parameter
     // changes. Same queue-and-fold pattern as the lanes above.
     const evidence: EquivocationEvidence[] = budget.fit(this.pendingEvidence ? this.pendingEvidence(height) : []);
@@ -1850,6 +1858,7 @@ export class BftBlockProducer {
       parentStateRoot,
       courtOperationsHash,
       vrf,
+      standingOperationsHash,
     );
 
     // Session 53 fix: include parentCertificate in the gossip payload.
@@ -1887,6 +1896,7 @@ export class BftBlockProducer {
       ...(evidence.length > 0 ? { evidence } : {}),
       ...(paramChanges.length > 0 ? { paramChanges } : {}),
       ...(courtOperations.length > 0 ? { courtOperations } : {}),
+      ...(standingOperations.length > 0 ? { standingOperations } : {}),
       ...(parentCert ? { parentCertificate: parentCert } : {}),
       ...(vrf
         ? { proposerId: vrf.proposerId, proposerRound: vrf.proposerRound, vrfProof: vrf.vrfProof, ...(vrf.parentSeed ? { parentSeed: vrf.parentSeed } : {}) }
@@ -2209,6 +2219,7 @@ export class BftBlockProducer {
             panelOperations,
             taggingOperations,
             courtOperations,
+            standingOperations: payload.standingOperations ?? [],
             parentCertificate: payload.parentCertificate ?? null,
           },
           block.timestamp,

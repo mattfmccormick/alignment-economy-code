@@ -1,4 +1,4 @@
-import { LAST_DATE, LAST_NTH, WEEKDAYS, describeRule, formatDay, nextDay, ordinal, type Rule } from '../../lib/schedule';
+import { LAST_DATE, LAST_NTH, WEEKDAYS, describeRule, ordinal, type Rule } from '../../lib/schedule';
 
 const SELECT = 'w-full bg-navy-dark border border-navy-light rounded-lg px-3 py-2.5 text-white text-sm focus:border-teal focus:outline-none';
 
@@ -11,13 +11,11 @@ const START: Record<Rule['every'], Rule> = {
 };
 
 /** How often a recurring transfer goes out: daily, every Tuesday, the 15th, the 1st Tuesday. */
-export function HowOften({ rule, onChange, today, sentToday = false }: {
+export function HowOften({ rule, onChange, next }: {
   rule: Rule;
   onChange: (rule: Rule) => void;
-  /** Unknown while the network stands still: then no next date is shown. */
-  today?: number;
-  /** Today's payment is out already, so the next one is a later day. */
-  sentToday?: boolean;
+  /** When the first payment would go out. Unknown while the network stands still. */
+  next: string | null;
 }) {
   return (
     <div className="space-y-2">
@@ -52,7 +50,7 @@ export function HowOften({ rule, onChange, today, sentToday = false }: {
       </div>
 
       <p className="text-xs text-teal">
-        {describeRule(rule)}{today === undefined ? '' : `. Next: ${formatDay(nextDay(rule, sentToday ? today + 1 : today), today)}`}
+        {describeRule(rule)}{next === null ? '' : `. Next: ${next}`}
       </p>
     </div>
   );

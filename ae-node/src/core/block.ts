@@ -130,6 +130,10 @@ export function computeBlockHash(
   // core/consensus/block-vrf.ts). null adds nothing, so a block without them
   // (genesis) hashes exactly as before.
   vrf: BlockVrf | null = null,
+  // Appended last, tagged "|so:": standing orders (schema v36,
+  // core/standing-order.ts). null when none adds nothing, so every block made
+  // before they existed hashes exactly as it did.
+  standingOperationsHash: string | null = null,
 ): string {
   const certPart = prevCommitCertHash ?? '';
   const changesPart = validatorChangesHash ?? '';
@@ -143,8 +147,9 @@ export function computeBlockHash(
   const stateRootPart = parentStateRoot ? `|sr:${parentStateRoot}` : '';
   const courtPart = courtOperationsHash ? `|co:${courtOperationsHash}` : '';
   const vrfPart = blockVrfHashPart(vrf);
+  const standingPart = standingOperationsHash ? `|so:${standingOperationsHash}` : '';
   return sha256(
-    `${number}${previousHash}${timestamp}${merkleRoot}${day}${certPart}${changesPart}${registrationsPart}${vouchPart}${minerPart}${panelPart}${taggingPart}${evidencePart}${paramPart}${stateRootPart}${courtPart}${vrfPart}`,
+    `${number}${previousHash}${timestamp}${merkleRoot}${day}${certPart}${changesPart}${registrationsPart}${vouchPart}${minerPart}${panelPart}${taggingPart}${evidencePart}${paramPart}${stateRootPart}${courtPart}${vrfPart}${standingPart}`,
   );
 }
 
@@ -354,6 +359,13 @@ export function pruneChain(db: DatabaseSync, nowSeconds?: number): PruneResult {
       }
       prunedTransactions = idList.length;
     }
+
+    prunedLogs += Number(
+      db
+        .prepare('DELETE FROM transaction_log WHERE reference_id IN (SELECT id FROM standing_payments WHERE block_number <= ?)')
+        .run(cutoffBlockNumber).changes,
+    );
+    db.prepare('DELETE FROM standing_payments WHERE block_number <= ?').run(cutoffBlockNumber);
 
     prunedBlocks = blockStore(db).pruneBlocksThrough(cutoffBlockNumber);
   });

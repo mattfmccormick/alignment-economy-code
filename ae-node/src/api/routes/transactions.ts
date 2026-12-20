@@ -6,6 +6,7 @@ import { validateBody } from '../middleware/validate.js';
 import { createTransaction } from '../schemas.js';
 import { eventBus } from '../websocket.js';
 import { publicTx } from '../public-tx.js';
+import { getStandingPayment } from '../../core/standing-order.js';
 import type { PointType } from '../../core/types.js';
 import type { WireTransaction } from '../../network/block-validator.js';
 
@@ -163,6 +164,11 @@ export function transactionRoutes(
   router.get('/:id', (req, res, next) => {
     try {
       const tx = transactionStore(db).findTransactionById(req.params.id as string);
+      const payment = tx ? null : getStandingPayment(db, req.params.id as string);
+      if (payment) {
+        res.json({ success: true, data: payment, meta: { timestamp: Math.floor(Date.now() / 1000) } });
+        return;
+      }
       if (!tx) {
         res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Transaction not found' } });
         return;

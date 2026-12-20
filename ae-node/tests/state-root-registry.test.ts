@@ -160,7 +160,8 @@ describe('state root registry', () => {
   it('builds the root only from exactly the registered tables', () => {
     const db = freshDb();
     const d = computeStateTableDigests(db);
-    assert.deepEqual(Object.keys(d), STATE_TABLES.map((s) => s.table));
+    // One that counts once it is used is not there yet (tests/standing-orders.test.ts).
+    assert.deepEqual(Object.keys(d), STATE_TABLES.filter((s) => !s.countsOnceUsed).map((s) => s.table));
     assert.equal(stateRootFromTableDigests(d), computeStateRoot(db));
     assert.match(computeStateRoot(db), /^[0-9a-f]{64}$/);
 

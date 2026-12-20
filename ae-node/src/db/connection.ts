@@ -133,7 +133,7 @@ export function runSavepoint<T>(
       // I/O error, out of memory), taking the savepoint with it. The caller
       // must not carry on as if only this step failed.
       if (onRollbackFailure) onRollbackFailure(rollbackError);
-      throw rollbackError;
+      throw new LocalDatabaseFailure('A step failed and could not be rolled back; the database cannot continue safely', { cause: rollbackError });
     }
     throw e;
   }

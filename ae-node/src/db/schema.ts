@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { courtArgumentContentHash } from '../court/argument-hash.js';
 
-export const SCHEMA_VERSION = 35;
+export const SCHEMA_VERSION = 36;
 
 // Evidence files an applicant uploads for a verification panel do NOT live in
 // this database (schema v28). They sit in a separate evidence database next to
@@ -278,6 +278,54 @@ export const COURT_TABLES = `
   CREATE INDEX IF NOT EXISTS idx_pending_court_ops_signed ON pending_court_operations(op_timestamp);
 `;
 
+// Standing orders (schema v36, core/standing-order.ts). Run by a fresh database
+// and by the v36 migration.
+const STANDING_TABLES = `
+  -- On-chain: written only while applying blocks, and hashed into the state root
+  -- once it holds a row. An order that is stopped is deleted.
+  CREATE TABLE IF NOT EXISTS standing_orders (
+    id TEXT PRIMARY KEY,
+    from_id TEXT NOT NULL REFERENCES accounts(id),
+    to_id TEXT NOT NULL REFERENCES accounts(id),
+    kind TEXT NOT NULL,
+    point_type TEXT NOT NULL,
+    amount TEXT,
+    schedule TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    last_day INTEGER,
+    last_result TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_standing_orders_from ON standing_orders(from_id);
+  -- What they paid, for people's history. The same on every node, not hashed.
+  CREATE TABLE IF NOT EXISTS standing_payments (
+    id TEXT PRIMARY KEY,
+    order_id TEXT NOT NULL,
+    day INTEGER NOT NULL,
+    from_id TEXT NOT NULL,
+    to_id TEXT NOT NULL,
+    amount TEXT NOT NULL,
+    fee TEXT NOT NULL,
+    net_amount TEXT NOT NULL,
+    point_type TEXT NOT NULL,
+    block_number INTEGER NOT NULL,
+    timestamp INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_standing_payments_from ON standing_payments(from_id, timestamp);
+  CREATE INDEX IF NOT EXISTS idx_standing_payments_to ON standing_payments(to_id, timestamp);
+  CREATE INDEX IF NOT EXISTS idx_standing_payments_block ON standing_payments(block_number);
+  -- This node's queue of signed operations waiting for a block.
+  CREATE TABLE IF NOT EXISTS pending_standing_operations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id TEXT NOT NULL,
+    op_key TEXT NOT NULL UNIQUE,
+    op_json TEXT NOT NULL,
+    op_timestamp INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_pending_standing_account ON pending_standing_operations(account_id);
+`;
+
 const TABLES = `
   CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER NOT NULL
@@ -465,7 +513,10 @@ const TABLES = `
     proposer_id TEXT,
     vrf_proof TEXT,
     proposer_round INTEGER,
-    parent_seed TEXT
+    parent_seed TEXT,
+    -- Standing orders set, changed or stopped by THIS block (schema v36). JSON-
+    -- encoded StandingOperation[] (core/standing-order.ts). NULL when none.
+    standing_operations TEXT
   );
 
   CREATE TABLE IF NOT EXISTS rebase_events (
@@ -1070,6 +1121,7 @@ export function initializeSchema(db: DatabaseSync): void {
       db.exec(V31_INDEXES);
       db.exec(V35_INDEXES);
       db.exec(COURT_TABLES);
+      db.exec(STANDING_TABLES);
       // DELETE first so a retry after a partial init cannot leave two rows.
       db.prepare('DELETE FROM schema_version').run();
       db.prepare('INSERT INTO schema_version (version) VALUES (?)').run(SCHEMA_VERSION);
@@ -1623,5 +1675,12 @@ function runMigrations(db: DatabaseSync, from: number, _to: number): void {
     db.exec('DELETE FROM pending_validator_changes');
     for (const t of ['validator_unbonding', 'validator_liveness', 'court_validator_removals']) db.exec(`DROP TABLE IF EXISTS ${t}`);
     db.exec(V35_INDEXES);
+  }
+  if (from < 36) {
+    // Standing orders (core/standing-order.ts). Only adds: a running network
+    // carries on with its history (core/network-id.ts carriesOn).
+    const blockCols = db.prepare('PRAGMA table_info(blocks)').all() as Array<{ name: string }>;
+    if (!blockCols.some((c) => c.name === 'standing_operations')) db.exec('ALTER TABLE blocks ADD COLUMN standing_operations TEXT');
+    db.exec(STANDING_TABLES);
   }
 }

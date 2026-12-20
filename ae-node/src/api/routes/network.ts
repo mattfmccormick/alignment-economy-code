@@ -7,6 +7,7 @@ import { TARGET_EARNED_PER_PERSON } from '../../core/constants.js';
 import { computeStateTableDigests, stateRootFromTableDigests } from '../../core/state-root.js';
 import { transactionStore } from '../../core/transaction.js';
 import { publicTx } from '../public-tx.js';
+import { standingPaymentsOfBlock } from '../../core/standing-order.js';
 import { publicBlockRow, tagActivityCounts } from '../public-block.js';
 import { getLatestBlock } from '../../core/block.js';
 import { chainProgress } from '../chain-progress.js';
@@ -28,7 +29,8 @@ export function networkRoutes(db: DatabaseSync, identity?: NodeIdentitySummary):
       const minerCount = db.prepare('SELECT COUNT(*) as cnt FROM miners WHERE is_active = 1').get() as { cnt: number };
 
       const txToday = db.prepare(
-        'SELECT COUNT(*) as cnt FROM transactions WHERE timestamp >= ?'
+        `SELECT (SELECT COUNT(*) FROM transactions WHERE timestamp >= ?1)
+              + (SELECT COUNT(*) FROM standing_payments WHERE timestamp >= ?1) as cnt`
       ).get(Math.floor(Date.now() / 1000) - 86400) as { cnt: number };
 
       res.json({
@@ -129,7 +131,10 @@ export function networkRoutes(db: DatabaseSync, identity?: NodeIdentitySummary):
           error: { code: 'NOT_FOUND', message: `No block #${number}` },
         });
       }
-      const transactions = transactionStore(db).findTransactionsByBlock(number).map(publicTx);
+      const transactions = [
+        ...transactionStore(db).findTransactionsByBlock(number).map(publicTx),
+        ...standingPaymentsOfBlock(db, number),
+      ];
       const operations = [
         ...blockOps(row.account_registrations, 'account'),
         ...blockOps(row.vouch_operations, 'vouch'),
@@ -137,6 +142,7 @@ export function networkRoutes(db: DatabaseSync, identity?: NodeIdentitySummary):
         ...blockOps(row.panel_operations, 'verification'),
         ...blockOps(row.validator_changes, 'validator'),
         ...blockOps(row.court_operations, 'court'),
+        ...blockOps(row.standing_operations, 'standing_order'),
       ];
       res.json({
         success: true,
@@ -259,7 +265,7 @@ export function networkRoutes(db: DatabaseSync, identity?: NodeIdentitySummary):
 /** One non-transfer operation a block carried, as the block view shows it. */
 interface BlockOperationSummary {
   // No 'tag' kind: tagging ops are reported only as counts (tagActivity).
-  kind: 'account' | 'vouch' | 'miner' | 'verification' | 'validator' | 'court';
+  kind: 'account' | 'vouch' | 'miner' | 'verification' | 'validator' | 'court' | 'standing_order';
   /** The op's own type (vouch_create, register, product_register...). */
   type: string;
   /** The account that signed it, when the op names one. */
