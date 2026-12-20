@@ -59,11 +59,32 @@ describe('the recurring transfers page', () => {
     fireEvent.click(await screen.findByText('Edit'));
     fireEvent.change(screen.getByDisplayValue('700'), { target: { value: '5' } });
     fireEvent.click(screen.getByText('Save'));
-    await waitFor(() => expect(mockApi.updateRecurring).toHaveBeenLastCalledWith('r1', expect.anything(), { amount: 500_000_000, schedule: 'monthly-weekday:1:2' }));
+    await waitFor(() => expect(mockApi.updateRecurring).toHaveBeenLastCalledWith('r1', expect.anything(), { amount: 500_000_000, pointType: 'earned', schedule: 'monthly-weekday:1:2' }));
     fireEvent.click(await screen.findByText('Edit'));
     fireEvent.change(screen.getByLabelText('How often'), { target: { value: 'week' } });
     fireEvent.click(screen.getByText('Save'));
-    await waitFor(() => expect(mockApi.updateRecurring).toHaveBeenLastCalledWith('r1', expect.anything(), { amount: 70_000_000_000, schedule: 'weekly:1', lastExecutedDay: 6 }));
+    await waitFor(() => expect(mockApi.updateRecurring).toHaveBeenLastCalledWith('r1', expect.anything(), { amount: 70_000_000_000, pointType: 'earned', schedule: 'weekly:1', lastExecutedDay: 6 }));
+  });
+
+  it('can be changed from earned to daily points, and back', async () => {
+    for (const [from, to] of [['earned', 'active'], ['active', 'earned']]) {
+      rows({ point_type: from });
+      render(<Recurring />);
+      fireEvent.click(await screen.findByText('Edit'));
+      expect((screen.getByLabelText('Pay from') as HTMLSelectElement).value).toBe(from);
+      fireEvent.change(screen.getByLabelText('Pay from'), { target: { value: to } });
+      fireEvent.click(screen.getByText('Save'));
+      await waitFor(() => expect(mockApi.updateRecurring).toHaveBeenLastCalledWith('r1', expect.anything(), { amount: 70_000_000_000, pointType: to, schedule: 'daily' }));
+      cleanup();
+    }
+  });
+
+  it('does not say today when today\'s payment is out', async () => {
+    rows({ last_executed_day: 7 });
+    render(<Recurring />);
+    fireEvent.click(await screen.findByText('Edit'));
+    expect(screen.getByText('Every day. Next: Mon, Dec 21')).toBeTruthy();
+    expect(screen.queryByText(/Next: today/)).toBeNull();
   });
 
   it('a pause the node refused is not shown as paused', async () => {

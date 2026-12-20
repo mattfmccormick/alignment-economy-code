@@ -11,7 +11,14 @@ const START: Record<Rule['every'], Rule> = {
 };
 
 /** How often a recurring transfer goes out: daily, every Tuesday, the 15th, the 1st Tuesday. */
-export function HowOften({ rule, onChange, today }: { rule: Rule; onChange: (rule: Rule) => void; today?: number }) {
+export function HowOften({ rule, onChange, today, sentToday = false }: {
+  rule: Rule;
+  onChange: (rule: Rule) => void;
+  /** Unknown while the network stands still: then no next date is shown. */
+  today?: number;
+  /** Today's payment is out already, so the next one is a later day. */
+  sentToday?: boolean;
+}) {
   return (
     <div className="space-y-2">
       <label className="text-xs text-gray-400 block">
@@ -45,7 +52,7 @@ export function HowOften({ rule, onChange, today }: { rule: Rule; onChange: (rul
       </div>
 
       <p className="text-xs text-teal">
-        {describeRule(rule)}{today === undefined ? '' : `. Next: ${formatDay(nextDay(rule, today), today)}`}
+        {describeRule(rule)}{today === undefined ? '' : `. Next: ${formatDay(nextDay(rule, sentToday ? today + 1 : today), today)}`}
       </p>
     </div>
   );

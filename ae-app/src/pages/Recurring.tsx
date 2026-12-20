@@ -11,6 +11,25 @@ import type { RecurringTransferData } from '../lib/types';
 // are private). api.* signs each request with the wallet passed in, and the
 // node derives the caller from the signature, not the body.
 
+type Source = 'earned' | 'active';
+
+/** Which points a transfer is paid from. */
+function PayFrom({ value, onChange }: { value: Source; onChange: (value: Source) => void }) {
+  return (
+    <label className="text-xs text-gray-400 block flex-1">
+      Pay from
+      <select
+        value={value}
+        onChange={(e) => onChange(e.target.value as Source)}
+        className="w-full mt-1 bg-navy-dark border border-navy-light rounded-lg px-3 py-2.5 text-white text-sm focus:border-teal focus:outline-none"
+      >
+        <option value="earned">Earned points</option>
+        <option value="active">Daily points</option>
+      </select>
+    </label>
+  );
+}
+
 interface Contact {
   id: string;
   contactAccountId: string;
@@ -28,7 +47,7 @@ export function Recurring() {
   const [showCreate, setShowCreate] = useState(false);
   const [newToId, setNewToId] = useState('');
   const [newAmount, setNewAmount] = useState('');
-  const [newPointType, setNewPointType] = useState<'active' | 'earned'>('earned');
+  const [newPointType, setNewPointType] = useState<Source>('earned');
   const [newRule, setNewRule] = useState<Rule>({ every: 'day' });
   const [createLoading, setCreateLoading] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
@@ -36,6 +55,7 @@ export function Recurring() {
   // Edit state
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editAmount, setEditAmount] = useState('');
+  const [editPointType, setEditPointType] = useState<Source>('earned');
   const [editRule, setEditRule] = useState<Rule>({ every: 'day' });
   const [changeError, setChangeError] = useState<string | null>(null);
 
@@ -142,7 +162,7 @@ export function Recurring() {
     const schedule = formatSchedule(editRule);
     const was = parseSchedule(t.schedule, t.created_at);
     const start = was && formatSchedule(was) === schedule ? {} : await fromToday(t);
-    if (start && await change(() => api.updateRecurring(t.id, wallet, { amount, schedule, ...start }))) setEditingId(null);
+    if (start && await change(() => api.updateRecurring(t.id, wallet, { amount, pointType: editPointType, schedule, ...start }))) setEditingId(null);
   }
 
   async function handleDelete(id: string) {
@@ -220,17 +240,7 @@ export function Recurring() {
                 className="w-full bg-navy-dark border border-navy-light rounded-lg px-3 py-2.5 text-white text-sm placeholder-gray-600 focus:border-teal focus:outline-none"
               />
             </div>
-            <div className="flex-1">
-              <label className="text-xs text-gray-400 block mb-1">Point Type</label>
-              <select
-                value={newPointType}
-                onChange={(e) => setNewPointType(e.target.value as 'active' | 'earned')}
-                className="w-full bg-navy-dark border border-navy-light rounded-lg px-3 py-2.5 text-white text-sm focus:border-teal focus:outline-none"
-              >
-                <option value="active">Daily</option>
-                <option value="earned">Earned</option>
-              </select>
-            </div>
+            <PayFrom value={newPointType} onChange={setNewPointType} />
           </div>
 
           <HowOften rule={newRule} onChange={setNewRule} today={day?.today} />
@@ -262,16 +272,25 @@ export function Recurring() {
             <div key={t.id} className="bg-navy rounded-xl p-4 border border-navy-light">
               {editingId === t.id ? (
                 <div className="space-y-3">
-                  <div>
-                    <label className="text-xs text-gray-400 block mb-1">Amount</label>
-                    <input
-                      type="number"
-                      value={editAmount}
-                      onChange={(e) => setEditAmount(e.target.value)}
-                      className="w-full bg-navy-dark border border-navy-light rounded-lg px-3 py-2 text-white text-sm focus:border-teal focus:outline-none"
-                    />
+                  <p className="text-sm text-white font-medium">To {getContactName(t.to_id)}</p>
+                  <div className="flex gap-3">
+                    <div className="flex-1">
+                      <label className="text-xs text-gray-400 block mb-1">Amount</label>
+                      <input
+                        type="number"
+                        value={editAmount}
+                        onChange={(e) => setEditAmount(e.target.value)}
+                        className="w-full bg-navy-dark border border-navy-light rounded-lg px-3 py-2.5 text-white text-sm focus:border-teal focus:outline-none"
+                      />
+                    </div>
+                    <PayFrom value={editPointType} onChange={setEditPointType} />
                   </div>
-                  <HowOften rule={editRule} onChange={setEditRule} today={day?.today} />
+                  <HowOften
+                    rule={editRule}
+                    onChange={setEditRule}
+                    today={day?.today}
+                    sentToday={day !== null && t.last_executed_day != null && t.last_executed_day >= day.currentDay}
+                  />
                   <div className="flex gap-2">
                     <button onClick={() => handleSaveEdit(t)} disabled={!editAmount} className="text-xs text-teal px-3 py-1.5">Save</button>
                     <button onClick={() => setEditingId(null)} className="text-xs text-gray-500 px-3 py-1.5">Cancel</button>
@@ -302,7 +321,7 @@ export function Recurring() {
                       {t.is_active === 1 ? 'On (press to pause)' : 'Paused (press to turn on)'}
                     </button>
                     <button
-                      onClick={() => { setEditingId(t.id); setEditAmount(baseUnitsToExactDisplay(String(t.amount))); setEditRule(parseSchedule(t.schedule, t.created_at) ?? { every: 'day' }); }}
+                      onClick={() => { setEditingId(t.id); setEditAmount(baseUnitsToExactDisplay(String(t.amount))); setEditPointType(t.point_type === 'active' ? 'active' : 'earned'); setEditRule(parseSchedule(t.schedule, t.created_at) ?? { every: 'day' }); }}
                       className="text-xs text-gray-400 hover:text-white px-2 py-1.5"
                     >
                       Edit
