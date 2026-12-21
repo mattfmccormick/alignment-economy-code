@@ -8,6 +8,7 @@ import { signTransaction } from '../lib/crypto';
 import { displayPoints, toBaseUnits, pointTypeLabel } from '../lib/formatting';
 import type { AccountSearchResult } from '../lib/types';
 import { accountIdProblem, addContact, nameProblem, NAME_MAX, useContacts, type Contact } from '../lib/contacts';
+import { AddContactForm } from '../components/AddContactForm';
 
 type Tab = 'contacts' | 'search' | 'recent';
 
@@ -20,6 +21,8 @@ export function Send() {
   const wallet = loadWallet();
   const { account } = useAccount(wallet?.accountId ?? null);
   const [tab, setTab] = useState<Tab>('recent');
+  const [addingContact, setAddingContact] = useState(false);
+  const [contactNotice, setContactNotice] = useState('');
   const [pointType, setPointType] = useState<'active' | 'earned'>('active');
   const [recipient, setRecipient] = useState<Recipient | null>(null);
   const [amount, setAmount] = useState('');
@@ -487,6 +490,26 @@ export function Send() {
       {/* Contacts tab */}
       {tab === 'contacts' && (
         <div className="space-y-2">
+          {/* Adding a contact is always one tap away here, with none saved or many. */}
+          {addingContact ? (
+            <AddContactForm
+              onSaved={(name) => { setAddingContact(false); setContactNotice(`Saved ${name}`); }}
+              onCancel={() => setAddingContact(false)}
+            />
+          ) : (
+            <div className="flex items-center justify-between gap-2">
+              {contactNotice ? <p role="status" className="text-sm text-teal">{contactNotice}</p> : <span />}
+              <div className="flex items-center gap-3">
+                {contacts.length > 0 && <Link to="/contacts" className="text-xs text-gray-400 hover:text-white">Edit contacts</Link>}
+                <button
+                  onClick={() => { setAddingContact(true); setContactNotice(''); }}
+                  className="px-3 py-1.5 rounded-lg bg-teal/20 text-teal text-sm font-medium hover:bg-teal/30 transition-colors"
+                >
+                  + Add contact
+                </button>
+              </div>
+            </div>
+          )}
           {loadingContacts ? (
             <div className="flex justify-center py-8">
               <div className="w-6 h-6 border-2 border-teal border-t-transparent rounded-full animate-spin" />
@@ -497,7 +520,6 @@ export function Send() {
               <p className="text-gray-500 text-xs max-w-xs mx-auto">
                 Like the contacts on your phone: someone gives you their account number and you save it under a name you choose.
               </p>
-              <Link to="/contacts" className="inline-block px-4 py-2 rounded-lg bg-teal/20 text-teal text-sm">+ Add a contact</Link>
             </div>
           ) : (
             <>

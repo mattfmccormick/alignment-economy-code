@@ -8,9 +8,12 @@ import { clearHandedOver, describeTerms, handOver, lastTime, networkHas, nextTim
 import { describeRule, formatDay, formatSchedule, nextPayment, parseSchedule, type Rule } from '../lib/schedule';
 import { HowOften } from '../components/wallet/HowOften';
 import type { RecurringTransferData, StandingOrder, StandingOrders } from '../lib/types';
+import { accountIdProblem } from '../lib/contacts';
 
 const FIELD = 'w-full mt-1 bg-navy-dark border border-navy-light rounded-lg px-3 py-2.5 text-white text-sm placeholder-gray-600 focus:border-teal focus:outline-none';
 const DAILY_POINTS = 1440;
+/** The recipient choice that means "not in my contacts". */
+const OTHER = '__other__';
 /** How often to look whether a change is in a block yet. */
 const WAITING_REFRESH_MS = 4_000;
 /** A page left open overnight must not go on saying "Sent today". */
@@ -47,6 +50,12 @@ function TransferForm({ start, contacts, day, percentHuman, submitLabel, onSubmi
   onCancel?: () => void;
 }) {
   const [to, setTo] = useState(start?.to ?? '');
+  // Someone not in your contacts: their number is pasted instead of picked.
+  const [other, setOther] = useState(false);
+  const typing = contacts.length === 0 || other;
+  // Checked only when choosing who gets a new one: a change keeps the recipient.
+  const toProblem = !start && typing && to.trim() ? accountIdProblem(to) : null;
+  const picked = !typing ? contacts.find((c) => c.contactAccountId === to) : undefined;
   const [kind, setKind] = useState<StandingOrder['kind']>(start?.kind ?? 'all');
   const [amount, setAmount] = useState(start?.amount ? baseUnitsToExactDisplay(start.amount) : '');
   const [from, setFrom] = useState<StandingOrder['pointType']>(start?.pointType ?? 'active');
@@ -57,13 +66,13 @@ function TransferForm({ start, contacts, day, percentHuman, submitLabel, onSubmi
   const pointType = kind === 'amount' ? from : 'active';
   const points = Number(amount);
   const tooMuch = kind === 'amount' && pointType === 'active' && points > DAILY_POINTS;
-  const ready = to.trim() !== '' && (kind !== 'amount' || (points > 0 && !tooMuch));
+  const ready = to.trim() !== '' && !toProblem && (kind !== 'amount' || (points > 0 && !tooMuch));
   const schedule = formatSchedule(rule);
 
   async function submit() {
     setBusy(true);
     setError(null);
-    setError(await onSubmit({ to: to.trim(), kind, pointType, amount: kind === 'amount' ? toBaseUnits(amount) : null, schedule }));
+    setError(await onSubmit({ to: to.trim().toLowerCase(), kind, pointType, amount: kind === 'amount' ? toBaseUnits(amount) : null, schedule }));
     setBusy(false);
   }
 
@@ -72,14 +81,33 @@ function TransferForm({ start, contacts, day, percentHuman, submitLabel, onSubmi
       {!start && (
         <label className="text-xs text-gray-400 block">
           Recipient
-          {contacts.length > 0 ? (
-            <select value={to} onChange={(e) => setTo(e.target.value)} className={FIELD}>
+          {contacts.length > 0 && (
+            <select
+              value={other ? OTHER : to}
+              onChange={(e) => {
+                const v = e.target.value;
+                setOther(v === OTHER);
+                setTo(v === OTHER ? '' : v);
+              }}
+              className={FIELD}
+            >
               <option value="">Select a contact...</option>
               {contacts.map((c) => <option key={c.id} value={c.contactAccountId}>{c.nickname}</option>)}
+              <option value={OTHER}>Someone else (paste their number)</option>
             </select>
-          ) : (
-            <input value={to} onChange={(e) => setTo(e.target.value)} placeholder="Account ID" className={`${FIELD} font-mono`} />
           )}
+          {typing && (
+            <input
+              value={to}
+              onChange={(e) => setTo(e.target.value)}
+              placeholder="Paste their account number"
+              aria-label="Their account number"
+              spellCheck={false}
+              className={`${FIELD} font-mono`}
+            />
+          )}
+          {picked && <span className="block mt-1 text-[10px] text-gray-500 font-mono break-all">{picked.contactAccountId}</span>}
+          {toProblem && <span className="block mt-1 text-xs text-gold">{toProblem}</span>}
         </label>
       )}
 

@@ -374,4 +374,29 @@ describe('Send and contacts', () => {
     expect(await screen.findByText('Sarah')).toBeTruthy();
     expect(screen.getByText(RECIPIENT)).toBeTruthy();
   });
+
+  // The button to add someone must be there however many contacts you have:
+  // it once showed only while the list was empty.
+  it('keeps + Add contact on the Contacts tab when contacts are already saved, and adds one in place', async () => {
+    const leo = { id: 'c1', owner_id: 'me', contact_account_id: 'cd'.repeat(20), nickname: 'Leo', is_favorite: 0, created_at: 0, public_key: '', percent_human: 100, account_type: 'individual' };
+    mockApi.getContacts.mockResolvedValue({ success: true, data: { contacts: [leo] } });
+    render(<MemoryRouter><Send /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'Contacts' }));
+    expect(await screen.findByText('Leo')).toBeTruthy();
+
+    mockApi.addContact.mockResolvedValue({ success: true, data: { id: 'c2', ownerId: 'me', contactAccountId: RECIPIENT, nickname: 'Sarah' } });
+    fireEvent.click(screen.getByRole('button', { name: '+ Add contact' }));
+    fireEvent.change(screen.getByLabelText('Their account number'), { target: { value: RECIPIENT } });
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Sarah' } });
+    mockApi.getContacts.mockResolvedValue({
+      success: true,
+      data: { contacts: [leo, { ...leo, id: 'c2', contact_account_id: RECIPIENT, nickname: 'Sarah' }] },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save contact' }));
+
+    expect(await screen.findByText('Saved Sarah')).toBeTruthy();
+    expect(screen.getByText('Sarah')).toBeTruthy();
+    expect(screen.getByText('Leo')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '+ Add contact' })).toBeTruthy();
+  });
 });

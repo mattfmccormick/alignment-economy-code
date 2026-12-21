@@ -15,6 +15,8 @@ vi.mock('../lib/api', () => ({
   },
 }));
 const mockApi = vi.mocked(api);
+// A real account number is 40 characters, 0-9 and a-f; the form checks it.
+const YOU = 'ab'.repeat(20);
 const at = (iso: string) => Date.parse(iso) / 1000;
 // Sunday, December 20, 2026 is day 7 of the chain.
 const NOW = at('2026-12-20T18:00:00Z');
@@ -43,22 +45,44 @@ describe('the recurring transfers page', () => {
   it('sends all daily points to a family member in three steps, starting tomorrow', async () => {
     show();
     fireEvent.click(await screen.findByText('+ New'));
-    fireEvent.change(screen.getByPlaceholderText('Account ID'), { target: { value: ' you ' } });
+    fireEvent.change(screen.getByPlaceholderText('Paste their account number'), { target: { value: ` ${YOU} ` } });
     expect(screen.getByText('Every day. Next: Mon, Dec 21 at 4:00 AM EST')).toBeTruthy();
-    standing({ pending: [{ type: 'standing_order_set', accountId: 'me', orderId: null, to: 'you', kind: 'all', pointType: 'active', amount: null, schedule: 'daily', timestamp: NOW }] });
+    standing({ pending: [{ type: 'standing_order_set', accountId: 'me', orderId: null, to: YOU, kind: 'all', pointType: 'active', amount: null, schedule: 'daily', timestamp: NOW }] });
     mockApi.getStandingOrders.mockResolvedValueOnce(ok({ orders: [], pending: [], lastChangeAt: null, currentDay: 7, network: { state: 'open', computers: 3, outdated: 0 } }));
     fireEvent.click(screen.getByText('Create Recurring Transfer'));
     expect(await screen.findByText('Waiting for the next block (a few seconds)')).toBeTruthy();
     expect(mockApi.sendStandingOperation).toHaveBeenCalledWith({
-      type: 'standing_order_set', accountId: 'me', orderId: null, to: 'you', kind: 'all', pointType: 'active', amount: null, schedule: 'daily', timestamp: NOW, signature: 'sig',
+      type: 'standing_order_set', accountId: 'me', orderId: null, to: YOU, kind: 'all', pointType: 'active', amount: null, schedule: 'daily', timestamp: NOW, signature: 'sig',
     });
     expect(screen.queryByText('Create Recurring Transfer')).toBeNull();
+  });
+
+  it('takes a pasted number for someone not in your contacts, and checks it', async () => {
+    mockApi.getContacts.mockResolvedValue(ok({ contacts: [{ id: 'c1', contact_account_id: 'cd'.repeat(20), nickname: 'Leo' }] }));
+    show();
+    fireEvent.click(await screen.findByText('+ New'));
+    await screen.findByRole('option', { name: 'Leo' });
+    const create = screen.getByText('Create Recurring Transfer') as HTMLButtonElement;
+
+    // Picking a contact shows their full number.
+    fireEvent.change(screen.getByDisplayValue('Select a contact...'), { target: { value: 'cd'.repeat(20) } });
+    expect(screen.getByText('cd'.repeat(20))).toBeTruthy();
+
+    // Someone else: paste their number. A short one is refused, with the reason.
+    fireEvent.change(screen.getByDisplayValue('Leo'), { target: { value: '__other__' } });
+    fireEvent.change(screen.getByPlaceholderText('Paste their account number'), { target: { value: YOU.slice(0, 39) } });
+    expect(screen.getByText('An account number is 40 characters. This one has 39.')).toBeTruthy();
+    expect(create.disabled).toBe(true);
+    fireEvent.change(screen.getByPlaceholderText('Paste their account number'), { target: { value: YOU.toUpperCase() } });
+    expect(create.disabled).toBe(false);
+    fireEvent.click(create);
+    await waitFor(() => expect(mockApi.sendStandingOperation).toHaveBeenCalledWith(expect.objectContaining({ to: YOU })));
   });
 
   it('a set amount, from earned points, on the 1st Tuesday', async () => {
     show();
     fireEvent.click(await screen.findByText('+ New'));
-    fireEvent.change(screen.getByPlaceholderText('Account ID'), { target: { value: 'you' } });
+    fireEvent.change(screen.getByPlaceholderText('Paste their account number'), { target: { value: YOU } });
     choose('What to send', 'amount');
     const create = screen.getByText('Create Recurring Transfer') as HTMLButtonElement;
     expect(create.disabled).toBe(true);

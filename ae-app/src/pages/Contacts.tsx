@@ -2,8 +2,6 @@ import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { loadWallet } from '../lib/keys';
 import {
-  accountIdProblem,
-  addContact,
   nameProblem,
   NAME_MAX,
   removeContact,
@@ -12,6 +10,7 @@ import {
   useContacts,
   type Contact,
 } from '../lib/contacts';
+import { AddContactForm } from '../components/AddContactForm';
 
 // Contacts work like the ones on a phone: someone gives you their account
 // number and you save it under a name you choose. Only you see the names.
@@ -19,16 +18,12 @@ import {
 // private); lib/contacts.ts does that and keeps one list for every page.
 
 export function Contacts() {
-  const wallet = loadWallet();
   const { contacts, loaded } = useContacts();
   const [searchParams] = useSearchParams();
+  // ?add opens the form; ?add=<number> fills the number in as well.
   const startId = (searchParams.get('add') ?? '').trim();
 
-  const [showAdd, setShowAdd] = useState(startId !== '');
-  const [addAccountId, setAddAccountId] = useState(startId);
-  const [addNickname, setAddNickname] = useState('');
-  const [addBusy, setAddBusy] = useState(false);
-  const [addError, setAddError] = useState('');
+  const [showAdd, setShowAdd] = useState(searchParams.has('add'));
   const [notice, setNotice] = useState('');
   const [filter, setFilter] = useState('');
 
@@ -37,27 +32,6 @@ export function Contacts() {
     const t = setTimeout(() => setNotice(''), 3000);
     return () => clearTimeout(t);
   }, [notice]);
-
-  // Say what is wrong with the number as soon as it has been typed or pasted.
-  const idProblem = addAccountId.trim() ? accountIdProblem(addAccountId) : null;
-
-  async function handleAdd() {
-    if (!wallet) return;
-    const problem = accountIdProblem(addAccountId) ?? nameProblem(addNickname);
-    if (problem) { setAddError(problem); return; }
-    setAddBusy(true);
-    setAddError('');
-    const out = await addContact(wallet, addAccountId, addNickname);
-    setAddBusy(false);
-    if (out.ok) {
-      setNotice(`Saved ${addNickname.trim()}`);
-      setShowAdd(false);
-      setAddAccountId('');
-      setAddNickname('');
-    } else {
-      setAddError(out.message);
-    }
-  }
 
   const q = filter.trim().toLowerCase();
   const shown = q ? contacts.filter((c) => c.nickname.toLowerCase().includes(q) || c.accountId.startsWith(q)) : contacts;
@@ -68,12 +42,14 @@ export function Contacts() {
     <div className="p-4 space-y-4">
       <div className="flex items-center justify-between">
         <h2 className="text-xl font-serif text-white">Contacts</h2>
-        <button
-          onClick={() => { setShowAdd(!showAdd); setAddError(''); }}
-          className="text-sm text-teal hover:text-teal-dark transition-colors"
-        >
-          {showAdd ? 'Cancel' : '+ Add contact'}
-        </button>
+        {!showAdd && (
+          <button
+            onClick={() => setShowAdd(true)}
+            className="px-3 py-1.5 rounded-lg bg-teal/20 text-teal text-sm font-medium hover:bg-teal/30 transition-colors"
+          >
+            + Add contact
+          </button>
+        )}
       </div>
       <p className="text-xs text-gray-400">
         Like the contacts on your phone: someone gives you their account number and you save it under a name you choose.
@@ -83,42 +59,11 @@ export function Contacts() {
       {notice && <div role="status" className="text-sm text-teal bg-teal/10 rounded-lg px-3 py-2">{notice}</div>}
 
       {showAdd && (
-        <div className="bg-navy rounded-xl p-4 border border-navy-light space-y-3">
-          <div>
-            <label htmlFor="contact-number" className="text-xs text-gray-400 block mb-1">Their account number</label>
-            <input
-              id="contact-number"
-              value={addAccountId}
-              onChange={(e) => { setAddAccountId(e.target.value); setAddError(''); }}
-              placeholder="Paste the full account number"
-              spellCheck={false}
-              autoFocus={!startId}
-              className="w-full bg-navy-dark border border-navy-light rounded-lg px-3 py-2.5 text-white text-sm font-mono placeholder-gray-600 focus:border-teal focus:outline-none"
-            />
-            {idProblem && <p className="text-xs text-gold mt-1">{idProblem}</p>}
-          </div>
-          <div>
-            <label htmlFor="contact-name" className="text-xs text-gray-400 block mb-1">Name</label>
-            <input
-              id="contact-name"
-              value={addNickname}
-              onChange={(e) => { setAddNickname(e.target.value); setAddError(''); }}
-              onKeyDown={(e) => { if (e.key === 'Enter') void handleAdd(); }}
-              placeholder="e.g. Sarah"
-              maxLength={NAME_MAX}
-              autoFocus={!!startId}
-              className="w-full bg-navy-dark border border-navy-light rounded-lg px-3 py-2.5 text-white text-sm placeholder-gray-600 focus:border-teal focus:outline-none"
-            />
-          </div>
-          {addError && <p className="text-xs text-red-400">{addError}</p>}
-          <button
-            onClick={() => void handleAdd()}
-            disabled={addBusy || !addAccountId.trim() || !addNickname.trim()}
-            className="w-full py-2.5 bg-teal text-white rounded-lg text-sm font-medium hover:bg-teal-dark transition-colors disabled:opacity-50"
-          >
-            {addBusy ? 'Saving…' : 'Save contact'}
-          </button>
-        </div>
+        <AddContactForm
+          startId={startId}
+          onSaved={(name) => { setNotice(`Saved ${name}`); setShowAdd(false); }}
+          onCancel={() => setShowAdd(false)}
+        />
       )}
 
       {contacts.length > 0 && (
