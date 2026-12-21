@@ -149,7 +149,7 @@ snapshots; `verification_evidence` / `verification_panels` /
 
 ## What's not done / for the deployment team
 
-See CLAUDE.md "Build plan to handoff" for the full list, tagged
+See "Build plan to handoff" in `docs/history/CLAUDE-2026-history.md` for the full list, tagged
 `[CODE]` / `[MATT]` / `[PRO]`. Headlines: NAT traversal + a public bootstrap
 node (no public-internet peering yet), Mac/Linux installer code-signing,
 deploying `platform-server` to a real host, external crypto + protocol

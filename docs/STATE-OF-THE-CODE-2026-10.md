@@ -59,8 +59,8 @@ server).
   (`court_validator_removals`); their bonded stake is protected from other
   court takes until then. Frozen forfeits go to the fee pool.
 
-The open founder decisions, consolidated, are in `CLAUDE.md` under "Current
-state". The list below ("Decisions for Matt, new since October") is kept for
+The open founder decisions, consolidated, are in `CLAUDE.md` under "Open
+decisions". The list below ("Decisions for Matt, new since October") is kept for
 history.
 
 ### What changed since October

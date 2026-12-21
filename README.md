@@ -136,7 +136,7 @@ cd explorer && npm install && npm run dev          # optional, :5175
 So of the six packages, the quick start covers four. `platform-server` and
 `explorer` are opt-in.
 
-For the 2-person test setup see `CLAUDE.md` (search "2-Person Testing").
+For a real network across several computers see `docs/running-a-node.md`, and `CLAUDE.md` ("Right now" and "Updating the network") for the one running today.
 
 ### Dev shortcut: bump every account to 100% verified
 
