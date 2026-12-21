@@ -17,13 +17,21 @@ const title = (text) => {
 
 /** What the node says about the network, in one sentence. */
 async function network() {
+  let res;
   let status;
   try {
-    status = await (await fetch(`${api}/status`, { signal: AbortSignal.timeout(5_000) })).json();
+    res = await fetch(`${api}/status`, { signal: AbortSignal.timeout(5_000) });
+    status = await res.json();
   } catch {
     return { short: 'no node', text: 'The node on this computer does not answer. Look at its window, or start it with start-home-network.cmd' };
   }
-  const { chain, network: net } = status;
+  // Anything but a full status (a "too many requests" from the node, an error)
+  // only changes this line: the app itself keeps running.
+  const { chain, network: net } = status ?? {};
+  if (!res.ok || !chain || !net) {
+    const why = res.status === 429 ? 'is busy (too many requests from this computer just now)' : `answered with an error (${res.status})`;
+    return { short: 'node busy', text: `The node ${why}. Trying again in a moment` };
+  }
   const others = net.peers === 0 ? 'Not connected to any other computer' : `Connected to ${net.peers} other computer${net.peers === 1 ? '' : 's'}`;
   const where = {
     paused: `The network is paused at block ${chain.blockHeight}`,
@@ -83,8 +91,13 @@ async function serving() {
 while (!(await serving())) await new Promise((r) => setTimeout(r, 300));
 say(`${name} is open at http://localhost:${port}. Keep this window open`);
 for (;;) {
-  const { short, text } = await network();
-  title(short);
-  say(`${name} is running. ${text}`);
+  // Whatever goes wrong with this status line, the app keeps being served.
+  try {
+    const { short, text } = await network();
+    title(short);
+    say(`${name} is running. ${text}`);
+  } catch (err) {
+    say(`${name} is running. (Could not read the network's status: ${err?.message ?? err})`);
+  }
   await new Promise((r) => setTimeout(r, EVERY_MS));
 }
