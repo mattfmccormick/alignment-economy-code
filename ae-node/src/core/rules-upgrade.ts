@@ -34,7 +34,10 @@ import type { DatabaseSync } from 'node:sqlite';
 import { quorumOf } from './consensus/quorum.js';
 
 /** Every rules version a marker may name, oldest first. */
-export const RULES_UPGRADES: readonly string[] = ['2026-12-21.1'];
+export const RULES_UPGRADES: readonly string[] = [
+  '2026-12-21.1', // juries only from miners who still take part (court/jury.ts)
+  '2026-12-21.2', // fees only to miners whose computer is on duty (mining/rewards.ts)
+];
 
 /** The rules a proposer running this version moves the chain to. */
 export const LATEST_RULES_UPGRADE = RULES_UPGRADES[RULES_UPGRADES.length - 1];
@@ -77,6 +80,18 @@ export function chainRulesUpgrade(db: DatabaseSync): string | null {
 export function upgradeActive(db: DatabaseSync, rules: string): boolean {
   const level = chainRulesUpgrade(db);
   return level !== null && compareRules(level, rules) >= 0;
+}
+
+/**
+ * upgradeActive for a step that runs after a block's operations (the fee
+ * payout): the marker is applied last among the operations, so upgradeActive
+ * is already true there in the switch block itself. This asks whether the
+ * switch was recorded in an earlier block than `height`, so the switch block
+ * still runs the old way, as for everything else.
+ */
+export function upgradeActiveBefore(db: DatabaseSync, rules: string, height: number): boolean {
+  const rows = db.prepare('SELECT version, height FROM chain_upgrades').all() as Array<{ version: string; height: number }>;
+  return rows.some((r) => compareRules(r.version, rules) >= 0 && r.height < height);
 }
 
 /** Why a block's marker is malformed, or null (absent is fine). Payload only, so every node agrees. */

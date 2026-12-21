@@ -8,6 +8,8 @@ import { sha256 } from '../core/crypto.js';
 import { getActiveMiners } from './registration.js';
 import { blockStore } from '../core/block.js';
 import { blockSeed } from '../core/consensus/block-vrf.js';
+import { upgradeActiveBefore } from '../core/rules-upgrade.js';
+import { seatsOnDuty } from '../core/consensus/seats.js';
 import type { FeeDistribution } from './types.js';
 
 const SHARE_SCALE = 10000n;
@@ -16,11 +18,31 @@ function scaledShare(total: bigint, share: number): bigint {
   return (total * BigInt(Math.round(share * Number(SHARE_SCALE)))) / SHARE_SCALE;
 }
 
+/** The rules from which only miners whose computer is on duty share the fees (core/rules-upgrade.ts). */
+export const FEE_DUTY_RULES = '2026-12-21.2';
+
+/**
+ * Accounts whose computer is on duty (voting or standing by, seatsOnDuty) once
+ * this block's operations have applied, the seats included (settleSeats runs
+ * last among them, on the live and the catch-up path alike): chain state, so
+ * every node reads the same set at the same block.
+ */
+function accountsOnDuty(db: DatabaseSync): Set<string> {
+  return new Set(seatsOnDuty(db).map((s) => s.accountId));
+}
+
 /**
  * Production fee-distribution path used at block-commit time.
  *
  * White paper v2 split: 20% Tier 1, 80% Tier 2.
  * Within Tier 2: 60% lottery winner, 40% baseline split equally.
+ *
+ * Who shares: from the block after the chain switched to FEE_DUTY_RULES, only
+ * miners whose computer is on duty, as the white paper pays miners for running
+ * a node. Before that, every active miner, with a computer or not (so a miner
+ * let in at 0% human under the start-up exemption, or an account whose computer
+ * moved to another account, still took a share). With nobody left to pay the
+ * pool keeps the fees for the next block (commitBlockSideEffects).
  *
  * Lottery winner chosen by sha256(blockHash || accountId), lowest hash wins.
  * Idempotent: skips if a fee_distributions row already exists for this block.
@@ -45,8 +67,14 @@ export function distributeFeesPublicLottery(
   const tier1FeeShare = getNumberParam(db, 'mining.tier1_fee_share');
   const tier2LotteryShare = getNumberParam(db, 'mining.tier2_lottery_share');
 
-  const tier1Miners = getActiveMiners(db, 1);
-  const tier2Miners = getActiveMiners(db, 2);
+  let tier1Miners = getActiveMiners(db, 1);
+  let tier2Miners = getActiveMiners(db, 2);
+  if (upgradeActiveBefore(db, FEE_DUTY_RULES, blockNumber)) {
+    // Filtering keeps the account_id order the lottery's tie-break relies on.
+    const onDuty = accountsOnDuty(db);
+    tier1Miners = tier1Miners.filter((m) => onDuty.has(m.accountId));
+    tier2Miners = tier2Miners.filter((m) => onDuty.has(m.accountId));
+  }
   const tier1Count = tier1Miners.length;
   const tier2Count = tier2Miners.length;
 

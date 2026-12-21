@@ -49,7 +49,7 @@ async function renderIncome(entries: unknown[] = []) {
 describe('Income: how miners earn', () => {
   it('describes the per-block fee split the node pays', async () => {
     await renderIncome();
-    expect(screen.getByText(/Every block, the fee pool goes to active miners/)).toBeTruthy();
+    expect(screen.getByText(/Every block, the fee pool goes to miners whose computer is on duty/)).toBeTruthy();
     expect(screen.getByText(/one Tier 2 miner drawn by lottery each block/)).toBeTruthy();
     expect(screen.queryByText(/epoch/i)).toBeNull();
     expect(screen.queryByText(/more entries/i)).toBeNull();

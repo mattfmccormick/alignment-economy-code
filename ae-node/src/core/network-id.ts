@@ -316,10 +316,17 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
 // last 30 days (court/jury.ts). Table chain_upgrades is in the state root once
 // it holds a row. Chains of 2026-12-14.1 and 2026-12-20.1 replay exactly as
 // they were until their marker block.
-export const CHAIN_RULES_VERSION = '2026-12-21.1';
+// 2026-12-21.2 (fees to computers on duty): from the block after the first one
+// carrying a marker of '2026-12-21.2' or later, a block's fees go only to
+// miners whose computer is on duty (mining/rewards.ts). The white paper pays
+// miners for running a node; until then any registered miner, with a computer
+// or not, and even at 0% human (the first miners' start-up exemption), took a
+// share. Chains of 2026-12-21.1 and older replay exactly as they were until
+// that block; no new table or field.
+export const CHAIN_RULES_VERSION = '2026-12-21.2';
 
 /** Older rules whose blocks this version replays to the last bit as they did. */
-const REPLAYED_UNCHANGED: readonly string[] = ['2026-12-14.1', '2026-12-20.1'];
+const REPLAYED_UNCHANGED: readonly string[] = ['2026-12-14.1', '2026-12-20.1', '2026-12-21.1'];
 
 /** Can this version carry on a chain built under `rules`? */
 export function carriesOn(rules: string | undefined): boolean {

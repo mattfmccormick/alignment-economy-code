@@ -31,7 +31,7 @@ Real since December 14, 2026. Every miner's computer keeps the record; no one co
 | ae-server-2 | ec5d035faaf14b52f7818d9ef856670ce5a1ae06 (a family member) | DigitalOcean, San Francisco |
 
 - **5 computers vote, 4 are needed.** A block every ~10 seconds, about block 8,000 on December 21. Losing any one is fine. If two vanish at once the network pauses (nothing is lost) and goes on by itself when enough are back. A computer shut down with Ctrl+C signs off and does not count as vanished.
-- **Versions:** chain rules `2026-12-21.1` (`ae-node/src/core/network-id.ts`), database schema 37 (`ae-node/src/db/schema.ts`). All five run code `addbbaf` or later.
+- **Versions:** chain rules `2026-12-21.1` on the chain (`ae-node/src/core/network-id.ts`), database schema 37 (`ae-node/src/db/schema.ts`). The code now carries rules `2026-12-21.2` (fees only to computers on duty, see "Recent changes"): it switches on by itself once all five computers run it. Matt's computer and both servers were updated first; the two laptops follow.
 - **Accounts:** 10 individual accounts. Six are 100% human, all miners; one of them, 754aa9b7..., is the Amazon server's old account with no person behind it (out of juries since it did nothing in 30 days). Four are 0% leftovers from testing, two of them miners.
 - **Recurring transfers (standing orders):** Matt sends 720 daily points to 57e12934... and the rest to f15c3914...; the Amazon account sends 480 daily points each to Matt, 57e12934... and f15c3914.... They pay when the day starts (4:00 AM EST), first on December 22.
 - **Court:** 3 cases against 0% accounts, filed December 21 around 9:40 AM. They go to trial by themselves on **December 28 around 9:40 AM** (the defendants can't answer). Each case then has exactly 3 possible jurors: the active miners (see "Open decisions", 1) who can lock a 1,440 earned-point stake, minus the filer. The DigitalOcean account has 0 earned points, so it can't sit until someone sends it at least 1,440; the Amazon account has 2,992 and must keep at least 1,440. Jurors seal a vote (7 days), reveal it (2 days), then there are 7 days to appeal. A juror who never votes loses the stake and sits out 30 days.
@@ -88,6 +88,7 @@ A change that cannot replay old blocks unchanged needs a new genesis (a new netw
 - `d7c439d` Both apps list every court case on the network.
 - `6722bd6` Juries only from miners who still take part, switched on at block 7,833 with no reset (chain rules 2026-12-21.1, schema 37). Also the general rules-switch tool above.
 - `addbbaf` The wallet and miner windows no longer stop when the node says "too many requests".
+- Fees only to miners whose computer is on duty (voting or standing by), from the block after the switch (chain rules 2026-12-21.2, no reset; `mining/rewards.ts`, test `fee-duty.test.ts`). Until then the two 0% miners and 754aa9b7... (no computer) took a share of every fee: about 10% of the 10,329 points paid by block 8,079. With no miner on duty the pool keeps the fees for the next block.
 
 ## Open items
 
@@ -95,7 +96,7 @@ Things to fix or watch, roughly in order:
 - **One request limit for a whole computer.** The node allows 200 requests a minute per address, and everything on one computer (every wallet and miner tab, the windows) shares it. Many open tabs make the apps show errors for up to a minute. Fix: let the computer's own apps skip the limit (a node change and restart).
 - **Court cases on December 28** (see "Right now"): give the DigitalOcean account earned points, and make sure every drawn juror votes.
 - **Email alerts** when a computer stops or the network pauses (Matt asked for them with the first server).
-- **0% miners' fee share:** miners who are 0% human still get a share of fees.
+- **Fees and computers that are off:** once rules 2026-12-21.2 are on, a laptop that is shut down earns no fees for those blocks. Miners without a computer (the two 0% miners, 754aa9b7...) stay registered but earn nothing.
 - **GitHub CI is red for setup reasons:** `court-app-signing.test.ts` needs the `ae-app` packages, and the "two halves" test in `peer-connections.test.ts` is flaky.
 - **The rules switch's 12-hour wait** starts over if an updated computer briefly drops off (it can only delay a switch).
 - **A continuation** (`docs/recover-a-stopped-chain.md`) gives no on-duty credit to computers left off its list, by design.
@@ -107,7 +108,7 @@ Things to fix or watch, roughly in order:
 1. **Jurors:** the paper draws them from Tier 2 miners (90% node uptime over 30 days, every jury attended, 80% accuracy). The code takes any miner at least 90% human who, in the 30 days before the filing or since, kept a computer on duty, scored a review or voted on a jury. Full Tier 2 would leave no jury on a small network.
 2. **Payments by people under 100% human:** the code discounts down (the seller receives `amount × percentHuman`, the rest burns); the paper's bread example grosses up. Matt decided the code is right; the paper needs editing. Earned points are never discounted.
 3. **Settings change** by more than two thirds, by head, of the people whose computers kept the record in the last 30 days, in place of the paper's citizen referendum.
-4. **Tier 1 pay** is not tied to node uptime yet (the paper says 90%).
+4. **Miner pay and uptime:** the paper asks for 90% node uptime. From rules 2026-12-21.2 the code pays a miner for each block their computer is on duty, so a miner who is on half the time earns about half. Tier 2 still has no uptime test.
 
 *Court economics*
 5. Court flooding is cheap: filing against your own throwaway accounts wins your stake back plus the bounty.

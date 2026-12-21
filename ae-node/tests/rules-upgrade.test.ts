@@ -64,7 +64,7 @@ describe('rules versions', () => {
     assert.deepEqual([...RULES_UPGRADES].sort(compareRules), [...RULES_UPGRADES], 'oldest first');
   });
 
-  it('chains of the two versions before this one carry on; older ones still do not', () => {
+  it('chains of the versions before this one carry on; older ones still do not', () => {
     assert.equal(carriesOn('2026-12-20.1'), true);
     assert.equal(carriesOn('2026-12-14.1'), true);
     assert.equal(carriesOn(CHAIN_RULES_VERSION), true);

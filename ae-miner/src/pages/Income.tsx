@@ -202,7 +202,7 @@ export default function Income() {
               <h4 className="text-sm font-semibold">Fee Pool</h4>
             </div>
             <p className="text-xs text-muted">
-              Every block, the fee pool goes to active miners: fees on payments and tags, and court fees. Tier 1 miners split the smaller part evenly. Tier 2 miners split the larger part: some of it evenly, the rest to one Tier 2 miner drawn by lottery each block. If only one tier has miners, it takes the whole pool.
+              Every block, the fee pool goes to miners whose computer is on duty: fees on payments and tags, and court fees. A miner whose computer is off gets nothing for that block. Tier 1 miners split the smaller part evenly. Tier 2 miners split the larger part: some of it evenly, the rest to one Tier 2 miner drawn by lottery each block. If only one tier has miners on duty, it takes the whole pool.
             </p>
           </div>
         </div>

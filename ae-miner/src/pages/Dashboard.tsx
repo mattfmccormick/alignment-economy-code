@@ -365,13 +365,13 @@ function TierExplainer() {
       <div className="bg-bg border border-border rounded-lg p-4">
         <div className="text-sm font-semibold text-white mb-1">Tier 1</div>
         <p className="text-xs text-muted leading-relaxed">
-          Every registered miner. Runs a node that helps keep the record, verifies people, and shares the smaller part of network fees.
+          Every registered miner. Runs a node that helps keep the record, verifies people, and shares the smaller part of network fees while their computer is on duty.
         </p>
       </div>
       <div className="bg-bg border border-border rounded-lg p-4">
         <div className="text-sm font-semibold text-white mb-1">Tier 2</div>
         <p className="text-xs text-muted leading-relaxed">
-          Verified miners with a track record: accurate reviews, every assignment finished, no missed jury duty. They share the larger part of fees. Tiers are checked once a day. Slip on any of those and you drop back to Tier 1.
+          Verified miners with a track record: accurate reviews, every assignment finished, no missed jury duty. They share the larger part of fees while their computer is on duty. Tiers are checked once a day. Slip on any of those and you drop back to Tier 1.
         </p>
       </div>
     </div>
