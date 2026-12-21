@@ -4,6 +4,7 @@ import { api } from '../lib/api';
 import { displayPoints, timeAgo, pointTypeLabel } from '../lib/formatting';
 import { PendingLabel } from '../components/wallet/PendingLabel';
 import type { TransactionData } from '../lib/types';
+import { useContacts } from '../lib/contacts';
 
 export function History() {
   const wallet = loadWallet();
@@ -85,6 +86,7 @@ export function History() {
                           something that is not true yet. */}
                       {tx.blockNumber === null && <PendingLabel />}
                     </p>
+                    <Counterparty id={tx.from === wallet?.accountId ? tx.to : tx.from} outgoing={tx.from === wallet?.accountId} />
                     <p className="text-xs text-gray-500 mt-0.5">
                       {tx.blockNumber === null
                         ? 'Waiting for the next block'
@@ -129,5 +131,16 @@ export function History() {
         </>
       )}
     </div>
+  );
+}
+
+/** Who the payment was with: the contact name, or the full account number. */
+function Counterparty({ id, outgoing }: { id: string; outgoing: boolean }) {
+  const { nameOf } = useContacts();
+  const name = nameOf(id);
+  return name ? (
+    <p className="text-xs text-gray-300 mt-0.5">{outgoing ? 'To ' : 'From '}{name}</p>
+  ) : (
+    <p className="text-[10px] text-gray-500 font-mono break-all mt-0.5">{outgoing ? 'To ' : 'From '}{id}</p>
   );
 }

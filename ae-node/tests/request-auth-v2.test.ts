@@ -162,8 +162,8 @@ describe('ae-request-v3: what a signature is bound to', () => {
     const alice = makeAccount(db);
     const bob = makeAccount(db);
     const mallory = makeAccount(db);
-    const body = signedBody('POST', '/api/v1/contacts', alice.accountId, alice.privateKey, { contactAccountId: bob.accountId });
-    body.payload = { contactAccountId: mallory.accountId };
+    const body = signedBody('POST', '/api/v1/contacts', alice.accountId, alice.privateKey, { contactAccountId: bob.accountId, nickname: 'Bob' });
+    body.payload = { contactAccountId: mallory.accountId, nickname: 'Bob' };
     const r = await call(createApp(db), 'POST', '/api/v1/contacts', { body });
     assert.equal(r.status, 401);
     assert.equal(r.data.error.code, 'AUTH_INVALID');
@@ -175,7 +175,7 @@ describe('ae-request-v3: what a signature is bound to', () => {
     const alice = makeAccount(db);
     const bob = makeAccount(db);
     const app = createApp(db);
-    const body = signedBody('POST', '/api/v1/contacts', alice.accountId, alice.privateKey, { contactAccountId: bob.accountId });
+    const body = signedBody('POST', '/api/v1/contacts', alice.accountId, alice.privateKey, { contactAccountId: bob.accountId, nickname: 'Bob' });
     const first = await call(app, 'POST', '/api/v1/contacts', { body });
     assert.equal(first.status, 200, JSON.stringify(first.data));
     const replay = await call(app, 'POST', '/api/v1/contacts', { body });
@@ -192,9 +192,9 @@ describe('ae-request-v3: what a signature is bound to', () => {
     const app = createApp(db);
     const nonce = freshNonce();
     // An attacker who guesses or sees the nonce sends a forged request first.
-    const forged = signedBody('POST', '/api/v1/contacts', alice.accountId, attacker.privateKey, { contactAccountId: bob.accountId }, { nonce });
+    const forged = signedBody('POST', '/api/v1/contacts', alice.accountId, attacker.privateKey, { contactAccountId: bob.accountId, nickname: 'Bob' }, { nonce });
     assert.equal((await call(app, 'POST', '/api/v1/contacts', { body: forged })).status, 401);
-    const real = signedBody('POST', '/api/v1/contacts', alice.accountId, alice.privateKey, { contactAccountId: bob.accountId }, { nonce });
+    const real = signedBody('POST', '/api/v1/contacts', alice.accountId, alice.privateKey, { contactAccountId: bob.accountId, nickname: 'Bob' }, { nonce });
     const r = await call(app, 'POST', '/api/v1/contacts', { body: real });
     assert.equal(r.status, 200, JSON.stringify(r.data));
     db.close();
@@ -206,11 +206,11 @@ describe('ae-request-v3: what a signature is bound to', () => {
     const bob = makeAccount(db);
     setNetworkId(db, 'ae-mainnet');
     const app = createApp(db);
-    const wrongNet = signedBody('POST', '/api/v1/contacts', alice.accountId, alice.privateKey, { contactAccountId: bob.accountId }, { networkId: 'ae-testnet' });
+    const wrongNet = signedBody('POST', '/api/v1/contacts', alice.accountId, alice.privateKey, { contactAccountId: bob.accountId, nickname: 'Bob' }, { networkId: 'ae-testnet' });
     const r = await call(app, 'POST', '/api/v1/contacts', { body: wrongNet });
     assert.equal(r.status, 401);
     assert.equal(r.data.error.code, 'AUTH_INVALID');
-    const rightNet = signedBody('POST', '/api/v1/contacts', alice.accountId, alice.privateKey, { contactAccountId: bob.accountId }, { networkId: 'ae-mainnet' });
+    const rightNet = signedBody('POST', '/api/v1/contacts', alice.accountId, alice.privateKey, { contactAccountId: bob.accountId, nickname: 'Bob' }, { networkId: 'ae-mainnet' });
     assert.equal((await call(app, 'POST', '/api/v1/contacts', { body: rightNet })).status, 200);
     db.close();
   });
@@ -229,7 +229,7 @@ describe('ae-request-v3: what a signature is bound to', () => {
     const alice = makeAccount(db);
     const bob = makeAccount(db);
     const app = createApp(db);
-    const payload = { contactAccountId: bob.accountId };
+    const payload = { contactAccountId: bob.accountId, nickname: 'Bob' };
     const timestamp = Math.floor(Date.now() / 1000);
     const v1 = { accountId: alice.accountId, timestamp, signature: signPayload(payload, timestamp, alice.privateKey), payload };
     const noNonce = await call(app, 'POST', '/api/v1/contacts', { body: v1 });

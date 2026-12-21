@@ -6,6 +6,7 @@
 // device; it lands in the next block, so the page says "sent" and refreshes.
 
 import { useState, useEffect, useCallback, type ChangeEvent } from 'react';
+import { AccountLabel } from '../components/AccountLabel';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api, type JuryAssignment, type MyCase } from '../lib/api';
 import { loadMinerWallet } from '../lib/keys';
@@ -188,7 +189,7 @@ export default function Court() {
                 <p className="text-sm text-white">The challenger {claimText(a.caseType)}</p>
                 <div className="text-xs">
                   <div className="text-muted mb-0.5">Defendant</div>
-                  <div className="font-mono text-white break-all">{a.defendantId}</div>
+                  <AccountLabel id={a.defendantId} />
                 </div>
                 <CaseTracker progress={caseProgress(a.status)} compact />
                 <p className="text-xs text-muted">Your juror stake: {displayPoints(a.stake)} pts</p>
@@ -234,7 +235,7 @@ export default function Court() {
                 <p className="text-sm text-white">You say {claimText(c.type).replace(/^says /, '')}</p>
                 <div className="text-xs">
                   <div className="text-muted mb-0.5">Defendant</div>
-                  <div className="font-mono text-white break-all">{c.defendantId}</div>
+                  <AccountLabel id={c.defendantId} />
                 </div>
                 <CaseTracker progress={caseProgress(c.status)} compact />
                 <p className="text-xs text-muted">

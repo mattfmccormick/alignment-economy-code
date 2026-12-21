@@ -13,6 +13,7 @@ import { Link } from 'react-router-dom';
 import { api, type AccountListFilter, type AccountListRow, type AccountListSort } from '../lib/api';
 import { loadMinerWallet } from '../lib/keys';
 import { displayPoints } from '../lib/formatting';
+import { NAME_MAX, nameAccount, useContacts } from '../lib/contacts';
 
 const PAGE_SIZE = 50;
 
@@ -53,6 +54,8 @@ const TYPE_LABEL: Record<string, string> = { company: 'Company', government: 'Go
 
 export default function Accounts() {
   const me = loadMinerWallet()?.accountId ?? null;
+  // Your names for accounts (your contacts). Saved here or in the wallet.
+  const { contacts, nameOf } = useContacts();
   const [filter, setFilter] = useState<AccountListFilter>('all');
   const [sort, setSort] = useState<AccountListSort>('joined');
   const [order, setOrder] = useState<'asc' | 'desc'>('desc');
@@ -70,6 +73,10 @@ export default function Accounts() {
   const latest = useRef(0);
 
   const badSearch = search.trim() !== '' && !/^[0-9a-fA-F]{1,40}$/.test(search.trim());
+  // Typing a name finds the contacts saved under it; picking one searches its number.
+  const nameMatches = badSearch
+    ? contacts.filter((c) => c.nickname.toLowerCase().includes(search.trim().toLowerCase())).slice(0, 8)
+    : [];
 
   // Wait for a pause in typing before asking the node.
   useEffect(() => {
@@ -163,12 +170,27 @@ export default function Accounts() {
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Find by account ID"
-            aria-label="Find by account ID"
+            placeholder="Find by name or account number"
+            aria-label="Find by name or account number"
             spellCheck={false}
             className="w-full px-3 py-2 bg-bg border border-border rounded-lg text-sm text-white font-mono placeholder:font-sans placeholder:text-muted/60 focus:outline-none focus:border-teal"
           />
-          {badSearch && <p className="text-xs text-red mt-1">An account ID only has the numbers 0-9 and the letters a-f.</p>}
+          {badSearch && nameMatches.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 mt-1.5" aria-label="Your contacts">
+              {nameMatches.map((c) => (
+                <button
+                  key={c.id}
+                  onClick={() => setSearch(c.accountId)}
+                  className="px-2.5 py-1 rounded-full text-xs bg-teal/10 text-teal border border-teal/30 hover:bg-teal/20"
+                >
+                  {c.nickname}
+                </button>
+              ))}
+            </div>
+          )}
+          {badSearch && nameMatches.length === 0 && (
+            <p className="text-xs text-red mt-1">No contact has that name, and an account number only has the numbers 0-9 and the letters a-f.</p>
+          )}
         </div>
         <div className="flex items-center gap-1 bg-panel border border-border rounded-lg p-1" role="group" aria-label="Sort by">
           <span className="hidden sm:inline text-xs text-muted px-2 whitespace-nowrap">Sort by</span>
@@ -207,7 +229,8 @@ export default function Accounts() {
                 <li key={a.id} className="bg-panel border border-border rounded-lg p-4" data-testid="account-row">
                   <div className="flex flex-col md:flex-row md:items-start gap-3">
                     <div className="min-w-0 flex-1">
-                      <div className="font-mono text-sm text-white break-all">{a.id}</div>
+                      {!isMe && nameOf(a.id) && <div className="text-base font-semibold text-white break-words">{nameOf(a.id)}</div>}
+                      <div className={`font-mono break-all ${!isMe && nameOf(a.id) ? 'text-xs text-muted' : 'text-sm text-white'}`}>{a.id}</div>
                       <div className="flex flex-wrap gap-1.5 mt-2 text-xs">
                         {isMe && <span className="px-2 py-0.5 rounded bg-gold/15 text-gold">You</span>}
                         {!a.isActive && <span className="px-2 py-0.5 rounded bg-red/15 text-red">Closed by the court</span>}
@@ -233,6 +256,7 @@ export default function Accounts() {
                     </div>
                   </div>
                   <div className="flex flex-wrap gap-2 mt-3">
+                    {!isMe && <NameEditor id={a.id} current={nameOf(a.id)} />}
                     <button
                       onClick={() => copyId(a.id)}
                       className="px-3 py-1.5 rounded-md text-xs border border-border text-muted hover:text-white transition-colors"
@@ -263,6 +287,59 @@ export default function Accounts() {
           )}
         </>
       )}
+    </div>
+  );
+}
+
+/**
+ * Name an account, or rename it. The name goes into your contacts, so the
+ * wallet shows it too when it uses the same account. Only you see it.
+ */
+function NameEditor({ id, current }: { id: string; current: string | undefined }) {
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  if (!open) {
+    return (
+      <button
+        onClick={() => { setOpen(true); setName(current ?? ''); setError(''); }}
+        className="px-3 py-1.5 rounded-md text-xs border border-border text-muted hover:text-white transition-colors"
+      >
+        {current ? 'Rename' : 'Name it'}
+      </button>
+    );
+  }
+
+  async function save() {
+    setBusy(true);
+    const out = await nameAccount(id, name);
+    setBusy(false);
+    if (out.ok) setOpen(false);
+    else setError(out.message);
+  }
+
+  return (
+    <div className="w-full space-y-1">
+      <div className="flex gap-2">
+        <input
+          value={name}
+          onChange={(e) => { setName(e.target.value); setError(''); }}
+          onKeyDown={(e) => { if (e.key === 'Enter') void save(); if (e.key === 'Escape') setOpen(false); }}
+          placeholder="Name, e.g. Sarah"
+          aria-label="Name for this account"
+          maxLength={NAME_MAX}
+          autoFocus
+          className="flex-1 min-w-0 px-3 py-1.5 bg-bg border border-border rounded-md text-sm text-white focus:outline-none focus:border-teal"
+        />
+        <button onClick={() => void save()} disabled={busy} className="px-3 py-1.5 rounded-md text-xs bg-teal/15 text-teal disabled:opacity-50">
+          {busy ? 'Saving…' : 'Save'}
+        </button>
+        <button onClick={() => setOpen(false)} className="px-2 py-1.5 text-xs text-muted">Cancel</button>
+      </div>
+      {error && <p className="text-xs text-red">{error}</p>}
+      <p className="text-[11px] text-muted">Only you see this name. It is saved in your contacts.</p>
     </div>
   );
 }

@@ -15,6 +15,7 @@
 // nothing has to be stored on this device in between.
 
 import { useEffect, useState, useCallback, useRef, type ChangeEvent, type RefObject } from 'react';
+import { AccountLabel } from '../components/AccountLabel';
 import { Link, useParams } from 'react-router-dom';
 import { loadMinerWallet } from '../lib/keys';
 import { api, getChainDomain, revealVote, sealVote, type CaseHeader, type CaseArgument, type JurorRow } from '../lib/api';
@@ -311,7 +312,7 @@ function IdRow({ label, id, you }: { label: string; id: string; you?: boolean })
         {label}
         {you && <span className="text-teal"> (you)</span>}
       </div>
-      <div className="font-mono text-white break-all">{id}</div>
+      {you ? <div className="font-mono text-white break-all">{id}</div> : <AccountLabel id={id} />}
     </div>
   );
 }

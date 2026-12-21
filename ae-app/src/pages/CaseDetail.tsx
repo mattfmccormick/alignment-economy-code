@@ -12,6 +12,7 @@
 // the block lands.
 
 import { useEffect, useState, useCallback, useRef, type ChangeEvent, type RefObject } from 'react';
+import { useContacts } from '../lib/contacts';
 import { useParams } from 'react-router-dom';
 import { loadWallet } from '../lib/keys';
 import { api } from '../lib/api';
@@ -277,12 +278,15 @@ function CaseSummary({ c, me, progress }: { c: CourtCaseData; me: string; progre
 }
 
 function IdRow({ label, id, you }: { label: string; id: string; you?: boolean }) {
+  const { nameOf } = useContacts();
+  const name = you ? undefined : nameOf(id);
   return (
     <div>
       <div className="text-gray-500 mb-0.5">
         {label}
         {you && <span className="text-teal"> (you)</span>}
       </div>
+      {name && <div className="text-white text-sm">{name}</div>}
       <div className="font-mono text-gray-300 break-all">{id}</div>
     </div>
   );

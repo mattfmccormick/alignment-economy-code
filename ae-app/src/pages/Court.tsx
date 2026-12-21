@@ -1,4 +1,5 @@
 import { useEffect, useState, useCallback } from 'react';
+import { AccountName } from '../components/AccountName';
 import { Link } from 'react-router-dom';
 import { loadWallet } from '../lib/keys';
 import { api } from '../lib/api';
@@ -121,9 +122,7 @@ export function Court() {
                 </p>
                 <div className="text-xs">
                   <div className="text-gray-500 mb-0.5">{c.isDefendant ? 'Challenger' : 'Defendant'}</div>
-                  <div className="font-mono text-gray-300 break-all">
-                    {c.isDefendant ? c.challengerId : c.defendantId}
-                  </div>
+                  <AccountName id={c.isDefendant ? c.challengerId : c.defendantId} />
                 </div>
                 <CaseTracker progress={caseProgress(c.status)} compact />
                 <p className="text-xs text-gray-500">

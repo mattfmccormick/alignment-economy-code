@@ -281,6 +281,14 @@ export interface MinerStatus {
   } | null;
 }
 
+/** One saved contact, as GET /contacts/:ownerId returns it (snake_case rows). */
+export interface ContactRow {
+  id: string;
+  contact_account_id: string;
+  nickname: string;
+  is_favorite: number;
+}
+
 /** One row of GET /accounts (the All Accounts page). Balances are base-unit strings. */
 export interface AccountListRow {
   id: string;
@@ -698,6 +706,15 @@ export const api = {
   // Accounts
   getAccount: (id: string) =>
     request<ApiResponse<Account>>('GET', `/accounts/${id}`),
+
+  // Contacts: the names this account saved other accounts under (the same list
+  // the wallet shows for the same account). Private, so every call is signed.
+  getContacts: (signer: Signer) =>
+    signedRequest<ApiResponse<{ contacts: ContactRow[] }>>('GET', `/contacts/${signer.accountId}`, signer),
+  addContact: (signer: Signer, payload: { contactAccountId: string; nickname: string }) =>
+    signedRequest<ApiResponse<{ id: string; contactAccountId: string; nickname: string }>>('POST', '/contacts', signer, payload),
+  renameContact: (id: string, signer: Signer, payload: { nickname: string }) =>
+    signedRequest<ApiResponse<{ success: boolean }>>('PUT', `/contacts/${id}`, signer, payload),
 
   // Every account on the chain, a page at a time. Public, like getAccount.
   listAccounts: (query: AccountListQuery = {}) => {

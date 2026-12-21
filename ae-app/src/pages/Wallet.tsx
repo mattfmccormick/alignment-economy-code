@@ -9,8 +9,9 @@ import { chainDay, runDueRecurringTransfers, type RecurringRunResult } from '../
 import { ShareDisplay } from '../components/wallet/ShareDisplay';
 import { BalanceCard } from '../components/wallet/BalanceCard';
 import { AllocationBar } from '../components/wallet/AllocationBar';
-import { displayPoints, timeAgo, truncateId, countdown, secondsUntilDailyExpiry } from '../lib/formatting';
+import { displayPoints, timeAgo, countdown, secondsUntilDailyExpiry } from '../lib/formatting';
 import type { TransactionData, NetworkStatus } from '../lib/types';
+import { useContacts } from '../lib/contacts';
 
 /** While a payment is waiting for its block, look again this often. */
 const PENDING_REFRESH_MS = 10_000;
@@ -19,6 +20,7 @@ const RECURRING_CHECK_MS = 10 * 60_000;
 
 export function Wallet() {
   const wallet = loadWallet();
+  const { nameOf } = useContacts();
   const { account, loading, error } = useAccount(wallet?.accountId ?? null);
   const [network, setNetwork] = useState<NetworkStatus | null>(null);
   const [transactions, setTransactions] = useState<TransactionData[]>([]);
@@ -171,7 +173,7 @@ export function Wallet() {
           <p className="text-sm font-medium text-gold">A recurring transfer may not have gone out</p>
           {notSent.map((f) => (
             <p key={f.id} className="text-xs text-gray-300 mt-1">
-              {displayPoints(f.amount)} points to {truncateId(f.toId)}: {f.reason}
+              {displayPoints(f.amount)} points to {nameOf(f.toId) ?? f.toId}: {f.reason}
             </p>
           ))}
           <p className="text-xs text-gray-400 mt-1">
@@ -220,6 +222,8 @@ export function Wallet() {
                 overstate what landed in their balance. */}
             {transactions.map((tx) => {
               const outgoing = tx.from === wallet.accountId;
+              const other = outgoing ? tx.to : tx.from;
+              const otherName = nameOf(other);
               return (
                 <Link
                   key={tx.id}
@@ -229,12 +233,10 @@ export function Wallet() {
                   <div className="min-w-0">
                     <p className="text-sm text-white">
                       {outgoing ? 'Sent' : 'Received'}
-                      <span className="text-gray-500">
-                        {' · '}
-                        {truncateId(outgoing ? tx.to : tx.from)}
-                      </span>
+                      {otherName && <span className="text-gray-300">{outgoing ? ' to ' : ' from '}{otherName}</span>}
                       {tx.blockNumber === null && <PendingLabel />}
                     </p>
+                    {!otherName && <p className="text-[10px] text-gray-500 font-mono break-all">{other}</p>}
                     <p className="text-xs text-gray-500">
                       {tx.blockNumber === null ? 'Waiting for the next block' : timeAgo(tx.timestamp)}
                     </p>

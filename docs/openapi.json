@@ -3340,7 +3340,8 @@
                       }
                     },
                     "required": [
-                      "contactAccountId"
+                      "contactAccountId",
+                      "nickname"
                     ],
                     "additionalProperties": false
                   }

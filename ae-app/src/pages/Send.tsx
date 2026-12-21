@@ -1,21 +1,15 @@
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useState, useEffect } from 'react';
 import { loadWallet } from '../lib/keys';
 import { useAccount } from '../hooks/useAccount';
 import { api, getChainDomain, resetNetworkId } from '../lib/api';
 import { getChain, pendingPaymentText } from '../lib/chain';
 import { signTransaction } from '../lib/crypto';
-import { displayPoints, truncateId, toBaseUnits, pointTypeLabel } from '../lib/formatting';
+import { displayPoints, toBaseUnits, pointTypeLabel } from '../lib/formatting';
 import type { AccountSearchResult } from '../lib/types';
+import { accountIdProblem, addContact, nameProblem, NAME_MAX, useContacts, type Contact } from '../lib/contacts';
 
 type Tab = 'contacts' | 'search' | 'recent';
-
-interface Contact {
-  id: string;
-  contactAccountId: string;
-  nickname: string;
-  isFavorite: boolean;
-}
 
 interface Recipient {
   accountId: string;
@@ -42,10 +36,13 @@ export function Send() {
   const [offerSaveContact, setOfferSaveContact] = useState<string | null>(null);
   const [contactNickname, setContactNickname] = useState('');
   const [savingContact, setSavingContact] = useState(false);
+  const [saveContactError, setSaveContactError] = useState('');
 
-  // Contact list
-  const [contacts, setContacts] = useState<Contact[]>([]);
-  const [loadingContacts, setLoadingContacts] = useState(false);
+  // Your contacts (lib/contacts.ts): the names you saved people under.
+  const { contacts, loaded: contactsLoaded, nameOf } = useContacts();
+  const loadingContacts = !contactsLoaded;
+  const [directId, setDirectId] = useState('');
+  const [directError, setDirectError] = useState('');
 
   // Search
   const [searchQuery, setSearchQuery] = useState('');
@@ -57,29 +54,16 @@ export function Send() {
 
   useEffect(() => {
     if (!wallet?.accountId) return;
-    loadContacts();
     loadRecent();
   }, [wallet?.accountId]);
 
-  async function loadContacts() {
-    if (!wallet?.accountId) return;
-    setLoadingContacts(true);
-    try {
-      const res = await api.getContacts(wallet);
-      if (res.success && res.data) {
-        // Map the route's snake_case rows to the camelCase shape the UI uses.
-        setContacts(
-          (res.data.contacts ?? []).map((c) => ({
-            id: c.id,
-            contactAccountId: c.contact_account_id,
-            nickname: c.nickname,
-            isFavorite: c.is_favorite === 1,
-          })),
-        );
-      }
-    } catch { /* ignore */ }
-    setLoadingContacts(false);
-  }
+  // /send?to=<account number> (from a contact's Send button) starts with that
+  // person picked.
+  const [searchParams] = useSearchParams();
+  useEffect(() => {
+    const to = (searchParams.get('to') ?? '').trim().toLowerCase();
+    if (to && !accountIdProblem(to)) setRecipient({ accountId: to });
+  }, [searchParams]);
 
   async function loadRecent() {
     if (!wallet?.accountId) return;
@@ -100,11 +84,21 @@ export function Send() {
     } catch { /* ignore */ }
   }
 
+  // Contacts whose name or number matches what is typed, shown above the
+  // number search (which needs 3 characters).
+  const q = searchQuery.trim().toLowerCase();
+  const contactMatches = q
+    ? contacts.filter((c) => c.nickname.toLowerCase().includes(q) || c.accountId.startsWith(q))
+    : [];
+
   async function handleSearch() {
-    if (searchQuery.length < 3) return;
+    if (searchQuery.length < 3 || !/^[0-9a-fA-F]+$/.test(searchQuery.trim())) {
+      setSearchResults([]);
+      return;
+    }
     setSearching(true);
     try {
-      const res = await api.searchAccounts(searchQuery);
+      const res = await api.searchAccounts(searchQuery.trim().toLowerCase());
       if (res.success && res.data) {
         setSearchResults(res.data.accounts ?? []);
       }
@@ -204,7 +198,7 @@ export function Send() {
         // carrying it commits, a few seconds later. Saying "Sent" over an
         // unchanged balance reads as a bug, and the correction arrives on its
         // own when the balance:updated event fires at commit.
-        const amountText = `${amountNum.toFixed(2)} ${pointTypeLabel(pointType).toLowerCase()} points to ${truncateId(to)}`;
+        const amountText = `${amountNum.toFixed(2)} ${pointTypeLabel(pointType).toLowerCase()} points to ${nameOf(to) ?? to}`;
         setResult({
           success: true,
           message: res.data.pending
@@ -214,9 +208,10 @@ export function Send() {
         // Offer to save them, unless they are already a contact. Sending is
         // the moment you know you want to keep an address — asking later means
         // retyping a 40-character hex id from memory.
-        if (!contacts.some((c) => c.contactAccountId === to)) {
+        if (!nameOf(to)) {
           setOfferSaveContact(to);
           setContactNickname('');
+          setSaveContactError('');
         }
         setAmount('');
         setMemo('');
@@ -237,31 +232,55 @@ export function Send() {
 
   async function saveAsContact() {
     if (!wallet?.accountId || !wallet.privateKey || !offerSaveContact) return;
+    // A contact is a name: an unnamed one is just the account number again.
+    const problem = nameProblem(contactNickname);
+    if (problem) { setSaveContactError(problem); return; }
     setSavingContact(true);
-    try {
-      const payload = {
-        contactAccountId: offerSaveContact,
-        // A nickname is the entire point — an unnamed contact is just the hex
-        // id again. Falls back to a short label rather than an empty string so
-        // the contacts list never shows a blank row.
-        nickname: contactNickname.trim() || `Saved ${truncateId(offerSaveContact)}`,
-      };
-      const res = await api.addContact(wallet, payload);
-      if (res.success) {
-        setOfferSaveContact(null);
-        // Reload so a second send to the same person does not re-offer.
-        const list = await api.getContacts(wallet);
-        if (list.success) setContacts(list.data.contacts as unknown as Contact[]);
-      }
-    } catch {
-      // Saving a contact is a convenience on top of a payment that already
-      // succeeded. Failing quietly is right — do not stain a successful send
-      // with an error about an address book.
-      setOfferSaveContact(null);
-    } finally {
-      setSavingContact(false);
-    }
+    // Saving a contact sits on top of a payment that already went through, so
+    // a problem here is shown next to the name box and never as a failed send.
+    const out = await addContact(wallet, offerSaveContact, contactNickname);
+    setSavingContact(false);
+    if (out.ok) setOfferSaveContact(null);
+    else setSaveContactError(out.message);
   }
+
+  // Save-the-recipient prompt, shown after a successful send to someone not
+  // already saved. Sending is the moment a person knows they want to keep an
+  // address; asking later means retyping 40 characters they no longer have
+  // in front of them. A successful send goes back to the pick-a-person
+  // screen, so the prompt is drawn there as well as on the send form (it used
+  // to sit on the send form only, and so never showed).
+  const savePrompt = offerSaveContact && (
+          <div className="bg-navy rounded-xl p-3 border border-navy-light space-y-2">
+            <p className="text-xs text-gray-300">Save this account to your contacts?</p>
+            <p className="text-[11px] text-gray-500 font-mono break-all">{offerSaveContact}</p>
+            <input
+              value={contactNickname}
+              onChange={(e) => { setContactNickname(e.target.value); setSaveContactError(''); }}
+              onKeyDown={(e) => { if (e.key === 'Enter') void saveAsContact(); }}
+              placeholder="Name, e.g. Sarah"
+              aria-label="Contact name"
+              maxLength={NAME_MAX}
+              className="w-full bg-navy-light border border-navy-light rounded-lg px-3 py-2 text-sm text-white placeholder-gray-600 focus:border-teal focus:outline-none"
+            />
+            {saveContactError && <p className="text-xs text-red-400">{saveContactError}</p>}
+            <div className="flex gap-2">
+              <button
+                onClick={() => setOfferSaveContact(null)}
+                className="flex-1 py-2 rounded-lg border border-navy-light text-xs text-gray-400"
+              >
+                Not now
+              </button>
+              <button
+                onClick={saveAsContact}
+                disabled={savingContact}
+                className="flex-1 py-2 rounded-lg bg-teal/20 text-teal text-xs disabled:opacity-50"
+              >
+                {savingContact ? 'Saving…' : 'Save contact'}
+              </button>
+            </div>
+          </div>
+        );
 
   function selectRecipient(r: Recipient) {
     setRecipient(r);
@@ -279,12 +298,12 @@ export function Send() {
 
         {/* Recipient display */}
         <div className="bg-navy rounded-xl p-3 border border-navy-light flex items-center gap-3">
-          <div className="w-10 h-10 rounded-full bg-teal/20 flex items-center justify-center text-teal font-medium">
-            {(recipient.nickname || recipient.accountId).charAt(0).toUpperCase()}
+          <div className="w-10 h-10 rounded-full bg-teal/20 flex items-center justify-center text-teal font-medium shrink-0">
+            {(nameOf(recipient.accountId) || recipient.accountId).charAt(0).toUpperCase()}
           </div>
           <div className="flex-1 min-w-0">
-            {recipient.nickname && <p className="text-sm text-white font-medium">{recipient.nickname}</p>}
-            <p className="text-xs text-gray-400 font-mono truncate">{truncateId(recipient.accountId)}</p>
+            {nameOf(recipient.accountId) && <p className="text-sm text-white font-medium">{nameOf(recipient.accountId)}</p>}
+            <p className="text-xs text-gray-400 font-mono break-all">{recipient.accountId}</p>
           </div>
           <button onClick={() => setRecipient(null)} className="text-xs text-gray-500 hover:text-gray-300">Change</button>
         </div>
@@ -436,38 +455,7 @@ export function Send() {
           </div>
         )}
 
-        {/* Save-the-recipient prompt, shown only after a successful send to
-            someone not already saved. Sending is the moment a person knows they
-            want to keep an address; asking later means retyping 40 hex
-            characters they no longer have in front of them. */}
-        {offerSaveContact && (
-          <div className="bg-navy rounded-xl p-3 border border-navy-light space-y-2">
-            <p className="text-xs text-gray-300">
-              Save {truncateId(offerSaveContact)} to contacts?
-            </p>
-            <input
-              value={contactNickname}
-              onChange={(e) => setContactNickname(e.target.value)}
-              placeholder="Name (optional)"
-              className="w-full bg-navy-light border border-navy-light rounded-lg px-3 py-2 text-sm text-white placeholder-gray-600 focus:border-teal focus:outline-none"
-            />
-            <div className="flex gap-2">
-              <button
-                onClick={() => setOfferSaveContact(null)}
-                className="flex-1 py-2 rounded-lg border border-navy-light text-xs text-gray-400"
-              >
-                Not now
-              </button>
-              <button
-                onClick={saveAsContact}
-                disabled={savingContact}
-                className="flex-1 py-2 rounded-lg bg-teal/20 text-teal text-xs disabled:opacity-50"
-              >
-                {savingContact ? 'Saving…' : 'Save contact'}
-              </button>
-            </div>
-          </div>
-        )}
+        {savePrompt}
       </div>
     );
   }
@@ -504,18 +492,21 @@ export function Send() {
               <div className="w-6 h-6 border-2 border-teal border-t-transparent rounded-full animate-spin" />
             </div>
           ) : contacts.length === 0 ? (
-            <div className="text-center py-8">
-              <p className="text-gray-500 text-sm mb-2">No contacts yet</p>
-              <p className="text-gray-600 text-xs">Search for users or add contacts from the More menu</p>
+            <div className="text-center py-8 space-y-3">
+              <p className="text-gray-400 text-sm">No contacts yet</p>
+              <p className="text-gray-500 text-xs max-w-xs mx-auto">
+                Like the contacts on your phone: someone gives you their account number and you save it under a name you choose.
+              </p>
+              <Link to="/contacts" className="inline-block px-4 py-2 rounded-lg bg-teal/20 text-teal text-sm">+ Add a contact</Link>
             </div>
           ) : (
             <>
               {/* Favorites first */}
               {contacts.filter(c => c.isFavorite).map((c) => (
-                <ContactRow key={c.id} contact={c} onSelect={() => selectRecipient({ accountId: c.contactAccountId, nickname: c.nickname })} />
+                <ContactRow key={c.id} contact={c} onSelect={() => selectRecipient({ accountId: c.accountId, nickname: c.nickname })} />
               ))}
               {contacts.filter(c => !c.isFavorite).map((c) => (
-                <ContactRow key={c.id} contact={c} onSelect={() => selectRecipient({ accountId: c.contactAccountId, nickname: c.nickname })} />
+                <ContactRow key={c.id} contact={c} onSelect={() => selectRecipient({ accountId: c.accountId, nickname: c.nickname })} />
               ))}
             </>
           )}
@@ -528,53 +519,67 @@ export function Send() {
           <input
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search by account ID (3+ characters)"
+            placeholder="Search by name or account number"
+            aria-label="Search by name or account number"
             className="w-full bg-navy border border-navy-light rounded-xl px-4 py-3 text-white text-sm placeholder-gray-600 focus:border-teal focus:outline-none"
           />
+          {contactMatches.length > 0 && (
+            <div className="space-y-2">
+              <p className="text-xs text-gray-500 uppercase tracking-wider">Your contacts</p>
+              {contactMatches.map((c) => (
+                <ContactRow key={c.id} contact={c} onSelect={() => selectRecipient({ accountId: c.accountId, nickname: c.nickname })} />
+              ))}
+            </div>
+          )}
           {searching && (
             <div className="flex justify-center py-4">
               <div className="w-6 h-6 border-2 border-teal border-t-transparent rounded-full animate-spin" />
             </div>
           )}
-          {searchResults.map((acc) => (
+          {searchResults.filter((acc) => !nameOf(acc.id)).map((acc) => (
             <button
               key={acc.id}
               onClick={() => selectRecipient({ accountId: acc.id })}
               className="w-full bg-navy rounded-xl p-3 border border-navy-light hover:border-teal/50 transition-colors flex items-center gap-3 text-left"
             >
-              <div className="w-10 h-10 rounded-full bg-navy-light flex items-center justify-center text-gray-400 text-sm font-mono">
+              <div className="w-10 h-10 rounded-full bg-navy-light flex items-center justify-center text-gray-400 text-sm font-mono shrink-0">
                 {acc.id.slice(0, 2)}
               </div>
               <div className="flex-1 min-w-0">
-                <p className="text-sm text-white font-mono truncate">{truncateId(acc.id)}</p>
+                <p className="text-xs text-white font-mono break-all">{acc.id}</p>
                 <p className="text-xs text-gray-500">{acc.percent_human ?? 0}% human</p>
               </div>
               <span className="text-xs text-teal">Select</span>
             </button>
           ))}
-          {searchQuery.length >= 3 && !searching && searchResults.length === 0 && (
+          {searchQuery.length >= 3 && !searching && searchResults.length === 0 && contactMatches.length === 0 && (
             <p className="text-gray-500 text-sm text-center py-4">No accounts found</p>
           )}
 
           {/* Manual entry option */}
           <div className="border-t border-navy-light pt-3">
-            <p className="text-xs text-gray-500 mb-2">Or enter an account ID directly:</p>
+            <p className="text-xs text-gray-500 mb-2">Or paste their full account number:</p>
             <div className="flex gap-2">
               <input
-                id="directAccountId"
-                placeholder="Paste account ID"
-                className="flex-1 bg-navy border border-navy-light rounded-xl px-4 py-2.5 text-white text-sm font-mono placeholder-gray-600 focus:border-teal focus:outline-none"
+                value={directId}
+                onChange={(e) => { setDirectId(e.target.value); setDirectError(''); }}
+                placeholder="Paste account number"
+                aria-label="Account number"
+                spellCheck={false}
+                className="flex-1 min-w-0 bg-navy border border-navy-light rounded-xl px-4 py-2.5 text-white text-sm font-mono placeholder-gray-600 focus:border-teal focus:outline-none"
               />
               <button
                 onClick={() => {
-                  const el = document.getElementById('directAccountId') as HTMLInputElement;
-                  if (el?.value.trim()) selectRecipient({ accountId: el.value.trim() });
+                  const problem = accountIdProblem(directId);
+                  if (problem) { setDirectError(problem); return; }
+                  selectRecipient({ accountId: directId.trim().toLowerCase() });
                 }}
                 className="px-4 py-2.5 bg-teal text-white rounded-xl text-sm hover:bg-teal-dark transition-colors"
               >
                 Go
               </button>
             </div>
+            {directError && <p className="text-xs text-red-400 mt-1">{directError}</p>}
           </div>
         </div>
       )}
@@ -591,11 +596,12 @@ export function Send() {
                 onClick={() => selectRecipient(r)}
                 className="w-full bg-navy rounded-xl p-3 border border-navy-light hover:border-teal/50 transition-colors flex items-center gap-3 text-left"
               >
-                <div className="w-10 h-10 rounded-full bg-navy-light flex items-center justify-center text-gray-400 text-sm font-mono">
-                  {r.accountId.slice(0, 2)}
+                <div className="w-10 h-10 rounded-full bg-navy-light flex items-center justify-center text-gray-400 text-sm font-mono shrink-0">
+                  {nameOf(r.accountId) ? nameOf(r.accountId)!.charAt(0).toUpperCase() : r.accountId.slice(0, 2)}
                 </div>
                 <div className="flex-1 min-w-0">
-                  <p className="text-sm text-white font-mono truncate">{truncateId(r.accountId)}</p>
+                  {nameOf(r.accountId) && <p className="text-sm text-white font-medium">{nameOf(r.accountId)}</p>}
+                  <p className={`font-mono break-all ${nameOf(r.accountId) ? 'text-[10px] text-gray-500' : 'text-xs text-white'}`}>{r.accountId}</p>
                 </div>
                 <span className="text-xs text-teal">Send</span>
               </button>
@@ -609,6 +615,7 @@ export function Send() {
           {result.message}
         </div>
       )}
+      {savePrompt}
     </div>
   );
 }
@@ -619,7 +626,7 @@ function ContactRow({ contact, onSelect }: { contact: Contact; onSelect: () => v
       onClick={onSelect}
       className="w-full bg-navy rounded-xl p-3 border border-navy-light hover:border-teal/50 transition-colors flex items-center gap-3 text-left"
     >
-      <div className="w-10 h-10 rounded-full bg-teal/20 flex items-center justify-center text-teal font-medium">
+      <div className="w-10 h-10 rounded-full bg-teal/20 flex items-center justify-center text-teal font-medium shrink-0">
         {contact.nickname.charAt(0).toUpperCase()}
       </div>
       <div className="flex-1 min-w-0">
@@ -627,7 +634,7 @@ function ContactRow({ contact, onSelect }: { contact: Contact; onSelect: () => v
           <p className="text-sm text-white font-medium">{contact.nickname}</p>
           {contact.isFavorite && <span className="text-gold text-xs">&#9733;</span>}
         </div>
-        <p className="text-xs text-gray-500 font-mono truncate">{truncateId(contact.contactAccountId)}</p>
+        <p className="text-[10px] text-gray-500 font-mono break-all">{contact.accountId}</p>
       </div>
       <span className="text-xs text-teal">Send</span>
     </button>

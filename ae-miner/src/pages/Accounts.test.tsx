@@ -2,7 +2,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import Accounts from './Accounts';
-import { api, type AccountListRow } from '../lib/api';
+import { api, type AccountListRow, type ContactRow } from '../lib/api';
+import { resetContactsForTest } from '../lib/contacts';
 
 // The All Accounts page lists every account so miners can spot ones that are
 // not real people and take them to court. These tests pin what each row shows,
@@ -14,7 +15,18 @@ vi.mock('../lib/keys', () => ({
 }));
 
 vi.mock('../lib/api', () => ({
-  api: { listAccounts: vi.fn() },
+  api: { listAccounts: vi.fn(), getContacts: vi.fn(), addContact: vi.fn(), renameContact: vi.fn() },
+  ApiError: class ApiError extends Error {
+    status: number;
+    code?: string;
+    error?: Record<string, unknown>;
+    constructor(message: string, status: number, code?: string, error?: Record<string, unknown>) {
+      super(message);
+      this.status = status;
+      this.code = code;
+      this.error = error;
+    }
+  },
 }));
 
 const mockApi = vi.mocked(api);
@@ -45,8 +57,13 @@ function answer(accounts: AccountListRow[], total = accounts.length) {
   return { success: true, data: { accounts, total, page: 1, limit: 50 } };
 }
 
+let saved: ContactRow[] = [];
+
 beforeEach(() => {
   vi.clearAllMocks();
+  resetContactsForTest();
+  saved = [];
+  mockApi.getContacts.mockImplementation(async () => ({ success: true, data: { contacts: saved } }));
   mockApi.listAccounts.mockImplementation(async (query = {}) =>
     // limit 1 is the count for a filter button; the rest is the list itself.
     query.limit === 1 ? answer([], query.filter === 'unverified' ? 1 : 4) : answer([me, fake, closed, accused]),
@@ -125,9 +142,50 @@ describe('All Accounts page', () => {
   it('refuses a search that cannot be an account ID instead of sending it', async () => {
     renderPage();
     await screen.findAllByTestId('account-row');
-    fireEvent.change(screen.getByLabelText('Find by account ID'), { target: { value: 'not an id' } });
+    fireEvent.change(screen.getByLabelText('Find by name or account number'), { target: { value: 'not an id' } });
     expect(screen.getByText(/only has the numbers 0-9 and the letters a-f/)).toBeTruthy();
     await new Promise((r) => setTimeout(r, 400));
     expect(mockApi.listAccounts.mock.calls.every((c) => !c[0]?.q)).toBe(true);
+  });
+
+  // Names are your contacts, the same list the wallet keeps: naming an
+  // account here is how a miner labels the ones they know, and finds them again.
+  it('names an account in place, shows the name over the full number, and finds it by name', async () => {
+    mockApi.addContact.mockImplementation(async (_signer, payload) => {
+      saved = [{ id: 'k1', contact_account_id: payload.contactAccountId, nickname: payload.nickname, is_favorite: 0 }];
+      return { success: true, data: { id: 'k1', ...payload } };
+    });
+    renderPage();
+    const theirs = (await screen.findAllByTestId('account-row'))[1];
+    // Your own account has nothing to name.
+    expect(within((await screen.findAllByTestId('account-row'))[0]).queryByRole('button', { name: 'Name it' })).toBeNull();
+
+    fireEvent.click(within(theirs).getByRole('button', { name: 'Name it' }));
+    fireEvent.change(within(theirs).getByLabelText('Name for this account'), { target: { value: 'Test account 1' } });
+    fireEvent.click(within(theirs).getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(within(screen.getAllByTestId('account-row')[1]).getByText('Test account 1')).toBeTruthy());
+    expect(mockApi.addContact.mock.calls[0][1]).toEqual({ contactAccountId: 'b'.repeat(40), nickname: 'Test account 1' });
+    expect(within(screen.getAllByTestId('account-row')[1]).getByText('b'.repeat(40))).toBeTruthy();
+    expect(within(screen.getAllByTestId('account-row')[1]).getByRole('button', { name: 'Rename' })).toBeTruthy();
+
+    // Typing the name offers the contact; picking it searches its number.
+    fireEvent.change(screen.getByLabelText('Find by name or account number'), { target: { value: 'test acc' } });
+    fireEvent.click(within(screen.getByLabelText('Your contacts')).getByRole('button', { name: 'Test account 1' }));
+    await waitFor(() => expect(mockApi.listAccounts.mock.calls.some((c) => c[0]?.q === 'b'.repeat(40))).toBe(true));
+  });
+
+  it('says why a name was not saved', async () => {
+    const { ApiError } = await import('../lib/api');
+    mockApi.addContact.mockRejectedValue(new ApiError('409', 409, 'CONTACT_EXISTS', { code: 'CONTACT_EXISTS', message: 'Already in your contacts as Sam' }));
+    renderPage();
+    const theirs = (await screen.findAllByTestId('account-row'))[1];
+    fireEvent.click(within(theirs).getByRole('button', { name: 'Name it' }));
+    fireEvent.click(within(theirs).getByRole('button', { name: 'Save' }));
+    expect(await within(theirs).findByText('Give them a name')).toBeTruthy();
+    expect(mockApi.addContact).not.toHaveBeenCalled();
+    fireEvent.change(within(theirs).getByLabelText('Name for this account'), { target: { value: 'Sam' } });
+    fireEvent.click(within(theirs).getByRole('button', { name: 'Save' }));
+    expect(await within(theirs).findByText('Already in your contacts as Sam')).toBeTruthy();
   });
 });

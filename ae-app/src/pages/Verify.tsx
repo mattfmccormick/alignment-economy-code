@@ -5,7 +5,8 @@ import { api, getChainDomain } from '../lib/api';
 import type { CallMessage, EvidenceFile, MyEvidence, PanelSummary, VouchData } from '../lib/types';
 import { signVouchCreate, signVouchWithdraw, signPanelCreate, signPanelWithdraw } from '../lib/crypto';
 import { wsClient } from '../lib/websocket';
-import { truncateId, displayPoints } from '../lib/formatting';
+import { displayPoints } from '../lib/formatting';
+import { AccountName, NameText } from '../components/AccountName';
 
 type Modal = null | 'request-vouch' | 'submit-evidence';
 
@@ -612,7 +613,7 @@ export function Verify() {
             {incomingRequests.map(req => (
               <div key={req.id} className="bg-navy rounded-xl p-3 border border-navy-light">
                 <div className="flex items-center justify-between mb-2">
-                  <p className="text-sm text-white font-mono">{truncateId(req.fromId)}</p>
+                  <AccountName id={req.fromId} />
                   <span className={`text-xs px-2 py-0.5 rounded-full ${
                     req.status === 'pending' ? 'bg-gold/20 text-gold' : req.status === 'accepted' ? 'bg-green-900/30 text-green-400' : 'bg-red-900/30 text-red-400'
                   }`}>
@@ -684,7 +685,7 @@ export function Verify() {
             {outgoingRequests.map(req => (
               <div key={req.id} className="bg-navy rounded-xl p-3 border border-navy-light flex items-center justify-between">
                 <div>
-                  <p className="text-sm text-white font-mono">{truncateId(req.toId)}</p>
+                  <AccountName id={req.toId} />
                   {req.message && <p className="text-xs text-gray-500 mt-0.5">{req.message}</p>}
                 </div>
                 <span className={`text-xs px-2 py-0.5 rounded-full ${
@@ -705,7 +706,7 @@ export function Verify() {
           <div className="space-y-2">
             {receivedVouches.map((v, i) => (
               <div key={i} className="bg-navy rounded-xl p-3 border border-navy-light flex items-center justify-between">
-                <p className="text-sm text-white font-mono">{truncateId(v.voucherId)}</p>
+                <AccountName id={v.voucherId} />
                 <div className="text-right">
                   <p className="text-xs text-gray-400 tabular-nums">{v.stakedPercentage ?? '--'}%</p>
                   <p className="text-[11px] text-gray-500 tabular-nums">{displayPoints(String(v.stakeAmount))} pts</p>
@@ -724,7 +725,7 @@ export function Verify() {
             {givenVouches.map((v, i) => (
               <div key={i} className="bg-navy rounded-xl p-3 border border-navy-light">
                 <div className="flex items-center justify-between">
-                  <p className="text-sm text-white font-mono">{truncateId(v.vouchedId)}</p>
+                  <AccountName id={v.vouchedId} />
                   <div className="text-right">
                     <p className="text-xs text-gray-400 tabular-nums">{v.stakedPercentage ?? '--'}%</p>
                     <p className="text-[11px] text-gray-500 tabular-nums">{displayPoints(String(v.stakeAmount))} pts</p>
@@ -739,7 +740,7 @@ export function Verify() {
                         spend at all. */}
                     <p className="text-xs text-red-400">
                       Taking back your {displayPoints(String(v.stakeAmount))} points drops{' '}
-                      {truncateId(v.vouchedId)}'s human score by {v.stakedPercentage ?? 0} points
+                      <NameText id={v.vouchedId} />'s human score by {v.stakedPercentage ?? 0} points
                       right away. They may not be able to spend afterwards.
                     </p>
                     <div className="flex gap-2 mt-2">

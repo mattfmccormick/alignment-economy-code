@@ -104,9 +104,12 @@ export const respondVouchRequest = z.object({
   status: z.enum(['accepted', 'declined']),
 });
 
+// Like a phone contact: an account number saved under a name you choose. The
+// route trims the name and answers each problem (blank, over 40 characters,
+// an unshowable character) in words the apps show as they are.
 export const createContact = z.object({
   contactAccountId: z.string().min(1),
-  nickname: z.string().optional(),
+  nickname: z.string({ error: 'Give the contact a name' }),
 });
 
 export const createRecurring = z.object({

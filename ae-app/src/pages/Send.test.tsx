@@ -1,15 +1,20 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { Send } from './Send';
 import { api } from '../lib/api';
 import { toBaseUnits } from '../lib/formatting';
 import type { TransactionData } from '../lib/types';
+import { resetContactsForTest } from '../lib/contacts';
+
+// A real account number has 40 characters, 0-9 and a-f; the page refuses anything else.
+const RECIPIENT = 'ab'.repeat(20);
 
 // A complete TransactionData so the mocked sendTransaction return satisfies the
 // strict typed response. The test never reads these fields; it asserts on the
 // request the app sends, not the settled row.
 const fakeTx: TransactionData = {
-  id: 'tx1', from: 'me', to: 'recipient-xyz', amount: '0', fee: '0', netAmount: '0',
+  id: 'tx1', from: 'me', to: RECIPIENT, amount: '0', fee: '0', netAmount: '0',
   pointType: 'active', isInPerson: false, recipientIsHuman: true, memo: '',
   signature: 'sig', receiverSignature: null, timestamp: 0, blockNumber: null,
 };
@@ -62,6 +67,7 @@ vi.mock('../lib/crypto', () => ({
 vi.mock('../lib/api', () => ({
   api: {
     getContacts: vi.fn(),
+    addContact: vi.fn(),
     getTransactions: vi.fn(),
     searchAccounts: vi.fn(),
     sendTransaction: vi.fn(),
@@ -78,7 +84,7 @@ const mockApi = vi.mocked(api);
 // "enter an account ID directly" path (no async list loading to wait on).
 function selectRecipientAndEnterAmount(accountId: string, amount: string) {
   fireEvent.click(screen.getByRole('button', { name: 'Search' }));
-  fireEvent.change(screen.getByPlaceholderText('Paste account ID'), {
+  fireEvent.change(screen.getByPlaceholderText('Paste account number'), {
     target: { value: accountId },
   });
   fireEvent.click(screen.getByRole('button', { name: 'Go' }));
@@ -88,6 +94,7 @@ function selectRecipientAndEnterAmount(accountId: string, amount: string) {
 describe('Send flow', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetContactsForTest();
     // Reset to a fully-verified account; the gross-up test opts into <100%.
     mockAccount.current = {
       type: 'individual', percentHuman: 100,
@@ -111,8 +118,8 @@ describe('Send flow', () => {
       data: { transaction: fakeTx, newBalance: '0' },
     });
 
-    render(<Send />);
-    selectRecipientAndEnterAmount('recipient-xyz', '12.50');
+    render(<MemoryRouter><Send /></MemoryRouter>);
+    selectRecipientAndEnterAmount(RECIPIENT, '12.50');
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
 
     await waitFor(() => expect(mockApi.sendTransaction).toHaveBeenCalledTimes(1));
@@ -126,7 +133,7 @@ describe('Send flow', () => {
     // e.g. "1250" — and critically a string, never the JS number 12.5.
     expect(arg.payload.amount).toBe(toBaseUnits(12.5));
     expect(typeof arg.payload.amount).toBe('string');
-    expect(arg.payload.to).toBe('recipient-xyz');
+    expect(arg.payload.to).toBe(RECIPIENT);
     expect(arg.payload.pointType).toBe('active');
     expect(arg.payload.isInPerson).toBe(false);
     expect(arg.accountId).toBe('me');
@@ -157,8 +164,8 @@ describe('Send flow', () => {
       data: { transaction: fakeTx, newBalance: '0' },
     });
 
-    render(<Send />);
-    selectRecipientAndEnterAmount('recipient-xyz', '12.50');
+    render(<MemoryRouter><Send /></MemoryRouter>);
+    selectRecipientAndEnterAmount(RECIPIENT, '12.50');
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
 
     await waitFor(() => expect(mockSignTransaction).toHaveBeenCalled());
@@ -175,7 +182,7 @@ describe('Send flow', () => {
     ]);
     expect(signed.recipientIsHuman).toBe(false);
     expect(signed.from).toBe('me');
-    expect(signed.to).toBe('recipient-xyz');
+    expect(signed.to).toBe(RECIPIENT);
   });
 
   // With commit-time execution the node accepts a transaction but no balance
@@ -187,8 +194,8 @@ describe('Send flow', () => {
       data: { transaction: fakeTx, newBalance: '0', pending: true },
     });
 
-    render(<Send />);
-    selectRecipientAndEnterAmount('recipient-xyz', '12.50');
+    render(<MemoryRouter><Send /></MemoryRouter>);
+    selectRecipientAndEnterAmount(RECIPIENT, '12.50');
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
 
     await waitFor(() => expect(screen.getByText(/Sending/)).toBeTruthy());
@@ -201,8 +208,8 @@ describe('Send flow', () => {
       data: { transaction: fakeTx, newBalance: '0', pending: false },
     });
 
-    render(<Send />);
-    selectRecipientAndEnterAmount('recipient-xyz', '12.50');
+    render(<MemoryRouter><Send /></MemoryRouter>);
+    selectRecipientAndEnterAmount(RECIPIENT, '12.50');
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
 
     await waitFor(() => expect(screen.getByText(/Sent 12\.50/)).toBeTruthy());
@@ -215,8 +222,8 @@ describe('Send flow', () => {
       error: { code: 'INSUFFICIENT_BALANCE', message: 'Insufficient balance' },
     });
 
-    render(<Send />);
-    selectRecipientAndEnterAmount('recipient-xyz', '999.00');
+    render(<MemoryRouter><Send /></MemoryRouter>);
+    selectRecipientAndEnterAmount(RECIPIENT, '999.00');
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
 
     // The user must see the failure, not a false success.
@@ -234,8 +241,8 @@ describe('Send flow', () => {
       data: { transaction: fakeTx, newBalance: '0' },
     });
 
-    render(<Send />);
-    selectRecipientAndEnterAmount('recipient-xyz', '20.00');
+    render(<MemoryRouter><Send /></MemoryRouter>);
+    selectRecipientAndEnterAmount(RECIPIENT, '20.00');
 
     // The preview must tell the truth: 2 pts burn to verification, recipient
     // gets 20×0.9 − 0.5% fee = 17.91, not the old (wrong) 19.90.
@@ -260,6 +267,7 @@ describe('Send flow', () => {
 describe('Send human attestation', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetContactsForTest();
     mockApi.getContacts.mockResolvedValue({ success: true, data: { contacts: [] } });
     mockApi.searchAccounts.mockResolvedValue({ success: true, data: { accounts: [] } });
     mockApi.getTransactions.mockResolvedValue({
@@ -276,8 +284,8 @@ describe('Send human attestation', () => {
       data: { transaction: fakeTx, newBalance: '0' },
     });
 
-    render(<Send />);
-    selectRecipientAndEnterAmount('recipient-xyz', '10.00');
+    render(<MemoryRouter><Send /></MemoryRouter>);
+    selectRecipientAndEnterAmount(RECIPIENT, '10.00');
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
 
     await waitFor(() => expect(mockApi.sendTransaction).toHaveBeenCalledTimes(1));
@@ -293,8 +301,8 @@ describe('Send human attestation', () => {
       data: { transaction: fakeTx, newBalance: '0' },
     });
 
-    render(<Send />);
-    selectRecipientAndEnterAmount('recipient-xyz', '10.00');
+    render(<MemoryRouter><Send /></MemoryRouter>);
+    selectRecipientAndEnterAmount(RECIPIENT, '10.00');
     fireEvent.click(screen.getByRole('checkbox'));
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
 
@@ -305,5 +313,65 @@ describe('Send human attestation', () => {
     // If this is true but the SIGNED payload still said false, the node would
     // reject the send. The two are built from one variable for that reason.
     expect(arg.payload.recipientIsHuman).toBe(true);
+  });
+});
+
+// Contacts work like a phone's: you save a person's account number under a
+// name you choose. Sending is when you have their number in front of you, so
+// the page offers to save it then, and only with a name.
+describe('Send and contacts', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetContactsForTest();
+    mockAccount.current = {
+      type: 'individual', percentHuman: 100,
+      activeBalance: '10000000', earnedBalance: '0', isEscrowed: false,
+    };
+    mockApi.getContacts.mockResolvedValue({ success: true, data: { contacts: [] } });
+    mockApi.getTransactions.mockResolvedValue({ success: true, data: { transactions: [], total: 0, page: 1, limit: 20 } });
+    mockApi.searchAccounts.mockResolvedValue({ success: true, data: { accounts: [] } });
+  });
+  afterEach(() => cleanup());
+
+  it('refuses a pasted number that cannot be an account, and says why', () => {
+    render(<MemoryRouter><Send /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    fireEvent.change(screen.getByPlaceholderText('Paste account number'), { target: { value: 'acc_bob' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Go' }));
+    expect(screen.getByText(/only has the numbers 0-9 and the letters a-f/)).toBeTruthy();
+    expect(screen.queryByPlaceholderText('0.00')).toBeNull();
+  });
+
+  it('after a payment, saves the person under a name and their full number, and asks for the name first', async () => {
+    mockApi.sendTransaction.mockResolvedValue({ success: true, data: { transaction: fakeTx, newBalance: '0' } });
+    mockApi.addContact.mockResolvedValue({ success: true, data: { id: 'c1', ownerId: 'me', contactAccountId: RECIPIENT, nickname: 'Sarah' } });
+
+    render(<MemoryRouter><Send /></MemoryRouter>);
+    selectRecipientAndEnterAmount(RECIPIENT, '12.50');
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+
+    expect(await screen.findByText('Save this account to your contacts?')).toBeTruthy();
+    expect(screen.getByText(RECIPIENT)).toBeTruthy();
+
+    // No name, no contact: an unnamed contact is just the number again.
+    fireEvent.click(screen.getByRole('button', { name: 'Save contact' }));
+    expect(screen.getByText('Give them a name')).toBeTruthy();
+    expect(mockApi.addContact).not.toHaveBeenCalled();
+
+    // Once saved, the list is read again with the new name in it.
+    mockApi.getContacts.mockResolvedValue({
+      success: true,
+      data: { contacts: [{ id: 'c1', owner_id: 'me', contact_account_id: RECIPIENT, nickname: 'Sarah', is_favorite: 0, created_at: 0, public_key: '', percent_human: 100, account_type: 'individual' }] },
+    });
+    fireEvent.change(screen.getByLabelText('Contact name'), { target: { value: 'Sarah' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save contact' }));
+    await waitFor(() => expect(mockApi.addContact).toHaveBeenCalledTimes(1));
+    expect(mockApi.addContact.mock.calls[0][1]).toEqual({ contactAccountId: RECIPIENT, nickname: 'Sarah' });
+    await waitFor(() => expect(screen.queryByText('Save this account to your contacts?')).toBeNull());
+
+    // The Contacts tab now has her, by name and full number.
+    fireEvent.click(screen.getByRole('button', { name: 'Contacts' }));
+    expect(await screen.findByText('Sarah')).toBeTruthy();
+    expect(screen.getByText(RECIPIENT)).toBeTruthy();
   });
 });

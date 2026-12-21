@@ -4,6 +4,7 @@ import { loadWallet } from '../lib/keys';
 import { api } from '../lib/api';
 import { displayPoints, pointTypeLabel } from '../lib/formatting';
 import type { TransactionData } from '../lib/types';
+import { AccountName } from '../components/AccountName';
 
 /**
  * Detail for a single transaction.
@@ -98,8 +99,8 @@ export function TransactionDetail() {
       </div>
 
       <div className="bg-navy rounded-xl border border-navy-light divide-y divide-navy-light">
-        {!incoming && <Row label="To" value={tx.to} mono />}
-        {!outgoing && <Row label="From" value={tx.from} mono />}
+        {!incoming && <PartyRow label="To" id={tx.to} />}
+        {!outgoing && <PartyRow label="From" id={tx.from} />}
         <Row
           label="When"
           value={when.toLocaleString(undefined, {
@@ -150,6 +151,16 @@ export function TransactionDetail() {
       )}
 
       <p className="text-[11px] text-gray-600 font-mono break-all">{tx.id}</p>
+    </div>
+  );
+}
+
+/** The other side of a payment: your name for them, or a way to save one. */
+function PartyRow({ label, id }: { label: string; id: string }) {
+  return (
+    <div className="flex items-start justify-between p-3 gap-3">
+      <span className="text-xs text-gray-400 shrink-0 pt-0.5">{label}</span>
+      <AccountName id={id} offerSave className="text-right" />
     </div>
   );
 }
