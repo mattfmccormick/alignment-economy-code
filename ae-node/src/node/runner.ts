@@ -22,6 +22,7 @@ import {
   standingPaymentsOfBlock,
   type StandingReadiness,
 } from '../core/standing-order.js';
+import { LATEST_RULES_UPGRADE, runsRules, upgradeReadiness, type UpgradeReadiness } from '../core/rules-upgrade.js';
 import { AENode } from '../network/node.js';
 import { loadOrCreateNodeIdentity, type NodeIdentity } from '../network/node-identity.js';
 import { type IncomingBlockPayload } from '../network/block-validator.js';
@@ -530,6 +531,7 @@ export class AENodeRunner {
         // Deferred like getPeerCount: the producer starts after the API.
         proposing: () => this.bftBlockProducer?.proposingStatus() ?? null,
         chainActivity: () => this.chainActivity(),
+        rules: () => this.rulesReadiness(),
       },
       // Deferred, same reason as txBroadcaster above: startApiServer runs before
       // startP2P, so this.p2pNode does not exist yet. Returns 0 until the P2P
@@ -803,6 +805,10 @@ export class AENodeRunner {
       },
       pendingStandingOperations: (blockTs) =>
         this.standingReadiness().state === 'open' ? standingOperationsForBlock(this.db, blockTs) : [],
+      rulesUpgradeToPropose: () => {
+        const r = this.rulesReadiness();
+        return r.state === 'open' ? r.rules : null;
+      },
       pendingEvidence: (height) => drainEvidence(this.db, height),
       onEvidenceApplied: (list) => {
         removeAppliedEvidence(this.db, list);
@@ -880,6 +886,23 @@ export class AENodeRunner {
       // The block is committed; nothing here may disturb that.
       logger.warn('cycle', `After block ${block.number}: ${err instanceof Error ? err.message : String(err)}`);
     }
+  }
+
+  /** Since when the computers on duty known to run this version are enough on their own (node-local manners, core/rules-upgrade.ts). */
+  private rulesEnoughSince: number | null = null;
+
+  /** May the next block this node proposes switch the chain to its rules? (core/rules-upgrade.ts) */
+  rulesReadiness(): UpgradeReadiness {
+    const versions = new Map(this.p2pNode?.peerManager.getConnectedPeers().map((p) => [p.publicKey, p.version]) ?? []);
+    const onDuty = seatsOnDuty(this.db).map((seat) => {
+      const self = seat.nodePublicKey === this.nodeIdentity.publicKey;
+      const version = self ? NODE_VERSION : versions.get(seat.nodePublicKey);
+      return { votes: seat.voting, outdated: version === undefined ? null : !runsRules(version, LATEST_RULES_UPGRADE) };
+    });
+    const nowSec = Math.floor(Date.now() / 1000);
+    const { updatedEnough, ...r } = upgradeReadiness(this.db, onDuty, this.rulesEnoughSince, nowSec);
+    this.rulesEnoughSince = updatedEnough && r.state !== 'done' ? (this.rulesEnoughSince ?? nowSec) : null;
+    return r;
   }
 
   /** Can the computers on duty follow a block with standing orders? (core/standing-order.ts) */

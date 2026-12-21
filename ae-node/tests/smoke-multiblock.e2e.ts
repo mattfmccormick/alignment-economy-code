@@ -108,11 +108,15 @@ describe('Smoke: BFT chain runs past block 2', () => {
     // Wait for both runners to commit at least block 3. With 2-validator
     // BFT and quorum=2, blocks should fire every 5-15s under normal
     // conditions. 120s deadline accommodates the multi-runner flake.
+    // Both run this version, so a block switches the chain to its rules
+    // (core/rules-upgrade.ts) once they are connected: wait for that too.
+    const switched = (r: AENodeRunner) =>
+      r.getDb().prepare('SELECT version, height FROM chain_upgrades').all().map((row) => ({ ...row }));
     const deadline = Date.now() + 120_000;
     while (Date.now() < deadline) {
       const aLatest = getLatestBlock(runnerA.getDb());
       const bLatest = getLatestBlock(runnerB.getDb());
-      if ((aLatest?.number ?? 0) >= 3 && (bLatest?.number ?? 0) >= 3) break;
+      if ((aLatest?.number ?? 0) >= 3 && (bLatest?.number ?? 0) >= 3 && switched(runnerA).length > 0 && switched(runnerB).length > 0) break;
       await wait(200);
     }
 
@@ -140,6 +144,10 @@ describe('Smoke: BFT chain runs past block 2', () => {
         .get(h) as { hash: string };
       assert.equal(aBlock.hash, bBlock.hash, `block ${h} hash agrees`);
     }
+
+    // The same block switched the rules on each.
+    assert.equal(switched(runnerA).length, 1, 'the chain switched to this version\'s rules');
+    assert.deepEqual(switched(runnerA), switched(runnerB));
 
     console.log(`✓ both runners reached block ${minHeight} with matching hashes`);
   });

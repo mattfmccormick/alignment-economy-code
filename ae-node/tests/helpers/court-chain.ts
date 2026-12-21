@@ -157,6 +157,8 @@ export interface CourtBlockOptions {
   court?: CourtOperation[];
   /** Seconds after the parent block (default 10). */
   advance?: number;
+  /** A rules marker for this block (core/rules-upgrade.ts). */
+  rulesUpgrade?: string;
 }
 
 export function buildCourtPayload(db: DatabaseSync, opts: CourtBlockOptions = {}): IncomingBlockPayload {
@@ -189,6 +191,7 @@ export function buildCourtPayload(db: DatabaseSync, opts: CourtBlockOptions = {}
     parentStateRoot,
     parentStateTables,
     ...(court.length > 0 ? { courtOperations: court } : {}),
+    ...(opts.rulesUpgrade ? { rulesUpgrade: opts.rulesUpgrade } : {}),
   });
 }
 
@@ -207,7 +210,12 @@ export function applyCourtPayload(db: DatabaseSync, payload: IncomingBlockPayloa
     const store = blockStore(db);
     store.insert(block, false);
     store.saveValidatorSnapshot(block.number, new SqliteValidatorSet(db).listActive());
-    applyBlockOperations(db, { courtOperations: payload.courtOperations ?? [] }, block.timestamp, block.number);
+    applyBlockOperations(
+      db,
+      { courtOperations: payload.courtOperations ?? [], rulesUpgrade: payload.rulesUpgrade ?? null },
+      block.timestamp,
+      block.number,
+    );
     commitBlockSideEffects(db, block.number, block.hash, block.timestamp);
     applyBlockParamChanges(db, [], block.timestamp, block.number);
     recordStateRoot(db, block.number);

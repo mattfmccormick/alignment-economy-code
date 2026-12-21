@@ -4,7 +4,7 @@ import { getLatestBlock } from '../../core/block.js';
 import { countActiveParticipants } from '../../core/account.js';
 import { getCycleState } from '../../core/day-cycle.js';
 import { getConnectedClients } from '../websocket.js';
-import { getNetworkId } from '../../core/network-id.js';
+import { CHAIN_RULES_VERSION, getNetworkId } from '../../core/network-id.js';
 import {
   maxRegistrationsPerBlock,
   registrationPowBits,
@@ -13,6 +13,7 @@ import {
 import { getGenesisHash } from '../../core/chain-domain.js';
 import { getSeat } from '../../core/consensus/seats.js';
 import { chainProgress, type ChainActivity } from '../chain-progress.js';
+import { chainRulesUpgrade, type UpgradeReadiness } from '../../core/rules-upgrade.js';
 
 export interface NodeIdentitySummary {
   /** The account this computer is enrolled for right now, or null when it is for none. */
@@ -29,6 +30,8 @@ export interface NodeIdentitySummary {
   proposing?: () => { canPropose: boolean; problem: string | null; stopped: boolean } | null;
   /** What the running node knows about its chain's progress (api/chain-progress.ts). */
   chainActivity?: () => ChainActivity;
+  /** Whether the next block this node proposes would switch the chain to its rules (core/rules-upgrade.ts). */
+  rules?: () => UpgradeReadiness;
 }
 
 function proposingFields(identity: NodeIdentitySummary | undefined): {
@@ -120,6 +123,14 @@ export function healthRoutes(
           // stopped: it found itself the only active validator without a key and
           // stopped consensus. All null where the check does not apply.
           ...proposingFields(identity),
+        },
+        // Which rules this node runs, which the chain has switched to, and
+        // whether the switch is waiting for computers that still need the
+        // update (core/rules-upgrade.ts): state done, open, waiting or blocked.
+        rules: {
+          software: CHAIN_RULES_VERSION,
+          chain: chainRulesUpgrade(db),
+          upgrade: identity?.rules?.() ?? null,
         },
         chain: {
           blockHeight: latest?.number ?? 0,

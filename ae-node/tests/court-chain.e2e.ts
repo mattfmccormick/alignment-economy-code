@@ -28,6 +28,7 @@ import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
 import { generateKeyPair, deriveAccountId } from '../src/core/crypto.js';
 import { PRECISION } from '../src/core/constants.js';
 import { signMinerRegister } from '../src/mining/miner-operation.js';
+import { derivePanelId, signPanelCreate, signPanelScore } from '../src/verification/panel-operation.js';
 import {
   chainBinding,
   signCourtOperation,
@@ -138,7 +139,7 @@ describe('the on-chain court on three validators', () => {
     });
     const people = new Map<string, Person>();
     set.keystores.forEach((ks, i) => people.set(`validator-${i + 1}`, { name: `validator-${i + 1}`, accountId: ks.accountId, privateKey: ks.account.privateKey }));
-    for (const name of ['alice', 'bob', 'juror-1', 'juror-2', 'juror-3', 'juror-4']) {
+    for (const name of ['alice', 'bob', 'carol', 'dave', 'juror-1', 'juror-2', 'juror-3', 'juror-4']) {
       const kp = generateKeyPair();
       people.set(name, { name, accountId: deriveAccountId(kp.publicKey), privateKey: kp.privateKey });
       set.spec.accounts.push({ publicKey: kp.publicKey, type: 'individual', percentHuman: 100, earnedBalance: (1000n * PRECISION).toString() });
@@ -248,6 +249,26 @@ describe('the on-chain court on three validators', () => {
     }
     const minerCount = (db: DatabaseSync) => (db.prepare('SELECT COUNT(*) AS n FROM miners WHERE is_active = 1').get() as { n: number }).n;
     await waitFor('eight miners on every node', () => dbs.every((db) => minerCount(db) === miners.length));
+
+    // Juries are drawn only from miners who took part lately (chain rules
+    // 2026-12-21.1, court/jury.ts). The validators' computers are on duty; the
+    // four jurors each score a verification request, two to each so neither
+    // closes.
+    for (const [applicant, reviewers] of [['carol', ['juror-1', 'juror-2']], ['dave', ['juror-3', 'juror-4']]] as const) {
+      const at = Math.floor(Date.now() / 1000);
+      const create = signPanelCreate({ accountId: who(applicant).accountId, timestamp: at, accountPrivateKey: who(applicant).privateKey, domain: binding });
+      await post(applicant, '/api/v1/verification/panels', { op: create });
+      const panelId = derivePanelId(create, binding);
+      await waitFor(`${applicant}'s request on every node`, () =>
+        dbs.every((db) => db.prepare('SELECT 1 FROM verification_panels WHERE id = ?').get(panelId) !== undefined),
+      );
+      for (const r of reviewers) {
+        const op = signPanelScore({ accountId: who(r).accountId, panelId, score: 100, timestamp: Math.floor(Date.now() / 1000), accountPrivateKey: who(r).privateKey, domain: binding });
+        await post(r, `/api/v1/verification/panels/${panelId}/score`, { op });
+      }
+    }
+    const reviewCount = (db: DatabaseSync) => (db.prepare('SELECT COUNT(*) AS n FROM panel_reviews').get() as { n: number }).n;
+    await waitFor('four reviews on every node', () => dbs.every((db) => reviewCount(db) === 4));
 
     // File, then bob demands a trial; the first jury is drawn from a later block.
     const filed = await court('alice', '/api/v1/court/challenges', {

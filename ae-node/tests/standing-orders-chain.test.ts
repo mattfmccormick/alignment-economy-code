@@ -11,7 +11,7 @@ import { applyChainDayCycle } from '../src/core/day-cycle.js';
 import { deactivateAccount } from '../src/core/account.js';
 import { runTransaction } from '../src/db/connection.js';
 import { applyBlockOperations } from '../src/core/consensus/apply-operations.js';
-import { NODE_VERSION, bindNetworkId, isOutdatedVersion } from '../src/core/network-id.js';
+import { CHAIN_RULES_VERSION, NODE_VERSION, bindNetworkId, isOutdatedVersion } from '../src/core/network-id.js';
 import { computeStateRoot, computeStateTableDigests, stateRootFromTableDigests } from '../src/core/state-root.js';
 import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
 import type { CommitCertificate } from '../src/core/consensus/commit-certificate.js';
@@ -198,7 +198,7 @@ describe('a network that was running before standing orders existed', () => {
     bindNetworkId(db, 'ae-test-standing');
     assert.equal(computeStateRoot(db), root);
     const rules = () => (db.prepare("SELECT value FROM chain_meta WHERE key = 'chain_rules'").get() as { value: string }).value;
-    assert.equal(rules(), '2026-12-20.1');
+    assert.equal(rules(), CHAIN_RULES_VERSION);
     const cert = certificateFromAll(net.keystores, 1, getLatestBlock(db)!.hash, T0 + 10);
     applySyncedBlock(db, nextStateChainBlock(db, T0 + 20, { standingOperations: [order(db, payer, net.alice.id, T0 + 15)] }, cert), new SqliteValidatorSet(db));
     assert.equal(standingOrdersOf(db, payer.id).length, 1);

@@ -106,6 +106,24 @@ cd $HOME\alignment-economy-code\ae-app;   npm run dev   # localhost:5173
 cd $HOME\alignment-economy-code\ae-miner; npm run dev   # localhost:5174
 ```
 
+### When a new version comes out
+
+Stop the node with Ctrl+C, copy the database somewhere safe, `git pull`, build
+and start again. The network keeps going while computers update one at a time.
+
+A version that changes how blocks apply does not switch on the moment you
+update. It switches on at a block, the same block on every computer, once every
+computer on duty runs it (or, after 12 hours, once the updated ones could make
+blocks without the rest). Until then everything works as before.
+`GET /api/v1/status` shows where things stand under `rules`: `chain` is the
+rules the chain has switched to, and `upgrade.state` is `waiting` while
+computers on duty still run the old version (`upgrade.outdated` says how many).
+
+A computer still on the old version when the switch happens stops at that
+block. Nothing is lost: update it and it catches up. Keep the copy of the
+database, because a node that has run a newer version will not start on an
+older one.
+
 ---
 
 ## Before you debug anything, check these four

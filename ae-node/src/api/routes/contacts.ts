@@ -52,6 +52,8 @@ export function contactRoutes(db: DatabaseSync) {
       fail(res, 400, 'NAME_TOO_LONG', `Keep the name to ${NAME_MAX} characters or fewer`);
       return null;
     }
+    // Control characters on purpose: a name holding one could not be shown.
+    // eslint-disable-next-line no-control-regex
     if (/[\u0000-\u001f\u007f]/.test(name)) {
       fail(res, 400, 'NAME_INVALID', 'The name has a character that cannot be shown');
       return null;

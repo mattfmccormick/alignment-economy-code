@@ -981,6 +981,9 @@ export function importContinuationState(db: DatabaseSync, c: ContinuationSpec, g
     c.previous.height,
   );
   db.exec('DELETE FROM validator_jail WHERE jailed_until_height <= 0');
+  // The rules the old chain switched to hold on this one from its start
+  // (core/rules-upgrade.ts).
+  db.exec('UPDATE chain_upgrades SET height = 0');
 
   // 6. Open court cases onto the new chain.
   carryCourtIntoContinuation(db, c.previous.height, genesisTimestamp);

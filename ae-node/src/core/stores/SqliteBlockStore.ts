@@ -88,6 +88,7 @@ function rowToBlock(row: Record<string, unknown>): Block {
     vrfProof: (row.vrf_proof as string | null | undefined) ?? null,
     parentSeed: (row.parent_seed as string | null | undefined) ?? null,
     standingOperations: rawStandingOps ? (JSON.parse(rawStandingOps) as StandingOperation[]) : null,
+    rulesUpgrade: (row.rules_upgrade as string | null | undefined) ?? null,
   };
 }
 
@@ -178,10 +179,10 @@ export class SqliteBlockStore implements IBlockStore {
     const cols =
       'number, day, timestamp, previous_hash, hash, merkle_root, transaction_count, ' +
       'rebase_event, prev_commit_cert_hash, validator_changes, account_registrations, vouch_operations, miner_operations, panel_operations, tagging_operations, ' +
-      'evidence, param_changes, parent_state_root, court_operations, proposer_id, vrf_proof, proposer_round, parent_seed, standing_operations';
+      'evidence, param_changes, parent_state_root, court_operations, proposer_id, vrf_proof, proposer_round, parent_seed, standing_operations, rules_upgrade';
     const sql = isGenesis
-      ? `INSERT OR IGNORE INTO blocks (${cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      : `INSERT INTO blocks (${cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+      ? `INSERT OR IGNORE INTO blocks (${cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      : `INSERT INTO blocks (${cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
     this.db
       .prepare(sql)
       .run(
@@ -209,6 +210,7 @@ export class SqliteBlockStore implements IBlockStore {
         block.proposerRound ?? null,
         block.parentSeed ?? null,
         standingOperationsToColumn(block),
+        block.rulesUpgrade ?? null,
       );
   }
 

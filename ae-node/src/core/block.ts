@@ -134,6 +134,10 @@ export function computeBlockHash(
   // core/standing-order.ts). null when none adds nothing, so every block made
   // before they existed hashes exactly as it did.
   standingOperationsHash: string | null = null,
+  // Appended last, tagged "|ru:": the rules this block switches the chain to
+  // (schema v37, core/rules-upgrade.ts). null adds nothing, so every other
+  // block hashes exactly as it did.
+  rulesUpgrade: string | null = null,
 ): string {
   const certPart = prevCommitCertHash ?? '';
   const changesPart = validatorChangesHash ?? '';
@@ -148,8 +152,9 @@ export function computeBlockHash(
   const courtPart = courtOperationsHash ? `|co:${courtOperationsHash}` : '';
   const vrfPart = blockVrfHashPart(vrf);
   const standingPart = standingOperationsHash ? `|so:${standingOperationsHash}` : '';
+  const rulesPart = rulesUpgrade ? `|ru:${rulesUpgrade}` : '';
   return sha256(
-    `${number}${previousHash}${timestamp}${merkleRoot}${day}${certPart}${changesPart}${registrationsPart}${vouchPart}${minerPart}${panelPart}${taggingPart}${evidencePart}${paramPart}${stateRootPart}${courtPart}${vrfPart}${standingPart}`,
+    `${number}${previousHash}${timestamp}${merkleRoot}${day}${certPart}${changesPart}${registrationsPart}${vouchPart}${minerPart}${panelPart}${taggingPart}${evidencePart}${paramPart}${stateRootPart}${courtPart}${vrfPart}${standingPart}${rulesPart}`,
   );
 }
 

@@ -199,7 +199,8 @@ export default function Court() {
           <div className="bg-panel border border-border rounded-lg p-8 text-center space-y-1">
             <p className="text-sm text-white">No jury duty right now.</p>
             <p className="text-xs text-muted">
-              Jurors are drawn at random from people who are at least {percentText(p.jurorMinPercentHuman)} human. When you&apos;re drawn, the case shows up here.
+              Jurors are drawn at random from miners who are at least {percentText(p.jurorMinPercentHuman)} human and took part in the last 30
+              days: kept a computer on duty, reviewed someone or voted on a jury. When you&apos;re drawn, the case shows up here.
             </p>
           </div>
         ) : (

@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { courtArgumentContentHash } from '../court/argument-hash.js';
 
-export const SCHEMA_VERSION = 36;
+export const SCHEMA_VERSION = 37;
 
 // Evidence files an applicant uploads for a verification panel do NOT live in
 // this database (schema v28). They sit in a separate evidence database next to
@@ -278,6 +278,20 @@ export const COURT_TABLES = `
   CREATE INDEX IF NOT EXISTS idx_pending_court_ops_signed ON pending_court_operations(op_timestamp);
 `;
 
+// Rule changes on a running chain (schema v37, core/rules-upgrade.ts). Run by a
+// fresh database and by the v37 migration.
+const UPGRADE_TABLES = `
+  -- On-chain: one row per marker block (rulesUpgrade), written only while
+  -- applying blocks, and hashed into the state root once it holds a row.
+  CREATE TABLE IF NOT EXISTS chain_upgrades (
+    version TEXT PRIMARY KEY,
+    height INTEGER NOT NULL
+  );
+  -- Who took part lately, read when a jury pool is fixed (court/jury.ts).
+  CREATE INDEX IF NOT EXISTS idx_panel_reviews_miner ON panel_reviews(miner_id, submitted_at);
+  CREATE INDEX IF NOT EXISTS idx_court_votes_juror ON court_votes(juror_account_id, committed_at);
+`;
+
 // Standing orders (schema v36, core/standing-order.ts). Run by a fresh database
 // and by the v36 migration.
 const STANDING_TABLES = `
@@ -516,7 +530,10 @@ const TABLES = `
     parent_seed TEXT,
     -- Standing orders set, changed or stopped by THIS block (schema v36). JSON-
     -- encoded StandingOperation[] (core/standing-order.ts). NULL when none.
-    standing_operations TEXT
+    standing_operations TEXT,
+    -- The rules THIS block switches the chain to (schema v37,
+    -- core/rules-upgrade.ts), folded into its hash. NULL on almost every block.
+    rules_upgrade TEXT
   );
 
   CREATE TABLE IF NOT EXISTS rebase_events (
@@ -1122,6 +1139,7 @@ export function initializeSchema(db: DatabaseSync): void {
       db.exec(V35_INDEXES);
       db.exec(COURT_TABLES);
       db.exec(STANDING_TABLES);
+      db.exec(UPGRADE_TABLES);
       // DELETE first so a retry after a partial init cannot leave two rows.
       db.prepare('DELETE FROM schema_version').run();
       db.prepare('INSERT INTO schema_version (version) VALUES (?)').run(SCHEMA_VERSION);
@@ -1682,5 +1700,12 @@ function runMigrations(db: DatabaseSync, from: number, _to: number): void {
     const blockCols = db.prepare('PRAGMA table_info(blocks)').all() as Array<{ name: string }>;
     if (!blockCols.some((c) => c.name === 'standing_operations')) db.exec('ALTER TABLE blocks ADD COLUMN standing_operations TEXT');
     db.exec(STANDING_TABLES);
+  }
+  if (from < 37) {
+    // Rule changes on a running chain (core/rules-upgrade.ts). Only adds: a
+    // running network carries on with its history (core/network-id.ts carriesOn).
+    const blockCols = db.prepare('PRAGMA table_info(blocks)').all() as Array<{ name: string }>;
+    if (!blockCols.some((c) => c.name === 'rules_upgrade')) db.exec('ALTER TABLE blocks ADD COLUMN rules_upgrade TEXT');
+    db.exec(UPGRADE_TABLES);
   }
 }

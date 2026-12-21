@@ -122,6 +122,7 @@ export function applySyncedBlock(
         taggingOperations: payload.taggingOperations ?? [],
         courtOperations: payload.courtOperations ?? [],
         standingOperations: payload.standingOperations ?? [],
+        rulesUpgrade: payload.rulesUpgrade ?? null,
         parentCertificate: parentCert ?? null,
       },
       block.timestamp,

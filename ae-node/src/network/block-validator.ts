@@ -38,6 +38,7 @@
 
 import { blockContentBytes, MAX_BLOCK_BYTES } from '../core/block-size.js';
 import { stateRootFromTableDigests } from '../core/state-root.js';
+import { rulesUpgradeShapeProblem } from '../core/rules-upgrade.js';
 import { DatabaseSync } from 'node:sqlite';
 import type { Block } from '../core/types.js';
 import { getLatestBlock, computeBlockHash, computeMerkleRoot, blockStore } from '../core/block.js';
@@ -278,6 +279,8 @@ export interface IncomingBlockPayload {
   courtOperations?: CourtOperation[];
   /** Standing orders set, changed or stopped (core/standing-order.ts). */
   standingOperations?: StandingOperation[];
+  /** The rules this block switches the chain to (core/rules-upgrade.ts). Absent on almost every block. */
+  rulesUpgrade?: string | null;
   /**
    * The proposer and its ECVRF proof (schema v34, core/consensus/block-vrf.ts).
    * Shape and hash checked here; whether the proof verifies against the
@@ -837,6 +840,7 @@ export function payloadToBlock(payload: IncomingBlockPayload): Block {
     vrfProof: typeof payload.vrfProof === 'string' ? payload.vrfProof : null,
     parentSeed: typeof payload.parentSeed === 'string' ? payload.parentSeed : null,
     standingOperations: payload.standingOperations && payload.standingOperations.length > 0 ? payload.standingOperations : null,
+    rulesUpgrade: typeof payload.rulesUpgrade === 'string' ? payload.rulesUpgrade : null,
   };
 }
 
@@ -955,6 +959,9 @@ function courtLaneProblem(payload: IncomingBlockPayload): string | null {
 
 function checkOperationListShapes(payload: IncomingBlockPayload): ValidationResult {
   const p = payload as unknown as Record<string, unknown>;
+  // A marker names rules this node knows, or the block is not one it can follow.
+  const rules = rulesUpgradeShapeProblem(p.rulesUpgrade);
+  if (rules) return { valid: false, error: rules };
   for (const lane of OPERATION_LANES) {
     const list = p[lane];
     if (list === undefined || list === null) continue;
@@ -1100,6 +1107,7 @@ export function computeBlockPayloadHash(payload: IncomingBlockPayload): string {
     courtOperationsHash,
     vrf,
     standingOperationsHash,
+    typeof payload.rulesUpgrade === 'string' ? payload.rulesUpgrade : null,
   );
 }
 

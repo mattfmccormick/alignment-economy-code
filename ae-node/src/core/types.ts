@@ -250,6 +250,8 @@ export interface Block {
   courtOperations?: CourtOperation[] | null;
   /** Standing orders set, changed or stopped in this block (core/standing-order.ts). */
   standingOperations?: StandingOperation[] | null;
+  /** The rules this block switches the chain to (core/rules-upgrade.ts). Almost always absent. */
+  rulesUpgrade?: string | null;
 
   /**
    * The validator that proposed this block and its ECVRF proof over the seed

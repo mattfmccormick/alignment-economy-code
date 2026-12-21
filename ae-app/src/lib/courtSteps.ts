@@ -112,7 +112,7 @@ function defendantSteps(p: CourtParams): CourtStep[] {
       title: 'A jury is picked',
       time: 'A few seconds',
       points: [
-        `3 to 11 verified people are drawn at random from a block that did not exist yet when the jury was called, more as the network grows. Each is at least ${percentText(p.jurorMinPercentHuman)} human and gets one seat.`,
+        `3 to 11 miners are drawn at random from a block that did not exist yet when the jury was called, more as the network grows. Each is at least ${percentText(p.jurorMinPercentHuman)} human, took part in the last 30 days (kept a computer on duty, reviewed someone or voted on a jury) and gets one seat.`,
         'Nobody who had a vouch with you, or with the challenger, when the case was filed can sit. Everyone can see who the jurors are.',
         `Each juror stakes ${percentText(p.jurorStakePercent)} of their own savings (at least ${pointsText(p.minJurorStake)} points) to sit.`,
         `If a jury still can't be seated, the case is dismissed: the challenger pays ${pointsText(p.minChallengeStake)} points into the network's fee pool, every other stake goes back, and they can file against you again after ${daysText(p.refileCooldownDays)}.`,

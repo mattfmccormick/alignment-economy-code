@@ -105,6 +105,21 @@
 // withdrawn after the pool was fixed. (What a frozen juror forfeits goes to
 // the fee pool, not to the jurors who outvoted it: settlement.ts.)
 //
+// Only miners who still take part (chain rules 2026-12-21.1, from the block
+// after the chain switched to them, core/rules-upgrade.ts): a miner counts
+// when, in the last 30 days, its computer was on duty (now, or it went off
+// within ELECTORATE_WINDOW_BLOCKS, the test seats.ts uses for a say on
+// settings), it scored a verification review, or it cast a jury vote. People
+// who signed up and drifted away can no longer fill a jury and leave it
+// unable to reach a verdict; one who comes back counts again with its first
+// review, vote or spell on duty. Read from chain tables only, at the block that
+// fixes the pool. For a case, the 30 days count back from its filing (or from
+// now, whichever is earlier), the way scores count as they stood at the
+// filing: a party who picks when the case goes to trial cannot wait for a
+// miner's last review to grow old and so strike it. The white paper goes further (jurors from Tier 2 miners:
+// uptime, every jury attended, 80% accuracy); on a small network that would
+// leave no jury at all.
+//
 // How many: 3, then 7 once 21 are eligible, then 11 once 33 are (steps of 4,
 // never more than a third of the pool above the minimum of 3), capped by
 // court.jury_size. Fewer than 3 and the case cannot be heard.
@@ -120,8 +135,27 @@ import { jurorFloor, lockStake, stakeFor, takeLocked, unlockStake } from './stak
 import { getAccount } from '../core/account.js';
 import { OPEN_CASE_STATUSES } from './freeze.js';
 import { JURY_SEED_BLOCKS, JURY_SEED_MAX_BLOCKS } from './case-apply.js';
+import { getLatestBlock } from '../core/block.js';
+import { upgradeActive } from '../core/rules-upgrade.js';
+import { ELECTORATE_WINDOW_BLOCKS } from '../core/consensus/seats.js';
 
 export const MIN_JURY = 3;
+
+/** The rules from which only miners who still take part sit on juries (see the top of this file). */
+export const JURY_ACTIVITY_RULES = '2026-12-21.1';
+
+/** How far back a review or a jury vote counts as taking part. */
+export const JUROR_ACTIVE_DAYS = 30;
+
+/** Does this chain draw juries only from miners who still take part? */
+export function juriesNeedActivity(db: DatabaseSync): boolean {
+  return upgradeActive(db, JURY_ACTIVITY_RULES);
+}
+
+/** The block an operation admitted now would go in: the one after the chain's tip. */
+export function nextBlockHeight(db: DatabaseSync): number {
+  return (getLatestBlock(db)?.number ?? 0) + 1;
+}
 
 /** Jury draws one block may run; the rest wait for the next block (their seed is fixed, so the order changes nothing). */
 export const MAX_JURY_DRAWS_PER_BLOCK = 10;
@@ -333,9 +367,13 @@ interface PoolInput {
   caseId: string | null;
   /** The case's filing height: a score counts as it stood then (recordScoreChange). Null before a filing. */
   filedHeight: number | null;
+  /** The case's filing time: taking part counts back 30 days from it. Null before a filing. */
+  filedAt: number | null;
   parties: string[];
   /** The case's recorded conflicts, or (before a filing applies) the current ones. */
   conflicts: Set<string>;
+  /** The block the pool is for: what "lately" counts back from for a computer on duty. */
+  height: number;
 }
 
 function poolFor(db: DatabaseSync, input: PoolInput, now: number): EligibleJuror[] {
@@ -356,15 +394,33 @@ function poolFor(db: DatabaseSync, input: PoolInput, now: number): EligibleJuror
   }
   // The score that counts: now, or for a case, the one a miner had at its
   // filing (the score before its first change since, recordScoreChange).
+  // Once the chain runs JURY_ACTIVITY_RULES, only a miner that took part in
+  // the last 30 days (see the top of this file).
+  const active = juriesNeedActivity(db);
+  const since = Math.min(now, input.filedAt ?? now) - JUROR_ACTIVE_DAYS * 86_400;
+  const sinceHeight = Math.min(input.height, input.filedHeight ?? input.height) - ELECTORATE_WINDOW_BLOCKS;
+  const activity = active
+    ? `
+          AND (EXISTS (SELECT 1 FROM validators v WHERE v.account_id = a.id
+                        AND (v.present_since IS NOT NULL OR (v.off_height > 0 AND v.off_height >= ?)))
+            OR EXISTS (SELECT 1 FROM panel_reviews r WHERE r.miner_id = m.id AND r.submitted_at >= ?)
+            OR EXISTS (SELECT 1 FROM court_votes cv WHERE cv.juror_account_id = a.id AND cv.committed_at >= ?)
+            OR EXISTS (SELECT 1 FROM court_juror_duty d WHERE d.juror_account_id = a.id AND d.no_show = 0 AND d.recorded_at >= ?))`
+    : '';
   const candidates = db
     .prepare(
       `SELECT m.id AS miner_id, a.id AS account_id, a.earned_balance AS earned FROM miners m JOIN accounts a ON a.id = m.account_id
         WHERE m.is_active = 1 AND a.is_active = 1 AND a.type = 'individual'
           AND (a.percent_human >= ? OR (
-            SELECT h.score_before FROM court_score_history h WHERE h.account_id = a.id AND h.height >= ? ORDER BY h.height LIMIT 1) >= ?)
+            SELECT h.score_before FROM court_score_history h WHERE h.account_id = a.id AND h.height >= ? ORDER BY h.height LIMIT 1) >= ?)${activity}
         ORDER BY a.id`,
     )
-    .all(minPh, input.filedHeight ?? Number.MAX_SAFE_INTEGER, minPh) as Array<{ miner_id: string; account_id: string; earned: string }>;
+    .all(
+      minPh,
+      input.filedHeight ?? Number.MAX_SAFE_INTEGER,
+      minPh,
+      ...(active ? [sinceHeight, since, since, since] : []),
+    ) as Array<{ miner_id: string; account_id: string; earned: string }>;
   const out: EligibleJuror[] = [];
   for (const cand of candidates) {
     if (excluded.has(cand.account_id)) continue;
@@ -389,18 +445,26 @@ function partiesOf(c: Pick<CourtCaseRow, 'challengerId' | 'defendantId' | 'count
   return [c.challengerId, c.defendantId, c.counterpartId].filter((p): p is string => p !== null);
 }
 
-/** The pool for this case at `now`, in account-id order, each with the stake it would put in escrow. */
-export function eligibleJurors(db: DatabaseSync, c: CourtCaseRow, now: number): EligibleJuror[] {
+/** The pool for this case at `now` (in block `height`), in account-id order, each with the stake it would put in escrow. */
+export function eligibleJurors(db: DatabaseSync, c: CourtCaseRow, now: number, height: number = nextBlockHeight(db)): EligibleJuror[] {
   const conflicts = new Set(
     (db.prepare('SELECT account_id FROM court_case_conflicts WHERE case_id = ?').all(c.id) as Array<{ account_id: string }>).map((r) => r.account_id),
   );
-  return poolFor(db, { caseId: c.id, filedHeight: c.filedHeight, parties: partiesOf(c), conflicts }, now);
+  return poolFor(db, { caseId: c.id, filedHeight: c.filedHeight, filedAt: c.filedAt, parties: partiesOf(c), conflicts, height }, now);
 }
 
-/** How many could sit on a case these parties would bring now (a filing is refused below MIN_JURY). */
-export function prospectivePoolSize(db: DatabaseSync, challengerId: string, defendantId: string, counterpartId: string | null, now: number): number {
+/** How many could sit on a case these parties would bring now, in block `height` (a filing is refused below MIN_JURY). */
+export function prospectivePoolSize(
+  db: DatabaseSync,
+  challengerId: string,
+  defendantId: string,
+  counterpartId: string | null,
+  now: number,
+  height: number = nextBlockHeight(db),
+): number {
   const parties = partiesOf({ challengerId, defendantId, counterpartId });
-  return poolFor(db, { caseId: null, filedHeight: null, parties, conflicts: currentConflicts(db, challengerId, defendantId) }, now).length;
+  return poolFor(db, { caseId: null, filedHeight: null, filedAt: null, parties, conflicts: currentConflicts(db, challengerId, defendantId), height }, now)
+    .length;
 }
 
 /**
@@ -408,11 +472,11 @@ export function prospectivePoolSize(db: DatabaseSync, challengerId: string, defe
  * member that has none yet, or topping up one a losing seat took from (called
  * in the block that moves it to trial).
  */
-export function snapshotJuryPool(db: DatabaseSync, c: CourtCaseRow, round: number, now: number): number {
+export function snapshotJuryPool(db: DatabaseSync, c: CourtCaseRow, round: number, now: number, height: number = nextBlockHeight(db)): number {
   const before = poolSnapshot(db, c.id, round);
   db.prepare('DELETE FROM court_jury_pool WHERE case_id = ? AND round = ?').run(c.id, round);
   const insert = db.prepare('INSERT INTO court_jury_pool (case_id, round, juror_account_id, miner_id) VALUES (?, ?, ?, ?)');
-  const pool = eligibleJurors(db, c, now);
+  const pool = eligibleJurors(db, c, now, height);
   for (const j of pool) {
     insert.run(c.id, round, j.accountId, j.minerId);
     if (j.lock > 0n) enterPoolEscrow(db, j, `court:${c.id}:juror-escrow:${round}`, now);

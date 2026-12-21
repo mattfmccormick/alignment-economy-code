@@ -66,6 +66,7 @@ import { applyCourtOperation, pruneClosedCaseArguments } from '../../court/case-
 import { newCourtSweepBudget, openCaseIdsInOrder, stepCourtCase } from '../../court/sweep.js';
 import { pruneScoreHistory } from '../../court/jury.js';
 import { applyStandingOperation, orderStandingOperationsForApply, type StandingOperation } from '../standing-order.js';
+import { applyRulesUpgrade } from '../rules-upgrade.js';
 import { isCourtPoolOperation, MAX_COURT_POOL_OPS_PER_BLOCK } from '../../court/court-operation.js';
 
 export type OperationLane =
@@ -79,7 +80,8 @@ export type OperationLane =
   | 'evidence'
   | 'param_change'
   | 'court'
-  | 'standing_order';
+  | 'standing_order'
+  | 'rules_upgrade';
 
 /**
  * Run one operation's apply inside a savepoint. Returns true if it applied
@@ -199,6 +201,8 @@ export interface BlockOperations {
   courtOperations?: CourtOperation[] | null;
   /** Standing orders set, changed or stopped (core/standing-order.ts), applied in the order they were signed. */
   standingOperations?: StandingOperation[] | null;
+  /** The rules this block switches the chain to (core/rules-upgrade.ts), recorded last: they hold from the next block on. */
+  rulesUpgrade?: string | null;
   /**
    * The parent block's commit certificate, as sealed into this block's hash.
    * Read last, to record which computers signed (seats.ts settleSeats).
@@ -231,6 +235,8 @@ export interface BlockOperations {
  *   8. the seats: who signed the parent block, and who votes from the next
  *      block on (seats.ts settleSeats). Last, so it sees what the rest of the
  *      block did: a new miner, a score, a verdict, a computer going off.
+ *   9. the block's rules marker, if any (core/rules-upgrade.ts). After all the
+ *      rest, so new rules hold from the next block on, never halfway through.
  *
  * Protocol parameter changes are not here: they go through
  * applyBlockParamChanges after the block's fee distribution.
@@ -310,6 +316,11 @@ export function applyBlockOperations(
   // Every block: computers go quiet with the chain's height, not with anything
   // a block carries.
   applyOrSkip(db, 'seats', 'who votes next', height, () => settleSeats(db, ops.parentCertificate, height, blockTimestampSec));
+  if (ops.rulesUpgrade) {
+    applyOrSkip(db, 'rules_upgrade', () => `rules ${String(ops.rulesUpgrade).slice(0, 20)}`, height, () =>
+      applyRulesUpgrade(db, ops.rulesUpgrade, height),
+    );
+  }
 }
 
 /**

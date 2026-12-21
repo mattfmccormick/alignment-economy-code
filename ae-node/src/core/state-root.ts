@@ -280,6 +280,13 @@ export const STATE_TABLES: readonly StateTableSpec[] = [
     countsOnceUsed: true,
     why: 'Payments the network makes by itself (core/standing-order.ts). Written while applying blocks; times are block timestamps.',
   },
+  {
+    table: 'chain_upgrades',
+    columns: ['version', 'height'],
+    orderBy: ['version'],
+    countsOnceUsed: true,
+    why: 'Which rules the chain switched to, and in which block (core/rules-upgrade.ts). Written only by applying a marker block.',
+  },
   // The on-chain court (schema v30): cases, parties, jurors, sealed votes,
   // arguments, held voucher stakes, juror duty and miner jury service. Kept
   // last, as one block.

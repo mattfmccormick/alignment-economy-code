@@ -123,6 +123,8 @@ export interface Lanes {
   taggingOperations?: TaggingOperation[];
   paramChanges?: ParamChange[];
   standingOperations?: StandingOperation[];
+  /** A rules marker (core/rules-upgrade.ts). */
+  rulesUpgrade?: string;
 }
 
 /** The next block on `db`'s head, carrying the root of `db`'s state, as an honest proposer builds it. */

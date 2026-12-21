@@ -40,7 +40,16 @@ import { frozenProblem, openCaseAgainst } from './freeze.js';
 import { challengeFloor, courtTakeable, creditEarned, lockStake, sendCourtFeeToFeePool, stakeFor, takeLocked, unlockStake } from './stakes.js';
 import { applyVoteCommit, applyVoteReveal, voteCommitProblem, voteRevealProblem } from './votes.js';
 import { applyAppeal, appealProblem } from './settlement.js';
-import { MIN_JURY, prospectivePoolSize, recordCaseConflicts, releaseSpareEscrow, releaseJuryPool, snapshotJuryPool } from './jury.js';
+import {
+  JUROR_ACTIVE_DAYS,
+  MIN_JURY,
+  juriesNeedActivity,
+  prospectivePoolSize,
+  recordCaseConflicts,
+  releaseSpareEscrow,
+  releaseJuryPool,
+  snapshotJuryPool,
+} from './jury.js';
 import { courtArgumentContentHash } from './argument-hash.js';
 
 /**
@@ -403,12 +412,12 @@ export function closeCase(
 export function moveToJury(db: DatabaseSync, caseId: string, height: number, now: number): void {
   db.prepare("UPDATE court_cases SET status = 'jury_pending', jury_seed_height = ? WHERE id = ?").run(height + JURY_SEED_BLOCKS, caseId);
   const c = getCourtCase(db, caseId)!;
-  snapshotJuryPool(db, c, c.round, now);
+  snapshotJuryPool(db, c, c.round, now, height);
 }
 
 // ─── Filing ────────────────────────────────────────────────────────────────
 
-function fileProblem(db: DatabaseSync, op: CourtOpFile, now: number): string | null {
+function fileProblem(db: DatabaseSync, op: CourtOpFile, now: number, height?: number): string | null {
   const challenger = getAccount(db, op.accountId);
   if (!challenger) return 'challenger account not found';
   if (!challenger.isActive) return 'a closed account cannot file a challenge';
@@ -471,8 +480,11 @@ function fileProblem(db: DatabaseSync, op: CourtOpFile, now: number): string | n
   }
   // A case nobody could hear is only a free freeze. Refuse it now rather than
   // dismiss it a week later.
-  if (prospectivePoolSize(db, op.accountId, op.defendantId, op.counterpartId === '' ? null : op.counterpartId, now) < MIN_JURY) {
-    return `fewer than ${MIN_JURY} miners could sit on a jury for this case right now, so it cannot be filed`;
+  if (prospectivePoolSize(db, op.accountId, op.defendantId, op.counterpartId === '' ? null : op.counterpartId, now, height) < MIN_JURY) {
+    return juriesNeedActivity(db)
+      ? `fewer than ${MIN_JURY} miners could sit on a jury for this case right now (it takes miners who kept a computer on duty, ` +
+          `reviewed someone or voted on a jury in the last ${JUROR_ACTIVE_DAYS} days), so it cannot be filed`
+      : `fewer than ${MIN_JURY} miners could sit on a jury for this case right now, so it cannot be filed`;
   }
   return null;
 }
@@ -604,14 +616,14 @@ function applyDemandTrial(db: DatabaseSync, op: CourtOpDemandTrial, now: number,
  * cannot, or null. Checks the signature too, so every caller gets the full
  * check from one place.
  */
-export function validateCourtOperationApplicable(db: DatabaseSync, op: CourtOperation, now: number): string | null {
+export function validateCourtOperationApplicable(db: DatabaseSync, op: CourtOperation, now: number, height?: number): string | null {
   const sig = courtSignatureProblem(db, op);
   if (sig) return sig;
   const fresh = courtTimestampProblem(op, now);
   if (fresh) return fresh;
   switch (op.type) {
     case 'court_file':
-      return fileProblem(db, op, now);
+      return fileProblem(db, op, now, height);
     case 'court_argue':
       return argueProblem(db, op);
     case 'court_withdraw':
@@ -632,7 +644,7 @@ export function validateCourtOperationApplicable(db: DatabaseSync, op: CourtOper
  * nothing) when it does not fit current state; the caller skips it.
  */
 export function applyCourtOperation(db: DatabaseSync, op: CourtOperation, blockTimestampSec: number, height: number): boolean {
-  if (validateCourtOperationApplicable(db, op, blockTimestampSec) !== null) return false;
+  if (validateCourtOperationApplicable(db, op, blockTimestampSec, height) !== null) return false;
   switch (op.type) {
     case 'court_file':
       applyFile(db, op, blockTimestampSec, height);

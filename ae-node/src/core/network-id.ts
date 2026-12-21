@@ -309,10 +309,17 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
 // 2026-12-20.1 (standing orders): a new lane and a new table, both in the hashes
 // only once used (core/standing-order.ts). Every chain of 2026-12-14.1 replays
 // exactly as it was, so such a database carries on and no network starts over.
-export const CHAIN_RULES_VERSION = '2026-12-20.1';
+// 2026-12-21.1 (rule changes on a running chain, jurors who still take part): a
+// block may carry the marker rulesUpgrade (core/rules-upgrade.ts), in its hash
+// only when present, and from the block after the first one carrying
+// '2026-12-21.1' a jury is drawn only from miners who did mining work in the
+// last 30 days (court/jury.ts). Table chain_upgrades is in the state root once
+// it holds a row. Chains of 2026-12-14.1 and 2026-12-20.1 replay exactly as
+// they were until their marker block.
+export const CHAIN_RULES_VERSION = '2026-12-21.1';
 
 /** Older rules whose blocks this version replays to the last bit as they did. */
-const REPLAYED_UNCHANGED: readonly string[] = ['2026-12-14.1'];
+const REPLAYED_UNCHANGED: readonly string[] = ['2026-12-14.1', '2026-12-20.1'];
 
 /** Can this version carry on a chain built under `rules`? */
 export function carriesOn(rules: string | undefined): boolean {

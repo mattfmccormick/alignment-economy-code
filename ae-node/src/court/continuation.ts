@@ -45,7 +45,7 @@ export function carryCourtIntoContinuation(db: DatabaseSync, previousHeight: num
     db.prepare(
       "UPDATE court_cases SET status = 'jury_pending', jury_seed_height = ?, seated_at = NULL, commit_deadline = NULL, reveal_deadline = NULL WHERE id = ?",
     ).run(JURY_SEED_BLOCKS, id);
-    snapshotJuryPool(db, getCourtCase(db, id)!, c.round, genesisTimestamp);
+    snapshotJuryPool(db, getCourtCase(db, id)!, c.round, genesisTimestamp, 0);
     // The dropped round's jurors keep what of their escrow the new pool (or
     // anything else) needs; the rest goes back.
     for (const a of dropped) releaseSpareEscrow(db, a, `court:${id}:juror-stake-returned-at-continuation:${c.round}`, genesisTimestamp);

@@ -398,6 +398,8 @@ export interface BftBlockProducerConfig {
   onCourtOperationsApplied?: (ops: CourtOperation[]) => void;
   /** Standing order operations to carry in a block at this time (core/standing-order.ts). */
   pendingStandingOperations?: (blockTimestampSec: number) => StandingOperation[];
+  /** The rules marker to put in the next block this node proposes, if any (core/rules-upgrade.ts upgradeReadiness). */
+  rulesUpgradeToPropose?: () => string | null;
   /**
    * Pull double-sign evidence for the block this node is about to propose at
    * `height`. Only evidence for earlier heights may go in (the validator set
@@ -604,6 +606,7 @@ export class BftBlockProducer {
   private readonly pendingCourtOperations: ((blockTimestampSec: number) => CourtOperation[]) | undefined;
   private readonly onCourtOperationsApplied: ((ops: CourtOperation[]) => void) | undefined;
   private readonly pendingStandingOperations: ((blockTimestampSec: number) => StandingOperation[]) | undefined;
+  private readonly rulesUpgradeToPropose: (() => string | null) | undefined;
   private readonly pendingEvidence: ((height: number) => EquivocationEvidence[]) | undefined;
   private readonly onEvidenceApplied: ((evidence: EquivocationEvidence[]) => void) | undefined;
   private readonly pendingParamChanges: (() => ParamChange[]) | undefined;
@@ -648,6 +651,7 @@ export class BftBlockProducer {
     this.pendingCourtOperations = config.pendingCourtOperations;
     this.onCourtOperationsApplied = config.onCourtOperationsApplied;
     this.pendingStandingOperations = config.pendingStandingOperations;
+    this.rulesUpgradeToPropose = config.rulesUpgradeToPropose;
     this.pendingEvidence = config.pendingEvidence;
     this.onEvidenceApplied = config.onEvidenceApplied;
     this.pendingParamChanges = config.pendingParamChanges;
@@ -1815,6 +1819,8 @@ export class BftBlockProducer {
 
     const standingOperations: StandingOperation[] = budget.fit(this.pendingStandingOperations?.(timestamp) ?? []);
     const standingOperationsHash = standingOperations.length > 0 ? computeStandingOperationsHash(standingOperations) : null;
+    // A switch to newer rules, once the computers on duty can follow it.
+    const rulesUpgrade = this.rulesUpgradeToPropose?.() ?? null;
 
     // Double-sign evidence for earlier heights, and approved parameter
     // changes. Same queue-and-fold pattern as the lanes above.
@@ -1859,6 +1865,7 @@ export class BftBlockProducer {
       courtOperationsHash,
       vrf,
       standingOperationsHash,
+      rulesUpgrade,
     );
 
     // Session 53 fix: include parentCertificate in the gossip payload.
@@ -1897,6 +1904,7 @@ export class BftBlockProducer {
       ...(paramChanges.length > 0 ? { paramChanges } : {}),
       ...(courtOperations.length > 0 ? { courtOperations } : {}),
       ...(standingOperations.length > 0 ? { standingOperations } : {}),
+      ...(rulesUpgrade ? { rulesUpgrade } : {}),
       ...(parentCert ? { parentCertificate: parentCert } : {}),
       ...(vrf
         ? { proposerId: vrf.proposerId, proposerRound: vrf.proposerRound, vrfProof: vrf.vrfProof, ...(vrf.parentSeed ? { parentSeed: vrf.parentSeed } : {}) }
@@ -2220,6 +2228,7 @@ export class BftBlockProducer {
             taggingOperations,
             courtOperations,
             standingOperations: payload.standingOperations ?? [],
+            rulesUpgrade: payload.rulesUpgrade ?? null,
             parentCertificate: payload.parentCertificate ?? null,
           },
           block.timestamp,
