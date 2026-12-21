@@ -281,6 +281,37 @@ export interface MinerStatus {
   } | null;
 }
 
+/** One row of GET /accounts (the All Accounts page). Balances are base-unit strings. */
+export interface AccountListRow {
+  id: string;
+  type: string;
+  percentHuman: number;
+  /** False once a court verdict closed it. */
+  isActive: boolean;
+  createdAt: number;
+  earnedBalance: string;
+  lockedBalance: string;
+  isMiner: boolean;
+  minerTier: 1 | 2 | null;
+  /** Has a computer enrolled to keep the record. */
+  hasComputer: boolean;
+  /** A court case is open against it. */
+  onTrial: boolean;
+}
+
+export type AccountListSort = 'joined' | 'human' | 'earned';
+export type AccountListFilter = 'all' | 'verified' | 'partly' | 'unverified' | 'miners' | 'closed';
+
+export interface AccountListQuery {
+  sort?: AccountListSort;
+  order?: 'asc' | 'desc';
+  filter?: AccountListFilter;
+  /** The start of an account ID. */
+  q?: string;
+  page?: number;
+  limit?: number;
+}
+
 export interface Account {
   id: string;
   type: string;
@@ -667,6 +698,19 @@ export const api = {
   // Accounts
   getAccount: (id: string) =>
     request<ApiResponse<Account>>('GET', `/accounts/${id}`),
+
+  // Every account on the chain, a page at a time. Public, like getAccount.
+  listAccounts: (query: AccountListQuery = {}) => {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(query)) {
+      if (value !== undefined && value !== '') params.set(key, String(value));
+    }
+    const qs = params.toString();
+    return request<ApiResponse<{ accounts: AccountListRow[]; total: number; page: number; limit: number }>>(
+      'GET',
+      `/accounts${qs ? `?${qs}` : ''}`,
+    );
+  },
 
   // The account's transaction_log (every balance change, newest first).
   // Powers the Income page. Paginated.

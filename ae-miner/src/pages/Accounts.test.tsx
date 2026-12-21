@@ -1,0 +1,133 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { render, screen, fireEvent, waitFor, cleanup, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import Accounts from './Accounts';
+import { api, type AccountListRow } from '../lib/api';
+
+// The All Accounts page lists every account so miners can spot ones that are
+// not real people and take them to court. These tests pin what each row shows,
+// that sorting and filtering ask the node (which does the work), who gets a
+// Challenge button, and that a failed load says so instead of showing nothing.
+
+vi.mock('../lib/keys', () => ({
+  loadMinerWallet: () => ({ accountId: 'a'.repeat(40), privateKey: 'priv', publicKey: 'pub' }),
+}));
+
+vi.mock('../lib/api', () => ({
+  api: { listAccounts: vi.fn() },
+}));
+
+const mockApi = vi.mocked(api);
+
+function row(over: Partial<AccountListRow>): AccountListRow {
+  return {
+    id: '0'.repeat(40),
+    type: 'individual',
+    percentHuman: 100,
+    isActive: true,
+    createdAt: 1_797_800_000,
+    earnedBalance: '100000000000',
+    lockedBalance: '0',
+    isMiner: false,
+    minerTier: null,
+    hasComputer: false,
+    onTrial: false,
+    ...over,
+  };
+}
+
+const me = row({ id: 'a'.repeat(40), isMiner: true, minerTier: 1, hasComputer: true });
+const fake = row({ id: 'b'.repeat(40), percentHuman: 0, isMiner: true, minerTier: 1, earnedBalance: '75461056792' });
+const closed = row({ id: 'c'.repeat(40), isActive: false });
+const accused = row({ id: 'd'.repeat(40), onTrial: true });
+
+function answer(accounts: AccountListRow[], total = accounts.length) {
+  return { success: true, data: { accounts, total, page: 1, limit: 50 } };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mockApi.listAccounts.mockImplementation(async (query = {}) =>
+    // limit 1 is the count for a filter button; the rest is the list itself.
+    query.limit === 1 ? answer([], query.filter === 'unverified' ? 1 : 4) : answer([me, fake, closed, accused]),
+  );
+});
+
+afterEach(() => cleanup());
+
+function renderPage() {
+  return render(<MemoryRouter><Accounts /></MemoryRouter>);
+}
+
+describe('All Accounts page', () => {
+  it('shows every account in full, with its score, roles and a Challenge button only where one can be filed', async () => {
+    renderPage();
+    const rows = await screen.findAllByTestId('account-row');
+    expect(rows).toHaveLength(4);
+    const [mine, theirs, gone, onTrial] = rows;
+
+    // Full IDs, not shortened.
+    expect(within(theirs).getByText('b'.repeat(40))).toBeTruthy();
+    expect(within(theirs).getByText('0%')).toBeTruthy();
+    expect(within(theirs).getByText('754.61')).toBeTruthy();
+    expect(within(theirs).getByText('Miner')).toBeTruthy();
+    expect(within(mine).getByText('You')).toBeTruthy();
+    expect(within(mine).getByText('Computer keeps the record')).toBeTruthy();
+    expect(within(gone).getByText('Closed by the court')).toBeTruthy();
+    expect(within(onTrial).getByText('On trial')).toBeTruthy();
+
+    // Challenge opens the court form with the account filled in. Not for
+    // yourself, a closed account, or one already on trial.
+    const challenge = within(theirs).getByRole('link', { name: 'Challenge in court' });
+    expect(challenge.getAttribute('href')).toBe(`/court?challenge=${'b'.repeat(40)}`);
+    for (const r of [mine, gone, onTrial]) expect(within(r).queryByRole('link', { name: 'Challenge in court' })).toBeNull();
+
+    // Each filter button carries its count.
+    expect(await screen.findByRole('button', { name: /Not verified\s*1/ })).toBeTruthy();
+    expect(screen.getByText('Showing 4 of 4 accounts')).toBeTruthy();
+  });
+
+  it('asks the node to sort and filter, and flips the order when the same sort is picked again', async () => {
+    renderPage();
+    await screen.findAllByTestId('account-row');
+    const lastList = () => mockApi.listAccounts.mock.calls.map((c) => c[0] ?? {}).filter((q) => q.limit !== 1).at(-1);
+
+    expect(lastList()).toMatchObject({ sort: 'joined', order: 'desc', filter: 'all', page: 1 });
+
+    fireEvent.click(screen.getByRole('button', { name: /% Human/ }));
+    await waitFor(() => expect(lastList()).toMatchObject({ sort: 'human', order: 'asc' }));
+
+    fireEvent.click(screen.getByRole('button', { name: /% Human/ }));
+    await waitFor(() => expect(lastList()).toMatchObject({ sort: 'human', order: 'desc' }));
+
+    fireEvent.click(screen.getByRole('button', { name: /Not verified/ }));
+    await waitFor(() => expect(lastList()).toMatchObject({ filter: 'unverified', sort: 'human' }));
+  });
+
+  it('pages with Show more, adding the next page under the first', async () => {
+    mockApi.listAccounts.mockImplementation(async (query = {}) =>
+      query.limit === 1 ? answer([], 4) : query.page === 2 ? { ...answer([closed, accused], 4), data: { ...answer([closed, accused], 4).data, page: 2 } } : answer([me, fake], 4),
+    );
+    renderPage();
+    expect(await screen.findAllByTestId('account-row')).toHaveLength(2);
+    fireEvent.click(screen.getByRole('button', { name: 'Show more (2 left)' }));
+    await waitFor(() => expect(screen.getAllByTestId('account-row')).toHaveLength(4));
+    expect(screen.queryByRole('button', { name: /Show more/ })).toBeNull();
+  });
+
+  it('says plainly when the node cannot be reached', async () => {
+    mockApi.listAccounts.mockRejectedValue(new Error('Node offline'));
+    renderPage();
+    expect(await screen.findByText('Could not load the accounts: Node offline')).toBeTruthy();
+    expect(screen.queryAllByTestId('account-row')).toHaveLength(0);
+  });
+
+  it('refuses a search that cannot be an account ID instead of sending it', async () => {
+    renderPage();
+    await screen.findAllByTestId('account-row');
+    fireEvent.change(screen.getByLabelText('Find by account ID'), { target: { value: 'not an id' } });
+    expect(screen.getByText(/only has the numbers 0-9 and the letters a-f/)).toBeTruthy();
+    await new Promise((r) => setTimeout(r, 400));
+    expect(mockApi.listAccounts.mock.calls.every((c) => !c[0]?.q)).toBe(true);
+  });
+});

@@ -292,7 +292,10 @@ export default function Dashboard() {
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
           <Stat label="Day" value={network?.currentDay?.toLocaleString() ?? '--'} />
           <Stat label="Block" value={network?.blockHeight?.toLocaleString() ?? '--'} />
-          <Stat label="People" value={network?.participantCount?.toLocaleString() ?? '--'} />
+          <Link to="/accounts" className="block rounded-md -m-1 p-1 hover:bg-teal/10 transition-colors" title="See all accounts">
+            <Stat label="People" value={network?.participantCount?.toLocaleString() ?? '--'} />
+            <div className="text-xs text-teal mt-0.5">See all &rarr;</div>
+          </Link>
           <Stat label="Miners" value={network?.minerCount?.toLocaleString() ?? '--'} />
         </div>
       </div>

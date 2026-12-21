@@ -7,6 +7,7 @@ import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
 import Verify from './pages/Verify';
 import Court from './pages/Court';
+import Accounts from './pages/Accounts';
 import CaseDetail from './pages/CaseDetail';
 import Income from './pages/Income';
 import Settings from './pages/Settings';
@@ -37,6 +38,7 @@ export default function App() {
         <Route path="/verify" element={<Verify />} />
         <Route path="/court" element={<Court />} />
         <Route path="/court/:id" element={<CaseDetail />} />
+        <Route path="/accounts" element={<Accounts />} />
         <Route path="/income" element={<Income />} />
         <Route path="/settings" element={<Settings />} />
         {/* Vouch, Audit and Network were removed: vouching belongs to people in

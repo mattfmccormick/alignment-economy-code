@@ -12,7 +12,7 @@ import { generateKeyPair, deriveAccountId } from './crypto.js';
 import { ConflictError, ValidationError } from './errors.js';
 import type { Account, AccountCreationResult, AccountType } from './types.js';
 import { SqliteAccountStore } from './stores/SqliteAccountStore.js';
-import type { BalanceField, IAccountStore } from './stores/IAccountStore.js';
+import type { AccountListQuery, BalanceField, IAccountStore } from './stores/IAccountStore.js';
 
 export type { BalanceField } from './stores/IAccountStore.js';
 
@@ -171,6 +171,11 @@ export function getAccountByPublicKey(db: DatabaseSync, publicKey: string): Acco
 
 export function getAllAccounts(db: DatabaseSync): Account[] {
   return accountStore(db).findAll();
+}
+
+/** One page of the account list (see IAccountStore.list). */
+export function listAccounts(db: DatabaseSync, query: AccountListQuery): { accounts: Account[]; total: number } {
+  return accountStore(db).list(query);
 }
 
 export function getActiveIndividuals(db: DatabaseSync): Account[] {

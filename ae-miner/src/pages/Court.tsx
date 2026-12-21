@@ -6,7 +6,7 @@
 // device; it lands in the next block, so the page says "sent" and refreshes.
 
 import { useState, useEffect, useCallback, type ChangeEvent } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { api, type JuryAssignment, type MyCase } from '../lib/api';
 import { loadMinerWallet } from '../lib/keys';
 import { displayPoints } from '../lib/formatting';
@@ -26,14 +26,18 @@ function shortDate(ts: number): string {
 
 export default function Court() {
   const p = useCourtParams();
-  const [tab, setTab] = useState<Tab>('jury');
+  // The All Accounts page sends ?challenge=<account ID> to open the form with
+  // that account filled in.
+  const [searchParams] = useSearchParams();
+  const challengeId = (searchParams.get('challenge') ?? '').trim();
+  const [tab, setTab] = useState<Tab>(challengeId ? 'file' : 'jury');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [assignments, setAssignments] = useState<JuryAssignment[]>([]);
   const [myCases, setMyCases] = useState<MyCase[]>([]);
 
   // File-challenge form state
-  const [defendantId, setDefendantId] = useState('');
+  const [defendantId, setDefendantId] = useState(challengeId);
   const [caseType, setCaseType] = useState<'not_human' | 'duplicate_account'>('not_human');
   const [counterpartId, setCounterpartId] = useState('');
   const [stakePercent, setStakePercent] = useState(5);

@@ -1,6 +1,9 @@
 import { Router } from 'express';
 import { DatabaseSync } from 'node:sqlite';
-import { getAccount, getTotalEarnedPool } from '../../core/account.js';
+import { getAccount, getTotalEarnedPool, listAccounts } from '../../core/account.js';
+import { getMinerByAccount } from '../../mining/registration.js';
+import { SqliteValidatorSet } from '../../core/consensus/SqliteValidatorSet.js';
+import type { AccountListFilter, AccountListSort } from '../../core/stores/IAccountStore.js';
 import { isFrozen } from '../../court/freeze.js';
 import { deriveAccountId } from '../../core/crypto.js';
 import {
@@ -173,6 +176,89 @@ export function accountRoutes(db: DatabaseSync, accountBroadcaster?: AccountBroa
       res.status(202).json({
         success: true,
         data: { accountId, publicKey, type, pending: true },
+        meta: { timestamp: Math.floor(Date.now() / 1000) },
+      });
+    } catch (e) { next(e); }
+  });
+
+  // GET /accounts - every account on the chain, a page at a time.
+  //
+  // Query: sort = joined | human | earned (default joined), order = asc | desc
+  // (default desc), filter = all | verified | partly | unverified | miners |
+  // closed (default all), q = the start of an account ID (hex), page (from 1),
+  // limit (1 to 100, default 50). A value outside these is refused with 400
+  // rather than quietly replaced, so a typo never shows the wrong list.
+  //
+  // Each row adds what a miner needs to judge it: whether it mines, whether it
+  // has a computer keeping the record, and whether a court case is open against
+  // it. Everything here is public chain state, the same as GET /accounts/:id.
+  router.get('/', (req, res, next) => {
+    try {
+      const bad = (message: string) => {
+        res.status(400).json({ success: false, error: { code: 'INVALID_QUERY', message } });
+      };
+      const pick = <T extends string>(name: string, allowed: readonly T[], fallback: T): T | null => {
+        const raw = req.query[name];
+        if (raw === undefined || raw === '') return fallback;
+        if (typeof raw !== 'string' || !(allowed as readonly string[]).includes(raw)) {
+          bad(`${name} must be one of: ${allowed.join(', ')}`);
+          return null;
+        }
+        return raw as T;
+      };
+      const whole = (name: string, min: number, max: number, fallback: number): number | null => {
+        const raw = req.query[name];
+        if (raw === undefined || raw === '') return fallback;
+        const n = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : NaN;
+        if (!Number.isSafeInteger(n) || n < min || n > max) {
+          bad(`${name} must be a whole number from ${min} to ${max}`);
+          return null;
+        }
+        return n;
+      };
+
+      const sort = pick<AccountListSort>('sort', ['joined', 'human', 'earned'], 'joined');
+      if (sort === null) return;
+      const order = pick<'asc' | 'desc'>('order', ['asc', 'desc'], 'desc');
+      if (order === null) return;
+      const filter = pick<AccountListFilter>('filter', ['all', 'verified', 'partly', 'unverified', 'miners', 'closed'], 'all');
+      if (filter === null) return;
+      const page = whole('page', 1, 1_000_000, 1);
+      if (page === null) return;
+      const limit = whole('limit', 1, 100, 50);
+      if (limit === null) return;
+      const q = req.query.q;
+      if (q !== undefined && (typeof q !== 'string' || (q !== '' && !/^[0-9a-fA-F]{1,40}$/.test(q)))) {
+        bad('q must be the start of an account ID: up to 40 characters, 0-9 and a-f');
+        return;
+      }
+      const idPrefix = typeof q === 'string' && q !== '' ? q.toLowerCase() : undefined;
+
+      const { accounts, total } = listAccounts(db, { sort, order, filter, idPrefix, limit, offset: (page - 1) * limit });
+      const computers = new SqliteValidatorSet(db);
+      res.json({
+        success: true,
+        data: {
+          accounts: accounts.map((a) => {
+            const miner = getMinerByAccount(db, a.id);
+            return {
+              id: a.id,
+              type: a.type,
+              percentHuman: a.percentHuman,
+              isActive: a.isActive,
+              createdAt: a.createdAt,
+              earnedBalance: a.earnedBalance.toString(),
+              lockedBalance: a.lockedBalance.toString(),
+              isMiner: miner?.isActive === true,
+              minerTier: miner?.isActive ? miner.tier : null,
+              hasComputer: computers.findByAccountId(a.id)?.isActive === true,
+              onTrial: isFrozen(db, a.id),
+            };
+          }),
+          total,
+          page,
+          limit,
+        },
         meta: { timestamp: Math.floor(Date.now() / 1000) },
       });
     } catch (e) { next(e); }

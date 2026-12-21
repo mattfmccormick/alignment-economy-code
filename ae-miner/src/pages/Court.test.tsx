@@ -51,7 +51,7 @@ describe('Court file-challenge flow', () => {
   it('files with the defendant, case type, stake percent, and opening argument', async () => {
     mockApi.fileChallenge.mockResolvedValue({ success: true, data: receipt });
 
-    render(<Court />);
+    render(<MemoryRouter><Court /></MemoryRouter>);
     await openFileTabAndFill('acc_bad', 'clearly a bot: posts every 3 seconds, 24/7');
     fireEvent.click(screen.getByRole('button', { name: /File challenge with a 5% stake/ }));
 
@@ -79,7 +79,7 @@ describe('Court file-challenge flow', () => {
       error: { code: 'OP_NOT_APPLICABLE', message: 'You cannot challenge your own account' },
     });
 
-    render(<Court />);
+    render(<MemoryRouter><Court /></MemoryRouter>);
     await openFileTabAndFill('acc_bad', 'suspicious');
     fireEvent.click(screen.getByRole('button', { name: /File challenge with a 5% stake/ }));
 
@@ -116,5 +116,12 @@ describe('Court jury duty', () => {
     render(<MemoryRouter><Court /></MemoryRouter>);
     expect(await screen.findByRole('button', { name: 'Jury Duty (0)' })).toBeTruthy();
     expect(screen.getByText(/Your vote is sealed/)).toBeTruthy();
+  });
+
+  it('opens File Challenge with the account filled in when sent from All Accounts', async () => {
+    const suspect = 'e'.repeat(40);
+    render(<MemoryRouter initialEntries={[`/court?challenge=${suspect}`]}><Court /></MemoryRouter>);
+    const field = (await screen.findByPlaceholderText('Their full account ID')) as HTMLInputElement;
+    expect(field.value).toBe(suspect);
   });
 });

@@ -7,7 +7,7 @@
 
 import { DatabaseSync } from 'node:sqlite';
 import type { Account, AccountInheritance, AccountType } from '../types.js';
-import type { AccountInsert, BalanceField, IAccountStore } from './IAccountStore.js';
+import type { AccountInsert, AccountListFilter, AccountListQuery, AccountListSort, BalanceField, IAccountStore } from './IAccountStore.js';
 
 const ALLOWED_BALANCE_FIELDS: ReadonlySet<BalanceField> = new Set([
   'earned_balance',
@@ -53,6 +53,26 @@ function rowToAccount(row: Record<string, unknown>): Account {
   };
 }
 
+// Fixed SQL for each list option, so nothing the caller sends reaches the query
+// text. Balances are stored as text (they can outgrow a float), so the earned
+// sort casts them to an integer; plain text order would put 9 after 10.
+const LIST_ORDER: Record<AccountListSort, string> = {
+  joined: 'created_at',
+  human: 'percent_human',
+  earned: 'CAST(earned_balance AS INTEGER)',
+};
+
+const LIST_WHERE: Record<AccountListFilter, string | null> = {
+  all: null,
+  verified: 'is_active = 1 AND percent_human >= 100',
+  partly: 'is_active = 1 AND percent_human > 0 AND percent_human < 100',
+  unverified: 'is_active = 1 AND percent_human <= 0',
+  // The one join this store makes: the miners table says who mines, and the
+  // filter has to run in the database to page correctly.
+  miners: 'is_active = 1 AND id IN (SELECT account_id FROM miners WHERE is_active = 1)',
+  closed: 'is_active = 0',
+};
+
 export class SqliteAccountStore implements IAccountStore {
   constructor(private readonly db: DatabaseSync) {}
 
@@ -73,6 +93,27 @@ export class SqliteAccountStore implements IAccountStore {
   findAll(): Account[] {
     const rows = this.db.prepare('SELECT * FROM accounts').all() as Array<Record<string, unknown>>;
     return rows.map(rowToAccount);
+  }
+
+  // Scale note: OFFSET paging and the human and earned sorts scan the table.
+  // That is fine to millions of rows on SQLite; past that, add indexes on
+  // percent_human and earned_balance and page by the last row seen instead.
+  list(query: AccountListQuery): { accounts: Account[]; total: number } {
+    const where: string[] = [];
+    const params: string[] = [];
+    const filter = LIST_WHERE[query.filter];
+    if (filter) where.push(filter);
+    if (query.idPrefix) {
+      where.push('id LIKE ?');
+      params.push(`${query.idPrefix}%`);
+    }
+    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const dir = query.order === 'asc' ? 'ASC' : 'DESC';
+    const rows = this.db
+      .prepare(`SELECT * FROM accounts ${whereSql} ORDER BY ${LIST_ORDER[query.sort]} ${dir}, id ASC LIMIT ? OFFSET ?`)
+      .all(...params, query.limit, query.offset) as Array<Record<string, unknown>>;
+    const total = (this.db.prepare(`SELECT COUNT(*) AS n FROM accounts ${whereSql}`).get(...params) as { n: number }).n;
+    return { accounts: rows.map(rowToAccount), total };
   }
 
   findActiveIndividuals(): Account[] {

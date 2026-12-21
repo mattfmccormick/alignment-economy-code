@@ -34,6 +34,25 @@ export interface AccountInsert {
   createdAt: number;
 }
 
+/** How the account list can be ordered. */
+export type AccountListSort = 'joined' | 'human' | 'earned';
+
+/**
+ * Which accounts the list holds. verified, partly, unverified and miners hold
+ * open accounts only; closed holds the accounts a court verdict closed.
+ */
+export type AccountListFilter = 'all' | 'verified' | 'partly' | 'unverified' | 'miners' | 'closed';
+
+export interface AccountListQuery {
+  sort: AccountListSort;
+  order: 'asc' | 'desc';
+  filter: AccountListFilter;
+  /** Lower-case hex the account ID starts with. Callers check it is hex. */
+  idPrefix?: string;
+  limit: number;
+  offset: number;
+}
+
 export interface IAccountStore {
   /** Look up an account by its derived ID. Returns null if not found. */
   findById(id: string): Account | null;
@@ -43,6 +62,12 @@ export interface IAccountStore {
 
   /** Iterate every account. Used by the day cycle and explorer. */
   findAll(): Account[];
+
+  /**
+   * One page of accounts, filtered and ordered, plus how many match in all.
+   * Ties are broken by account ID so pages never overlap or skip.
+   */
+  list(query: AccountListQuery): { accounts: Account[]; total: number };
 
   /** All active individuals. Eligible for the daily mint regardless of percentHuman; verification gates spending (the percentHuman multiplier on transactions and tag finalization), not minting. */
   findActiveIndividuals(): Account[];
