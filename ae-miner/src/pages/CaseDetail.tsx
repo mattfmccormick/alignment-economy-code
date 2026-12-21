@@ -18,7 +18,7 @@ import { useEffect, useState, useCallback, useRef, type ChangeEvent, type RefObj
 import { AccountLabel } from '../components/AccountLabel';
 import { Link, useParams } from 'react-router-dom';
 import { loadMinerWallet } from '../lib/keys';
-import { api, getChainDomain, revealVote, sealVote, type CaseHeader, type CaseArgument, type JurorRow } from '../lib/api';
+import { api, errorText, getChainDomain, revealVote, sealVote, type CaseHeader, type CaseArgument, type JurorRow } from '../lib/api';
 import { computeVoteCommitment, deriveVoteSalt, type JuryVote } from '../lib/court-ops';
 import { wsClient } from '../lib/websocket';
 import { displayPoints, timeAgo } from '../lib/formatting';
@@ -111,7 +111,7 @@ export default function CaseDetail() {
         setError(r.error?.message ?? 'Failed to load case');
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Network error');
+      setError(errorText(e, 'That did not go through'));
     } finally {
       setLoading(false);
     }
@@ -182,7 +182,7 @@ export default function CaseDetail() {
         setError(r.error?.message ?? 'That did not go through');
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Network error');
+      setError(errorText(e, 'That did not go through'));
     } finally {
       setBusy(null);
     }
@@ -872,7 +872,7 @@ function ComposeResponse({
         setErr(r.error?.message ?? 'Failed to post');
       }
     } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Network error');
+      setErr(errorText(e, 'That did not go through'));
     } finally {
       setPosting(false);
     }

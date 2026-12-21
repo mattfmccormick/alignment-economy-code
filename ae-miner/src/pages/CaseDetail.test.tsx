@@ -22,7 +22,9 @@ vi.mock('../lib/keys', () => ({
 }));
 vi.mock('../lib/hash', () => ({ hashFileSHA256: vi.fn(async () => 'b'.repeat(64)) }));
 vi.mock('../lib/websocket', () => ({ wsClient: { on: vi.fn(() => () => {}) } }));
-vi.mock('../lib/api', () => ({
+vi.mock('../lib/api', async (importOriginal) => ({
+  errorText: (await importOriginal<typeof import('../lib/api')>()).errorText,
+  ApiError: (await importOriginal<typeof import('../lib/api')>()).ApiError,
   api: {
     getCase: vi.fn(),
     withdrawCase: vi.fn(),

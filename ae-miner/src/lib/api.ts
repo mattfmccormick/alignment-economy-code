@@ -51,6 +51,20 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * What to show a person when a call fails: the node's own sentence when it
+ * sent one ("fewer than 3 miners could sit on a jury..."), not the raw
+ * "API POST /court/challenges failed (400): {...}" the error carries for logs.
+ */
+export function errorText(e: unknown, fallback: string): string {
+  if (e instanceof ApiError) {
+    const said = e.error?.message;
+    return typeof said === 'string' && said.trim() !== '' ? said : fallback;
+  }
+  if (e instanceof TypeError) return 'Could not reach the node. Check it is running and try again.';
+  return e instanceof Error && e.message ? e.message : fallback;
+}
+
 async function request<T>(
   method: string,
   path: string,
@@ -449,6 +463,25 @@ export type CourtCaseStatus =
 
 export type CourtVerdict = 'guilty' | 'innocent';
 
+/** Which cases the All Cases list shows. Open includes a case waiting on an appeal. */
+export type CaseListStatus = 'all' | 'open' | 'closed';
+
+export interface CaseListQuery {
+  status?: CaseListStatus;
+  page?: number;
+  limit?: number;
+}
+
+/** GET /court/cases meta: the total for this status, the page, and the count of each status. */
+export interface CaseListMeta {
+  total: number;
+  page: number;
+  limit: number;
+  counts: Record<CaseListStatus, number>;
+}
+
+export type CaseList = Omit<ApiResponse<CaseHeader[]>, 'meta'> & { meta: CaseListMeta };
+
 /** A case on chain. Times are unix seconds; stakes are base-unit strings. */
 export interface CaseHeader {
   id: string;
@@ -800,8 +833,8 @@ export const api = {
   // Court. Reads come from the chain tables. Every write is a court
   // operation signed on this device; the node checks, queues and gossips it,
   // and it takes effect when a block carries it ("pending" until then).
-  getActiveCases: () =>
-    request<ApiResponse<CaseHeader[]>>('GET', '/court/cases'),
+  // Every case on the network, a page at a time (courts are public).
+  listCases: (query: CaseListQuery = {}) => listCases(query),
 
   getCase: (caseId: string) =>
     request<ApiResponse<CaseDetailData>>('GET', `/court/cases/${caseId}`),
@@ -1032,4 +1065,27 @@ async function registerAccount(args: {
     args.onStage?.({ stage: 'waiting', secondsWaited: 0 });
     return wait(true);
   }
+}
+
+const OPEN_STATUSES: ReadonlySet<string> = new Set(['arbitration', 'jury_pending', 'voting', 'revealing', 'verdict_pending']);
+
+/**
+ * GET /court/cases. A node from before the filters (this computer between
+ * `git pull` and its restart) ignores the query and sends the newest 200 with
+ * no counts, so the filtering and counting happen here for it.
+ */
+async function listCases(query: CaseListQuery): Promise<CaseList> {
+  const params = new URLSearchParams();
+  if (query.status && query.status !== 'all') params.set('status', query.status);
+  if (query.page) params.set('page', String(query.page));
+  if (query.limit) params.set('limit', String(query.limit));
+  const qs = params.toString();
+  const res = await request<Omit<ApiResponse<CaseHeader[]>, 'meta'> & { meta?: Partial<CaseListMeta> }>('GET', `/court/cases${qs ? `?${qs}` : ''}`);
+  if (res.meta?.counts) return res as CaseList;
+  const all = Array.isArray(res.data) ? res.data : [];
+  const isOpen = (c: CaseHeader) => OPEN_STATUSES.has(c.status);
+  const counts = { all: all.length, open: all.filter(isOpen).length, closed: all.filter((c) => !isOpen(c)).length };
+  const status = query.status ?? 'all';
+  const data = status === 'all' ? all : all.filter((c) => (status === 'open' ? isOpen(c) : !isOpen(c)));
+  return { ...res, data, meta: { total: data.length, page: 1, limit: Math.max(data.length, 1), counts } };
 }

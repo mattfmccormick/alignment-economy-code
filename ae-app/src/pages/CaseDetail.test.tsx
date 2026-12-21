@@ -218,3 +218,27 @@ describe('CaseDetail (defendant)', () => {
     expect((screen.getByPlaceholderText(/Tell your side/) as HTMLTextAreaElement).value).toBe('Too late?');
   });
 });
+
+describe('CaseDetail (someone looking at another person\'s case)', () => {
+  const OTHER = 'e'.repeat(40);
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockApi.getCase.mockResolvedValue({
+      success: true,
+      data: { case: { ...baseCase, challengerId: OTHER, defendantId: 'f'.repeat(40) }, jury: [], arguments: [] },
+    });
+  });
+  afterEach(() => cleanup());
+
+  it('describes the case in the third person, not as if it were theirs', async () => {
+    renderCase();
+    expect(await screen.findByText('How this case works')).toBeTruthy();
+    expect(screen.getByText('The defendant answers')).toBeTruthy();
+    expect(screen.getByText('The case is here')).toBeTruthy();
+    expect(screen.queryByText('Tell your side')).toBeNull();
+    expect(screen.queryByText('You are here')).toBeNull();
+    expect(screen.queryByText(/If you convince the challenger/)).toBeNull();
+    expect(screen.getByText('Only the challenger or defendant can post on this case.')).toBeTruthy();
+  });
+});
+

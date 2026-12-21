@@ -10,6 +10,18 @@ import type { MyCaseData } from '../lib/types';
 import { CaseTracker } from '../components/court/CaseTracker';
 import { pointsText } from '../lib/courtParams';
 import { useCourtParams } from '../lib/useCourtParams';
+import { AllCases } from '../components/court/AllCases';
+
+type View = 'mine' | 'all';
+// The view you were on, so going back from a case returns to it.
+const VIEW_KEY = 'ae-wallet-court-view';
+function lastView(): View {
+  try {
+    return sessionStorage.getItem(VIEW_KEY) === 'all' ? 'all' : 'mine';
+  } catch {
+    return 'mine';
+  }
+}
 
 /** "Step 2 of 6: Respond", or how the case closed early. */
 function whereLabel(status: string): string {
@@ -31,6 +43,12 @@ export function Court() {
   const [error, setError] = useState<string | null>(null);
   const [acting, setActing] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [view, setViewState] = useState<View>(lastView());
+  const [caseCount, setCaseCount] = useState<number | null>(null);
+  function setView(v: View) {
+    setViewState(v);
+    try { sessionStorage.setItem(VIEW_KEY, v); } catch { /* private mode: no memory, no harm */ }
+  }
 
   const load = useCallback(async () => {
     if (!wallet?.accountId) {
@@ -38,7 +56,8 @@ export function Court() {
       return;
     }
     try {
-      const res = await api.getMyCases(wallet.accountId);
+      const [res, all] = await Promise.all([api.getMyCases(wallet.accountId), api.listCases({ limit: 1 })]);
+      if (all.success) setCaseCount(all.meta.counts.all);
       if (res.success) {
         setCases(res.data.map((c) => ({ ...c, isDefendant: c.role === 'defendant', isChallenger: c.role === 'challenger' })));
       } else {
@@ -80,17 +99,28 @@ export function Court() {
     }
   }
 
-  if (loading) {
-    return (
-      <div className="p-4">
-        <p className="text-sm text-gray-500">Loading cases…</p>
-      </div>
-    );
-  }
-
   return (
     <div className="p-4 space-y-4">
       <h2 className="text-xl font-serif text-white">Court Cases</h2>
+
+      <div className="flex bg-navy rounded-lg p-1 border border-navy-light">
+        {(['mine', 'all'] as View[]).map((v) => (
+          <button
+            key={v}
+            onClick={() => { setView(v); setNotice(null); }}
+            className={`flex-1 py-2 rounded-md text-sm font-medium transition-colors ${view === v ? 'bg-teal text-white' : 'text-gray-400 hover:text-white'}`}
+          >
+            {v === 'mine' ? `Your cases (${cases.length})` : `All cases${caseCount === null ? '' : ` (${caseCount})`}`}
+          </button>
+        ))}
+      </div>
+
+      {view === 'all' ? (
+        <AllCases me={wallet?.accountId ?? null} />
+      ) : loading ? (
+        <p className="text-sm text-gray-500">Loading cases…</p>
+      ) : (
+      <>
 
       {error && (
         <div className="p-3 bg-red-900/20 border border-red-900/30 rounded-lg text-sm text-red-400">{error}</div>
@@ -175,6 +205,8 @@ export function Court() {
             </div>
           ))}
         </div>
+      )}
+      </>
       )}
     </div>
   );

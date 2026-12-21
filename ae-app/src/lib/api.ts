@@ -777,8 +777,8 @@ export const api = {
   // operation signed on this device (lib/court-ops.ts); the node checks,
   // queues and gossips it, and it takes effect when a block carries it, so a
   // write answers "pending" and the case updates a few seconds later.
-  getActiveCases: () =>
-    request<CourtCaseData[]>('GET', '/court/cases'),
+  // Every case on the network, a page at a time (courts are public).
+  listCases: (query: CaseListQuery = {}) => listCases(query),
 
   getCase: (caseId: string) =>
     request<CaseDetailData>('GET', `/court/cases/${caseId}`),
@@ -896,3 +896,49 @@ export const api = {
   }) =>
     request<{ spec: unknown; specHash: string }>('POST', '/founder/generate-genesis', body),
 };
+
+// ─── All court cases ─────────────────────────────────────────────────────
+
+/** Which cases the All cases list shows. Open includes a case waiting on an appeal. */
+export type CaseListStatus = 'all' | 'open' | 'closed';
+
+export interface CaseListQuery {
+  status?: CaseListStatus;
+  page?: number;
+  limit?: number;
+}
+
+/** GET /court/cases meta: the total for this status, the page, and the count of each status. */
+export interface CaseListMeta {
+  total: number;
+  page: number;
+  limit: number;
+  counts: Record<CaseListStatus, number>;
+}
+
+export type CaseList = Omit<ApiResponse<CourtCaseData[]>, 'meta'> & { meta: CaseListMeta };
+
+const OPEN_STATUSES: ReadonlySet<string> = new Set(['arbitration', 'jury_pending', 'voting', 'revealing', 'verdict_pending']);
+
+/**
+ * GET /court/cases. A node from before the filters (this computer between
+ * `git pull` and its restart) ignores the query and sends the newest 200 with
+ * no counts, so the filtering and counting happen here for it.
+ */
+async function listCases(query: CaseListQuery): Promise<CaseList> {
+  const params = new URLSearchParams();
+  if (query.status && query.status !== 'all') params.set('status', query.status);
+  if (query.page) params.set('page', String(query.page));
+  if (query.limit) params.set('limit', String(query.limit));
+  const qs = params.toString();
+  const res = (await request<CourtCaseData[]>('GET', `/court/cases${qs ? `?${qs}` : ''}`)) as Omit<ApiResponse<CourtCaseData[]>, 'meta'> & {
+    meta?: Partial<CaseListMeta>;
+  };
+  if (res.meta?.counts) return res as CaseList;
+  const all = Array.isArray(res.data) ? res.data : [];
+  const isOpen = (c: CourtCaseData) => OPEN_STATUSES.has(c.status);
+  const counts = { all: all.length, open: all.filter(isOpen).length, closed: all.filter((c) => !isOpen(c)).length };
+  const status = query.status ?? 'all';
+  const data = status === 'all' ? all : all.filter((c) => (status === 'open' ? isOpen(c) : !isOpen(c)));
+  return { ...res, data, meta: { total: data.length, page: 1, limit: Math.max(data.length, 1), counts } };
+}

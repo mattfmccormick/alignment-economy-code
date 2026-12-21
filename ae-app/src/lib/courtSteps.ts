@@ -22,8 +22,63 @@ export interface CourtStep {
   points: string[];
 }
 
-/** The six steps, with this network's numbers. */
-export function courtSteps(p: CourtParams = DEFAULT_COURT_PARAMS): CourtStep[] {
+/**
+ * Who is reading. The defendant is spoken to ("your points freeze"); anyone
+ * else (the challenger, or someone looking through all the cases) reads the
+ * same steps about the defendant.
+ */
+export type CourtReader = 'defendant' | 'onlooker';
+
+/** The six steps, with this network's numbers, worded for this reader. */
+export function courtSteps(p: CourtParams = DEFAULT_COURT_PARAMS, reader: CourtReader = 'defendant'): CourtStep[] {
+  const steps = defendantSteps(p);
+  if (reader === 'defendant') return steps;
+  const others = p.protectionOthersDays > 0 ? ` (anyone else for ${daysText(p.protectionOthersDays)})` : '';
+  const about: Record<CourtStepId, Partial<CourtStep>> = {
+    filed: {
+      points: [
+        "A miner says this account isn't a real, unique person, and stakes their own points on it.",
+        "The defendant's earned points freeze right away. Their daily points still work.",
+      ],
+    },
+    respond: {
+      title: 'The defendant answers',
+      points: [
+        'The defendant reads the claim and answers, with photos, documents or a voice clip, and can offer a live call or to meet in person.',
+        `If the challenger is convinced, they can drop the case. The defendant then gets ${pointsText(p.minChallengeStake)} of their points for the trouble.`,
+        `After ${daysText(p.responseDays)} it goes to a jury. The defendant can ask for one sooner.`,
+        'Everything either side posts is kept on the public chain, up to 5,000 characters a post.',
+      ],
+    },
+    jury: {
+      points: [
+        steps[2].points[0],
+        'Nobody who had a vouch with either side when the case was filed can sit. Everyone can see who the jurors are.',
+        steps[2].points[2],
+        `If a jury still can't be seated, the case is dismissed: the challenger pays ${pointsText(p.minChallengeStake)} points into the network's fee pool, every other stake goes back, and they can file against the same account again after ${daysText(p.refileCooldownDays)}.`,
+      ],
+    },
+    vote: {
+      points: [steps[3].points[0], steps[3].points[1], 'Both sides can keep adding to what they posted until the verdict.'],
+    },
+    verdict: {
+      points: [
+        'It takes a majority of the whole jury to find the account not human. A tie, or jurors who never voted, count for the defendant.',
+        `Nothing moves yet. The losing side has ${daysText(p.appealDays)} to appeal to a fresh jury of the same size, with nobody from the first. The defendant appeals for free. One appeal per case.`,
+      ],
+    },
+    final: {
+      points: [
+        `Found human: the freeze lifts, the defendant gets ${shareText(p.defendantSharePercent)} of the challenger's stake, and that challenger can't challenge them again for ${daysText(p.protectionDays)}${others}.`,
+        steps[5].points[1],
+        steps[5].points[2],
+      ],
+    },
+  };
+  return steps.map((s) => ({ ...s, ...about[s.id] }));
+}
+
+function defendantSteps(p: CourtParams): CourtStep[] {
   const others = p.protectionOthersDays > 0 ? ` (anyone else for ${daysText(p.protectionOthersDays)})` : '';
   return [
     {

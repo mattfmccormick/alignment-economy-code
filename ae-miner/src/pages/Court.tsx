@@ -8,7 +8,7 @@
 import { useState, useEffect, useCallback, type ChangeEvent } from 'react';
 import { AccountLabel } from '../components/AccountLabel';
 import { Link, useSearchParams } from 'react-router-dom';
-import { api, type JuryAssignment, type MyCase } from '../lib/api';
+import { api, errorText, type JuryAssignment, type MyCase } from '../lib/api';
 import { loadMinerWallet } from '../lib/keys';
 import { displayPoints } from '../lib/formatting';
 import { hashFileSHA256 } from '../lib/hash';
@@ -17,8 +17,24 @@ import { caseProgress, caseVerdict, claimText, stakeNote, whereLabel } from '../
 import { percentText, pointsText, shareText } from '../lib/courtParams';
 import { useCourtParams } from '../lib/useCourtParams';
 import { CaseTracker } from '../components/court/CaseTracker';
+import { AllCases } from '../components/court/AllCases';
 
-type Tab = 'jury' | 'cases' | 'file';
+type Tab = 'jury' | 'cases' | 'all' | 'file';
+const TABS: Tab[] = ['jury', 'cases', 'all', 'file'];
+
+// The tab you were on, so "Back to court" from a case returns to it.
+const TAB_KEY = 'ae-miner-court-tab';
+function lastTab(): Tab {
+  try {
+    const t = sessionStorage.getItem(TAB_KEY);
+    return TABS.includes(t as Tab) ? (t as Tab) : 'jury';
+  } catch {
+    return 'jury';
+  }
+}
+function rememberTab(t: Tab): void {
+  try { sessionStorage.setItem(TAB_KEY, t); } catch { /* private mode: no memory, no harm */ }
+}
 type PendingFile = { key: string; name: string; hash: string | null };
 
 function shortDate(ts: number): string {
@@ -31,7 +47,9 @@ export default function Court() {
   // that account filled in.
   const [searchParams] = useSearchParams();
   const challengeId = (searchParams.get('challenge') ?? '').trim();
-  const [tab, setTab] = useState<Tab>(challengeId ? 'file' : 'jury');
+  const [tab, setTabState] = useState<Tab>(challengeId ? 'file' : lastTab());
+  const setTab = (t: Tab) => { setTabState(t); rememberTab(t); };
+  const [caseCount, setCaseCount] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [assignments, setAssignments] = useState<JuryAssignment[]>([]);
@@ -54,12 +72,18 @@ export default function Court() {
       return;
     }
     try {
-      const [juryRes, casesRes] = await Promise.all([api.getJuryDuty(wallet.accountId), api.getMyCases(wallet.accountId)]);
+      const [juryRes, casesRes, allRes] = await Promise.all([
+        api.getJuryDuty(wallet.accountId),
+        api.getMyCases(wallet.accountId),
+        // Only the count for the tab: the page works without it.
+        Promise.resolve().then(() => api.listCases({ limit: 1 })).catch(() => null),
+      ]);
       if (juryRes.success) setAssignments(juryRes.data);
+      if (allRes?.success) setCaseCount(allRes.meta.counts.all);
       if (casesRes.success) setMyCases(casesRes.data.filter((c) => c.role === 'challenger'));
       setError('');
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to load court data');
+      setError(errorText(e, 'Could not load the court'));
     } finally {
       setLoading(false);
     }
@@ -124,7 +148,7 @@ export default function Court() {
         setError(res.error?.message || 'Failed to file challenge');
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Network error');
+      setError(errorText(e, 'The challenge was not filed'));
     } finally {
       setFiling(false);
     }
@@ -148,15 +172,21 @@ export default function Court() {
       <h1 className="text-2xl font-bold text-white">Court</h1>
 
       <div className="flex gap-1 bg-panel border border-border rounded-lg p-1">
-        {(['jury', 'cases', 'file'] as Tab[]).map((t) => (
+        {TABS.map((t) => (
           <button
             key={t}
             onClick={() => { setTab(t); setError(''); setNotice(''); }}
-            className={`flex-1 px-4 py-2.5 rounded-md text-sm font-medium transition-colors ${
+            className={`flex-1 px-2 sm:px-4 py-2.5 rounded-md text-xs sm:text-sm font-medium transition-colors ${
               tab === t ? 'bg-teal/10 text-teal' : 'text-muted hover:text-white'
             }`}
           >
-            {t === 'jury' ? `Jury Duty (${votesNeeded})` : t === 'cases' ? `Your Cases (${myCases.length})` : 'File Challenge'}
+            {t === 'jury'
+              ? `Jury Duty (${votesNeeded})`
+              : t === 'cases'
+                ? `Your Cases (${myCases.length})`
+                : t === 'all'
+                  ? `All Cases${caseCount === null ? '' : ` (${caseCount})`}`
+                  : 'File Challenge'}
           </button>
         ))}
       </div>
@@ -251,6 +281,8 @@ export default function Court() {
             ))}
           </div>
         ))}
+
+      {tab === 'all' && <AllCases me={loadMinerWallet()?.accountId ?? null} />}
 
       {tab === 'file' && (
         <div className="bg-panel border border-border rounded-lg p-6 space-y-4">

@@ -95,6 +95,12 @@ function caseDetail(db: DatabaseSync, c: CourtCaseRow): Record<string, unknown> 
 
 const OPEN_LIST = OPEN_CASE_STATUSES.map((s) => `'${s}'`).join(', ');
 
+/** Which cases GET /court/cases lists. */
+const CASE_LIST_STATUSES = ['all', 'open', 'closed'] as const;
+type CaseListStatus = (typeof CASE_LIST_STATUSES)[number];
+/** Most cases in one answer. Also the default, which is what a plain GET always returned. */
+const MAX_CASES_PER_PAGE = 200;
+
 export function courtRoutes(db: DatabaseSync, broadcast?: CourtOpBroadcaster): Router {
   const router = Router();
 
@@ -152,13 +158,54 @@ export function courtRoutes(db: DatabaseSync, broadcast?: CourtOpBroadcaster): R
   router.post('/cases/:id/vote-commit', authMiddleware(db), submit('court_vote_commit'));
   router.post('/cases/:id/vote-reveal', authMiddleware(db), submit('court_vote_reveal'));
 
-  // GET /court/cases: the most recent cases, open ones first.
-  router.get('/cases', (_req, res, next) => {
+  // GET /court/cases: every case on the network, a page at a time. Courts
+  // are public: anyone can read the cases, the arguments and (once revealed)
+  // the votes.
+  //   status  all (default: open ones first, then newest) | open | closed (newest first)
+  //   page    1 and up (default 1)
+  //   limit   1 to 200 (default 200, so a plain GET answers as it always did)
+  // data is the list of cases; meta has the total for this status, the page,
+  // the limit, and how many cases there are of each status (for filter buttons).
+  router.get('/cases', (req, res, next) => {
     try {
+      const bad = (message: string) => {
+        res.status(400).json({ success: false, error: { code: 'INVALID_QUERY', message } });
+      };
+      const rawStatus = req.query.status;
+      if (rawStatus !== undefined && rawStatus !== '' && (typeof rawStatus !== 'string' || !CASE_LIST_STATUSES.includes(rawStatus as CaseListStatus))) {
+        bad(`status must be one of: ${CASE_LIST_STATUSES.join(', ')}`);
+        return;
+      }
+      const status = (typeof rawStatus === 'string' && rawStatus !== '' ? rawStatus : 'all') as CaseListStatus;
+      const whole = (name: string, min: number, max: number, fallback: number): number | null => {
+        const raw = req.query[name];
+        if (raw === undefined || raw === '') return fallback;
+        const n = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : NaN;
+        if (!Number.isSafeInteger(n) || n < min || n > max) {
+          bad(`${name} must be a whole number from ${min} to ${max}`);
+          return null;
+        }
+        return n;
+      };
+      const page = whole('page', 1, 1_000_000, 1);
+      if (page === null) return;
+      const limit = whole('limit', 1, MAX_CASES_PER_PAGE, MAX_CASES_PER_PAGE);
+      if (limit === null) return;
+
+      const where = status === 'open' ? `WHERE status IN (${OPEN_LIST})` : status === 'closed' ? `WHERE status NOT IN (${OPEN_LIST})` : '';
+      const order = status === 'all' ? `CASE WHEN status IN (${OPEN_LIST}) THEN 0 ELSE 1 END, filed_height DESC, id` : 'filed_height DESC, id';
       const rows = db
-        .prepare(`SELECT id FROM court_cases ORDER BY CASE WHEN status IN (${OPEN_LIST}) THEN 0 ELSE 1 END, filed_height DESC, id LIMIT 200`)
-        .all() as Array<{ id: string }>;
-      res.json({ success: true, data: rows.map((r) => publicCase(getCourtCase(db, r.id)!)) });
+        .prepare(`SELECT id FROM court_cases ${where} ORDER BY ${order} LIMIT ? OFFSET ?`)
+        .all(limit, (page - 1) * limit) as Array<{ id: string }>;
+      const counted = db
+        .prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN status IN (${OPEN_LIST}) THEN 1 ELSE 0 END), 0) AS open FROM court_cases`)
+        .get() as { n: number; open: number };
+      const counts = { all: Number(counted.n), open: Number(counted.open), closed: Number(counted.n) - Number(counted.open) };
+      res.json({
+        success: true,
+        data: rows.map((r) => publicCase(getCourtCase(db, r.id)!)),
+        meta: { total: counts[status], page, limit, counts },
+      });
     } catch (e) {
       next(e);
     }

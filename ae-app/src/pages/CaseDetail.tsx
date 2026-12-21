@@ -170,7 +170,7 @@ export function CaseDetail() {
 
       <div className="bg-navy rounded-xl p-4 border border-navy-light space-y-4">
         <div className="flex items-baseline justify-between gap-2">
-          <h3 className="text-sm font-medium text-white">How your case works</h3>
+          <h3 className="text-sm font-medium text-white">{isParty ? 'How your case works' : 'How this case works'}</h3>
           <span className="text-[11px] text-gray-500">Tap any step to see it</span>
         </div>
         <CaseTracker progress={progress} selected={shown} onSelect={setSelected} />
@@ -321,11 +321,13 @@ function StepPanel({
   canWrite: boolean;
 }) {
   const idx = stepIndex(stepId);
-  const step = courtSteps(useCourtParams())[idx];
+  const isDefendant = me === c.defendantId;
+  const isParty = isDefendant || me === c.challengerId;
+  const step = courtSteps(useCourtParams(), isDefendant ? 'defendant' : 'onlooker')[idx];
   const state = stepState(stepId, progress);
   const badge = {
     done: { text: 'Done', cls: 'bg-teal/15 text-teal' },
-    now: { text: progress.endedEarly ? 'Case closed here' : 'You are here', cls: 'bg-gold/15 text-gold' },
+    now: { text: progress.endedEarly ? 'Case closed here' : isParty ? 'You are here' : 'The case is here', cls: 'bg-gold/15 text-gold' },
     later: { text: 'Coming up', cls: 'bg-navy-light text-gray-400' },
     skipped: { text: 'Never reached', cls: 'bg-navy-light text-gray-500' },
   }[state];
@@ -367,7 +369,7 @@ function StepPanel({
 
 function ExampleTag() {
   return (
-    <p className="text-[11px] text-gold mb-2">Example. This is what this step looks like when your case gets here.</p>
+    <p className="text-[11px] text-gold mb-2">Example. This is what this step looks like when the case gets here.</p>
   );
 }
 

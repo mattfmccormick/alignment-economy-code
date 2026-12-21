@@ -136,6 +136,7 @@ const ENDPOINTS: Endpoint[] = [
   { method: 'get', path: '/accounts', summary: 'List every account, a page at a time (query: sort joined|human|earned, order asc|desc, filter all|verified|partly|unverified|miners|closed, q = start of an account ID, page, limit up to 100)', auth: false },
   { method: 'get', path: '/accounts/{id}', summary: 'Get an account', auth: false },
   { method: 'get', path: '/accounts/{id}/ledger', summary: 'Get an account audit trail', auth: false },
+  { method: 'get', path: '/court/cases', summary: 'Every court case, a page at a time (query: status all|open|closed, page, limit up to 200). data is the list; meta has total, page, limit and counts per status', auth: false },
   { method: 'get', path: '/court/cases/{id}', summary: 'Get a court case', auth: false },
   { method: 'get', path: '/evidence/uploads/mine', summary: 'List my verification photos and video on this node (owner only)', auth: true },
   { method: 'get', path: '/evidence/panels/{panelId}/files/{hash}', summary: 'Fetch one evidence file of an open review (applicant or active miner)', auth: true },

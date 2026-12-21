@@ -2,8 +2,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import Court from './Court';
-import { api } from '../lib/api';
-import type { JuryAssignment } from '../lib/api';
+import { api, ApiError } from '../lib/api';
+import type { CaseHeader, JuryAssignment } from '../lib/api';
 
 // Filing a challenge stakes the miner's own Earned points on the claim that an
 // account isn't a real human. This flow test guards the request: the app must
@@ -17,16 +17,30 @@ vi.mock('../lib/keys', () => ({
 
 vi.mock('../lib/websocket', () => ({ wsClient: { on: vi.fn(() => () => {}) } }));
 
-vi.mock('../lib/api', () => ({
+vi.mock('../lib/api', async (importOriginal) => ({
+  errorText: (await importOriginal<typeof import('../lib/api')>()).errorText,
+  ApiError: (await importOriginal<typeof import('../lib/api')>()).ApiError,
   api: {
     getJuryDuty: vi.fn(),
     getMyCases: vi.fn(),
+    listCases: vi.fn(),
     fileChallenge: vi.fn(),
     getParams: vi.fn(async () => ({ success: false, data: {} as never })),
   },
 }));
 
 const mockApi = vi.mocked(api);
+
+/** The All Cases answer: these cases, and counts as a node would send them. */
+function caseList(data: CaseHeader[], counts = { all: data.length, open: data.length, closed: 0 }, total = data.length) {
+  return { success: true, data, meta: { total, page: 1, limit: 25, counts } };
+}
+
+// The page remembers the last tab for the session; every test starts fresh.
+beforeEach(() => {
+  sessionStorage.clear();
+  mockApi.listCases.mockResolvedValue(caseList([]));
+});
 
 const receipt = { status: 'pending' as const, type: 'court_file', caseId: 'c'.repeat(40) };
 
@@ -70,6 +84,18 @@ describe('Court file-challenge flow', () => {
       attachments: [],
     });
     expect(await screen.findByText(/Challenge sent\. It is filed in the next block/)).toBeTruthy();
+  });
+
+  it("shows the node's own sentence when it refuses the filing, not the raw request text", async () => {
+    const said = 'fewer than 3 miners could sit on a jury for this case right now, so it cannot be filed';
+    mockApi.fileChallenge.mockRejectedValue(
+      new ApiError(`API POST /court/challenges failed (400): {"success":false}`, 400, 'OP_NOT_APPLICABLE', { code: 'OP_NOT_APPLICABLE', message: said }),
+    );
+    render(<MemoryRouter><Court /></MemoryRouter>);
+    await openFileTabAndFill('acc_bad', 'suspicious');
+    fireEvent.click(screen.getByRole('button', { name: /File challenge with a 5% stake/ }));
+    expect(await screen.findByText(said)).toBeTruthy();
+    expect(screen.queryByText(/API POST/)).toBeNull();
   });
 
   it('surfaces the error when a filing is rejected', async () => {
@@ -123,5 +149,73 @@ describe('Court jury duty', () => {
     render(<MemoryRouter initialEntries={[`/court?challenge=${suspect}`]}><Court /></MemoryRouter>);
     const field = (await screen.findByPlaceholderText('Their full account ID')) as HTMLInputElement;
     expect(field.value).toBe(suspect);
+  });
+});
+
+describe('Court: All Cases', () => {
+  const header = (over: Partial<CaseHeader>): CaseHeader => ({
+    id: 'a'.repeat(40), type: 'not_human', challengerId: 'b'.repeat(40), defendantId: 'c'.repeat(40), counterpartId: null,
+    challengerStake: '144000000000', challengerStakePercent: 5, status: 'arbitration', round: 1, filedAt: 1_797_800_000, filedHeight: 10,
+    arbitrationDeadline: 1_798_400_000, trialDemanded: false, jurySeedHeight: null, seatedAt: null, commitDeadline: null, revealDeadline: null,
+    firstVerdict: null, firstVerdictAt: null, appealDeadline: null, appealedBy: null, appealStake: '0', appealStakePercent: 0,
+    finalVerdict: null, outcome: null, outcomeReason: null, closedAt: null, closedHeight: null,
+    ...over,
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockApi.getJuryDuty.mockResolvedValue({ success: true, data: [] });
+    mockApi.getMyCases.mockResolvedValue({ success: true, data: [] });
+  });
+  afterEach(() => cleanup());
+
+  it("lists everyone's cases with both sides in full, filters by asking the node, pages, and remembers the tab", async () => {
+    const open = header({});
+    const closed = header({ id: 'd'.repeat(40), challengerId: 'me', defendantId: 'e'.repeat(40), status: 'settled', firstVerdict: 'guilty', finalVerdict: 'guilty' });
+    const counts = { all: 3, open: 1, closed: 2 };
+    mockApi.listCases.mockImplementation(async (q = {}) => {
+      if (q.limit === 1) return caseList([open], counts, 3);
+      if (q.status === 'closed') return caseList([closed], counts, 2);
+      if (q.page === 2) return caseList([header({ id: 'f'.repeat(40), status: 'withdrawn' })], counts, 3);
+      return caseList([open, closed], counts, 3);
+    });
+    render(<MemoryRouter><Court /></MemoryRouter>);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'All Cases (3)' }));
+    const rows = await screen.findAllByTestId('case-row');
+    expect(rows).toHaveLength(2);
+    // Someone else's case: both full account numbers, and a link to it.
+    expect(rows[0].textContent).toContain('b'.repeat(40));
+    expect(rows[0].textContent).toContain('c'.repeat(40));
+    expect(rows[0].getAttribute('href')).toBe(`/court/${'a'.repeat(40)}`);
+    expect(rows[0].textContent).toContain('Court case');
+    // One this miner filed says so, with the verdict.
+    expect(rows[1].textContent).toContain('You filed this');
+    expect(rows[1].textContent).toContain('The jury says: not human');
+
+    // Counts on the filters; picking one asks the node for those cases.
+    expect(screen.getByRole('button', { name: 'Closed 2' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Closed 2' }));
+    await waitFor(() => expect(screen.getAllByTestId('case-row')).toHaveLength(1));
+    expect(mockApi.listCases).toHaveBeenCalledWith(expect.objectContaining({ status: 'closed' }));
+
+    // Back to All: one more case is left to show.
+    fireEvent.click(screen.getByRole('button', { name: 'All 3' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Show more (1 left)' }));
+    await waitFor(() => expect(screen.getAllByTestId('case-row')).toHaveLength(3));
+    expect(screen.queryByRole('button', { name: /Show more/ })).toBeNull();
+
+    // Coming back to the court page (as from a case) opens All Cases again.
+    cleanup();
+    render(<MemoryRouter><Court /></MemoryRouter>);
+    expect(await screen.findAllByTestId('case-row')).toHaveLength(2);
+  });
+
+  it('says so when the cases cannot be loaded', async () => {
+    mockApi.listCases.mockImplementation(async (q = {}) =>
+      q.limit === 1 ? caseList([]) : { success: false, data: [], error: { code: 'X', message: 'The node is busy' } } as never);
+    render(<MemoryRouter><Court /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'All Cases (0)' }));
+    expect(await screen.findByText('The node is busy')).toBeTruthy();
   });
 });
