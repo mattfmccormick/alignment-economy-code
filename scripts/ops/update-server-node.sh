@@ -6,11 +6,13 @@
 # back on duty. No new packages are installed: if package-lock.json changed, run
 # `npm ci` in sdk and ae-node first.
 #
-# From Matt's computer, for server N at HOST:
+# From Matt's computer, for server N at HOST (the login is ubuntu on both):
 #   GIT_SSH_COMMAND="ssh -i ~/.ssh/ae_server_N -o BatchMode=yes" \
 #     git push ssh://ubuntu@HOST/home/ubuntu/alignment-economy-code main
-#   scp -i ~/.ssh/ae_server_N scripts/ops/update-server-node.sh ubuntu@HOST:
-#   ssh -i ~/.ssh/ae_server_N ubuntu@HOST 'bash ~/update-server-node.sh <what-changed>'
+#   ssh -i ~/.ssh/ae_server_N ubuntu@HOST \
+#     'bash ~/alignment-economy-code/scripts/ops/update-server-node.sh <what-changed>'
+# Run the server's own copy, which the push just updated. A copy sent from
+# Windows (scp) has Windows line endings, and bash stops at the first line.
 set -euo pipefail
 label=$1
 cd ~/alignment-economy-code
