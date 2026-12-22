@@ -13,16 +13,16 @@ export function HistoryChart({ data, name, show, axis, axisWidth }: {
     <div className="bg-navy border border-navy-light rounded-2xl p-4 pr-2">
       <ResponsiveContainer width="100%" height={220}>
         <LineChart data={data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
-          <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" vertical={false} />
-          <XAxis dataKey="date" tickFormatter={(iso) => historyDate(String(iso))} stroke="#64748b" fontSize={11} tickMargin={8} minTickGap={24} />
-          <YAxis stroke="#64748b" fontSize={11} width={axisWidth} tickFormatter={axis} domain={['auto', 'auto']} />
+          <CartesianGrid strokeDasharray="3 3" stroke="var(--color-navy-light)" vertical={false} />
+          <XAxis dataKey="date" tickFormatter={(iso) => historyDate(String(iso))} stroke="var(--color-gray-500)" fontSize={11} tickMargin={8} minTickGap={24} />
+          <YAxis stroke="var(--color-gray-500)" fontSize={11} width={axisWidth} tickFormatter={axis} domain={['auto', 'auto']} />
           <Tooltip
-            contentStyle={{ background: '#0f172a', border: '1px solid #1e293b', borderRadius: 12, fontSize: 12 }}
-            labelStyle={{ color: '#94a3b8' }}
+            contentStyle={{ background: 'var(--color-navy)', border: '1px solid var(--color-navy-light)', borderRadius: 12, fontSize: 12 }}
+            labelStyle={{ color: 'var(--color-gray-400)' }}
             labelFormatter={(iso) => historyDate(String(iso), true)}
             formatter={(v) => [show(Number(v)), name]}
           />
-          <Line type="monotone" dataKey="value" stroke="#eab308" strokeWidth={2} dot={false} activeDot={{ r: 4, fill: '#eab308' }} />
+          <Line type="monotone" dataKey="value" stroke="var(--color-gold)" strokeWidth={2} dot={false} activeDot={{ r: 4, fill: 'var(--color-gold)' }} />
         </LineChart>
       </ResponsiveContainer>
     </div>

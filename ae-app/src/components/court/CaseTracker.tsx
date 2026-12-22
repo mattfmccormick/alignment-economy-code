@@ -39,7 +39,7 @@ export function CaseTracker({
             : isCurrent
               ? progress.endedEarly
                 ? 'bg-navy-light border-2 border-gray-400 text-gray-300'
-                : 'bg-teal/20 border-2 border-teal text-teal shadow-[0_0_0_4px_rgba(13,148,136,0.18)]'
+                : 'bg-navy border-2 border-teal text-teal shadow-[0_0_0_4px_rgba(13,148,136,0.18)]'
               : 'bg-navy-light text-gray-500';
 
           const content = (

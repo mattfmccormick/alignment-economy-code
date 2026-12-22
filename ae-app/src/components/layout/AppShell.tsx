@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { Outlet, useLocation, useNavigate, useNavigationType } from 'react-router-dom';
 import { BottomNav } from './BottomNav';
 import { api, getNodeStatus, subscribeNodeStatus } from '../../lib/api';
 import { chainNotice, useChain } from '../../lib/chain';
@@ -15,7 +15,7 @@ const TAB_ROOTS = new Set(['/', '/send', '/receive', '/tag', '/verify', '/more']
 function parentOf(pathname: string): string {
   if (pathname.startsWith('/court/')) return '/court';
   if (pathname.startsWith('/block/')) return '/network';
-  if (pathname.startsWith('/tx/') || pathname === '/share') return '/';
+  if (pathname.startsWith('/tx/') || pathname === '/share' || pathname === '/balance') return '/';
   return '/more';
 }
 
@@ -28,6 +28,13 @@ export function AppShell() {
   const navigate = useNavigate();
   const isTabRoot = TAB_ROOTS.has(location.pathname);
   const notice = chainNotice(useChain());
+
+  // A page opened from halfway down another one starts at its top. Going back
+  // is left to the browser, which returns to where you were.
+  const arrivedBy = useNavigationType();
+  useEffect(() => {
+    if (arrivedBy !== 'POP') window.scrollTo(0, 0);
+  }, [location.pathname, arrivedBy]);
 
   function goBack() {
     // React Router gives the first page of a session the key 'default', so
@@ -81,21 +88,25 @@ export function AppShell() {
           <p className="text-gray-300 mt-0.5">{notice.text}</p>
         </div>
       )}
-      <header className="px-4 py-3 flex items-center gap-3 border-b border-navy-light">
-        {!isTabRoot && (
-          <button
-            onClick={goBack}
-            className="text-sm text-teal hover:text-teal-dark shrink-0"
-            aria-label="Go back"
-          >
-            ← Back
-          </button>
-        )}
-        <h1 className="text-base font-serif text-white tracking-wide">Alignment Economy</h1>
+      <header className="border-b border-navy-light">
+        <div className="max-w-3xl mx-auto px-4 py-3 flex items-center gap-3">
+          {!isTabRoot && (
+            <button
+              onClick={goBack}
+              className="text-sm text-teal hover:text-teal-dark shrink-0"
+              aria-label="Go back"
+            >
+              ← Back
+            </button>
+          )}
+          <h1 className="text-base font-serif text-white tracking-wide">Alignment Economy</h1>
+        </div>
       </header>
 
       <main className="flex-1 overflow-y-auto pb-20">
-        <Outlet />
+        <div className="max-w-3xl mx-auto">
+          <Outlet />
+        </div>
       </main>
 
       <BottomNav />

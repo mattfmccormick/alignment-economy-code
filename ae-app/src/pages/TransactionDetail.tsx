@@ -150,7 +150,7 @@ export function TransactionDetail() {
         </div>
       )}
 
-      <p className="text-[11px] text-gray-600 font-mono break-all">{tx.id}</p>
+      <p className="text-[11px] text-gray-500 font-mono break-all">{tx.id}</p>
     </div>
   );
 }

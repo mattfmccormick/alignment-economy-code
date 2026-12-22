@@ -491,7 +491,7 @@ export function Verify() {
       <div className="flex justify-center">
         <div className="relative w-40 h-40">
           <svg viewBox="0 0 120 120" className="w-full h-full -rotate-90">
-            <circle cx="60" cy="60" r="50" fill="none" stroke="#243556" strokeWidth="8" />
+            <circle cx="60" cy="60" r="50" fill="none" stroke="var(--color-navy-light)" strokeWidth="8" />
             <circle
               cx="60" cy="60" r="50" fill="none"
               className={ringColor}

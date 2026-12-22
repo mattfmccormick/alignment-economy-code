@@ -132,7 +132,7 @@ export function Court() {
       {cases.length === 0 ? (
         <div className="bg-navy rounded-xl p-6 border border-navy-light text-center">
           <p className="text-gray-500">No active cases involving your account</p>
-          <p className="text-xs text-gray-600 mt-2">
+          <p className="text-xs text-gray-500 mt-2">
             If someone challenges your identity verification, it will appear here.
           </p>
         </div>

@@ -60,7 +60,8 @@ One computer at a time, checking before each that all computers on duty are sign
 2. **Push to `main`** on GitHub (no branches or PRs for this project).
 3. **Servers:** `scripts/ops/update-server-node.sh` (database copy, stop, build, start, wait until on duty). The header has the push and ssh commands.
 4. **Matt's computer:** `scripts/ops/update-this-computer.ps1` (Ctrl+C sign-off, database copy, git pull, restart from the desktop, wait until voting).
-5. **Laptops:** their owner presses Ctrl+C in the node window, closes the wallet and miner windows, runs `git pull` in `alignment-economy-code`, and double-clicks `start-home-network.cmd`.
+5. **A change to the wallet or miner app only** (nothing in `ae-node` or `sdk`): `git pull` in the live copy is enough. Both apps run from source and pick it up in the browser; the node keeps running.
+6. **Laptops:** their owner presses Ctrl+C in the node window, closes the wallet and miner windows, runs `git pull` in `alignment-economy-code`, and double-clicks `start-home-network.cmd`.
 
 **A change to how blocks apply (chain rules) needs no reset.** Old blocks must still replay exactly as before.
 - Add the new version to `RULES_UPGRADES` (`core/rules-upgrade.ts`).
@@ -90,6 +91,7 @@ A change that cannot replay old blocks unchanged needs a new genesis (a new netw
 - `addbbaf` The wallet and miner windows no longer stop when the node says "too many requests".
 - `e0ea39c` Fees only to miners whose computer is on duty (voting or standing by), from the block after the switch (chain rules 2026-12-21.2, switched on at block 8,378 with no reset; `mining/rewards.ts`, test `fee-duty.test.ts`). Until then the two 0% miners and 754aa9b7... (no computer) took a share of every fee: about 10% of the 10,329 points paid by block 8,079. With no miner on duty the pool keeps the fees for the next block.
 - December 22, wallet: tap the balance to see it for each past day like a bank statement (`/balance`), tap the % for the same (`/share`). Points are always written in full with commas and two decimals (no 1.4M) in both apps, and the Send and recurring amount boxes show commas while typing (`AmountInput.tsx`; the page still gets the plain number). Read-only on the node: `core/balance-history.ts` reads the balance log for `GET /accounts/:id/balance-history` and `/share-history`. Not a chain rule: no switch, no reset, and a computer needs it only for its own wallet.
+- December 22, both apps: the white view reads properly on every page. `index.css` (`html.light`) now gives every color name its own white-view value instead of overriding single classes, which missed see-through ones (white text on white, dark grey boxes). `whiteView.test.ts` in each app fails when a page uses a color the white view does not cover or that is too faint. Also: the wallet keeps to a centered column on a big screen, the miner app's menu stays in view, and pages open at their top.
 
 ## Open items
 

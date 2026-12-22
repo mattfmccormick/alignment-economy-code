@@ -23,7 +23,7 @@ export default function Settings() {
   }
 
   return (
-    <div className="space-y-4 max-w-2xl">
+    <div className="space-y-4">
       <div className="bg-panel border border-border rounded-lg p-5">
         <h3 className="text-sm font-semibold text-white mb-1">Account ID</h3>
         <p className="text-xs text-muted mb-3">

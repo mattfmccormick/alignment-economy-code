@@ -290,7 +290,7 @@ export default function Login() {
                     value={accountId}
                     onChange={(e) => setAccountId(e.target.value)}
                     placeholder="e.g. acc_a1b2c3d4..."
-                    className="w-full bg-bg border border-border rounded-lg px-3 py-2.5 text-sm font-mono text-white placeholder-muted/40 focus:outline-none focus:border-teal transition-colors"
+                    className="w-full bg-bg border border-border rounded-lg px-3 py-2.5 text-sm font-mono text-white placeholder-muted focus:outline-none focus:border-teal transition-colors"
                     disabled={step === 'checking'}
                     onKeyDown={(e) => e.key === 'Enter' && handleLogin()}
                   />
@@ -302,10 +302,10 @@ export default function Login() {
                     onChange={(e) => setMnemonic(e.target.value)}
                     placeholder="word1 word2 word3 ..."
                     rows={3}
-                    className="w-full bg-bg border border-border rounded-lg px-3 py-2.5 text-sm font-mono text-white placeholder-muted/40 focus:outline-none focus:border-teal transition-colors resize-none"
+                    className="w-full bg-bg border border-border rounded-lg px-3 py-2.5 text-sm font-mono text-white placeholder-muted focus:outline-none focus:border-teal transition-colors resize-none"
                     disabled={step === 'checking'}
                   />
-                  <p className="text-[10px] text-muted/60 mt-1">Stays on this device. Server only sees the derived public key.</p>
+                  <p className="text-[10px] text-muted mt-1">Stays on this device. Server only sees the derived public key.</p>
                 </div>
               </div>
 
@@ -336,7 +336,7 @@ export default function Login() {
                 <p className="text-xs font-medium text-muted mb-1.5">
                   Running a validator? Use your keystore
                 </p>
-                <p className="text-[10px] text-muted/60 mb-2.5 leading-relaxed">
+                <p className="text-[10px] text-muted mb-2.5 leading-relaxed">
                   The private <span className="font-mono">.json</span> file from the genesis
                   ceremony. Validator accounts have no recovery phrase, so this is how
                   they sign in. It stays on this device.
@@ -472,7 +472,7 @@ export default function Login() {
                 I&apos;m ready, show me the words
               </button>
 
-              <p className="text-[11px] text-muted/70 mt-3 text-center">
+              <p className="text-[11px] text-muted mt-3 text-center">
                 Find a pen and paper before you continue.
               </p>
 
@@ -597,7 +597,7 @@ export default function Login() {
           )}
         </div>
 
-        <p className="text-center text-xs text-muted/50 mt-6">
+        <p className="text-center text-xs text-muted mt-6">
           Alignment Economy Protocol v0.9
         </p>
       </div>

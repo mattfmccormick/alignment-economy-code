@@ -33,10 +33,10 @@ export function Network() {
 
   const stats: Array<{ label: string; value: string | number; to?: string }> = [
     { label: 'Day', value: status.currentDay },
-    { label: 'Participants', value: status.participantCount },
-    { label: 'Miners', value: status.minerCount },
-    { label: 'Block Height', value: status.blockHeight, to: `/block/${status.blockHeight}` },
-    { label: 'Transactions Today', value: status.transactionsToday },
+    { label: 'Participants', value: status.participantCount.toLocaleString() },
+    { label: 'Miners', value: status.minerCount.toLocaleString() },
+    { label: 'Block Height', value: status.blockHeight.toLocaleString(), to: `/block/${status.blockHeight}` },
+    { label: 'Transactions Today', value: status.transactionsToday.toLocaleString() },
     { label: 'Total Earned Pool', value: displayPoints(status.totalEarnedPool) },
     { label: 'Fee Pool', value: displayPoints(status.feePoolBalance) },
   ];
@@ -62,7 +62,7 @@ export function Network() {
               {body}
             </Link>
           ) : (
-            <div key={s.label} className="bg-navy rounded-xl p-3 border border-navy-light">
+            <div key={s.label} className="bg-navy rounded-xl p-3 border border-navy-light last:odd:col-span-2">
               {body}
             </div>
           );

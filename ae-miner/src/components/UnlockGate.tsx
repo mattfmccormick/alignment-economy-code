@@ -34,7 +34,7 @@ export function UnlockGate({ onUnlocked }: { onUnlocked: () => void }) {
         onChange={(e) => { setPassphrase(e.target.value); setError(null); }}
         onKeyDown={(e) => { if (e.key === 'Enter') submit(); }}
         placeholder="Passphrase"
-        className="w-full max-w-xs bg-panel border border-border rounded-lg px-4 py-3 text-white text-sm placeholder-muted/50 focus:border-teal focus:outline-none mb-3"
+        className="w-full max-w-xs bg-panel border border-border rounded-lg px-4 py-3 text-white text-sm placeholder-muted focus:border-teal focus:outline-none mb-3"
       />
 
       {error && <p className="text-sm text-red mb-3">{error}</p>}

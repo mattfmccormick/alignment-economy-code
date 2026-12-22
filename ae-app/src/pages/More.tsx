@@ -649,8 +649,8 @@ export function More() {
           }`}
         >
           <span
-            className={`absolute top-0.5 w-6 h-6 bg-white rounded-full shadow transition-transform ${
-              currentTheme === 'light' ? 'translate-x-5' : 'translate-x-0.5'
+            className={`absolute left-0 top-0.5 w-6 h-6 bg-white rounded-full shadow transition-transform ${
+              currentTheme === 'light' ? 'translate-x-[22px]' : 'translate-x-0.5'
             }`}
           />
         </button>

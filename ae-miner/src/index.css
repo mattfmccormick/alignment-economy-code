@@ -9,32 +9,62 @@
   --color-gold: #D4A843;
   --color-gold-dim: #B8923A;
   --color-red: #EF4444;
+  --color-green: #4ADE80;
   --color-muted: #94A3B8;
   --color-sidebar: #111D35;
+}
+
+/* The pages are written in dark-view colors ("white" is the text, "panel" a
+   card, "bg" the page behind it). The white view gives those same names other
+   values, so every shade follows by itself, see-through ones such as
+   text-white/85 and hover: ones included. Never override a single class here:
+   that misses its variants. Text values are picked to read at 4.5:1 on the
+   page, on a card and on their own tint. Same palette as the wallet's. */
+html {
+  color-scheme: dark;
+}
+
+html.light {
+  color-scheme: light;
+
+  --color-bg: #F1F5F9;
+  --color-panel: #FFFFFF;
+  --color-border: #D8E0EA;
+  --color-sidebar: #F8FAFC;
+
+  --color-white: #0F172A;
+  --color-muted: #526075;
+
+  --color-teal: #0F6F67;
+  --color-teal-dark: #0B564F;
+  --color-gold: #8F5F06;
+  --color-gold-dim: #704A04;
+  --color-red: #B91C1C;
+  --color-green: #166534;
+  --color-orange-300: #9A3412;
+}
+
+/* See-through tints of a dark color look muddy on a light page, so the white
+   view uses clean pale ones. A shade missing here still reads, only duller. */
+html.light :is(.bg-teal\/5, .bg-teal\/10) { background-color: #E6F5F2; }
+html.light :is(.bg-teal\/15, .bg-teal\/20) { background-color: #D5EFEA; }
+html.light [class*="hover:bg-teal/"]:hover { background-color: #BFE5DE; }
+html.light :is(.bg-gold\/5, .bg-gold\/10) { background-color: #FEF8E7; }
+html.light :is(.bg-gold\/15, .bg-gold\/20) { background-color: #FDEFC9; }
+html.light [class*="hover:bg-gold/"]:hover { background-color: #FBE3A4; }
+html.light :is(.bg-red\/10, .bg-red\/15) { background-color: #FDECEC; }
+html.light [class*="hover:bg-red/2"]:hover { background-color: #FBD5D5; }
+/* White text stays white on a solid color. */
+html.light :is(.bg-teal, .bg-red) {
+  --color-white: #FFFFFF;
 }
 
 body {
   margin: 0;
   background-color: var(--color-bg);
-  color: white;
+  color: var(--color-white);
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   -webkit-font-smoothing: antialiased;
-}
-
-/* Light mode overrides */
-.light {
-  --color-bg: #F1F5F9;
-  --color-panel: #FFFFFF;
-  --color-border: #CBD5E1;
-  --color-muted: #64748B;
-  --color-sidebar: #F8FAFC;
-}
-.light body,
-.light {
-  color: #0F172A;
-}
-.light .text-white {
-  color: #0F172A;
 }
 
 ::-webkit-scrollbar {

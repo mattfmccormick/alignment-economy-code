@@ -1,6 +1,9 @@
 @import "tailwindcss";
 
 @theme {
+  /* The default greys are too dim to read on navy. */
+  --color-gray-500: #8793A8;
+  --color-gray-600: #7A869B;
   --color-navy: #1B2A4A;
   --color-navy-dark: #0F1A2E;
   --color-navy-light: #243556;
@@ -10,35 +13,74 @@
   --color-gold-dim: #B8923A;
 }
 
-/* Dark mode (default) */
+/* The pages are written in dark-view colors ("white" is the text, "navy" a
+   card, "navy-dark" the page behind it). The white view gives those same names
+   other values, so every shade follows by itself, see-through ones such as
+   bg-navy-dark/60 and hover: ones included. Never override a single class
+   here: that misses its variants. Text values are picked to read at 4.5:1 on
+   the page, on a card and on their own tint. */
+html {
+  color-scheme: dark;
+}
+
+html.light {
+  color-scheme: light;
+
+  --color-navy: #FFFFFF;
+  --color-navy-dark: #F1F5F9;
+  --color-navy-light: #DDE4ED;
+
+  --color-white: #0F172A;
+  --color-gray-200: #1E293B;
+  --color-gray-300: #334155;
+  --color-gray-400: #475569;
+  --color-gray-500: #566377;
+  --color-gray-600: #5F6C80;
+  --color-gray-700: #94A3B8;
+
+  --color-teal: #0F6F67;
+  --color-teal-dark: #0B564F;
+  --color-gold: #8F5F06;
+  --color-gold-dim: #704A04;
+
+  --color-red-200: #991B1B;
+  --color-red-300: #991B1B;
+  --color-red-400: #B91C1C;
+  --color-red-500: #DC2626;
+  --color-red-900: #FB9A9A;
+  --color-green-400: #166534;
+  --color-green-900: #4ADE80;
+  --color-yellow-400: #854D0E;
+  --color-amber-400: #92400E;
+  --color-orange-300: #9A3412;
+}
+
+/* White text stays white on a solid color. */
+html.light :is(.bg-teal, .bg-red-500, .bg-red-600) {
+  --color-white: #FFFFFF;
+}
+/* See-through tints of a dark color look muddy on a light page, so the white
+   view uses clean pale ones. A shade missing here still reads, only duller. */
+html.light :is(.bg-teal\/5, .bg-teal\/10) { background-color: #E6F5F2; }
+html.light :is(.bg-teal\/15, .bg-teal\/20) { background-color: #D5EFEA; }
+html.light [class*="hover:bg-teal/"]:hover { background-color: #BFE5DE; }
+html.light :is(.bg-gold\/5, .bg-gold\/10) { background-color: #FEF8E7; }
+html.light :is(.bg-gold\/15, .bg-gold\/20) { background-color: #FDEFC9; }
+html.light [class*="hover:bg-gold/"]:hover { background-color: #FBE3A4; }
+/* A white box is white in both views (QR codes, the switch's knob). */
+html.light .bg-white {
+  background-color: #FFFFFF;
+}
+html.light .bg-navy.border-navy-light {
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.07);
+}
+
 body {
   margin: 0;
   background-color: var(--color-navy-dark);
-  color: white;
+  color: var(--color-white);
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   -webkit-font-smoothing: antialiased;
-}
-
-/* Light mode overrides */
-html.light body {
-  background-color: #F8FAFC;
-  color: #1E293B;
-}
-
-html.light .bg-navy { background-color: #FFFFFF; }
-html.light .bg-navy-dark { background-color: #F8FAFC; }
-html.light .bg-navy-light { background-color: #F1F5F9; }
-html.light .border-navy-light { border-color: #E2E8F0; }
-html.light .text-white { color: #1E293B; }
-html.light .text-gray-400 { color: #64748B; }
-html.light .text-gray-500 { color: #94A3B8; }
-html.light .text-gray-600 { color: #475569; }
-html.light .text-gray-300 { color: #334155; }
-html.light .placeholder-gray-600::placeholder { color: #94A3B8; }
-
-/* Light mode specific component overrides */
-html.light .bg-navy.border-navy-light {
-  box-shadow: 0 1px 3px rgba(0,0,0,0.08);
 }
 
 #root {

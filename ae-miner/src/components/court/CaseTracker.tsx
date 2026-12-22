@@ -40,7 +40,7 @@ export function CaseTracker({
             : isCurrent
               ? progress.endedEarly
                 ? 'bg-border border-2 border-muted text-muted'
-                : 'bg-teal/20 border-2 border-teal text-teal shadow-[0_0_0_4px_rgba(13,148,136,0.18)]'
+                : 'bg-panel border-2 border-teal text-teal shadow-[0_0_0_4px_rgba(13,148,136,0.18)]'
               : 'bg-border text-muted';
 
           const content = (

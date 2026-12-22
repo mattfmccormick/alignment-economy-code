@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, cleanup, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { fireEvent, render, screen, cleanup, waitFor } from '@testing-library/react';
+import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { AppShell } from './AppShell';
 import { pendingPaymentText, setChain } from '../../lib/chain';
 import type { ChainProgress } from '../../lib/types';
@@ -68,5 +68,36 @@ describe('the paused network banner', () => {
       expect(screen.queryByRole('status')).toBeNull();
       cleanup();
     }
+  });
+});
+
+describe('moving between pages', () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it('opens a page at its top, and leaves Back to the browser', async () => {
+    serve(chain({}));
+    const scrollTo = vi.fn();
+    vi.stubGlobal('scrollTo', scrollTo);
+    render(
+      <MemoryRouter>
+        <Routes>
+          <Route element={<AppShell />}>
+            <Route path="/" element={<Link to="/balance">open the balance</Link>} />
+            <Route path="/balance" element={<p>every day</p>} />
+          </Route>
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect(scrollTo).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('open the balance'));
+    expect(await screen.findByText('every day')).toBeTruthy();
+    expect(scrollTo).toHaveBeenCalledWith(0, 0);
+    scrollTo.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'Go back' }));
+    expect(await screen.findByText('open the balance')).toBeTruthy();
+    expect(scrollTo).not.toHaveBeenCalled();
   });
 });

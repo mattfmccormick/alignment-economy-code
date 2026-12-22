@@ -127,7 +127,7 @@ export function Wallet() {
             Start over with a new wallet
           </button>
         </div>
-        <p className="text-[11px] text-gray-600">
+        <p className="text-[11px] text-gray-500">
           "Start over" clears this saved wallet and returns to setup. Your 12-word recovery phrase still restores the old account on its original network.
         </p>
       </div>

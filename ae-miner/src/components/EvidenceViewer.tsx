@@ -145,14 +145,14 @@ export function EvidenceViewer({
                 </p>
               )}
               {st.status === 'failed' && st.reason !== 'unreachable' && <p className="text-sm text-muted">{st.message}</p>}
-              <p className="font-mono text-[11px] text-muted/70 break-all" title={hash}>
+              <p className="font-mono text-[11px] text-muted break-all" title={hash}>
                 Fingerprint {hash.slice(0, 16)}…
               </p>
             </li>
           );
         })}
       </ul>
-      <p className="text-[11px] text-muted/70 leading-relaxed">
+      <p className="text-[11px] text-muted leading-relaxed">
         These files are kept on the applicant&apos;s node, not on the public record. Only miners reviewing this request
         can open them, and only while it is open. Do not save or share them.
       </p>

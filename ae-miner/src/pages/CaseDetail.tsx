@@ -128,12 +128,12 @@ export default function CaseDetail() {
   }, [id, load]);
 
   if (loading) {
-    return <div className="p-4"><p className="text-sm text-muted">Loading case…</p></div>;
+    return <div><p className="text-sm text-muted">Loading case…</p></div>;
   }
   if (!caseHeader) {
     return (
-      <div className="p-4 space-y-3">
-        <Link to="/court" className="text-xs text-teal hover:underline">← Back to court</Link>
+      <div className="space-y-3">
+        <Link to="/court" className="inline-block text-sm text-teal hover:underline">← Back to court</Link>
         <p className="text-sm text-red">{error ?? 'Case not found'}</p>
       </div>
     );
@@ -192,8 +192,8 @@ export default function CaseDetail() {
   const defendantPosts = argumentLog.filter((a) => a.role === 'defendant');
 
   return (
-    <div className="p-4 space-y-4 max-w-3xl">
-      <Link to="/court" className="text-xs text-teal hover:underline">← Back to court</Link>
+    <div className="space-y-4">
+      <Link to="/court" className="inline-block text-sm text-teal hover:underline">← Back to court</Link>
 
       <CaseSummary c={caseHeader} me={myAccountId} juror={myJurorRow} />
 
@@ -891,7 +891,7 @@ function ComposeResponse({
         }
         rows={4}
         maxLength={5000}
-        className="w-full bg-bg border border-border rounded px-3 py-2 text-sm text-white placeholder-muted/40 focus:border-teal focus:outline-none"
+        className="w-full bg-bg border border-border rounded px-3 py-2 text-sm text-white placeholder-muted focus:border-teal focus:outline-none"
       />
       <div className="text-[11px] text-muted text-right -mt-2">{text.length} / 5,000</div>
 

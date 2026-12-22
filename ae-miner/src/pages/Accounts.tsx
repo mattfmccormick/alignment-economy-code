@@ -138,7 +138,7 @@ export default function Accounts() {
   const left = total - rows.length;
 
   return (
-    <div className="space-y-4 p-4 max-w-4xl">
+    <div className="space-y-4">
       <div>
         <h1 className="text-2xl font-bold text-white">All Accounts</h1>
         <p className="text-sm text-muted mt-1">
@@ -159,7 +159,7 @@ export default function Accounts() {
             }`}
           >
             {f.label}
-            {counts[f.key] !== undefined && <span className="ml-1.5 font-mono text-xs opacity-80">{counts[f.key]!.toLocaleString()}</span>}
+            {counts[f.key] !== undefined && <span className="ml-1.5 font-mono text-xs">{counts[f.key]!.toLocaleString()}</span>}
           </button>
         ))}
       </div>
@@ -173,7 +173,7 @@ export default function Accounts() {
             placeholder="Find by name or account number"
             aria-label="Find by name or account number"
             spellCheck={false}
-            className="w-full px-3 py-2 bg-bg border border-border rounded-lg text-sm text-white font-mono placeholder:font-sans placeholder:text-muted/60 focus:outline-none focus:border-teal"
+            className="w-full px-3 py-2 bg-bg border border-border rounded-lg text-sm text-white font-mono placeholder:font-sans placeholder:text-muted focus:outline-none focus:border-teal"
           />
           {badSearch && nameMatches.length > 0 && (
             <div className="flex flex-wrap gap-1.5 mt-1.5" aria-label="Your contacts">

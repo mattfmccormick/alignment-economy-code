@@ -62,14 +62,14 @@ export function PassphraseProtection() {
             type="password" autoFocus value={p1}
             onChange={(e) => { setP1(e.target.value); setErr(null); }}
             placeholder="New passphrase (8+ characters)"
-            className="w-full bg-bg border border-border rounded-lg px-3 py-2.5 text-white text-sm placeholder-muted/50 focus:border-teal focus:outline-none"
+            className="w-full bg-bg border border-border rounded-lg px-3 py-2.5 text-white text-sm placeholder-muted focus:border-teal focus:outline-none"
           />
           <input
             type="password" value={p2}
             onChange={(e) => { setP2(e.target.value); setErr(null); }}
             onKeyDown={(e) => { if (e.key === 'Enter') add(); }}
             placeholder="Confirm passphrase"
-            className="w-full bg-bg border border-border rounded-lg px-3 py-2.5 text-white text-sm placeholder-muted/50 focus:border-teal focus:outline-none"
+            className="w-full bg-bg border border-border rounded-lg px-3 py-2.5 text-white text-sm placeholder-muted focus:border-teal focus:outline-none"
           />
           {err && <p className="text-xs text-red">{err}</p>}
           <div className="flex gap-2">
@@ -88,7 +88,7 @@ export function PassphraseProtection() {
             onChange={(e) => { setP1(e.target.value); setErr(null); }}
             onKeyDown={(e) => { if (e.key === 'Enter') remove(); }}
             placeholder="Current passphrase"
-            className="w-full bg-bg border border-border rounded-lg px-3 py-2.5 text-white text-sm placeholder-muted/50 focus:border-teal focus:outline-none"
+            className="w-full bg-bg border border-border rounded-lg px-3 py-2.5 text-white text-sm placeholder-muted focus:border-teal focus:outline-none"
           />
           {err && <p className="text-xs text-red">{err}</p>}
           <div className="flex gap-2">

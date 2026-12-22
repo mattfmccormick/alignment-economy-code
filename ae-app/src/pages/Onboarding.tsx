@@ -1442,7 +1442,7 @@ export function Onboarding() {
 
           <div className="flex items-center gap-3 py-1">
             <div className="flex-1 h-px bg-navy-light" />
-            <span className="text-[10px] text-gray-600 uppercase tracking-wider">or, if you&apos;re a validator</span>
+            <span className="text-[10px] text-gray-500 uppercase tracking-wider">or, if you&apos;re a validator</span>
             <div className="flex-1 h-px bg-navy-light" />
           </div>
 

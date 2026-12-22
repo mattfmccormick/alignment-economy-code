@@ -746,5 +746,5 @@ function SaveStatus({
   if (error) return <p className="text-xs text-red-400">{error}</p>;
   if (saving) return <p className="text-xs text-gray-500">Saving…</p>;
   if (justSaved) return <p className="text-xs text-teal">Saved ✓</p>;
-  return <p className="text-xs text-gray-600">Changes save automatically.</p>;
+  return <p className="text-xs text-gray-500">Changes save automatically.</p>;
 }

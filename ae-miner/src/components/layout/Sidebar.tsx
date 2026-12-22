@@ -96,7 +96,7 @@ export default function Sidebar({ isOpen = false, onClose }: { isOpen?: boolean;
 
   return (
     <aside
-      className={`fixed inset-y-0 left-0 z-50 w-60 min-h-screen bg-sidebar border-r border-border flex flex-col transform transition-transform duration-200 md:static md:z-auto md:translate-x-0 ${
+      className={`fixed inset-y-0 left-0 z-50 w-60 shrink-0 overflow-y-auto bg-sidebar border-r border-border flex flex-col transform transition-transform duration-200 md:static md:z-auto md:translate-x-0 ${
         isOpen ? 'translate-x-0' : '-translate-x-full'
       }`}
     >
@@ -140,7 +140,7 @@ export default function Sidebar({ isOpen = false, onClose }: { isOpen?: boolean;
       {/* Bottom: account + status + logout */}
       <div className="px-4 py-4 border-t border-border">
         <div className="text-[10px] text-muted mb-1">ACCOUNT</div>
-        <div className="text-xs font-mono text-muted/80 truncate">
+        <div className="text-xs font-mono text-muted truncate">
           {wallet ? truncateId(wallet.accountId) : 'Not connected'}
         </div>
         <div className="flex items-center justify-between mt-2">

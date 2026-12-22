@@ -336,7 +336,7 @@ export function Recurring() {
       ) : orders.length + pending.length + old.length === 0 ? (
         <div className="text-center py-12">
           <p className="text-gray-500 text-sm mb-1">No recurring transfers</p>
-          <p className="text-gray-600 text-xs">Send your daily points to family, or a set amount to anyone, without thinking about it</p>
+          <p className="text-gray-500 text-xs">Send your daily points to family, or a set amount to anyone, without thinking about it</p>
         </div>
       ) : (
         <div className="space-y-2">

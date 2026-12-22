@@ -172,7 +172,7 @@ export default function Dashboard() {
   const needsVerification = account !== null && account.percentHuman < 50;
 
   return (
-    <div className="space-y-5 max-w-4xl">
+    <div className="space-y-5">
       {/* 1. Am I a miner right now? */}
       {regState === 'active' && (
         <div className="bg-teal/10 border border-teal/30 rounded-lg p-5">
@@ -340,7 +340,7 @@ function Tile({
     >
       <div className="text-sm font-medium text-muted">{label}</div>
       <div className={`text-3xl font-bold mt-1 ${gold ? 'text-gold' : 'text-white'}`}>{value}</div>
-      <div className={`text-xs mt-2 ${highlight ? 'text-teal' : 'text-muted/70'}`}>{hint} &rarr;</div>
+      <div className={`text-xs mt-2 ${highlight ? 'text-teal' : 'text-muted'}`}>{hint} &rarr;</div>
     </Link>
   );
 }

@@ -168,7 +168,7 @@ export default function Court() {
   const hashing = files.some((f) => f.hash === null);
 
   return (
-    <div className="space-y-4 p-4 max-w-3xl">
+    <div className="space-y-4">
       <h1 className="text-2xl font-bold text-white">Court</h1>
 
       <div className="flex gap-1 bg-panel border border-border rounded-lg p-1">
@@ -302,7 +302,7 @@ export default function Court() {
               value={defendantId}
               onChange={(e) => setDefendantId(e.target.value)}
               placeholder="Their full account ID"
-              className="w-full bg-bg border border-border rounded-lg px-3 py-2.5 text-sm font-mono text-white placeholder-muted/40 focus:outline-none focus:border-teal"
+              className="w-full bg-bg border border-border rounded-lg px-3 py-2.5 text-sm font-mono text-white placeholder-muted focus:outline-none focus:border-teal"
             />
           </div>
           <div>
@@ -319,13 +319,13 @@ export default function Court() {
           {caseType === 'duplicate_account' && (
             <div>
               <label className="block text-xs text-muted mb-1.5">
-                Their earlier account <span className="text-muted/70">(the one that stays open)</span>
+                Their earlier account <span className="text-muted">(the one that stays open)</span>
               </label>
               <input
                 value={counterpartId}
                 onChange={(e) => setCounterpartId(e.target.value)}
                 placeholder="Full account ID (must have joined before the defendant)"
-                className="w-full bg-bg border border-border rounded-lg px-3 py-2.5 text-sm font-mono text-white placeholder-muted/40 focus:outline-none focus:border-teal"
+                className="w-full bg-bg border border-border rounded-lg px-3 py-2.5 text-sm font-mono text-white placeholder-muted focus:outline-none focus:border-teal"
               />
             </div>
           )}
@@ -336,7 +336,7 @@ export default function Court() {
           </div>
           <div>
             <label className="block text-xs text-muted mb-1.5">
-              Your evidence <span className="text-muted/70">(the defendant and the jury read this)</span>
+              Your evidence <span className="text-muted">(the defendant and the jury read this)</span>
             </label>
             <textarea
               value={openingArgument}
@@ -344,7 +344,7 @@ export default function Court() {
               placeholder="Lay out your evidence: what makes you think this account isn't a real human? Specific behaviors, timing patterns, anything the defendant and the jury should weigh."
               rows={4}
               maxLength={5000}
-              className="w-full bg-bg border border-border rounded px-3 py-2 text-sm text-white placeholder-muted/40 focus:outline-none focus:border-teal"
+              className="w-full bg-bg border border-border rounded px-3 py-2 text-sm text-white placeholder-muted focus:outline-none focus:border-teal"
             />
             <div className="text-[11px] text-muted mt-1">{openingArgument.length} / 5,000</div>
           </div>

@@ -67,7 +67,7 @@ export function History() {
             <path strokeLinecap="round" strokeLinejoin="round" d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
           </svg>
           <p className="text-sm text-gray-400 mb-1">No transactions yet</p>
-          <p className="text-xs text-gray-600 max-w-xs">Points you send and receive will show up here.</p>
+          <p className="text-xs text-gray-500 max-w-xs">Points you send and receive will show up here.</p>
         </div>
       ) : (
         <>

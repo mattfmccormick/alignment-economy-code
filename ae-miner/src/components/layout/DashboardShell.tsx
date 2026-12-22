@@ -1,5 +1,5 @@
-import { useState, useEffect } from 'react';
-import { Outlet } from 'react-router-dom';
+import { useState, useEffect, useRef } from 'react';
+import { Outlet, useLocation } from 'react-router-dom';
 import Sidebar from './Sidebar';
 import { api, ApiError, type NetworkStatus } from '../../lib/api';
 import { chainLight, type ChainLight } from '../../lib/chain';
@@ -21,6 +21,14 @@ export default function DashboardShell() {
   const [network, setNetwork] = useState<NetworkStatus | null>(null);
   const [nodeReached, setNodeReached] = useState<boolean | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+
+  // Only the page scrolls, so the menu and the status light stay in view. Each
+  // page starts at its top.
+  const page = useRef<HTMLElement>(null);
+  const { pathname } = useLocation();
+  useEffect(() => {
+    if (page.current) page.current.scrollTop = 0;
+  }, [pathname]);
 
   useEffect(() => {
     async function fetchHeader() {
@@ -47,7 +55,7 @@ export default function DashboardShell() {
   const colors = LIGHT[light.color];
 
   return (
-    <div className="flex min-h-screen">
+    <div className="flex h-dvh">
       {/* Mobile drawer backdrop */}
       {sidebarOpen && (
         <div
@@ -125,8 +133,11 @@ export default function DashboardShell() {
         )}
 
         {/* Content */}
-        <main className="flex-1 overflow-auto p-6">
-          <Outlet />
+        {/* One width and margin for every page, so nothing jumps between tabs. */}
+        <main ref={page} className="flex-1 overflow-auto p-4 sm:p-6">
+          <div className="max-w-5xl mx-auto">
+            <Outlet />
+          </div>
         </main>
       </div>
     </div>

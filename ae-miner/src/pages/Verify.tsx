@@ -196,7 +196,7 @@ export default function Verify() {
 
   if (!minerRegistered) {
     return (
-      <div className="max-w-2xl mx-auto p-6">
+      <div className="max-w-2xl mx-auto">
         <div className="bg-panel border border-border rounded-xl p-8 text-center">
           <p className="text-lg font-semibold text-white mb-2">You are not an active miner yet</p>
           <p className="text-sm text-muted">If you just registered, it takes effect with the next block, usually about ten seconds. The Dashboard shows where your registration stands.</p>
@@ -210,7 +210,7 @@ export default function Verify() {
   const selected = assignments.find((a) => a.panelId === selectedPanelId);
 
   return (
-    <div className="max-w-6xl mx-auto p-6 space-y-6">
+    <div className="space-y-6">
       <div className="flex items-baseline justify-between">
         <div>
           <h1 className="text-2xl font-bold text-white">Verification Queue</h1>
@@ -262,7 +262,7 @@ export default function Verify() {
                 <button
                   key={a.panelId}
                   onClick={() => openPanel(a.panelId)}
-                  className={`w-full text-left bg-panel border rounded-xl p-4 transition-colors opacity-70 ${
+                  className={`w-full text-left bg-panel border rounded-xl p-4 transition-colors ${
                     selectedPanelId === a.panelId ? 'border-teal ring-2 ring-teal/20' : 'border-border'
                   }`}
                 >
@@ -380,7 +380,7 @@ export default function Verify() {
                     applicant claimed and its fingerprint, which feed the
                     auto-score. The files themselves, when the applicant added
                     any, are in Photos and video above. */}
-                <p className="text-[11px] text-muted/70 mt-3 leading-relaxed">
+                <p className="text-[11px] text-muted mt-3 leading-relaxed">
                   What the applicant says each item is, with its fingerprint. Any photos or video they
                   shared are shown above; the chain itself only keeps fingerprints.
                 </p>
@@ -392,7 +392,7 @@ export default function Verify() {
                 <div className="text-xs text-muted mt-1">
                   Tier A {panelDetail.liveScore.breakdown.tierA} · Tier B {panelDetail.liveScore.breakdown.tierB} · Tier C {panelDetail.liveScore.breakdown.tierC}
                 </div>
-                <p className="text-xs text-muted/70 mt-2">
+                <p className="text-xs text-muted mt-2">
                   Final score is the median of submitted miner reviews, not this auto-score.
                 </p>
               </div>
