@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { loadWallet } from '../lib/keys';
 import { api, type ApiResponse } from '../lib/api';
-import { baseUnitsToExactDisplay, displayPoints, pointTypeLabel, toBaseUnits } from '../lib/formatting';
+import { baseUnitsToExactDisplay, displayPoints, pointTypeLabel, tidyAmount, toBaseUnits } from '../lib/formatting';
+import { AmountInput } from '../components/AmountInput';
 import { chainDay, type ChainDay } from '../lib/recurring';
 import { clearHandedOver, describeTerms, handOver, lastTime, networkHas, nextTime, setUpStandingOrder, stopStandingOrder, type Terms } from '../lib/standing';
 import { describeRule, formatDay, formatSchedule, nextPayment, parseSchedule, type Rule } from '../lib/schedule';
@@ -57,7 +58,7 @@ function TransferForm({ start, contacts, day, percentHuman, submitLabel, onSubmi
   const toProblem = !start && typing && to.trim() ? accountIdProblem(to) : null;
   const picked = !typing ? contacts.find((c) => c.contactAccountId === to) : undefined;
   const [kind, setKind] = useState<StandingOrder['kind']>(start?.kind ?? 'all');
-  const [amount, setAmount] = useState(start?.amount ? baseUnitsToExactDisplay(start.amount) : '');
+  const [amount, setAmount] = useState(start?.amount ? tidyAmount(baseUnitsToExactDisplay(start.amount)) : '');
   const [from, setFrom] = useState<StandingOrder['pointType']>(start?.pointType ?? 'active');
   const [rule, setRule] = useState<Rule>((start && parseSchedule(start.schedule, start.createdAt)) ?? { every: 'day' });
   const [busy, setBusy] = useState(false);
@@ -124,7 +125,7 @@ function TransferForm({ start, contacts, day, percentHuman, submitLabel, onSubmi
         <div className="flex gap-3">
           <label className="text-xs text-gray-400 block flex-1">
             Amount
-            <input type="number" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0.00" className={FIELD} />
+            <AmountInput value={amount} onChange={setAmount} className={FIELD} />
           </label>
           <label className="text-xs text-gray-400 block flex-1">
             Pay from

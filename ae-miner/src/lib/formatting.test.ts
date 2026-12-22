@@ -7,9 +7,9 @@ describe('displayPoints', () => {
     expect(displayPoints('5000000000')).toBe('50.00');
   });
 
-  it('abbreviates thousands and millions', () => {
-    expect(displayPoints('250000000000')).toBe('2,500');
-    expect(displayPoints('300000000000000')).toBe('3.00M');
+  it('writes every amount out in full, with commas and two decimals', () => {
+    expect(displayPoints('250000000000')).toBe('2,500.00');
+    expect(displayPoints('300000000000000')).toBe('3,000,000.00');
   });
 });
 

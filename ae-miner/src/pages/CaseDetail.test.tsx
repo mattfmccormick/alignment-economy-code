@@ -143,7 +143,7 @@ describe('CaseDetail (miner)', () => {
     expect(screen.getByText('Your evidence')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Step 6: Case settled' }));
-    expect(screen.getByText(/You lose your 1,440 points/)).toBeTruthy();
+    expect(screen.getByText(/You lose your 1,440\.00 points/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Step 2: The defendant answers' }));
     fireEvent.click(screen.getByRole('button', { name: 'Withdraw the case' }));
@@ -162,8 +162,8 @@ describe('CaseDetail (miner)', () => {
     });
     mockApi.appealCase.mockResolvedValue({ success: true, data: { ...receipt, type: 'court_appeal' } });
     renderCase();
-    expect(await screen.findByText(/You stake 2,500 points \(5% of your savings, at least 1,440\)/)).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Appeal to a new jury (stake 2,500 points)' }));
+    expect(await screen.findByText(/You stake 2,500\.00 points \(5% of your savings, at least 1,440\)/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Appeal to a new jury (stake 2,500.00 points)' }));
     await waitFor(() => expect(mockApi.appealCase).toHaveBeenCalledTimes(1));
     expect(mockApi.appealCase.mock.calls[0][2]).toBe(5);
   });

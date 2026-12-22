@@ -503,3 +503,13 @@ export interface SharePoint {
   date: string; // YYYY-MM-DD (UTC)
   percentOfEconomy: number;
 }
+
+// One day of an account's earned points, like a line on a bank statement.
+// Amounts are base-unit strings; `changes` always add up to end - start.
+export interface BalanceDay {
+  day: number;
+  date: string; // YYYY-MM-DD (UTC)
+  start: string;
+  end: string;
+  changes: Array<{ type: string; amount: string }>;
+}

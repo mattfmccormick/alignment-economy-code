@@ -5,10 +5,11 @@ import { useAccount } from '../hooks/useAccount';
 import { api, getChainDomain, resetNetworkId } from '../lib/api';
 import { getChain, pendingPaymentText } from '../lib/chain';
 import { signTransaction } from '../lib/crypto';
-import { displayPoints, toBaseUnits, pointTypeLabel } from '../lib/formatting';
+import { displayAmount, displayPoints, toBaseUnits, pointTypeLabel } from '../lib/formatting';
 import type { AccountSearchResult } from '../lib/types';
 import { accountIdProblem, addContact, nameProblem, NAME_MAX, useContacts, type Contact } from '../lib/contacts';
 import { AddContactForm } from '../components/AddContactForm';
+import { AmountInput } from '../components/AmountInput';
 
 type Tab = 'contacts' | 'search' | 'recent';
 
@@ -201,7 +202,7 @@ export function Send() {
         // carrying it commits, a few seconds later. Saying "Sent" over an
         // unchanged balance reads as a bug, and the correction arrives on its
         // own when the balance:updated event fires at commit.
-        const amountText = `${amountNum.toFixed(2)} ${pointTypeLabel(pointType).toLowerCase()} points to ${nameOf(to) ?? to}`;
+        const amountText = `${displayAmount(amountNum)} ${pointTypeLabel(pointType).toLowerCase()} points to ${nameOf(to) ?? to}`;
         setResult({
           success: true,
           message: res.data.pending
@@ -340,17 +341,12 @@ export function Send() {
         <div>
           <label className="text-xs text-gray-400 block mb-1">Amount</label>
           {/* No MAX button. Emptying an account in one tap is the wrong thing
-              to make effortless, and it invited a class of bug all of its own:
-              the amount it filled in had to be exact, truncated and
-              separator-free, because the human formatter abbreviates above a
-              million ("1.23M", unparseable here) and rounds below it, which
-              could round UP past the balance and get the send rejected. Typing
-              the amount removes both the footgun and the special case. */}
-          <input
-            type="number"
+              to make effortless, and what it filled in had to be exact and
+              truncated: the number shown to people is rounded, which could go
+              UP past the balance and get the send rejected. */}
+          <AmountInput
             value={amount}
-            onChange={(e) => setAmount(e.target.value)}
-            placeholder="0.00"
+            onChange={setAmount}
             className="w-full bg-navy border border-navy-light rounded-xl px-4 py-3 text-white text-lg tabular-nums placeholder-gray-600 focus:border-teal focus:outline-none"
           />
         </div>
@@ -394,21 +390,21 @@ export function Send() {
           <div className="bg-navy rounded-xl p-3 border border-navy-light text-sm space-y-1">
             <div className="flex justify-between text-gray-400">
               <span>You spend</span>
-              <span className="tabular-nums">{amountNum.toFixed(2)} pts</span>
+              <span className="tabular-nums">{displayAmount(amountNum)} pts</span>
             </div>
             {isDiscounted && (
               <div className="flex justify-between text-amber-400/90">
                 <span>Verification burn ({percentHuman}% human)</span>
-                <span className="tabular-nums">-{verificationBurn.toFixed(2)} pts</span>
+                <span className="tabular-nums">-{displayAmount(verificationBurn)} pts</span>
               </div>
             )}
             <div className="flex justify-between text-gray-500">
               <span>Fee (0.5%)</span>
-              <span className="tabular-nums">{fee.toFixed(2)} pts</span>
+              <span className="tabular-nums">{displayAmount(fee)} pts</span>
             </div>
             <div className="flex justify-between text-white font-medium border-t border-navy-light pt-1">
               <span>Recipient gets</span>
-              <span className="tabular-nums">{net.toFixed(2)} pts</span>
+              <span className="tabular-nums">{displayAmount(net)} pts</span>
             </div>
           </div>
         )}
@@ -439,8 +435,8 @@ export function Send() {
             onClick={() => setAmount(grossedUp.toFixed(2))}
             className="w-full text-xs text-teal bg-teal/10 rounded-lg py-2 px-3 hover:bg-teal/20 transition-colors text-left"
           >
-            At {percentHuman}% human, {verificationBurn.toFixed(2)} pts burn. Tap to send{' '}
-            <span className="font-medium tabular-nums">{grossedUp.toFixed(2)}</span> so they receive the full {amountNum.toFixed(2)}.
+            At {percentHuman}% human, {displayAmount(verificationBurn)} pts burn. Tap to send{' '}
+            <span className="font-medium tabular-nums">{displayAmount(grossedUp)}</span> so they receive the full {displayAmount(amountNum)}.
           </button>
         )}
 

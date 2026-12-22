@@ -1,11 +1,14 @@
-const PRECISION = 100_000_000;
-
+/**
+ * Points for people to read, written out in full like a bank does it:
+ * "1,400,000.00". Never shortened to "1.40M". Rounded to two decimals, so it is
+ * for reading only.
+ */
 export function displayPoints(raw: string | bigint | number): string {
-  const n = typeof raw === 'string' ? Number(raw) : Number(raw);
-  const display = n / PRECISION;
-  if (display >= 1_000_000) return (display / 1_000_000).toFixed(2) + 'M';
-  if (display >= 1_000) return display.toLocaleString('en-US', { maximumFractionDigits: 2 });
-  return display.toFixed(2);
+  const units = typeof raw === 'bigint' ? raw : /^-?\d+$/.test(String(raw)) ? BigInt(raw) : BigInt(Math.round(Number(raw)) || 0);
+  const size = units < 0n ? -units : units;
+  // In whole numbers: past about 90 million points a float loses the cents.
+  const cents = (size + 500_000n) / 1_000_000n;
+  return `${units < 0n && cents > 0n ? '-' : ''}${(cents / 100n).toLocaleString('en-US')}.${(cents % 100n).toString().padStart(2, '0')}`;
 }
 
 export function displayPercent(share: number): string {

@@ -240,14 +240,14 @@ export default function Accounts() {
                         {a.hasComputer && <span className="px-2 py-0.5 rounded bg-teal/15 text-teal">Computer keeps the record</span>}
                       </div>
                     </div>
-                    <div className="grid grid-cols-3 gap-4 md:w-80 md:text-right">
+                    <div className="flex flex-wrap justify-between gap-x-3 gap-y-2 md:grid md:grid-cols-[3.5rem_1fr_6rem] md:gap-4 md:w-80 md:text-right">
                       <div>
                         <div className="text-[11px] text-muted uppercase tracking-wider">Human</div>
                         <div className={`text-base font-semibold font-mono ${humanColor(a.percentHuman)}`}>{a.percentHuman}%</div>
                       </div>
                       <div>
                         <div className="text-[11px] text-muted uppercase tracking-wider">Earned</div>
-                        <div className="text-base font-semibold font-mono text-white">{displayPoints(a.earnedBalance)}</div>
+                        <div className="text-sm md:text-base font-semibold font-mono text-white">{displayPoints(a.earnedBalance)}</div>
                       </div>
                       <div>
                         <div className="text-[11px] text-muted uppercase tracking-wider">Joined</div>

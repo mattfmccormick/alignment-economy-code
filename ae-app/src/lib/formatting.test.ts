@@ -36,9 +36,17 @@ describe('displayPoints', () => {
     expect(displayPoints('5000000000')).toBe('50.00');
   });
 
-  it('abbreviates thousands and millions', () => {
-    expect(displayPoints(toBaseUnits(2500))).toBe('2,500');
-    expect(displayPoints(toBaseUnits(3_000_000))).toBe('3.00M');
+  it('writes every amount out in full, with commas and two decimals', () => {
+    expect(displayPoints(toBaseUnits(2500))).toBe('2,500.00');
+    expect(displayPoints(toBaseUnits(1_400_000))).toBe('1,400,000.00');
+    expect(displayPoints('182498642318299')).toBe('1,824,986.42');
+    expect(displayPoints(-717n * 100_000_000n)).toBe('-717.00');
+  });
+
+  it('keeps the cents of amounts a float cannot hold, and never prints NaN', () => {
+    expect(displayPoints('12345678901234567890')).toBe('123,456,789,012.35');
+    expect(displayPoints(Number.NaN)).toBe('0.00');
+    expect(displayPoints(-1n)).toBe('0.00');
   });
 
   it('round-trips a whole-point amount through toBaseUnits', () => {
@@ -52,13 +60,13 @@ describe('displayPoints', () => {
 // The MAX button that used to call this is gone — emptying an account in one
 // tap is the wrong thing to make effortless. The helper stays because the
 // distinction it encodes is still worth having: displayPoints is the HUMAN
-// formatter and is lossy on purpose (it abbreviates above a million and rounds
-// below it), so it must never be fed back into an amount field. Anything that
+// formatter and is lossy on purpose (commas, rounded to two decimals), so it
+// must never be fed back into an amount. Anything that
 // turns a balance into editable input needs this exact, truncated form.
 describe('baseUnitsToExactDisplay (exact, machine-parseable amounts)', () => {
   it('never abbreviates, so large balances stay parseable', () => {
     const big = toBaseUnits(3_000_000);
-    expect(displayPoints(big)).toBe('3.00M');           // fine for a human
+    expect(displayPoints(big)).toBe('3,000,000.00');    // fine for a human
     expect(() => toBaseUnits(displayPoints(big))).toThrow(); // unusable as input
     expect(baseUnitsToExactDisplay(big)).toBe('3000000');
     expect(toBaseUnits(baseUnitsToExactDisplay(big))).toBe(big);
@@ -66,7 +74,7 @@ describe('baseUnitsToExactDisplay (exact, machine-parseable amounts)', () => {
 
   it('never inserts thousands separators', () => {
     const raw = toBaseUnits(2500);
-    expect(displayPoints(raw)).toBe('2,500');
+    expect(displayPoints(raw)).toBe('2,500.00');
     expect(baseUnitsToExactDisplay(raw)).toBe('2500');
   });
 

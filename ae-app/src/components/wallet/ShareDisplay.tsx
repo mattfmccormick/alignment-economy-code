@@ -22,7 +22,7 @@ export function ShareDisplay({ percentOfEconomy, participantCount }: Props) {
         of {participantCount.toLocaleString()} participants
       </p>
       <p className="text-[11px] text-teal mt-2 opacity-80 group-hover:opacity-100">
-        View history →
+        See each day →
       </p>
     </button>
   );

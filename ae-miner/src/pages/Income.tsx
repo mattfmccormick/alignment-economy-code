@@ -63,7 +63,7 @@ export default function Income() {
   return (
     <div className="space-y-6">
       {/* Balance summary cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="bg-panel border border-border rounded-lg p-5">
           <div className="text-xs text-muted mb-1">Earned Balance</div>
           <div className="text-2xl font-bold text-gold">

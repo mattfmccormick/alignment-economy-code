@@ -26,15 +26,15 @@ Real since December 14, 2026. Every miner's computer keeps the record; no one co
 | Computer | Account (keeps the record for) | Where |
 |---|---|---|
 | Matt's main computer (Windows) | 0265833aa70788ba34835ffaaa7d5fd4e01e0f82 (Matt) | home Wi-Fi |
-| Two laptops (Windows) | 57e12934... and f15c3914... | home Wi-Fi |
+| Two laptops (Windows) | 57e129346f363ecdd1f8babce25db097e4f0f753 and f15c3914830c4e19e8197f4b9f2e7c7d84e97ba1 | home Wi-Fi |
 | ae-server-1 | ce0fad2d960a64b5ff3649de0b192d2cba5d4166 | Amazon Lightsail, Ohio |
 | ae-server-2 | ec5d035faaf14b52f7818d9ef856670ce5a1ae06 (a family member) | DigitalOcean, San Francisco |
 
-- **5 computers vote, 4 are needed.** A block every ~10 seconds, about block 8,000 on December 21. Losing any one is fine. If two vanish at once the network pauses (nothing is lost) and goes on by itself when enough are back. A computer shut down with Ctrl+C signs off and does not count as vanished.
+- **5 computers vote, 4 are needed.** A block every ~10 seconds, about block 14,900 on December 22. Losing any one is fine. If two vanish at once the network pauses (nothing is lost) and goes on by itself when enough are back. A computer shut down with Ctrl+C signs off and does not count as vanished.
 - **Versions:** chain rules `2026-12-21.2` (`ae-node/src/core/network-id.ts`), switched on at block 8,378 (December 21, 1:36 PM ET); database schema 37 (`ae-node/src/db/schema.ts`). All five run code `e0ea39c` or later.
 - **Accounts:** 10 individual accounts. Six are 100% human, all miners; one of them, 754aa9b7..., is the Amazon server's old account with no person behind it (out of juries since it did nothing in 30 days). Four are 0% leftovers from testing, two of them miners.
-- **Recurring transfers (standing orders):** Matt sends 720 daily points to 57e12934... and the rest to f15c3914...; the Amazon account sends 480 daily points each to Matt, 57e12934... and f15c3914.... They pay when the day starts (4:00 AM EST), first on December 22.
-- **Court:** 3 cases against 0% accounts, filed December 21 around 9:40 AM. They go to trial by themselves on **December 28 around 9:40 AM** (the defendants can't answer). Each case then has exactly 3 possible jurors: the active miners (see "Open decisions", 1) who can lock a 1,440 earned-point stake, minus the filer. The DigitalOcean account has 0 earned points, so it can't sit until someone sends it at least 1,440; the Amazon account has 2,992 and must keep at least 1,440. Jurors seal a vote (7 days), reveal it (2 days), then there are 7 days to appeal. A juror who never votes loses the stake and sits out 30 days.
+- **Recurring transfers (standing orders):** eight, all daily points, all paid on December 22. The three home accounts (...e01e0f82, ...e4f0f753, ...84e97ba1) each send 720 to each of the other two. The two server accounts (...ba5d4166, ...e5a1ae06) each send all of theirs to the other. They pay when the day starts (4:00 AM EST).
+- **Court:** 3 cases against 0% accounts, filed December 21 around 9:40 AM. They go to trial by themselves on **December 28 around 9:40 AM** (the defendants can't answer). Each case then has exactly 3 possible jurors: the active miners (see "Open decisions", 1) who can lock a 1,440 earned-point stake, minus the filer. Both server accounts can afford it (on December 22 the DigitalOcean account had 23,597 earned points, the Amazon account 37,994); each must keep at least 1,440. Jurors seal a vote (7 days), reveal it (2 days), then there are 7 days to appeal. A juror who never votes loses the stake and sits out 30 days.
 - **Backups:** each server copies its database daily at 10:00 UTC, kept 14 days (`~/ae-backups`, `ae-backup.timer`). Matt's computer: a copy before every update in `ae-node/data/backup-*`. Every computer holds the whole record, so losing one machine loses nothing but its computer key (enroll a new one). The 12 words on paper back up each account.
 - **Server costs:** ae-server-2 is $18/month on Matt's card. ae-server-1 runs on Amazon free credits; move it to a paid plan before they run out (about late June 2027).
 
@@ -75,7 +75,7 @@ How the switch happens:
 
 A change that cannot replay old blocks unchanged needs a new genesis (a new network): warn Matt first.
 
-## Recent changes (December 14 to 21, 2026)
+## Recent changes (December 14 to 22, 2026)
 
 - `d35c692` Every miner's computer keeps the record (no stake, no commands; on duty at 90% human, stays down to 50%).
 - `81b8389` The network recovers by itself after an outage and the apps say when it is paused.
@@ -89,12 +89,13 @@ A change that cannot replay old blocks unchanged needs a new genesis (a new netw
 - `6722bd6` Juries only from miners who still take part, switched on at block 7,833 with no reset (chain rules 2026-12-21.1, schema 37). Also the general rules-switch tool above.
 - `addbbaf` The wallet and miner windows no longer stop when the node says "too many requests".
 - `e0ea39c` Fees only to miners whose computer is on duty (voting or standing by), from the block after the switch (chain rules 2026-12-21.2, switched on at block 8,378 with no reset; `mining/rewards.ts`, test `fee-duty.test.ts`). Until then the two 0% miners and 754aa9b7... (no computer) took a share of every fee: about 10% of the 10,329 points paid by block 8,079. With no miner on duty the pool keeps the fees for the next block.
+- December 22, wallet: tap the balance to see it for each past day like a bank statement (`/balance`), tap the % for the same (`/share`). Points are always written in full with commas and two decimals (no 1.4M) in both apps, and the Send and recurring amount boxes show commas while typing (`AmountInput.tsx`; the page still gets the plain number). Read-only on the node: `core/balance-history.ts` reads the balance log for `GET /accounts/:id/balance-history` and `/share-history`. Not a chain rule: no switch, no reset, and a computer needs it only for its own wallet.
 
 ## Open items
 
 Things to fix or watch, roughly in order:
 - **One request limit for a whole computer.** The node allows 200 requests a minute per address, and everything on one computer (every wallet and miner tab, the windows) shares it. Many open tabs make the apps show errors for up to a minute. Fix: let the computer's own apps skip the limit (a node change and restart).
-- **Court cases on December 28** (see "Right now"): give the DigitalOcean account earned points, and make sure every drawn juror votes.
+- **Court cases on December 28** (see "Right now"): make sure every drawn juror votes. A guilty verdict closes the account, so with fewer participants the next rebase shrinks every balance by the same share (10 to 7 people: about 30%; nobody's % changes).
 - **Email alerts** when a computer stops or the network pauses (Matt asked for them with the first server).
 - **Fees and computers that are off:** since rules 2026-12-21.2 (block 8,378), a laptop that is shut down earns no fees for those blocks. Miners without a computer (the two 0% miners, 754aa9b7...) stay registered but earn nothing.
 - **GitHub CI is red for setup reasons:** `court-app-signing.test.ts` needs the `ae-app` packages, and the "two halves" test in `peer-connections.test.ts` is flaky.

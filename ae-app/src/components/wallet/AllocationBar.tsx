@@ -32,7 +32,7 @@ export function AllocationBar({ label, total, remaining, color = 'bg-teal' }: Pr
           style={{ width: `${Math.min(Math.max(percentLeft, 0), 100)}%` }}
         />
       </div>
-      <span className="text-xs text-gray-300 tabular-nums w-24 text-right shrink-0">
+      <span className="text-xs text-gray-300 tabular-nums w-32 text-right shrink-0 whitespace-nowrap">
         {displayPoints(remaining)} / {displayPoints(total)}
       </span>
     </div>

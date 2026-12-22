@@ -1,11 +1,45 @@
 const PRECISION = 100_000_000;
 
+/**
+ * Points for people to read, written out in full like a bank does it:
+ * "1,400,000.00". Never shortened to "1.40M". Rounded to two decimals, so it is
+ * for reading only.
+ */
 export function displayPoints(raw: string | bigint | number): string {
-  const n = typeof raw === 'string' ? Number(raw) : Number(raw);
-  const display = n / PRECISION;
-  if (display >= 1_000_000) return (display / 1_000_000).toFixed(2) + 'M';
-  if (display >= 1_000) return display.toLocaleString('en-US', { maximumFractionDigits: 2 });
-  return display.toFixed(2);
+  const units = typeof raw === 'bigint' ? raw : /^-?\d+$/.test(String(raw)) ? BigInt(raw) : BigInt(Math.round(Number(raw)) || 0);
+  const size = units < 0n ? -units : units;
+  // In whole numbers: past about 90 million points a float loses the cents.
+  const cents = (size + 500_000n) / 1_000_000n;
+  return `${units < 0n && cents > 0n ? '-' : ''}${(cents / 100n).toLocaleString('en-US')}.${(cents % 100n).toString().padStart(2, '0')}`;
+}
+
+/** The same for an amount that is already in points (a preview of what is being typed). */
+export function displayAmount(points: number): string {
+  return points.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+/**
+ * What is typed in an amount box, with its commas: "1400000.5" shows as
+ * "1,400,000.5". Takes and leaves the decimals as typed.
+ */
+export function groupAmount(amount: string): string {
+  const [whole, decimals] = amount.split('.');
+  const grouped = whole.replace(/\B(?=(\d{3})+$)/g, ',');
+  return decimals === undefined ? grouped : `${grouped}.${decimals}`;
+}
+
+/** A finished amount: at least two decimals, "1400000" as "1400000.00". Empty stays empty. */
+export function tidyAmount(amount: string): string {
+  if (!/\d/.test(amount)) return '';
+  const [whole, decimals = ''] = amount.split('.');
+  return `${whole || '0'}.${decimals.padEnd(2, '0')}`;
+}
+
+/** "Dec 22", or "Tue, Dec 22" with the weekday, for a day of the history (YYYY-MM-DD). */
+export function historyDate(iso: string, weekday = false): string {
+  return new Date(`${iso}T12:00:00Z`).toLocaleDateString('en-US', {
+    ...(weekday ? { weekday: 'short' } : {}), month: 'short', day: 'numeric', timeZone: 'UTC',
+  });
 }
 
 const PRECISION_BIG = BigInt(PRECISION);
@@ -15,12 +49,11 @@ const DECIMALS = 8;
  * Exact, machine-readable rendering of a base-unit balance as points.
  *
  * Distinct from displayPoints, which is for HUMANS and is lossy on purpose: it
- * abbreviates ("1.23M"), inserts thousands separators, and rounds to two
- * decimals. Feeding that back into an input box is how the MAX button used to
- * produce amounts you could not send — above a million points it emitted
- * "1.23M", which Number() reads as NaN and toBaseUnits rejects outright, and
- * below that it rounded, which could round UP past the balance and come back
- * as "insufficient balance" on a button whose entire promise is "all of it".
+ * inserts thousands separators and rounds to two decimals. Feeding that back
+ * into an amount is how the MAX button used to produce amounts you could not
+ * send: toBaseUnits rejects the commas, and the rounding could go UP past the
+ * balance and come back as "insufficient balance" on a button whose entire
+ * promise is "all of it".
  *
  * This one truncates rather than rounds (you can never end up asking for more
  * than you hold), emits no separators or suffixes, and does the arithmetic in

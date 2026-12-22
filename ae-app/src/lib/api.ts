@@ -31,6 +31,7 @@ import type {
   SuccessResponse,
   ScoreBreakdownData,
   SharePoint,
+  BalanceDay,
 } from './types';
 import { signCourtOp, type UnsignedCourtOp } from './court-ops';
 import { randomNonce, signRequest } from './request-signing';
@@ -610,6 +611,9 @@ export const api = {
 
   getShareHistory: (id: string) =>
     request<{ points: SharePoint[]; currentDay: number; joinedDay: number }>('GET', `/accounts/${id}/share-history`),
+
+  getBalanceHistory: (id: string) =>
+    request<{ days: BalanceDay[]; currentDay: number; joinedDay: number }>('GET', `/accounts/${id}/balance-history`),
 
   // Transactions
   // `pending` is true when the node defers a transaction's balance effect to
