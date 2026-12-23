@@ -122,18 +122,28 @@ describe('Prove Human on the Verify page', () => {
     expect(screen.queryByText('Decay Status')).toBeNull();
   });
 
-  it('makes a new review wait 7 days after the last one finished', async () => {
+  it('makes a new review wait 7 days after the last one finished, as the node says', async () => {
     mockApi.getHumanStatus.mockResolvedValue({ success: true, data: activeStatus() });
+    mockApi.getHumanAccount.mockResolvedValue({ success: true, data: testHumanAccount(me.accountId, { nextReviewAt: now() + 5 * 86_400 }) });
     mockApi.getAccountPanels.mockResolvedValue({
       success: true,
       data: { panels: [{ id: 'p-done', accountId: me.accountId, status: 'complete', createdAt: now() - 3 * 86_400, completedAt: now() - 2 * 86_400, medianScore: 80 }] },
     });
     at(<Verify />);
-    expect(await screen.findByText(/A new review waits 7 days after the last one finished/)).toBeTruthy();
+    expect(await screen.findByText(/A new review waits 7 days after the last one ended/)).toBeTruthy();
     const ask = screen.getByRole('button', { name: 'Prove Human' }) as HTMLButtonElement;
     expect(ask.disabled).toBe(true);
     fireEvent.click(ask);
     expect(mockApi.requestPanel).not.toHaveBeenCalled();
+  });
+
+  it('lets a review be asked for when the node says there is no wait', async () => {
+    mockApi.getHumanStatus.mockResolvedValue({ success: true, data: activeStatus() });
+    mockApi.getHumanAccount.mockResolvedValue({ success: true, data: testHumanAccount(me.accountId, { nextReviewAt: now() - 60 }) });
+    at(<Verify />);
+    const ask = (await screen.findByRole('button', { name: 'Prove Human' })) as HTMLButtonElement;
+    expect(ask.disabled).toBe(false);
+    expect(screen.queryByText(/A new review waits 7 days/)).toBeNull();
   });
 
   it('keeps Request a call and the old decay card before the switch', async () => {

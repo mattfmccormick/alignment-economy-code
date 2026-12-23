@@ -2272,7 +2272,7 @@ export class BftBlockProducer {
         // height, and a restart re-applies the block with the same timestamp.
         // A deterministic failure halts every node alike rather than letting
         // them drift apart. The sync path does the same (runner.ts).
-        applyChainDayCycle(this.db, block.timestamp);
+        applyChainDayCycle(this.db, block.timestamp, block.number);
 
         // An epoch boundary records the roster later epochs draw proposers
         // from (proposer-roster.ts). After the day cycle, before the root.

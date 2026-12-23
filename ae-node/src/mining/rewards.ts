@@ -149,7 +149,7 @@ export function distributeFeesPublicLottery(
       if (human) {
         // One ticket per check done lately (human/rewards.ts); with no
         // tickets anywhere the lottery share joins the even split.
-        lotteryWinnerId = lotteryWinnerByTickets(db, tier2Miners, lotterySeed, now, blockNumber)?.id ?? null;
+        lotteryWinnerId = lotteryWinnerByTickets(db, tier2Miners, lotterySeed, blockNumber)?.id ?? null;
       } else {
         let winningHash = '';
         for (const miner of tier2Miners) {

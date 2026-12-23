@@ -55,45 +55,42 @@ export function payFinders(db: DatabaseSync, pool: bigint, ts: number, blockNumb
 }
 
 /**
- * A miner's lottery tickets for the block at `height`, the window ending just
- * before `ts`: checks completed in it by earlier blocks (a score lands at its
- * block's time, so before `ts`; a meeting by height), capped per UTC day.
+ * A miner's lottery tickets: one for each seat it acted on (a score or a
+ * meeting, human/seats.ts seatDone) in blocks up to `maxHeight`, in the
+ * mining.lottery_ticket_window_days before `windowEnd`, capped per UTC day.
  */
-export function lotteryTickets(db: DatabaseSync, miner: { id: string; accountId: string }, ts: number, height: number): number {
-  const since = ts - Math.round(getNumberParam(db, 'mining.lottery_ticket_window_days')) * DAY_SEC;
+export function lotteryTickets(db: DatabaseSync, accountId: string, windowEnd: number, maxHeight: number): number {
+  const since = windowEnd - Math.round(getNumberParam(db, 'mining.lottery_ticket_window_days')) * DAY_SEC;
   const cap = Math.round(getNumberParam(db, 'mining.lottery_ticket_cap_per_day'));
   const rows = db
     .prepare(
-      `SELECT day, COUNT(*) AS n FROM (
-         SELECT submitted_at / 86400 AS day FROM panel_reviews WHERE miner_id = ? AND submitted_at >= ? AND submitted_at < ?
-         UNION ALL
-         SELECT MIN(mt.met_at) / 86400 AS day FROM meetings mt JOIN review_draws d ON d.subject = mt.subject
-          WHERE mt.miner_account_id = ? AND d.kind = 'pair' AND mt.met_at >= ? AND mt.height < ?
-          GROUP BY mt.subject
-       ) GROUP BY day`,
+      `SELECT closed_at / 86400 AS day, COUNT(*) AS n FROM review_seats
+        WHERE account_id = ? AND status = 'done' AND done_height <= ? AND closed_at >= ? AND closed_at <= ?
+        GROUP BY day`,
     )
-    .all(miner.id, since, ts, miner.accountId, since, height) as Array<{ day: number; n: number }>;
+    .all(accountId, maxHeight, since, windowEnd) as Array<{ day: number; n: number }>;
   return rows.reduce((sum, r) => sum + Math.min(cap, Number(r.n)), 0);
 }
 
 /**
  * The miner holding the winning ticket, or null when nobody holds one. `miners`
- * in any order. The ticket window ends at the parent block's time, not this
- * block's: whoever makes this block picks its timestamp (within the drift
- * limit), and with it could slide the window's start past a ticket.
+ * in any order. Tickets count up to two blocks back, and the window ends at
+ * that block's time: block height draws with the seed of the block before it,
+ * whose maker knows that seed while choosing what its block carries and how
+ * it is stamped. Two blocks back, both were fixed before the seed existed.
  */
 export function lotteryWinnerByTickets<M extends { id: string; accountId: string }>(
   db: DatabaseSync,
   miners: M[],
   seed: string,
-  ts: number,
   height: number,
 ): M | null {
-  const parent = db.prepare('SELECT timestamp FROM blocks WHERE number = ?').get(height - 1) as { timestamp: number } | undefined;
-  const until = parent ? Math.min(ts, Number(parent.timestamp) + 1) : ts;
+  const cut = height - 2;
+  const ref = db.prepare('SELECT timestamp FROM blocks WHERE number = ?').get(cut) as { timestamp: number } | undefined;
+  if (!ref) return null;
   const held = [...miners]
     .sort((a, b) => (a.accountId < b.accountId ? -1 : a.accountId > b.accountId ? 1 : 0))
-    .map((m) => ({ m, n: lotteryTickets(db, m, until, height) }))
+    .map((m) => ({ m, n: lotteryTickets(db, m.accountId, Number(ref.timestamp), cut) }))
     .filter((x) => x.n > 0);
   const total = held.reduce((s, x) => s + x.n, 0);
   if (total === 0) return null;

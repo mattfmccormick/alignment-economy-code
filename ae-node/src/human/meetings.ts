@@ -54,7 +54,7 @@ export function applyMeeting(db: DatabaseSync, op: MeetingAttest, ts: number, he
   );
   const draw = getDraw(db, op.subject)!;
   if (draw.kind !== 'pair') return true;
-  seatDone(db, op.subject, op.accountId, ts);
+  seatDone(db, op.subject, op.accountId, ts, height);
   const checkId = pairCheckOf(op.subject)!;
   const other = pairDraws(db, checkId).find((d) => d.subject !== op.subject);
   if (!other || other.status !== 'open') return true;

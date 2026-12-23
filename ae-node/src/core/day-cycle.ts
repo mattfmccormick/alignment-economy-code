@@ -457,7 +457,7 @@ export function rebase(db: DatabaseSync, nowSec: number = Math.floor(Date.now() 
 // `boundarySec` is the moment of the schedule this step stands for. One block
 // can make up several missed days, so the block's own time does not say which
 // day is ending; standing orders need to know.
-export function runExpireAndRebase(db: DatabaseSync, blockTimestampSec?: number, boundarySec?: number): RebaseEvent | null {
+export function runExpireAndRebase(db: DatabaseSync, blockTimestampSec?: number, boundarySec?: number, height?: number): RebaseEvent | null {
   finalizeDailyTags(db, blockTimestampSec); // pay supportive/ambient BEFORE expiry zeroes them
   // Court deadlines are not here: the on-chain court steps every block from
   // the block timestamp (court/sweep.ts, run by applyBlockOperations).
@@ -473,7 +473,9 @@ export function runExpireAndRebase(db: DatabaseSync, blockTimestampSec?: number,
   expireOverdueAssignments(db, nowSec);
   // Scores past their hold fade (human/fade.ts), before tiers read them. Does
   // nothing before the proof-of-human rules apply.
-  runScoreFade(db, nowSec);
+  // `height` is the block's (only the chain path passes one; the fade does
+  // nothing without the proof-of-human rules, which only a chain applies).
+  if (height !== undefined) runScoreFade(db, nowSec, height);
   // Re-evaluate miner tiers. Tier decides the fee split, so it is consensus
   // state: evaluated here, at the block that crosses the boundary, from chain
   // state and the block's timestamp only, so every node (and a node replaying
@@ -676,6 +678,7 @@ export function shouldTriggerMintAndAdvance(
 export function applyChainDayCycle(
   db: DatabaseSync,
   blockTimestampSec: number,
+  height?: number,
 ): { expirePhasesRan: number; mintPhasesRan: number } {
   const initialNextAt = getNextCycleAt(db);
 
@@ -699,7 +702,7 @@ export function applyChainDayCycle(
     if (nextAt === null) break;
 
     if (shouldTriggerExpireAndRebase(blockTimestampSec, cycleState.cyclePhase, nextAt)) {
-      runExpireAndRebase(db, blockTimestampSec, nextAt);
+      runExpireAndRebase(db, blockTimestampSec, nextAt, height);
       expirePhasesRan++;
       continue;
     }

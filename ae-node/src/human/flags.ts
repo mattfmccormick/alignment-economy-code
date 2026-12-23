@@ -182,6 +182,24 @@ export function spentDailySince(db: DatabaseSync, accountId: string, since: numb
   );
 }
 
+/**
+ * A flag an account answers to now: one that pauses it, or an open one that
+ * names it (the free side of a same-person flag still has to come to its
+ * checks; a second flag would put it in two at once). Not a failed flag that
+ * names it without pausing it: that one is over for this account.
+ */
+function liveFlagOn(db: DatabaseSync, accountId: string): string | null {
+  const paused = pausingFlagId(db, accountId);
+  if (paused) return paused;
+  const r = db
+    .prepare(
+      `SELECT id FROM flags WHERE target_id = ? AND status = 'open'
+       UNION ALL SELECT id FROM flags WHERE other_id = ? AND status = 'open' LIMIT 1`,
+    )
+    .get(accountId, accountId) as { id: string } | undefined;
+  return r?.id ?? null;
+}
+
 export function flagOpenProblem(db: DatabaseSync, op: FlagOpen, atSec: number): string | null {
   if (!humanRulesActive(db)) return 'flags start with the proof-of-human rules, which this chain has not switched to yet';
   const flagger = getAccount(db, op.accountId);
@@ -201,7 +219,7 @@ export function flagOpenProblem(db: DatabaseSync, op: FlagOpen, atSec: number): 
     if (op.otherId && a.percentHuman < mark) return `account ${id} is below the pass mark; a same-person flag names two accounts that hold a passing score`;
   }
   const { newer } = op.otherId ? newerOf(db, op.targetId, op.otherId) : { newer: op.targetId };
-  for (const id of accounts) if (pausingFlag(db, id)) return `account ${id} is already flagged`;
+  for (const id of accounts) if (liveFlagOn(db, id)) return `account ${id} is already flagged`;
   if (op.otherId && pairCleared(db, op.targetId, op.otherId, atSec)) {
     return 'these two accounts were found to be two people recently; they cannot be flagged as one again yet';
   }
@@ -331,17 +349,43 @@ export function runningChecks(db: DatabaseSync, flagId: string): number {
   return Number(r.c);
 }
 
-/** When the account's last review ended (scored, or ran out with no score), or null. */
+/**
+ * When the account's last review ended (scored, ran out, or taken back), or
+ * null. A review nobody could be drawn for does not count: nothing was rolled.
+ */
 function lastReviewAt(db: DatabaseSync, accountId: string): number | null {
   const r = db
-    .prepare("SELECT MAX(completed_at) AS t FROM verification_panels WHERE account_id = ? AND status IN ('complete', 'expired')")
+    .prepare(
+      `SELECT MAX(p.completed_at) AS t FROM verification_panels p
+        WHERE p.account_id = ? AND p.status IN ('complete', 'expired', 'withdrawn')
+          AND NOT EXISTS (SELECT 1 FROM review_draws d WHERE d.subject = p.id AND d.size = 0)`,
+    )
     .get(accountId) as { t: number | null };
   return r.t === null ? null : Number(r.t);
 }
 
-/** How long the next check of a flag waits after the last one was drawn: 7 days, doubling with each check, at most 112. */
+/** When the account may ask for a new review: a week after its last one ended, or null when it need not wait. */
+export function nextReviewAt(db: DatabaseSync, accountId: string): number | null {
+  const last = lastReviewAt(db, accountId);
+  return last === null ? null : last + REVIEW_RETRY_WAIT_SEC;
+}
+
+/**
+ * A flag's checks that count toward its waits: every one asked for, drawn or
+ * taken back before its draw (or a re-roll would cost nothing), but none that
+ * nobody could be drawn for.
+ */
+const COUNTED_CHECKS = 'flag_id = ? AND (size IS NULL OR size > 0)';
+
+/** When the flag's last counted check was asked for, or null. */
+function lastCheckAt(db: DatabaseSync, flagId: string): number | null {
+  const r = db.prepare(`SELECT MAX(opened_at) AS t FROM review_draws WHERE ${COUNTED_CHECKS}`).get(flagId) as { t: number | null };
+  return r.t === null ? null : Number(r.t);
+}
+
+/** How long the next check of a flag waits after the last one was asked for: 7 days, doubling with each check, at most 112. */
 export function flagRetryWaitSec(db: DatabaseSync, f: FlagRow): number {
-  const r = db.prepare('SELECT COUNT(*) AS c FROM review_draws WHERE flag_id = ? AND drawn_at IS NOT NULL').get(f.id) as { c: number };
+  const r = db.prepare(`SELECT COUNT(*) AS c FROM review_draws WHERE ${COUNTED_CHECKS}`).get(f.id) as { c: number };
   const checks = f.kind === 'pair' ? Math.ceil(Number(r.c) / 2) : Number(r.c);
   return Math.min(MAX_RETRY_WAIT_SEC, REVIEW_RETRY_WAIT_SEC * 2 ** Math.max(0, Math.min(10, checks - 1)));
 }
@@ -354,8 +398,8 @@ export function flagRetryWaitSec(db: DatabaseSync, f: FlagRow): number {
 export function nextCheckAt(db: DatabaseSync, f: FlagRow): number | null {
   let t = 0;
   if (f.status === 'failed' && f.settledAt !== null) t = f.settledAt + days(db, 'flag.retry_wait_days');
-  const lastDraw = db.prepare('SELECT MAX(drawn_at) AS t FROM review_draws WHERE flag_id = ?').get(f.id) as { t: number | null };
-  if (lastDraw.t !== null) t = Math.max(t, Number(lastDraw.t) + flagRetryWaitSec(db, f));
+  const last = lastCheckAt(db, f.id);
+  if (last !== null) t = Math.max(t, last + flagRetryWaitSec(db, f));
   if (f.kind === 'single') {
     const reviewed = lastReviewAt(db, f.targetId);
     if (reviewed !== null) t = Math.max(t, reviewed + REVIEW_RETRY_WAIT_SEC);
@@ -374,14 +418,14 @@ export function recheckProblem(db: DatabaseSync, f: FlagRow, accountId: string, 
     return 'a re-check failed recently; you can ask again after the wait';
   }
   if (runningChecks(db, f.id) > 0) return 'a re-check of this flag is already under way';
-  const lastDraw = db.prepare('SELECT MAX(drawn_at) AS t FROM review_draws WHERE flag_id = ?').get(f.id) as { t: number | null };
+  const last = lastCheckAt(db, f.id);
   const wait = flagRetryWaitSec(db, f);
-  if (lastDraw.t !== null && atSec < Number(lastDraw.t) + wait) {
-    return `the last check of this flag was drawn less than ${Math.round(wait / DAY_SEC)} days ago; you can ask again after that`;
+  if (last !== null && atSec < last + wait) {
+    return `the last check of this flag was asked for less than ${Math.round(wait / DAY_SEC)} days ago; you can ask again after that`;
   }
   if (f.kind === 'single') {
     const reviewed = lastReviewAt(db, f.targetId);
-    if (reviewed !== null && atSec < reviewed + REVIEW_RETRY_WAIT_SEC) return 'this account finished a review less than 7 days ago; you can ask after that';
+    if (reviewed !== null && atSec < reviewed + REVIEW_RETRY_WAIT_SEC) return "this account's last review ended less than 7 days ago; you can ask after that";
   }
   const open = db.prepare("SELECT 1 FROM verification_panels WHERE account_id = ? AND status IN ('pending', 'in_progress') LIMIT 1").get(f.targetId);
   if (open) return 'a review of this account is already open';
@@ -506,11 +550,14 @@ export function sweepFlags(db: DatabaseSync, ts: number, height: number): string
   >).map(toFlag);
   for (const f of due) {
     if (runningChecks(db, f.id) > 0) continue;
-    contained(db, `the deadline of flag ${f.id}`, () => {
+    const settled = contained(db, `the deadline of flag ${f.id}`, () => {
       // A pair check that ran (and failed to meet) counts as an answer.
       const tried = db.prepare('SELECT 1 FROM review_draws WHERE flag_id = ? LIMIT 1').get(f.id) !== undefined;
       closed.push(...settleFlag(db, f.id, 'failed', tried ? 'no re-check passed in time' : 'no answer in time', tried, ts, height));
     });
+    // It threw, the same on every computer: try again in a day, behind the
+    // others, so it never holds up the deadlines after it.
+    if (!settled) contained(db, `putting off the deadline of flag ${f.id}`, () => db.prepare('UPDATE flags SET respond_by = ? WHERE id = ?').run(ts + DAY_SEC, f.id));
   }
   // Clearances past their time are no longer needed.
   db.prepare('DELETE FROM pair_clearances WHERE cleared_at < ?').run(ts - days(db, 'flag.pair_clear_days'));

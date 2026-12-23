@@ -136,7 +136,7 @@ export function applySyncedBlock(
     // replaying history derives the same mints, expiries and rebases the
     // validators did in real time. Without it a syncing node never minted and
     // the first replayed spend of minted points threw.
-    applyChainDayCycle(db, block.timestamp);
+    applyChainDayCycle(db, block.timestamp, block.number);
     // Same point in the sequence as the live commit path.
     recordProposerRoster(db, block.number);
     recordStateRoot(db, block.number);

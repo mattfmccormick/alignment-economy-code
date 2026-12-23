@@ -22,7 +22,7 @@ import { getMinerByAccount } from '../../mining/registration.js';
 import { admitHumanOperation, pendingHumanOperations } from '../../human/queue.js';
 import type { HumanOperation } from '../../human/operations.js';
 import { humanRulesActive, humanRulesSince } from '../../human/rules.js';
-import { flagDeposit, getFlag, listFlags, nextCheckAt, pausingFlag, type FlagRow, type FlagStatus } from '../../human/flags.js';
+import { flagDeposit, getFlag, listFlags, nextCheckAt, nextReviewAt, pausingFlag, type FlagRow, type FlagStatus } from '../../human/flags.js';
 import { getDraw, openSeatsFor, seatsOf } from '../../human/seats.js';
 import { holdStart, nextFadeAt, renewBy } from '../../human/fade.js';
 import { canaryMakers, canaryRecord } from '../../human/canary.js';
@@ -107,13 +107,14 @@ export function humanRoutes(db: DatabaseSync, host?: HumanHost): Router {
           holdStart: holdStart(db, id),
           renewBy: renewBy(db, id),
           nextFadeAt: nextFadeAt(db, id),
+          nextReviewAt: nextReviewAt(db, id),
           miner: miner
             ? {
                 minerId: miner.id,
                 tier: miner.tier,
                 seats: openSeatsFor(db, id, now),
                 canaries: canaryRecord(db, id),
-                lotteryTickets: lotteryTickets(db, { id: miner.id, accountId: id }, now, Number.MAX_SAFE_INTEGER),
+                lotteryTickets: lotteryTickets(db, id, now, Number.MAX_SAFE_INTEGER),
               }
             : null,
           pending: pendingHumanOperations(db).filter((op) => op.accountId === id).map((op) => ({ type: op.type, timestamp: op.timestamp })),

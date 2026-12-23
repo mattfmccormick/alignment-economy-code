@@ -11,6 +11,7 @@
 // Not consensus: pending_human_operations, this node's queue of signed
 // operations waiting for a block (core/state-root.ts EXCLUDED_TABLES).
 
+import type { DatabaseSync } from 'node:sqlite';
 import type { StateTableSpec } from '../core/state-root.js';
 
 /** Created by a fresh database and by the schema v38 migration. Only adds. */
@@ -25,6 +26,8 @@ export const HUMAN_TABLES = `
     flag_id TEXT,
     -- The draw's seed comes from round-0 blocks after this height.
     seed_height INTEGER NOT NULL,
+    -- The block that asked for it: its pool is that block's (draw_pool).
+    pool_height INTEGER NOT NULL,
     -- Block time the check was asked for: who counts as a recent reviewer is
     -- judged as of then, before anyone could know the seed.
     opened_at INTEGER NOT NULL,
@@ -36,19 +39,29 @@ export const HUMAN_TABLES = `
     status TEXT NOT NULL CHECK(status IN ('drawing', 'open', 'closed'))
   );
   CREATE INDEX IF NOT EXISTS idx_review_draws_status ON review_draws(status);
+  CREATE INDEX IF NOT EXISTS idx_review_draws_account ON review_draws(account_id);
+  CREATE INDEX IF NOT EXISTS idx_review_draws_flag ON review_draws(flag_id);
+  CREATE INDEX IF NOT EXISTS idx_review_draws_pool ON review_draws(pool_height, status);
 
   -- The miners a check may draw, fixed when it is asked for (human/seats.ts):
-  -- nothing a block does once the seed is known changes who is in it. 'soft'
-  -- ones sit only when nobody else is left. Deleted once drawn (the seats it
-  -- filled, in order, are the record) or when the draw closes.
+  -- nothing a block does once the seed is known changes who is in it. One
+  -- pool per block that asked for checks, shared by them all; kept while one
+  -- of them still waits for its draw.
   CREATE TABLE IF NOT EXISTS draw_pool (
-    subject TEXT NOT NULL,
+    pool_height INTEGER NOT NULL,
     account_id TEXT NOT NULL,
     miner_id TEXT NOT NULL,
+    PRIMARY KEY (pool_height, account_id)
+  );
+
+  -- Who a check's draw leaves out (soft = 0) or sits only when nobody else is
+  -- left (soft = 1), fixed with its pool. Deleted once drawn or closed.
+  CREATE TABLE IF NOT EXISTS draw_strikes (
+    subject TEXT NOT NULL,
+    account_id TEXT NOT NULL,
     soft INTEGER NOT NULL,
     PRIMARY KEY (subject, account_id)
   );
-  CREATE INDEX IF NOT EXISTS idx_review_draws_account ON review_draws(account_id);
 
   CREATE TABLE IF NOT EXISTS review_seats (
     subject TEXT NOT NULL,
@@ -62,6 +75,8 @@ export const HUMAN_TABLES = `
     seated_at INTEGER,
     deadline INTEGER,
     closed_at INTEGER,
+    -- The block where the seat acted (a lottery ticket, human/rewards.ts).
+    done_height INTEGER,
     PRIMARY KEY (subject, seat)
   );
   CREATE INDEX IF NOT EXISTS idx_review_seats_account ON review_seats(account_id, status);
@@ -214,14 +229,14 @@ const ONCE = { countsOnceUsed: true } as const;
 export const HUMAN_CONSENSUS_TABLES: readonly StateTableSpec[] = [
   {
     table: 'review_draws',
-    columns: ['subject', 'kind', 'account_id', 'flag_id', 'seed_height', 'opened_at', 'seat_hours', 'size', 'drawn_at', 'drawn_height', 'status'],
+    columns: ['subject', 'kind', 'account_id', 'flag_id', 'seed_height', 'pool_height', 'opened_at', 'seat_hours', 'size', 'drawn_at', 'drawn_height', 'status'],
     orderBy: ['subject'],
     ...ONCE,
     why: 'Which checks wait for drawn reviewers and how many seats each fills (human/seats.ts).',
   },
   {
     table: 'review_seats',
-    columns: ['subject', 'seat', 'account_id', 'miner_id', 'status', 'seated_at', 'deadline', 'closed_at'],
+    columns: ['subject', 'seat', 'account_id', 'miner_id', 'status', 'seated_at', 'deadline', 'closed_at', 'done_height'],
     orderBy: ['subject', 'seat'],
     ...ONCE,
     why: 'The miners the chain drew for each check, in draw order, and what each did.',
@@ -294,9 +309,43 @@ export const HUMAN_CONSENSUS_TABLES: readonly StateTableSpec[] = [
   },
   {
     table: 'draw_pool',
-    columns: ['subject', 'account_id', 'miner_id', 'soft'],
+    columns: ['pool_height', 'account_id', 'miner_id'],
+    orderBy: ['pool_height', 'account_id'],
+    ...ONCE,
+    why: 'The miners the checks asked for in a block may draw, fixed then (human/seats.ts).',
+  },
+  {
+    table: 'draw_strikes',
+    columns: ['subject', 'account_id', 'soft'],
     orderBy: ['subject', 'account_id'],
     ...ONCE,
-    why: 'The miners each waiting check may draw, fixed when it was asked for (human/seats.ts).',
+    why: 'Who each waiting check leaves out of its pool or sits last, fixed when it was asked for.',
   },
 ];
+
+/** Columns a database made by an earlier test build of these rules (also schema 38) may lack. */
+const REQUIRED_COLUMNS: Record<string, string[]> = {
+  flags: ['target_paused', 'other_paused', 'paid_to_target'],
+  review_draws: ['pool_height'],
+  review_seats: ['done_height'],
+  draw_pool: ['pool_height'],
+  draw_strikes: ['subject'],
+};
+
+/**
+ * Refuse a database whose proof-of-human tables are an earlier shape: a
+ * computer running on one would apply blocks differently from the rest. Only
+ * test builds made such databases; none ever ran on a shared network.
+ */
+export function assertHumanTables(db: DatabaseSync): void {
+  for (const [table, cols] of Object.entries(REQUIRED_COLUMNS)) {
+    const have = new Set((db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name));
+    const missing = cols.filter((c) => !have.has(c));
+    if (missing.length > 0) {
+      throw new Error(
+        `This database's proof-of-human table ${table} is from an earlier test build (no ${missing.join(', ')}). ` +
+          'Start this computer from a database copy made before that build, or a fresh one.',
+      );
+    }
+  }
+}

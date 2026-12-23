@@ -185,25 +185,25 @@ describe('proof of human: score hold and fade', () => {
     const net = makeHumanNetwork({ miners: 1 });
     const db = openHumanNode(net);
     const id = net.id('miner-1');
-    assert.equal(runScoreFade(db, now(db) + 400 * DAY), 0, 'nothing fades before the switch');
+    assert.equal(runScoreFade(db, now(db) + 400 * DAY, getLatestBlock(db)!.number), 0, 'nothing fades before the switch');
     switchToHumanRules([db]);
     const since = humanRulesSince(db)!;
     assert.equal(renewBy(db, id), since + 180 * DAY);
-    runScoreFade(db, since + 179 * DAY);
+    runScoreFade(db, since + 179 * DAY, getLatestBlock(db)!.number);
     assert.equal(percentHuman(db, id), 100);
-    runScoreFade(db, since + 181 * DAY);
+    runScoreFade(db, since + 181 * DAY, getLatestBlock(db)!.number);
     assert.equal(percentHuman(db, id), 90);
-    runScoreFade(db, since + 200 * DAY);
+    runScoreFade(db, since + 200 * DAY, getLatestBlock(db)!.number);
     assert.equal(percentHuman(db, id), 90, 'one step per 30 days');
     assert.equal(nextFadeAt(db, id), since + 210 * DAY);
-    runScoreFade(db, since + 211 * DAY);
+    runScoreFade(db, since + 211 * DAY, getLatestBlock(db)!.number);
     assert.equal(percentHuman(db, id), 80);
     db.prepare(
       `INSERT INTO verification_panels (id, account_id, status, created_at, completed_at, median_score, target_reviews, deadline, evidence_hashes, evidence_host)
        VALUES (?, ?, 'complete', ?, ?, 95, 3, NULL, NULL, NULL)`,
     ).run('q'.repeat(40), id, since + 212 * DAY, since + 212 * DAY);
     assert.equal(renewBy(db, id), since + 392 * DAY);
-    runScoreFade(db, since + 300 * DAY);
+    runScoreFade(db, since + 300 * DAY, getLatestBlock(db)!.number);
     assert.equal(percentHuman(db, id), 80, 'held again');
   });
 });
@@ -214,20 +214,21 @@ describe('proof of human: pay per check', () => {
     const db = openHumanNode(net);
     switchToHumanRules([db]);
     const ts = now(db);
-    db.prepare(
-      `INSERT INTO verification_panels (id, account_id, status, created_at, completed_at, median_score, target_reviews, deadline, evidence_hashes, evidence_host)
-       VALUES ('r', ?, 'complete', ?, ?, 60, 3, NULL, NULL, NULL)`,
-    ).run(net.id('applicant'), ts, ts);
-    const add = db.prepare("INSERT INTO panel_reviews (id, panel_id, miner_id, score, evidence_hash_of_review, submitted_at) VALUES (?, 'r', ?, 60, 'e', ?)");
-    for (let i = 0; i < 7; i++) add.run(`a${i}`, 'miner-miner-1', ts - 3600 - i);
-    add.run('b0', 'miner-miner-1', ts - 2 * DAY);
-    add.run('old', 'miner-miner-1', ts - 40 * DAY);
+    const h = getLatestBlock(db)!.number;
+    // One ticket per seat a miner acted on (a score or a meeting).
+    const seat = db.prepare(
+      `INSERT INTO review_seats (subject, seat, account_id, miner_id, status, seated_at, deadline, closed_at, done_height)
+       VALUES (?, 0, ?, 'miner-miner-1', 'done', 0, 0, ?, ?)`,
+    );
+    for (let i = 0; i < 7; i++) seat.run(`a${i}`, net.id('miner-1'), ts - 3600 - i, h);
+    seat.run('b0', net.id('miner-1'), ts - 2 * DAY, h);
+    seat.run('old', net.id('miner-1'), ts - 40 * DAY, h);
     const m1 = { id: 'miner-miner-1', accountId: net.id('miner-1') };
     const m2 = { id: 'miner-miner-2', accountId: net.id('miner-2') };
-    assert.equal(lotteryTickets(db, m1, ts, 1e9), 6, '5 capped on one day, 1 on another, none outside 30 days');
-    assert.equal(lotteryTickets(db, m2, ts, 1e9), 0);
-    assert.equal(lotteryWinnerByTickets(db, [m2, m1], 'seed', ts, 1e9)?.id, m1.id, 'only a ticket holder can win');
-    assert.equal(lotteryWinnerByTickets(db, [m2], 'seed', ts, 1e9), null, 'no tickets, no winner');
+    assert.equal(lotteryTickets(db, m1.accountId, ts, 1e9), 6, '5 capped on one day, 1 on another, none outside 30 days');
+    assert.equal(lotteryTickets(db, m2.accountId, ts, 1e9), 0);
+    assert.equal(lotteryWinnerByTickets(db, [m2, m1], 'seed', h + 2)?.id, m1.id, 'only a ticket holder can win');
+    assert.equal(lotteryWinnerByTickets(db, [m2], 'seed', h + 2), null, 'no tickets, no winner');
   });
 
   it('takes the finder share off the top of the block fees and gives what finders leave to the miners', () => {

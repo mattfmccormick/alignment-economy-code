@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { courtArgumentContentHash } from '../court/argument-hash.js';
-import { HUMAN_TABLES } from '../human/tables.js';
+import { assertHumanTables, HUMAN_TABLES } from '../human/tables.js';
 
 export const SCHEMA_VERSION = 38;
 
@@ -1169,6 +1169,7 @@ export function initializeSchema(db: DatabaseSync): void {
     runMigrations(db, current.version, SCHEMA_VERSION);
     db.prepare('UPDATE schema_version SET version = ?').run(SCHEMA_VERSION);
   }
+  assertHumanTables(db);
 }
 
 /**

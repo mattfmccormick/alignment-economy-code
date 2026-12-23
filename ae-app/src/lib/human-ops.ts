@@ -557,6 +557,8 @@ export interface HumanAccount {
   holdStart: number | null;
   renewBy: number | null;
   nextFadeAt: number | null;
+  /** When the account may ask for a new review (a week after its last one ended), or null. */
+  nextReviewAt: number | null;
   miner: { minerId: string; tier: number; seats: MySeat[]; canaries: CanaryRecord; lotteryTickets: number } | null;
   pending: Array<{ type: string; timestamp: number }>;
 }

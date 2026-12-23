@@ -120,7 +120,7 @@ import { EVIDENCE_MAX_FILES, PANEL_OP_MAX_AGE_SEC, PANEL_OP_MAX_FUTURE_SEC } fro
 import { openCaseAgainst } from '../court/freeze.js';
 import { humanRulesActive } from '../human/rules.js';
 import { getDraw, liveSeat, openDraw, closeDraw, seatDone, drawSeedKnownBefore } from '../human/seats.js';
-import { onPanelFinished, pausingFlag, recheckProblem, REVIEW_RETRY_WAIT_SEC } from '../human/flags.js';
+import { nextReviewAt, onPanelFinished, pausingFlag, recheckProblem } from '../human/flags.js';
 
 export interface PanelOpCreate {
   type: 'panel_create';
@@ -490,8 +490,10 @@ function panelLaneRuleProblem(db: DatabaseSync, op: PanelOperation, atSec: numbe
       return `you withdrew a review recently; you can start a new one in about ${minutes} minute${minutes === 1 ? '' : 's'}`;
     }
     // Proof of human (human/): a flagged account's review is its re-check, and
-    // a new review waits a week after the last one ended, scored or run out
-    // (letting one run out must not re-roll the reviewers).
+    // a new review waits a week after the last one ended, scored, run out or
+    // taken back (neither may re-roll the reviewers; the maker of the block
+    // before the seed's last knows that block's part of the seed), unless
+    // nobody could be drawn for it.
     if (humanRulesActive(db)) {
       const flag = pausingFlag(db, op.accountId);
       if (flag) {
@@ -499,12 +501,9 @@ function panelLaneRuleProblem(db: DatabaseSync, op: PanelOperation, atSec: numbe
         const problem = recheckProblem(db, flag, op.accountId, atSec);
         if (problem) return problem;
       } else {
-        const lastDone = panels.reduce(
-          (t, p) => ((p.status === 'complete' || p.status === 'expired') && p.completedAt !== null ? Math.max(t, p.completedAt) : t),
-          Number.NEGATIVE_INFINITY,
-        );
-        if (atSec < lastDone + REVIEW_RETRY_WAIT_SEC) {
-          const daysLeft = Math.max(1, Math.ceil((lastDone + REVIEW_RETRY_WAIT_SEC - atSec) / 86_400));
+        const next = nextReviewAt(db, op.accountId);
+        if (next !== null && atSec < next) {
+          const daysLeft = Math.max(1, Math.ceil((next - atSec) / 86_400));
           return `your last review ended recently; you can ask for a new one in ${daysLeft} day${daysLeft === 1 ? '' : 's'}`;
         }
       }
@@ -661,7 +660,7 @@ export function applyPanelOperation(
     submittedAt: blockTimestampSec,
   });
   verif.setPanelInProgressIfPending(op.panelId);
-  seatDone(db, op.panelId, op.accountId, blockTimestampSec);
+  seatDone(db, op.panelId, op.accountId, blockTimestampSec, height);
 
   // Complete when the snapshotted target is met. target_reviews is a fixed,
   // chain-derived number stored at creation, so this fires at the same score

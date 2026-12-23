@@ -7,21 +7,23 @@
 // a fresh score and starts a fresh hold. In-person payments do not slow the
 // fade yet (decision 3).
 //
-// An active miner never fades below STAY_PERCENT_HUMAN (50): the score that
-// keeps its computer on duty and keeps it in the reviewer draw. Every score set
-// before the switch starts its hold at the same moment, so without this floor
-// every computer would drop below it at the same day boundary and leave the
-// chain with nobody to make blocks, and nobody left to review anyone back in.
-// It covers every active miner, not only computers on duty at that boundary:
-// one being restarted or updated then, or a laptop asleep, would otherwise
-// fade out of the record for good. The owner still renews to get back above
-// it; a miner who never does spends daily points at half value, and a flag
-// takes one that is not a real person out.
+// The owner of a computer that keeps the record never fades below
+// STAY_PERCENT_HUMAN (50): the score that keeps it on duty and keeps it in the
+// reviewer draw. Every score set before the switch starts its hold at the same
+// moment, so without this floor every computer would drop below it at the same
+// day boundary and leave the chain with nobody to make blocks, and nobody left
+// to review anyone back in. It covers every computer on duty in the last 30
+// days (ELECTORATE_WINDOW_BLOCKS), not only those on duty at that boundary: one
+// being restarted or updated then, or a laptop asleep, would otherwise fade
+// out of the record for good. Not a miner without a working computer: signing
+// up as a miner is free, so that would let anyone skip renewing. The owner
+// still renews to get back above 50; one who never does spends daily points at
+// half value, and a flag takes one that is not a real person out.
 
 import type { DatabaseSync } from 'node:sqlite';
 import { getNumberParam } from '../config/params.js';
 import { updatePercentHuman } from '../core/account.js';
-import { STAY_PERCENT_HUMAN } from '../core/consensus/seats.js';
+import { ELECTORATE_WINDOW_BLOCKS, STAY_PERCENT_HUMAN } from '../core/consensus/seats.js';
 import { humanRulesSince, DAY_SEC } from './rules.js';
 
 export const FADE_EVERY_SEC = 30 * DAY_SEC;
@@ -51,17 +53,21 @@ export function nextFadeAt(db: DatabaseSync, accountId: string): number | null {
   return last && Number(last.faded_at) >= end ? Number(last.faded_at) + FADE_EVERY_SEC : end;
 }
 
-/** At a day boundary: fade every score whose time has come. One step per score per boundary. */
-export function runScoreFade(db: DatabaseSync, nowSec: number): number {
+/**
+ * At a day boundary of block `height`: fade every score whose time has come.
+ * One step per score per boundary.
+ */
+export function runScoreFade(db: DatabaseSync, nowSec: number, height: number): number {
   if (humanRulesSince(db) === null) return 0;
   const step = Math.round(getNumberParam(db, 'decay.monthly_decay_percent'));
   const rows = db
     .prepare(
       `SELECT a.id, a.percent_human,
-              EXISTS (SELECT 1 FROM miners m WHERE m.account_id = a.id AND m.is_active = 1) AS miner
+              EXISTS (SELECT 1 FROM validators v WHERE v.account_id = a.id
+                       AND (v.present_since IS NOT NULL OR (v.off_height > 0 AND v.off_height >= ?))) AS miner
          FROM accounts a WHERE a.is_active = 1 AND a.type = 'individual' AND a.percent_human > 0 ORDER BY a.id`,
     )
-    .all() as Array<{ id: string; percent_human: number; miner: number }>;
+    .all(height - ELECTORATE_WINDOW_BLOCKS) as Array<{ id: string; percent_human: number; miner: number }>;
   let faded = 0;
   const mark = db.prepare(
     `INSERT INTO score_fades (account_id, faded_at, score_after) VALUES (?, ?, ?)

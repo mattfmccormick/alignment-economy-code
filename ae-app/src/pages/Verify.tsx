@@ -8,7 +8,7 @@ import { wsClient } from '../lib/websocket';
 import { displayPoints } from '../lib/formatting';
 import { AccountName, NameText } from '../components/AccountName';
 import { useHumanAccount, useHumanStatus } from '../lib/human';
-import { DRAW_DELAY_TEXT, REVIEW_RETRY_WAIT_SEC, whenText } from '../lib/human-ops';
+import { DRAW_DELAY_TEXT, whenText } from '../lib/human-ops';
 import { DrawnReviewers, ScoreHoldCard } from '../components/human/ProveHumanParts';
 
 type Modal = null | 'request-vouch' | 'submit-evidence';
@@ -488,8 +488,8 @@ export function Verify() {
   const evidenceLimits = myEvidence?.limits ?? DEFAULT_EVIDENCE_LIMITS;
 
   const score = account?.percentHuman ?? 0;
-  const lastDone = panels.reduce((t, p) => (p.status === 'complete' && p.completedAt !== null ? Math.max(t, p.completedAt) : t), 0);
-  const nextReviewAt = human.active && lastDone > 0 ? lastDone + REVIEW_RETRY_WAIT_SEC : 0;
+  // The node says when (a week after the last review ended: scored, run out or taken back).
+  const nextReviewAt = human.active ? humanAccount?.nextReviewAt ?? 0 : 0;
   const mustWait = !openPanel && nextReviewAt > Math.floor(Date.now() / 1000);
   const pausedByPair = humanAccount?.paused?.kind === 'pair';
   const scoreColor = score >= 80 ? 'text-green-400' : score >= 50 ? 'text-yellow-400' : 'text-red-400';
@@ -597,7 +597,7 @@ export function Verify() {
         </ol>
         {mustWait && (
           <p className="text-xs text-gray-400">
-            A new review waits 7 days after the last one finished. You can ask again after {whenText(nextReviewAt)}.
+            A new review waits 7 days after the last one ended (scored, run out or taken back). You can ask again after {whenText(nextReviewAt)}.
           </p>
         )}
         {pausedByPair && !openPanel && (

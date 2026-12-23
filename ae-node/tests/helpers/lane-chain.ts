@@ -204,7 +204,7 @@ export function applyPayload(db: DatabaseSync, payload: IncomingBlockPayload, op
     );
     commitBlockSideEffects(db, block.number, block.hash, block.timestamp);
     applyBlockParamChanges(db, payload.paramChanges ?? [], block.timestamp, block.number);
-    if (opts.dayCycle) applyChainDayCycle(db, block.timestamp);
+    if (opts.dayCycle) applyChainDayCycle(db, block.timestamp, block.number);
     if (opts.failAfter) throw new Error('simulated failure after the block applied');
   });
 }

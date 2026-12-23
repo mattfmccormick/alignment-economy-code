@@ -112,8 +112,17 @@ export function RecheckCard({
 
       {flag.status === 'open' && !tooLate && (
         <p className="text-xs text-white">
-          {mustWait ? `The next check can be asked for after ${whenText(retry!)}. ` : ''}Ask by {whenText(flag.respondBy)}. If none passes by
-          then, the pause stays and the person who flagged you gets their deposit back.
+          {mustWait && retry! >= flag.respondBy ? (
+            <>
+              Another check cannot be asked for before the time to answer this flag ends, on {whenText(flag.respondBy)}. Then the pause stays,
+              the person who flagged you gets their deposit back, and you can ask again after a wait.
+            </>
+          ) : (
+            <>
+              {mustWait ? `The next check can be asked for after ${whenText(retry!)}. ` : ''}Ask by {whenText(flag.respondBy)}. If none passes
+              by then, the pause stays and the person who flagged you gets their deposit back.
+            </>
+          )}
         </p>
       )}
       {flag.status === 'failed' && (

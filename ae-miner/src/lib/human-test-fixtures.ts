@@ -83,6 +83,7 @@ export function testHumanAccount(accountId: string, over: Partial<HumanAccount> 
     holdStart: now() - 10 * 86_400,
     renewBy: now() + 170 * 86_400,
     nextFadeAt: now() + 170 * 86_400,
+    nextReviewAt: null,
     miner: null,
     pending: [],
     ...over,

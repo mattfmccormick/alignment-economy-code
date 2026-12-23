@@ -14,11 +14,14 @@ import type { DatabaseSync } from 'node:sqlite';
 export function pausingFlagId(db: DatabaseSync, accountId: string): string | null {
   const table = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'flags'").get();
   if (!table) return null;
+  // Two halves, each on its own index (an OR across the two columns would
+  // scan every open and failed flag, once for each payment).
   const r = db
     .prepare(
-      `SELECT id FROM flags WHERE status IN ('open', 'failed')
-          AND ((target_id = ? AND target_paused = 1) OR (other_id = ? AND other_paused = 1))
-        ORDER BY opened_height, id LIMIT 1`,
+      `SELECT id, opened_height FROM flags WHERE target_id = ? AND status IN ('open', 'failed') AND target_paused = 1
+       UNION ALL
+       SELECT id, opened_height FROM flags WHERE other_id = ? AND status IN ('open', 'failed') AND other_paused = 1
+       ORDER BY opened_height, id LIMIT 1`,
     )
     .get(accountId, accountId) as { id: string } | undefined;
   return r?.id ?? null;
