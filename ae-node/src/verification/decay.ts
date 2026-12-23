@@ -1,4 +1,7 @@
-// Verification score decay.
+// Verification score decay: the white paper's monthly fade with a human-tag
+// offset. Not called by the chain: the fade that runs is human/fade.ts (rules
+// 2026-12-23.1), which holds a score after each review and then lowers it at
+// the day boundary by block time.
 //
 // WP v2: percentHuman erodes monthly without verification activity.
 // Human-tags (recipientIsHuman on transactions) offset the decay,
@@ -44,7 +47,7 @@ export function applyDecay(
   return score;
 }
 
-export function runDecayForAll(db: DatabaseSync, currentDay: number): void {
+export function runDecayForAll(db: DatabaseSync, currentDay: number, nowSec: number): void {
   const individuals = getActiveIndividuals(db);
   const policy = getPolicy(db);
   const txStore = transactionStore(db) as SqliteTransactionStore;
@@ -54,7 +57,7 @@ export function runDecayForAll(db: DatabaseSync, currentDay: number): void {
 
     const daysSinceJoin = currentDay - acct.joinedDay;
     if (daysSinceJoin >= policy.decay.windowDays) {
-      const windowStart = Math.floor(Date.now() / 1000) - policy.decay.windowDays * 86400;
+      const windowStart = nowSec - policy.decay.windowDays * 86400;
       const humanTagCredits = txStore.sumHumanTagCreditsSince(acct.id, windowStart);
       applyDecay(db, acct.id, daysSinceJoin, humanTagCredits);
     }

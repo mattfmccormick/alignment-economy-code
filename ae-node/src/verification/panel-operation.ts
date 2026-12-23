@@ -118,6 +118,9 @@ import { verificationStore } from './panel.js';
 import { isLoopbackEvidenceHost, isValidEvidenceHostUrl } from './evidence-host.js';
 import { EVIDENCE_MAX_FILES, PANEL_OP_MAX_AGE_SEC, PANEL_OP_MAX_FUTURE_SEC } from './evidence-files.js';
 import { openCaseAgainst } from '../court/freeze.js';
+import { humanRulesActive } from '../human/rules.js';
+import { getDraw, liveSeat, openDraw, closeDraw, seatDone } from '../human/seats.js';
+import { onPanelFinished, pausingFlag, recheckProblem, REVIEW_RETRY_WAIT_SEC } from '../human/flags.js';
 
 export interface PanelOpCreate {
   type: 'panel_create';
@@ -485,6 +488,22 @@ function panelLaneRuleProblem(db: DatabaseSync, op: PanelOperation, atSec: numbe
       const minutes = Math.max(1, Math.ceil((lastWithdrawn + PANEL_WITHDRAW_COOLDOWN_SEC - atSec) / 60));
       return `you withdrew a review recently; you can start a new one in about ${minutes} minute${minutes === 1 ? '' : 's'}`;
     }
+    // Proof of human (human/): a flagged account's review is its re-check, and
+    // a new review waits a week after the last one finished.
+    if (humanRulesActive(db)) {
+      const flag = pausingFlag(db, op.accountId);
+      if (flag) {
+        if (flag.kind === 'pair') return 'this account is flagged as the same person as another; ask for a pair check instead';
+        const problem = recheckProblem(db, flag, op.accountId, atSec);
+        if (problem) return problem;
+      } else {
+        const lastDone = panels.reduce((t, p) => (p.status === 'complete' && p.completedAt !== null ? Math.max(t, p.completedAt) : t), Number.NEGATIVE_INFINITY);
+        if (atSec < lastDone + REVIEW_RETRY_WAIT_SEC) {
+          const daysLeft = Math.max(1, Math.ceil((lastDone + REVIEW_RETRY_WAIT_SEC - atSec) / 86_400));
+          return `you finished a review recently; you can ask for a new one in ${daysLeft} day${daysLeft === 1 ? '' : 's'}`;
+        }
+      }
+    }
     if (op.evidenceHashes.length > 0) {
       // A loopback address sends every miner on another computer to their own
       // machine. Fine on a one-validator chain (wallet, miner and node share a
@@ -505,6 +524,10 @@ function panelLaneRuleProblem(db: DatabaseSync, op: PanelOperation, atSec: numbe
   if (op.type === 'panel_withdraw') {
     if (panel.accountId !== op.accountId) return 'only the applicant can withdraw this review';
     if (!OPEN_PANEL_STATUSES.has(panel.status)) return 'this review is already closed';
+    // Once the chain has drawn its reviewers, taking it back would let an
+    // applicant throw away a draw it did not like.
+    const draw = getDraw(db, op.panelId);
+    if (draw && draw.status !== 'drawing') return 'the reviewers are drawn; this review can no longer be taken back';
     return null;
   }
   // panel_score. A finished, withdrawn or expired panel takes no more scores,
@@ -522,6 +545,10 @@ function panelLaneRuleProblem(db: DatabaseSync, op: PanelOperation, atSec: numbe
   if (frozenBy !== null) return `the applicant is frozen by court case ${frozenBy}: this review takes no scores until the case closes`;
   const miner = getMinerByAccount(db, op.accountId);
   if (!miner) return 'signer is not an active miner';
+  // A review the chain draws reviewers for takes scores from its seated reviewers only.
+  if (getDraw(db, op.panelId) && !liveSeat(db, op.panelId, op.accountId, atSec)) {
+    return 'only a reviewer the chain drew, while their seat is open, can score this review';
+  }
   // One score per miner per panel: a miner cannot inflate the review count
   // (and drag the median) with a second op.
   const already = db
@@ -564,7 +591,9 @@ export function applyPanelOperation(
     if (panelOperationProblem(db, op, blockTimestampSec) !== null) return null;
     const target = completionTarget(db);
     const deadlineHours = getNumberParam(db, 'mining.verification_deadline_hours');
-    const deadline = blockTimestampSec + deadlineHours * 3600;
+    // Under the proof-of-human rules the drawn seats keep time (human/seats.ts), not the panel.
+    const drawn = humanRulesActive(db);
+    const deadline = drawn ? null : blockTimestampSec + deadlineHours * 3600;
     db.prepare(
       `INSERT INTO verification_panels
          (id, account_id, status, created_at, completed_at, median_score, target_reviews, deadline,
@@ -579,12 +608,27 @@ export function applyPanelOperation(
       op.evidenceHashes.length > 0 ? JSON.stringify(op.evidenceHashes) : null,
       op.evidenceHashes.length > 0 ? op.evidenceHost : null,
     );
+    if (drawn) {
+      const flag = pausingFlag(db, op.accountId);
+      openDraw(
+        db,
+        {
+          subject: id,
+          kind: flag ? 'recheck' : 'review',
+          accountId: op.accountId,
+          flagId: flag?.id ?? null,
+          seatHours: Math.round(getNumberParam(db, flag ? 'mining.recheck_deadline_hours' : 'mining.verification_deadline_hours')),
+        },
+        height,
+      );
+    }
     return null;
   }
 
   if (op.type === 'panel_withdraw') {
     if (panelOperationProblem(db, op, blockTimestampSec) !== null) return null;
     verif.withdrawPanel(op.panelId, blockTimestampSec);
+    if (getDraw(db, op.panelId)) closeDraw(db, op.panelId, blockTimestampSec);
     return op.panelId;
   }
 
@@ -604,6 +648,7 @@ export function applyPanelOperation(
     submittedAt: blockTimestampSec,
   });
   verif.setPanelInProgressIfPending(op.panelId);
+  seatDone(db, op.panelId, op.accountId, blockTimestampSec);
 
   // Complete when the snapshotted target is met. target_reviews is a fixed,
   // chain-derived number stored at creation, so this fires at the same score
@@ -626,6 +671,7 @@ export function applyPanelOperation(
     // one closes as 'refused' without raising percentHuman.
     if (median > 0 && usesFileThatVerifiedAnother(verif, panel.accountId, panel.evidenceHashes)) {
       verif.refusePanel(op.panelId, blockTimestampSec, median);
+      onPanelFinished(db, op.panelId, null, blockTimestampSec, height);
       return op.panelId;
     }
     verif.completePanel(op.panelId, blockTimestampSec, median);
@@ -633,6 +679,8 @@ export function applyPanelOperation(
     updatePercentHuman(db, panel.accountId, median);
     // Open cases count the score as it stood at their filing (court/jury.ts).
     recordScoreChange(db, panel.accountId, before, height);
+    // A re-check settles its flag (human/flags.ts).
+    onPanelFinished(db, op.panelId, median, blockTimestampSec, height);
     return op.panelId;
   }
   return null;
@@ -706,6 +754,15 @@ export function panelEvidenceAccess(
       status: 403,
       code: 'NOT_ASSIGNED',
       message: 'Only miners reviewing this request can open its files.',
+    };
+  }
+  // A review the chain draws reviewers for shows its files to its seated reviewers only.
+  if (getDraw(db, panelId) && !liveSeat(db, panelId, accountId, nowSec)) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'NOT_ASSIGNED',
+      message: 'Only the miners the network picked to review this request can open its files.',
     };
   }
   return { ok: true, role: 'miner' };

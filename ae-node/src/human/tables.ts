@@ -41,8 +41,9 @@ export const HUMAN_TABLES = `
     account_id TEXT NOT NULL,
     miner_id TEXT NOT NULL,
     -- waiting: an alternate; seated: may act until its deadline; done: acted;
-    -- missed: the deadline passed first.
-    status TEXT NOT NULL CHECK(status IN ('waiting', 'seated', 'done', 'missed')),
+    -- missed: the deadline passed first; released: the check ended first
+    -- (no fault of the miner's).
+    status TEXT NOT NULL CHECK(status IN ('waiting', 'seated', 'done', 'missed', 'released')),
     seated_at INTEGER,
     deadline INTEGER,
     closed_at INTEGER,
@@ -101,8 +102,9 @@ export const HUMAN_TABLES = `
   -- When an account's score last faded (human/fade.ts).
   CREATE TABLE IF NOT EXISTS score_fades (
     account_id TEXT PRIMARY KEY,
+    -- When the fade was due (a block time from the schedule, not this computer's).
     faded_at INTEGER NOT NULL,
-    height INTEGER NOT NULL
+    score_after INTEGER NOT NULL
   );
 
   -- Test cases with a known answer (human/canary.ts).
@@ -157,6 +159,13 @@ export const HUMAN_TABLES = `
     reviewers TEXT NOT NULL,
     evidence TEXT NOT NULL,
     clawback TEXT NOT NULL
+  );
+
+  -- Facts about the switch itself: 'since', the timestamp of the first block
+  -- these rules applied to (written by that block's sweep, human/sweep.ts).
+  CREATE TABLE IF NOT EXISTS human_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
   );
 
   -- This node's queue of signed operations waiting for a block. Not consensus.
@@ -215,7 +224,7 @@ export const HUMAN_CONSENSUS_TABLES: readonly StateTableSpec[] = [
   },
   {
     table: 'score_fades',
-    columns: ['account_id', 'faded_at', 'height'],
+    columns: ['account_id', 'faded_at', 'score_after'],
     orderBy: ['account_id'],
     ...ONCE,
     why: 'When each score last faded, so the next fade comes a month later (human/fade.ts).',
@@ -247,5 +256,12 @@ export const HUMAN_CONSENSUS_TABLES: readonly StateTableSpec[] = [
     orderBy: ['id'],
     ...ONCE,
     why: 'Accounts proven to share an owner, and what each proof took back (human/same-owner.ts).',
+  },
+  {
+    table: 'human_meta',
+    columns: ['key', 'value'],
+    orderBy: ['key'],
+    ...ONCE,
+    why: 'When these rules first applied (a block timestamp): the start of every score\'s first hold.',
   },
 ];

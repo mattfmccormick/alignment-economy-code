@@ -76,6 +76,7 @@ import { chainDomainFor } from '../core/consensus/chain-domain.js';
 import type { IConsensusEngine } from '../core/consensus/IConsensusEngine.js';
 import { deriveAccountId } from '../core/crypto.js';
 import { carryCourtIntoContinuation } from '../court/continuation.js';
+import { carryHumanIntoContinuation } from '../human/continuation.js';
 import { getLatestBlock } from '../core/block.js';
 import { initializeSchema } from '../db/schema.js';
 import { CHAIN_RULES_VERSION, carriesOn, readStoredNetworkId, setNetworkId } from '../core/network-id.js';
@@ -987,6 +988,8 @@ export function importContinuationState(db: DatabaseSync, c: ContinuationSpec, g
 
   // 6. Open court cases onto the new chain.
   carryCourtIntoContinuation(db, c.previous.height, genesisTimestamp);
+  // 7. Proof-of-human draws, seats and flags (human/continuation.ts).
+  carryHumanIntoContinuation(db, c.previous.height, genesisTimestamp);
 }
 
 // ── File format ─────────────────────────────────────────────────────────

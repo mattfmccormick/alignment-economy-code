@@ -67,6 +67,8 @@ import { newCourtSweepBudget, openCaseIdsInOrder, stepCourtCase } from '../../co
 import { pruneScoreHistory } from '../../court/jury.js';
 import { applyStandingOperation, orderStandingOperationsForApply, type StandingOperation } from '../standing-order.js';
 import { applyRulesUpgrade } from '../rules-upgrade.js';
+import { orderHumanOperationsForApply, type HumanOperation } from '../../human/operations.js';
+import { applyHumanOperation, sweepHuman } from '../../human/apply.js';
 import { isCourtPoolOperation, MAX_COURT_POOL_OPS_PER_BLOCK } from '../../court/court-operation.js';
 
 export type OperationLane =
@@ -81,7 +83,8 @@ export type OperationLane =
   | 'param_change'
   | 'court'
   | 'standing_order'
-  | 'rules_upgrade';
+  | 'rules_upgrade'
+  | 'human';
 
 /**
  * Run one operation's apply inside a savepoint. Returns true if it applied
@@ -203,6 +206,8 @@ export interface BlockOperations {
   standingOperations?: StandingOperation[] | null;
   /** The rules this block switches the chain to (core/rules-upgrade.ts), recorded last: they hold from the next block on. */
   rulesUpgrade?: string | null;
+  /** Proof-of-human operations (human/operations.ts), applied in the order they were signed. */
+  humanOperations?: HumanOperation[] | null;
   /**
    * The parent block's commit certificate, as sealed into this block's hash.
    * Read last, to record which computers signed (seats.ts settleSeats).
@@ -223,8 +228,11 @@ export interface BlockOperations {
  *   3. validator changes: computers enrolled, going on duty, going off
  *   3. vouches
  *   4. miner sign-ups (before panels, which read the miner set)
- *   5. verification panels, then the deadline sweep (expired panels) and
- *      deletion of this node's evidence files for closed panels (local only)
+ *   5. verification panels, then the deadline sweep (expired panels); then
+ *      proof-of-human operations, in the order they were signed, and their
+ *      sweep (draws, missed seats, unanswered flags, human/apply.ts); then
+ *      deletion of this node's evidence files for closed panels (local only).
+ *      Before tags and standing orders, so a flag pauses those in its block
  *   6. tags, in canonical order (matches the sorted hash, so a proposer cannot
  *      fork followers by shipping two orderings that hash the same)
  *      then standing orders, in the order they were signed. The payments they
@@ -296,6 +304,15 @@ export function applyBlockOperations(
   // with the clock, so the first block past it closes the panel on every node.
   applyOrSkip(db, 'panel', 'panel deadline sweep', height, () => {
     closedPanels.push(...expireOverduePanels(db, blockTimestampSec));
+  });
+  for (const op of orderHumanOperationsForApply(asList(ops.humanOperations ?? []))) {
+    applyOrSkip(db, 'human', () => shortRef(op), height, () => {
+      closedPanels.push(...applyHumanOperation(db, op, blockTimestampSec, height).closedPanels);
+    });
+  }
+  // Every block once the proof-of-human rules hold (it does nothing before).
+  applyOrSkip(db, 'human', 'proof-of-human sweep', height, () => {
+    closedPanels.push(...sweepHuman(db, blockTimestampSec, height));
   });
   purgeLocalEvidence(db, closedPanels, blockTimestampSec, height);
   for (const op of orderTaggingOperationsForApply(asList(ops.taggingOperations))) {

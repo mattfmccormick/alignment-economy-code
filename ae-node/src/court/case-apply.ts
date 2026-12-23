@@ -51,6 +51,7 @@ import {
   snapshotJuryPool,
 } from './jury.js';
 import { courtArgumentContentHash } from './argument-hash.js';
+import { humanRulesActive } from '../human/rules.js';
 
 /**
  * How many blocks' VRF outputs seed a jury: the JURY_SEED_BLOCKS blocks after
@@ -623,6 +624,9 @@ export function validateCourtOperationApplicable(db: DatabaseSync, op: CourtOper
   if (fresh) return fresh;
   switch (op.type) {
     case 'court_file':
+      // Flags take the court's place for new cases (human/flags.ts); cases
+      // already open finish under the court's rules.
+      if (humanRulesActive(db)) return 'the court takes no new cases now; flag the account instead';
       return fileProblem(db, op, now, height);
     case 'court_argue':
       return argueProblem(db, op);

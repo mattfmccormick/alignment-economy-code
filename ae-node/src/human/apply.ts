@@ -1,0 +1,100 @@
+// Applying proof-of-human operations, and the per-block sweep (rules
+// 2026-12-23.1). Called by applyBlockOperations on the live and the catch-up
+// path alike, after the review lane.
+//
+// An operation that breaks a rule at the block's time is skipped the same way
+// on every node (each rule reads chain state and the block timestamp only).
+
+import type { DatabaseSync } from 'node:sqlite';
+import { humanOpTimeProblem, type HumanOperation } from './operations.js';
+import { humanRulesActive, markHumanRulesSince } from './rules.js';
+import { applyFlagOpen, applyFlagWithdraw, applyRecheckRequest, flagOpenProblem, flagWithdrawProblem, recheckRequestProblem, sweepFlags } from './flags.js';
+import { applyMeeting, meetingProblem } from './meetings.js';
+import { applyCanaryCommit, applyCanaryReveal, canaryCommitProblem, canaryRevealProblem } from './canary.js';
+import { applySameOwnerProof, sameOwnerProblem } from './same-owner.js';
+import { closeDraw, pairCheckOf, pairDraws, sweepDraws } from './seats.js';
+
+/** Why `op` cannot apply against this chain state at `atSec`, or null. Signatures are checked apart (block validation, admission). */
+export function humanOperationProblem(db: DatabaseSync, op: HumanOperation, atSec: number): string | null {
+  const time = humanOpTimeProblem(op, atSec);
+  if (time) return time;
+  switch (op.type) {
+    case 'flag_open':
+      return flagOpenProblem(db, op, atSec);
+    case 'flag_withdraw':
+      return flagWithdrawProblem(db, op);
+    case 'recheck_request':
+      return recheckRequestProblem(db, op, atSec);
+    case 'meeting_attest':
+      return meetingProblem(db, op, atSec);
+    case 'canary_commit':
+      return canaryCommitProblem(db, op);
+    case 'canary_reveal':
+      return canaryRevealProblem(db, op);
+    case 'same_owner_proof':
+      return sameOwnerProblem(db, op);
+  }
+}
+
+export interface HumanApplyResult {
+  applied: boolean;
+  /** Review panels this closed: this node's evidence files for them can go. */
+  closedPanels: string[];
+}
+
+/** Apply one op at a block. Idempotent: a re-delivered op finds its rows already there and does nothing. */
+export function applyHumanOperation(db: DatabaseSync, op: HumanOperation, ts: number, height: number): HumanApplyResult {
+  if (humanOpTimeProblem(op, ts) !== null) return { applied: false, closedPanels: [] };
+  switch (op.type) {
+    case 'flag_open':
+      return { applied: applyFlagOpen(db, op, ts, height), closedPanels: [] };
+    case 'flag_withdraw': {
+      const closed = applyFlagWithdraw(db, op, ts, height);
+      return { applied: closed !== null, closedPanels: closed ?? [] };
+    }
+    case 'recheck_request':
+      return { applied: applyRecheckRequest(db, op, ts, height), closedPanels: [] };
+    case 'meeting_attest':
+      return { applied: applyMeeting(db, op, ts, height), closedPanels: [] };
+    case 'canary_commit':
+      return { applied: applyCanaryCommit(db, op, ts, height), closedPanels: [] };
+    case 'canary_reveal': {
+      const closed = applyCanaryReveal(db, op, ts, height);
+      return { applied: closed !== null, closedPanels: closed ?? [] };
+    }
+    case 'same_owner_proof': {
+      const closed = applySameOwnerProof(db, op, ts, height);
+      return { applied: closed !== null, closedPanels: closed ?? [] };
+    }
+  }
+}
+
+/**
+ * Every block once these rules hold: draw the checks whose seed is complete,
+ * pass missed seats to alternates, close checks with no seat left, and fail
+ * flags nobody answered in time. Returns review panels it closed.
+ */
+export function sweepHuman(db: DatabaseSync, ts: number, height: number): string[] {
+  if (!humanRulesActive(db)) return [];
+  markHumanRulesSince(db, ts);
+  const closed: string[] = [];
+  const events = sweepDraws(db, ts, height);
+  for (const s of events.sized) {
+    if (s.size > 0) {
+      db.prepare("UPDATE verification_panels SET target_reviews = ? WHERE id = ? AND status IN ('pending', 'in_progress')").run(s.size, s.subject);
+    }
+  }
+  for (const d of events.exhausted) {
+    if (d.kind === 'pair') {
+      // One side has nobody left: the pair check is over without a result.
+      for (const other of pairDraws(db, pairCheckOf(d.subject)!)) if (other.status !== 'closed') closeDraw(db, other.subject, ts);
+      continue;
+    }
+    const res = db
+      .prepare("UPDATE verification_panels SET status = 'expired', completed_at = ? WHERE id = ? AND status IN ('pending', 'in_progress')")
+      .run(ts, d.subject);
+    if (Number(res.changes) > 0) closed.push(d.subject);
+  }
+  closed.push(...sweepFlags(db, ts, height));
+  return closed;
+}

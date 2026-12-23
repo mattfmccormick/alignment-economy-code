@@ -9,6 +9,7 @@ import type { MinerOperation } from '../mining/miner-operation.js';
 import type { PanelOperation } from '../verification/panel-operation.js';
 import type { TaggingOperation } from '../tagging/tagging-operation.js';
 import type { StandingOperation } from './standing-order.js';
+import type { HumanOperation } from '../human/operations.js';
 import type { EquivocationEvidence } from './consensus/vote-aggregator.js';
 import type { ParamChange } from './consensus/param-change.js';
 import type { CourtOperation } from '../court/court-operation.js';
@@ -84,7 +85,15 @@ export type ChangeType =
   | 'court_fee_to_fee_pool'
   | 'court_compensation'
   | 'jury_reward'
-  | 'fee_distribution';
+  | 'fee_distribution'
+  // Proof of human (human/ledger.ts): a flag's deposit locked, returned to the
+  // flagger, or paid to the account it flagged; a finder's share of block fees;
+  // and what a two-key proof burns.
+  | 'flag_deposit_lock'
+  | 'flag_deposit_return'
+  | 'flag_deposit_award'
+  | 'finder_reward'
+  | 'same_owner_burn';
 
 export interface TransactionLogEntry {
   id: string;
@@ -252,6 +261,8 @@ export interface Block {
   standingOperations?: StandingOperation[] | null;
   /** The rules this block switches the chain to (core/rules-upgrade.ts). Almost always absent. */
   rulesUpgrade?: string | null;
+  /** Proof-of-human operations: flags, re-checks, meetings, test cases, two-key proofs (human/operations.ts). */
+  humanOperations?: HumanOperation[] | null;
 
   /**
    * The validator that proposed this block and its ECVRF proof over the seed

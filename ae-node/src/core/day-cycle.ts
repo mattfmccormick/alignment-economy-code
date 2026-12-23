@@ -17,6 +17,8 @@ import { cycleStateStore } from './stores/SqliteCycleStateStore.js';
 import { isLocalDatabaseFailure, runTransaction } from '../db/connection.js';
 import { rebalanceVouchLocks, rebaseVouchStakes } from '../verification/vouching.js';
 import { rebaseCourtStakes } from '../court/stakes.js';
+import { rebaseFlagDeposits } from '../human/flags.js';
+import { runScoreFade } from '../human/fade.js';
 import { expireOverdueAssignments } from '../mining/fifo-queue.js';
 import { runMinerTierEvaluation } from '../mining/tiers.js';
 import { finalizeSupportiveTags } from '../tagging/supportive.js';
@@ -372,6 +374,8 @@ export function rebase(db: DatabaseSync, nowSec: number = Math.floor(Date.now() 
       rebaseCourtStakes(db, targetTotal, preRebaseTotal);
       // Vouch stakes sit in locked_balance too; same reason, same gate.
       rebaseVouchStakes(db, targetTotal, preRebaseTotal);
+      // So do flag deposits (human/flags.ts). None before the proof-of-human rules.
+      rebaseFlagDeposits(db, targetTotal, preRebaseTotal);
     }
 
     // Dust pass. Conservation requires sum == targetTotal. Distribute any
@@ -467,6 +471,9 @@ export function runExpireAndRebase(db: DatabaseSync, blockTimestampSec?: number,
   // queue held an applicant at their existing percentHuman indefinitely â€” zero
   // for a new joiner, which means every spend burns.
   expireOverdueAssignments(db, nowSec);
+  // Scores past their hold fade (human/fade.ts), before tiers read them. Does
+  // nothing before the proof-of-human rules apply.
+  runScoreFade(db, nowSec);
   // Re-evaluate miner tiers. Tier decides the fee split, so it is consensus
   // state: evaluated here, at the block that crosses the boundary, from chain
   // state and the block's timestamp only, so every node (and a node replaying

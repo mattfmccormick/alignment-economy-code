@@ -124,6 +124,7 @@ export const DEFAULT_GOSSIP_RATES: Readonly<Partial<Record<NetworkMessage['type'
   new_tagging_op: { burst: 200, perSec: 20 },
   new_court_op: { burst: 200, perSec: 20 },
   new_standing_op: { burst: 200, perSec: 20 },
+  new_human_op: { burst: 200, perSec: 20 },
   new_param_change: { burst: 20, perSec: 2 },
   new_evidence: { burst: 50, perSec: 5 },
   new_validator_change: { burst: 200, perSec: 20 },
@@ -271,6 +272,7 @@ export class PeerManager extends EventEmitter {
   private seenTaggingOps = new Set<string>();
   private seenCourtOps = new Set<string>();
   private seenStandingOps = new Set<string>();
+  private seenHumanOps = new Set<string>();
   private seenParamChanges = new Set<string>();
   private seenValidatorChanges = new Set<string>();
   private seenEvidence = new Set<string>();
@@ -902,6 +904,12 @@ export class PeerManager extends EventEmitter {
         this.gossipAfterAccept('new_standing_op', 'standing_op:received', msg, this.seenStandingOps, 5000);
         break;
       }
+      case 'new_human_op': {
+        // Proof-of-human operations (human/operations.ts). Same discipline.
+        if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
+        this.gossipAfterAccept('new_human_op', 'human_op:received', msg, this.seenHumanOps, 5000);
+        break;
+      }
       case 'new_panel_op': {
         // Signed panel operations (create / score) gossip to every node's QUEUE,
         // same as vouch/miner ops: they apply deterministically at block commit,
@@ -1513,6 +1521,8 @@ export class PeerManager extends EventEmitter {
         return mark(this.seenCourtOps, 5000);
       case 'new_standing_op':
         return mark(this.seenStandingOps, 5000);
+      case 'new_human_op':
+        return mark(this.seenHumanOps, 5000);
       case 'new_vouch_op':
         return mark(this.seenVouchOps, 5000);
       case 'new_param_change':

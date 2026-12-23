@@ -16,6 +16,7 @@ import { seatRoutes, type SeatHost } from './routes/seat.js';
 import type { ValidatorChange } from '../core/consensus/validator-change.js';
 import { tagRoutes } from './routes/tags.js';
 import { standingOrderRoutes, type StandingOrderHost } from './routes/standing-orders.js';
+import { humanRoutes, leakRoute, type HumanHost } from './routes/human.js';
 import { founderRoutes } from './routes/founder.js';
 import { evidenceRoutes, EVIDENCE_OPEN_CORS_PREFIX } from './routes/evidence.js';
 import type { EvidenceHostConfig } from '../verification/evidence-host.js';
@@ -165,6 +166,8 @@ export interface CreateAppOptions {
   courtOpBroadcaster?: CourtOpBroadcaster;
   /** Standing orders (core/standing-order.ts): gossip, and whether blocks carry them yet. */
   standingOrders?: StandingOrderHost;
+  /** Proof of human (human/): gossip for operations sent here. */
+  human?: HumanHost;
   /** Gossip an approved protocol parameter change so every node queues it. */
   paramChangeBroadcaster?: ParamChangeBroadcaster;
   /** Gossip a computer's enrollment so every node queues it. */
@@ -358,6 +361,8 @@ export function createApp(db: DatabaseSync, opts: CreateAppOptions = {}) {
   app.use('/api/v1/miners', minerRoutes(db, opts.vouchOpBroadcaster, opts.minerOpBroadcaster));
   app.use('/api/v1/recurring', recurringRoutes(db));
   app.use('/api/v1/standing-orders', standingOrderRoutes(db, opts.standingOrders));
+  app.use('/api/v1/human', humanRoutes(db, opts.human));
+  app.get('/api/v1/insights/leak', leakRoute(db));
   app.use('/api/v1/verification', verificationRoutes(db, opts.panelOpBroadcaster, opts.evidenceHost));
   app.use('/api/v1/evidence', evidenceRoutes(db, opts.evidenceHost));
   app.use('/api/v1/court', courtRoutes(db, opts.courtOpBroadcaster));

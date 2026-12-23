@@ -11,6 +11,8 @@ import { blockSeed } from '../core/consensus/block-vrf.js';
 import { upgradeActiveBefore } from '../core/rules-upgrade.js';
 import { seatsOnDuty } from '../core/consensus/seats.js';
 import type { FeeDistribution } from './types.js';
+import { humanRulesSince } from '../human/rules.js';
+import { lotteryWinnerByTickets, payFinders } from '../human/rewards.js';
 
 const SHARE_SCALE = 10000n;
 
@@ -80,17 +82,24 @@ export function distributeFeesPublicLottery(
 
   if (tier1Count === 0 && tier2Count === 0) return null;
 
+  // Proof of human (human/rewards.ts), from the first block its rules apply
+  // to: the finder share comes off the top, what finders do not take joins
+  // the lottery, and lottery tickets are checks done, not miners.
+  const human = humanRulesSince(db) !== null;
+  const finderPool = human ? scaledShare(totalFees, getNumberParam(db, 'mining.finder_fee_share')) : 0n;
+  const base = totalFees - finderPool;
+
   let tier1Pool: bigint;
   let tier2Pool: bigint;
   if (tier2Count === 0) {
-    tier1Pool = totalFees;
+    tier1Pool = base;
     tier2Pool = 0n;
   } else if (tier1Count === 0) {
     tier1Pool = 0n;
-    tier2Pool = totalFees;
+    tier2Pool = base;
   } else {
-    tier1Pool = scaledShare(totalFees, tier1FeeShare);
-    tier2Pool = totalFees - tier1Pool;
+    tier1Pool = scaledShare(base, tier1FeeShare);
+    tier2Pool = base - tier1Pool;
   }
 
   let tier2Lottery = 0n;
@@ -102,6 +111,11 @@ export function distributeFeesPublicLottery(
   const now = nowSec;
 
   runTransaction(db, () => {
+    if (finderPool > 0n) {
+      const unclaimed = finderPool - payFinders(db, finderPool, now, blockNumber);
+      if (tier2Count > 0) tier2Pool += unclaimed;
+      else tier1Pool += unclaimed;
+    }
     if (tier1Count > 0 && tier1Pool > 0n) {
       perTier1 = tier1Pool / BigInt(tier1Count);
       const tier1Remainder = tier1Pool - perTier1 * BigInt(tier1Count);
@@ -116,11 +130,6 @@ export function distributeFeesPublicLottery(
     }
 
     if (tier2Count > 0 && tier2Pool > 0n) {
-      tier2Lottery = scaledShare(tier2Pool, tier2LotteryShare);
-      tier2Baseline = tier2Pool - tier2Lottery;
-      perTier2Baseline = tier2Baseline / BigInt(tier2Count);
-      const tier2Remainder = tier2Baseline - perTier2Baseline * BigInt(tier2Count);
-
       // Lottery seed: the seed the PARENT block left, its proposer's VRF
       // output (core/consensus/block-vrf.ts; the genesis hash for block 1).
       //
@@ -137,14 +146,24 @@ export function distributeFeesPublicLottery(
       const parent = blockNumber >= 1 ? blockStore(db).findByNumber(blockNumber - 1) : null;
       const lotterySeed = parent ? blockSeed(parent) : blockHash;
 
-      let winningHash = '';
-      for (const miner of tier2Miners) {
-        const h = sha256(`${lotterySeed}|${miner.accountId}`);
-        if (winningHash === '' || h < winningHash) {
-          winningHash = h;
-          lotteryWinnerId = miner.id;
+      if (human) {
+        // One ticket per check done lately (human/rewards.ts); with no
+        // tickets anywhere the lottery share joins the even split.
+        lotteryWinnerId = lotteryWinnerByTickets(db, tier2Miners, lotterySeed, now)?.id ?? null;
+      } else {
+        let winningHash = '';
+        for (const miner of tier2Miners) {
+          const h = sha256(`${lotterySeed}|${miner.accountId}`);
+          if (winningHash === '' || h < winningHash) {
+            winningHash = h;
+            lotteryWinnerId = miner.id;
+          }
         }
       }
+      tier2Lottery = lotteryWinnerId === null ? 0n : scaledShare(tier2Pool, tier2LotteryShare);
+      tier2Baseline = tier2Pool - tier2Lottery;
+      perTier2Baseline = tier2Baseline / BigInt(tier2Count);
+      const tier2Remainder = tier2Baseline - perTier2Baseline * BigInt(tier2Count);
 
       for (let i = 0; i < tier2Miners.length; i++) {
         const miner = tier2Miners[i];

@@ -78,6 +78,7 @@ import { computeEvidenceListHash, type EquivocationEvidence } from './equivocati
 import { computeParamChangesHash, type ParamChange } from './param-change.js';
 import { computeCourtOperationsHash, type CourtOperation } from '../../court/court-operation.js';
 import { computeStandingOperationsHash, type StandingOperation } from '../standing-order.js';
+import { computeHumanOperationsHash, type HumanOperation } from '../../human/operations.js';
 
 /**
  * Sentinel thrown to unwind a successful dry run so runTransaction rolls it
@@ -398,6 +399,8 @@ export interface BftBlockProducerConfig {
   onCourtOperationsApplied?: (ops: CourtOperation[]) => void;
   /** Standing order operations to carry in a block at this time (core/standing-order.ts). */
   pendingStandingOperations?: (blockTimestampSec: number) => StandingOperation[];
+  /** Proof-of-human operations to carry in the block at this time and height (human/queue.ts). */
+  pendingHumanOperations?: (blockTimestampSec: number, height: number) => HumanOperation[];
   /** The rules marker to put in the next block this node proposes, if any (core/rules-upgrade.ts upgradeReadiness). */
   rulesUpgradeToPropose?: () => string | null;
   /**
@@ -606,6 +609,7 @@ export class BftBlockProducer {
   private readonly pendingCourtOperations: ((blockTimestampSec: number) => CourtOperation[]) | undefined;
   private readonly onCourtOperationsApplied: ((ops: CourtOperation[]) => void) | undefined;
   private readonly pendingStandingOperations: ((blockTimestampSec: number) => StandingOperation[]) | undefined;
+  private readonly pendingHumanOperations: ((blockTimestampSec: number, height: number) => HumanOperation[]) | undefined;
   private readonly rulesUpgradeToPropose: (() => string | null) | undefined;
   private readonly pendingEvidence: ((height: number) => EquivocationEvidence[]) | undefined;
   private readonly onEvidenceApplied: ((evidence: EquivocationEvidence[]) => void) | undefined;
@@ -651,6 +655,7 @@ export class BftBlockProducer {
     this.pendingCourtOperations = config.pendingCourtOperations;
     this.onCourtOperationsApplied = config.onCourtOperationsApplied;
     this.pendingStandingOperations = config.pendingStandingOperations;
+    this.pendingHumanOperations = config.pendingHumanOperations;
     this.rulesUpgradeToPropose = config.rulesUpgradeToPropose;
     this.pendingEvidence = config.pendingEvidence;
     this.onEvidenceApplied = config.onEvidenceApplied;
@@ -1819,6 +1824,8 @@ export class BftBlockProducer {
 
     const standingOperations: StandingOperation[] = budget.fit(this.pendingStandingOperations?.(timestamp) ?? []);
     const standingOperationsHash = standingOperations.length > 0 ? computeStandingOperationsHash(standingOperations) : null;
+    const humanOperations: HumanOperation[] = budget.fit(this.pendingHumanOperations?.(timestamp, height) ?? []);
+    const humanOperationsHash = humanOperations.length > 0 ? computeHumanOperationsHash(humanOperations) : null;
     // A switch to newer rules, once the computers on duty can follow it.
     const rulesUpgrade = this.rulesUpgradeToPropose?.() ?? null;
 
@@ -1866,6 +1873,7 @@ export class BftBlockProducer {
       vrf,
       standingOperationsHash,
       rulesUpgrade,
+      humanOperationsHash,
     );
 
     // Session 53 fix: include parentCertificate in the gossip payload.
@@ -1905,6 +1913,7 @@ export class BftBlockProducer {
       ...(courtOperations.length > 0 ? { courtOperations } : {}),
       ...(standingOperations.length > 0 ? { standingOperations } : {}),
       ...(rulesUpgrade ? { rulesUpgrade } : {}),
+      ...(humanOperations.length > 0 ? { humanOperations } : {}),
       ...(parentCert ? { parentCertificate: parentCert } : {}),
       ...(vrf
         ? { proposerId: vrf.proposerId, proposerRound: vrf.proposerRound, vrfProof: vrf.vrfProof, ...(vrf.parentSeed ? { parentSeed: vrf.parentSeed } : {}) }
@@ -2229,6 +2238,7 @@ export class BftBlockProducer {
             courtOperations,
             standingOperations: payload.standingOperations ?? [],
             rulesUpgrade: payload.rulesUpgrade ?? null,
+            humanOperations: payload.humanOperations ?? [],
             parentCertificate: payload.parentCertificate ?? null,
           },
           block.timestamp,

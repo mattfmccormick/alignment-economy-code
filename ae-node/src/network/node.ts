@@ -25,6 +25,8 @@ import {
 import { pageCourtQueue, type CourtOperation } from '../court/court-operation.js';
 import { admitCourtOperation } from '../court/admission.js';
 import { admitStandingOperation, pendingStandingOperations, type StandingOperation } from '../core/standing-order.js';
+import { admitHumanOperation } from '../human/queue.js';
+import type { HumanOperation } from '../human/operations.js';
 import {
   verifyTaggingOperation,
   enqueueTaggingOperation,
@@ -326,6 +328,21 @@ export class AENode {
       }
     });
 
+    this.peerManager.on('human_op:received', (data: unknown, _senderId?: unknown, _senderPublicKey?: unknown, relay?: () => void) => {
+      try {
+        const result = admitHumanOperation(this.db, data, Math.floor(Date.now() / 1000));
+        if (!result.ok) {
+          logger.warn('p2p', `Rejected gossiped proof-of-human operation: ${result.error}`);
+          return;
+        }
+        if (!result.fresh) return;
+        relay?.();
+        logger.info('p2p', `Queued gossiped proof-of-human operation from ${(data as HumanOperation).accountId.slice(0, 12)}…`);
+      } catch (err) {
+        logger.warn('p2p', `Rejected gossiped proof-of-human operation: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    });
+
     // Gossiped panel ops meet the same rules as ones sent to this node's API
     // (panel-operation.ts panelOperationProblem: an individual, one open
     // review, an open panel to score, a day's validity) plus this node's queue
@@ -474,6 +491,11 @@ export class AENode {
   /** Gossip a signed standing order operation (already admitted here) so every node queues it for the next block. */
   broadcastStandingOp(op: StandingOperation): void {
     this.peerManager.broadcast('new_standing_op', op as unknown as Record<string, unknown>);
+  }
+
+  /** Gossip a proof-of-human operation (already admitted here) so every node queues it for the next block. */
+  broadcastHumanOp(op: HumanOperation): void {
+    this.peerManager.broadcast('new_human_op', op as unknown as Record<string, unknown>);
   }
 
   /** Gossip a signed panel operation so every node queues it for the next block. */

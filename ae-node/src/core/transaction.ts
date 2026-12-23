@@ -18,6 +18,7 @@ import { NotFoundError, ValidationError, ForbiddenError, InsufficientBalanceErro
 import { cycleStateStore } from './stores/SqliteCycleStateStore.js';
 import { logger } from '../node/logger.js';
 import { frozenProblem, isFrozen } from '../court/freeze.js';
+import { pausedProblem } from '../human/pause.js';
 import { SqliteTransactionStore } from './stores/SqliteTransactionStore.js';
 import type { ITransactionStore } from './stores/ITransactionStore.js';
 import type { Transaction, PointType, ChangeType } from './types.js';
@@ -333,6 +334,9 @@ export function acceptPendingTransaction(db: DatabaseSync, input: ReplayInput): 
   // The court freeze (court/freeze.ts): earned points cannot leave a defendant.
   const pendingFrozen = input.pointType === 'earned' ? frozenProblem(db, input.from) : null;
   if (pendingFrozen) throw new Error(`Pending: ${pendingFrozen} (tx ${input.id})`);
+  // A flag's pause (human/pause.ts): daily points cannot leave a flagged account.
+  const pendingPaused = input.pointType !== 'earned' ? pausedProblem(db, input.from) : null;
+  if (pendingPaused) throw new Error(`Pending: ${pendingPaused} (tx ${input.id})`);
   const recipient = getAccount(db, input.to);
   if (!recipient) throw new Error(`Pending: recipient account not found: ${input.to}`);
 
@@ -423,6 +427,8 @@ export function replayTransaction(
   // refused by the same-block rule in network/block-validator.ts.)
   const replayFrozen = input.pointType === 'earned' ? frozenProblem(db, input.from) : null;
   if (replayFrozen) throw new Error(`Replay: ${replayFrozen} (tx ${input.id})`);
+  const replayPaused = input.pointType !== 'earned' ? pausedProblem(db, input.from) : null;
+  if (replayPaused) throw new Error(`Replay: ${replayPaused} (tx ${input.id})`);
   const recipient = getAccount(db, input.to);
   if (!recipient) throw new Error(`Replay: recipient account not found: ${input.to}`);
 
@@ -591,6 +597,13 @@ export function processTransaction(
   // allocations (active/supportive/ambient) remain spendable.
   if (isFrozen(db, sender.id) && input.pointType === 'earned') {
     throw new ForbiddenError('Account is escrowed: earned-point transfers are frozen during court proceedings', 'ACCOUNT_ESCROWED');
+  }
+  // A flag pauses daily points; earned points stay free (human/pause.ts).
+  if (input.pointType !== 'earned' && pausedProblem(db, sender.id)) {
+    throw new ForbiddenError(
+      'This account is flagged: its daily points are paused until a re-check passes. Earned points can still be sent.',
+      'ACCOUNT_PAUSED',
+    );
   }
 
   // Cycle phase guard: during the white paper's "blackout minute" (08:59-09:00 UTC,

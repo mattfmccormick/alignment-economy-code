@@ -41,6 +41,7 @@ import { getAccount, updateBalance } from './account.js';
 import { addToFeePool } from './fee-pool.js';
 import { deriveSpendValue, recordLog } from './transaction.js';
 import { frozenProblem } from '../court/freeze.js';
+import { pausedProblem } from '../human/pause.js';
 import { DAILY_ACTIVE_POINTS } from './constants.js';
 import { dayOf, isSchedule, lastPayMoment, schedulePays } from './standing-schedule.js';
 import { SIGNED_OP_MAX_FUTURE_SEC, lastAppliedSignedOp, recordSignedOp } from './consensus/signed-op-sequence.js';
@@ -353,6 +354,7 @@ function pay(db: DatabaseSync, order: StandingOrder, day: number, when: 'start' 
   if (!from?.isActive) return 'sender_closed';
   if (!to?.isActive) return 'recipient_closed';
   if (order.pointType === 'earned' && frozenProblem(db, order.from)) return 'frozen';
+  if (order.pointType !== 'earned' && pausedProblem(db, order.from)) return 'paused';
   const field = order.pointType === 'earned' ? 'earned_balance' : 'active_balance';
   const balance = order.pointType === 'earned' ? from.earnedBalance : from.activeBalance;
   const amount = order.amount === null ? balance : BigInt(order.amount);

@@ -125,6 +125,13 @@ import {
   MAX_STANDING_OPS_PER_BLOCK,
   type StandingOperation,
 } from '../core/standing-order.js';
+import {
+  computeHumanOperationsHash,
+  humanLaneProblem,
+  humanSignatureProblem,
+  type HumanOperation,
+} from '../human/operations.js';
+import { humanRulesActive } from '../human/rules.js';
 
 /**
  * Wire shape of a single transaction inside a block payload. bigint fields
@@ -281,6 +288,13 @@ export interface IncomingBlockPayload {
   standingOperations?: StandingOperation[];
   /** The rules this block switches the chain to (core/rules-upgrade.ts). Absent on almost every block. */
   rulesUpgrade?: string | null;
+  /**
+   * Proof-of-human operations (human/operations.ts). Shape and every signature
+   * checked here (a bad one refuses the block), and refused before the chain
+   * switched to the proof-of-human rules; whether each fits chain state is
+   * checked at apply, where a misfit skips.
+   */
+  humanOperations?: HumanOperation[];
   /**
    * The proposer and its ECVRF proof (schema v34, core/consensus/block-vrf.ts).
    * Shape and hash checked here; whether the proof verifies against the
@@ -782,6 +796,16 @@ function checkBlockOperationSignaturesInner(
     }
   }
 
+  const human = payload.humanOperations ?? [];
+  if (human.length > 0) {
+    // A computer on older rules refuses these outright, so none ride before the switch.
+    if (!humanRulesActive(db)) return { valid: false, error: 'humanOperations before the chain switched to the proof-of-human rules' };
+    for (const [i, op] of human.entries()) {
+      const problem = humanSignatureProblem(op, domain, signerKey);
+      if (problem) return { valid: false, error: `humanOperations[${i}] ${problem}` };
+    }
+  }
+
   return { valid: true };
 }
 
@@ -840,6 +864,7 @@ export function payloadToBlock(payload: IncomingBlockPayload): Block {
     vrfProof: typeof payload.vrfProof === 'string' ? payload.vrfProof : null,
     parentSeed: typeof payload.parentSeed === 'string' ? payload.parentSeed : null,
     standingOperations: payload.standingOperations && payload.standingOperations.length > 0 ? payload.standingOperations : null,
+    humanOperations: payload.humanOperations && payload.humanOperations.length > 0 ? payload.humanOperations : null,
     rulesUpgrade: typeof payload.rulesUpgrade === 'string' ? payload.rulesUpgrade : null,
   };
 }
@@ -917,6 +942,7 @@ const OPERATION_LANES = [
   'taggingOperations',
   'courtOperations',
   'standingOperations',
+  'humanOperations',
 ] as const;
 
 /**
@@ -974,6 +1000,12 @@ function checkOperationListShapes(payload: IncomingBlockPayload): ValidationResu
     }
     if (lane === 'standingOperations' && list.length > MAX_STANDING_OPS_PER_BLOCK) {
       return { valid: false, error: `${lane} carries ${list.length} entries, more than ${MAX_STANDING_OPS_PER_BLOCK}` };
+    }
+    // Shapes, the size cap and repeats, all at once (human/operations.ts).
+    if (lane === 'humanOperations') {
+      const problem = humanLaneProblem(list);
+      if (problem) return { valid: false, error: problem };
+      continue;
     }
     for (let i = 0; i < list.length; i++) {
       const op = list[i] as Record<string, unknown> | null;
@@ -1088,6 +1120,8 @@ export function computeBlockPayloadHash(payload: IncomingBlockPayload): string {
     payload.standingOperations && payload.standingOperations.length > 0
       ? computeStandingOperationsHash(payload.standingOperations)
       : null;
+  const humanOperationsHash =
+    payload.humanOperations && payload.humanOperations.length > 0 ? computeHumanOperationsHash(payload.humanOperations) : null;
   return computeBlockHash(
     payload.number,
     payload.previousHash,
@@ -1108,6 +1142,7 @@ export function computeBlockPayloadHash(payload: IncomingBlockPayload): string {
     vrf,
     standingOperationsHash,
     typeof payload.rulesUpgrade === 'string' ? payload.rulesUpgrade : null,
+    humanOperationsHash,
   );
 }
 

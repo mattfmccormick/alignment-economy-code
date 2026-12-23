@@ -123,6 +123,7 @@ export function applySyncedBlock(
         courtOperations: payload.courtOperations ?? [],
         standingOperations: payload.standingOperations ?? [],
         rulesUpgrade: payload.rulesUpgrade ?? null,
+        humanOperations: payload.humanOperations ?? [],
         parentCertificate: parentCert ?? null,
       },
       block.timestamp,

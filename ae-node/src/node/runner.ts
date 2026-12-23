@@ -13,6 +13,8 @@ import {
 } from './genesis-config.js';
 import { resumeCycle, getCycleState, isInterruptedCyclePhase } from '../core/day-cycle.js';
 import { startServer } from '../api/server.js';
+import { humanOperationsForBlock, pruneHumanQueue } from '../human/queue.js';
+import type { HumanOperation } from '../human/operations.js';
 import type { ChainActivity } from '../api/chain-progress.js';
 import { NODE_VERSION, bindNetworkId, isOutdatedVersion, readStoredNetworkId } from '../core/network-id.js';
 import {
@@ -546,6 +548,7 @@ export class AENodeRunner {
         broadcast: (op) => this.p2pNode?.broadcastStandingOp(op),
         readiness: () => this.standingReadiness(),
       },
+      human: { broadcast: (op) => this.p2pNode?.broadcastHumanOp(op) },
       paramChangeBroadcaster: (change) => this.p2pNode?.broadcastParamChange(change),
     });
     logger.info('api', `API server listening on ${this.config.apiHost}:${this.config.apiPort}`);
@@ -805,6 +808,7 @@ export class AENodeRunner {
       },
       pendingStandingOperations: (blockTs) =>
         this.standingReadiness().state === 'open' ? standingOperationsForBlock(this.db, blockTs) : [],
+      pendingHumanOperations: (blockTs, height) => humanOperationsForBlock(this.db, blockTs, height),
       rulesUpgradeToPropose: () => {
         const r = this.rulesReadiness();
         return r.state === 'open' ? r.rules : null;
@@ -874,9 +878,10 @@ export class AENodeRunner {
   }
 
   /** After a block: clear this node's queue, and tell open wallets about payments the network made by itself. */
-  private afterStandingOrders(block: { number: number; timestamp: number }): void {
+  private afterStandingOrders(block: { number: number; timestamp: number; humanOperations?: HumanOperation[] | null }): void {
     try {
       pruneStandingQueue(this.db, block.timestamp);
+      pruneHumanQueue(this.db, block.humanOperations ?? [], block.timestamp);
       for (const p of standingPaymentsOfBlock(this.db, block.number)) {
         for (const accountId of [p.from, p.to]) {
           eventBus.emit('balance:updated', { accountId, reason: 'standing-order', transactionId: p.id });

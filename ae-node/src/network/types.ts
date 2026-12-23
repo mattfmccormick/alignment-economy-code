@@ -68,6 +68,8 @@ export type MessageType =
   // Signed standing order operations (core/standing-order.ts). Same rule. Older
   // versions ignore a message type they do not know.
   | 'new_standing_op'
+  // Signed proof-of-human operations (human/operations.ts). Same rule.
+  | 'new_human_op'
   // Approved protocol parameter changes and double-sign evidence: gossiped to
   // every node's queue so whichever validator proposes next puts them in a
   // block. Receivers check before queueing; nothing applies until commit.

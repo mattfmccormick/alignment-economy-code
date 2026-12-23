@@ -1,0 +1,57 @@
+// Closing an account for good: a proven second account (human/same-owner.ts)
+// or a test account once its test case is revealed (human/canary.ts).
+//
+// Flags it filed end without a verdict (an open one's deposit goes to the
+// account it paused); flags on it end as failed, the deposit back to the
+// flagger with no finder share (nobody earns from an account its own owner
+// closed, or from a test). Its reviews and draws close, its seats pass to
+// alternates, vouches to and from it end (a voucher's stake comes back), and
+// its earned and locked points burn, so the next rebase spreads them over
+// everyone. Then the account and its miner close.
+
+import type { DatabaseSync } from 'node:sqlite';
+import { deactivateAccount, getAccount } from '../core/account.js';
+import { getMinerByAccount, deactivateMiner } from '../mining/registration.js';
+import { withdrawVouch } from '../verification/vouching.js';
+import { burnEarned, burnLocked } from './ledger.js';
+import { closeDraw } from './seats.js';
+import { listFlags, settleFlag, withdrawFlag } from './flags.js';
+
+/** Close `accountId` for good. Returns the review panels this closed (their evidence files can go). */
+export function closeForGood(db: DatabaseSync, accountId: string, reason: string, ref: string, ts: number, height: number): string[] {
+  const closed: string[] = [];
+  for (const f of listFlags(db, { accountId }, 1000)) {
+    if (f.status !== 'open' && f.status !== 'failed') continue;
+    if (f.flaggerId === accountId) closed.push(...withdrawFlag(db, f, 'the flagging account closed', ts, height));
+    else if (f.targetId === accountId) closed.push(...settleFlag(db, f.id, 'failed', reason, true, ts, height, false));
+  }
+  for (const r of db
+    .prepare("SELECT id FROM verification_panels WHERE account_id = ? AND status IN ('pending', 'in_progress') ORDER BY id")
+    .all(accountId) as Array<{ id: string }>) {
+    db.prepare("UPDATE verification_panels SET status = 'expired', completed_at = ? WHERE id = ?").run(ts, r.id);
+    closed.push(r.id);
+  }
+  for (const r of db.prepare("SELECT subject FROM review_draws WHERE account_id = ? AND status <> 'closed' ORDER BY subject").all(accountId) as Array<{
+    subject: string;
+  }>) {
+    closeDraw(db, r.subject, ts);
+  }
+  // Its seats as a miner: waiting ones go, seated ones pass to an alternate in this block's sweep.
+  db.prepare("UPDATE review_seats SET status = 'released', closed_at = ? WHERE account_id = ? AND status = 'waiting'").run(ts, accountId);
+  db.prepare("UPDATE review_seats SET deadline = ? WHERE account_id = ? AND status = 'seated'").run(ts - 1, accountId);
+  for (const v of db
+    .prepare('SELECT id FROM vouches WHERE is_active = 1 AND (voucher_id = ? OR vouched_id = ?) ORDER BY id')
+    .all(accountId, accountId) as Array<{ id: string }>) {
+    withdrawVouch(db, v.id, ts);
+  }
+  db.prepare('UPDATE findings SET cap = paid WHERE finder_id = ?').run(accountId);
+  const a = getAccount(db, accountId);
+  if (a) {
+    burnEarned(db, accountId, a.earnedBalance, ref, ts);
+    burnLocked(db, accountId, getAccount(db, accountId)!.lockedBalance, ref, ts);
+  }
+  deactivateAccount(db, accountId);
+  const miner = getMinerByAccount(db, accountId);
+  if (miner?.isActive) deactivateMiner(db, miner.id, reason, ts);
+  return closed;
+}

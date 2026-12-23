@@ -20,6 +20,7 @@ import { admitCourtOperation, selectCourtOperationsForBlock } from '../src/court
 import { checkBlockContentIntegrity } from '../src/network/block-validator.js';
 import { blockStore } from '../src/core/block.js';
 import { COURT_CONSENSUS_TABLES } from '../src/court/tables.js';
+import { HUMAN_CONSENSUS_TABLES } from '../src/human/tables.js';
 import { JURY_SEED_BLOCKS } from '../src/court/case-apply.js';
 import { STATE_TABLES, computeStateRoot } from '../src/core/state-root.js';
 import { AENode } from '../src/network/node.js';
@@ -223,9 +224,12 @@ describe('court op lane', () => {
       assert.ok(db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`).get(t.table), t.table);
     }
     assert.ok(!COURT_CONSENSUS_TABLES.some((t) => (t.table as string) === 'pending_court_operations'));
-    // Every one of them is in the enforced state root, in this order, at the end.
+    // Every one of them is in the enforced state root, in this order, as one
+    // block, followed only by the proof-of-human tables (human/tables.ts).
     const registered = STATE_TABLES.map((s) => s.table);
-    assert.deepEqual(registered.slice(-COURT_CONSENSUS_TABLES.length), COURT_CONSENSUS_TABLES.map((t) => t.table));
+    const end = registered.length - HUMAN_CONSENSUS_TABLES.length;
+    assert.deepEqual(registered.slice(end - COURT_CONSENSUS_TABLES.length, end), COURT_CONSENSUS_TABLES.map((t) => t.table));
+    assert.deepEqual(registered.slice(end), HUMAN_CONSENSUS_TABLES.map((t) => t.table));
   });
 
   it('state root: two nodes with the same court agree, and a node whose court rows differ refuses the next block', () => {

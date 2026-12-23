@@ -59,6 +59,8 @@ import { runSavepoint, isLocalDatabaseFailure, LocalDatabaseFailure } from '../d
 import { getMiner, setMinerTier, deactivateMiner, getActiveMiners, miningStore } from './registration.js';
 import { getCompositeAccuracy, getJuryAttendanceRate, getCompletedAssignments } from './accuracy.js';
 import { logger } from '../node/logger.js';
+import { humanRulesSince } from '../human/rules.js';
+import { canaryRecord } from '../human/canary.js';
 
 /** The percentHuman a miner needs to stay active (outside the bootstrap exemption) and to hold Tier 2. */
 const MINER_PERCENT_HUMAN_FLOOR = 50;
@@ -148,10 +150,16 @@ export function evaluateMinerTier(
   // active below it, and the exemption exists to get a new network started,
   // not to hand an unverified miner the larger share of fees.
   const meetsFloor = acct.percentHuman >= MINER_PERCENT_HUMAN_FLOOR;
-  const meetsTier2 = meetsFloor
-    && juryAttendance >= juryAttendanceRequired
-    && allAssignmentsComplete
-    && compositeAccuracy >= tier2AccuracyThreshold;
+  // Proof of human (human/canary.ts): from the first block its rules apply to,
+  // the test-case pass rate replaces accuracy and jury attendance.
+  const human = humanRulesSince(db) !== null;
+  const canaries = human ? canaryRecord(db, miner.accountId) : null;
+  const meetsTier2 = canaries
+    ? meetsFloor && allAssignmentsComplete && canaries.passing
+    : meetsFloor
+      && juryAttendance >= juryAttendanceRequired
+      && allAssignmentsComplete
+      && compositeAccuracy >= tier2AccuracyThreshold;
 
   let newTier: 1 | 2 = miner.tier;
   let reason = 'No change';
@@ -159,7 +167,8 @@ export function evaluateMinerTier(
   if (miner.tier === 2 && !meetsTier2) {
     newTier = 1;
     if (!meetsFloor) reason = `Demoted: percentHuman ${acct.percentHuman} below ${MINER_PERCENT_HUMAN_FLOOR}`;
-    else if (juryAttendance < juryAttendanceRequired) reason = 'Demoted: missed jury duty';
+    else if (canaries && !canaries.passing) reason = `Demoted: passed ${canaries.passed} of its last ${canaries.graded} test cases`;
+    else if (!canaries && juryAttendance < juryAttendanceRequired) reason = 'Demoted: missed jury duty';
     else if (!allAssignmentsComplete) reason = 'Demoted: unfinished verification assignments';
     else reason = `Demoted: accuracy ${compositeAccuracy.toFixed(1)}% below threshold`;
   } else if (miner.tier === 1 && meetsTier2) {

@@ -8,6 +8,7 @@ import { runTransaction } from '../db/connection.js';
 import { NotFoundError, ValidationError } from '../core/errors.js';
 import { getProduct } from './products.js';
 import { capTagSpends } from './payout-cap.js';
+import { pausedProblem } from '../human/pause.js';
 import type { SupportiveTag } from './types.js';
 
 function rowToTag(row: Record<string, unknown>): SupportiveTag {
@@ -127,9 +128,12 @@ export function finalizeSupportiveTags(
   burned: bigint;
   fees: bigint;
 } {
-  const tags = (db.prepare(
-    "SELECT * FROM supportive_tags WHERE account_id = ? AND day = ? AND status = 'active' ORDER BY id ASC"
-  ).all(accountId, day) as Array<Record<string, unknown>>).map(rowToTag);
+  // A flagged account's tags pay nobody (human/pause.ts): its points expire.
+  const tags = pausedProblem(db, accountId)
+    ? []
+    : (db.prepare(
+        "SELECT * FROM supportive_tags WHERE account_id = ? AND day = ? AND status = 'active' ORDER BY id ASC"
+      ).all(accountId, day) as Array<Record<string, unknown>>).map(rowToTag);
 
   let totalTransferred = 0n;
   let totalBurned = 0n;
