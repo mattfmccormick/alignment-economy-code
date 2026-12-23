@@ -15,6 +15,7 @@ const TAB_ROOTS = new Set(['/', '/send', '/receive', '/tag', '/verify', '/more']
 function parentOf(pathname: string): string {
   if (pathname.startsWith('/court/')) return '/court';
   if (pathname.startsWith('/block/')) return '/network';
+  if (pathname.startsWith('/receive/')) return '/receive';
   if (pathname.startsWith('/tx/') || pathname === '/share' || pathname === '/balance') return '/';
   return '/more';
 }

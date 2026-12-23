@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import QRCode from 'qrcode';
 import { loadWallet } from '../lib/keys';
 
@@ -25,15 +26,12 @@ export function Receive() {
   return (
     <div className="p-4 space-y-5">
       <h2 className="text-xl font-serif text-white">Receive Points</h2>
-      {/* Said "have someone scan this code". The wallet has no scanner — the
-          only QR dependency generates codes, and Send offers four ways to pick
-          a recipient, none of them a camera. Two people in the same room,
-          following the instruction on screen, could not finish. The code is
-          still useful (a phone camera reads it and yields the id), but the
-          reliable path is copying the id, so lead with that. */}
+      {/* Copying the id is the path that always works, so it leads. Send can
+          also read this code with the camera (Send, Search, Scan), where the
+          browser allows the camera. */}
       <p className="text-sm text-gray-400">
-        Share your Account ID and they can paste it into Send. A phone camera
-        will also read the code below.
+        Share your Account ID and they can paste it into Send. With you in
+        person, their wallet can also scan the code below (Send, then Search).
       </p>
 
       <div className="flex flex-col items-center gap-4 bg-navy border border-navy-light rounded-2xl p-6">
@@ -52,6 +50,21 @@ export function Receive() {
         >
           {copied ? 'Copied!' : 'Copy Account ID'}
         </button>
+      </div>
+
+      {/* The receiver's half of an in-person payment (lib/inPerson.ts). */}
+      <div className="bg-navy border border-navy-light rounded-2xl p-4 space-y-2">
+        <h3 className="text-base text-white font-medium">Being paid in person?</h3>
+        <p className="text-xs text-gray-400">
+          When someone pays you face to face, their wallet shows a payment code. Scan it or paste it here, check who is
+          paying and how much, and confirm.
+        </p>
+        <Link
+          to="/receive/in-person"
+          className="block w-full py-3 text-center bg-teal/20 text-teal rounded-xl text-sm font-medium hover:bg-teal/30 transition-colors"
+        >
+          Confirm a payment in person
+        </Link>
       </div>
     </div>
   );

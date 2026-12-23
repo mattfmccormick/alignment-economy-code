@@ -25,6 +25,7 @@ import { TransactionDetail } from './pages/TransactionDetail';
 import { Contacts } from './pages/Contacts';
 import { Recurring } from './pages/Recurring';
 import { Receive } from './pages/Receive';
+import { ConfirmInPerson } from './pages/ConfirmInPerson';
 import { ShareHistory } from './pages/ShareHistory';
 import { BalanceHistory } from './pages/BalanceHistory';
 
@@ -55,6 +56,7 @@ export default function App() {
           <Route path="/balance" element={<BalanceHistory />} />
           <Route path="/send" element={<Send />} />
           <Route path="/receive" element={<Receive />} />
+          <Route path="/receive/in-person" element={<ConfirmInPerson />} />
           <Route path="/tag" element={<Tag />} />
           <Route path="/verify" element={<Verify />} />
           <Route path="/more" element={<More />} />

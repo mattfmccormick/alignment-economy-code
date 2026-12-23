@@ -301,6 +301,34 @@ export function signTransaction(
   return bytesToHex(ml_dsa65.sign(data, hexToBytes(privateKeyHex)));
 }
 
+/** ML-DSA-65 sizes in bytes (FIPS 204), as the node checks them (ae-node core/crypto.ts). */
+export const ML_DSA65_SIGNATURE_BYTES = 3309;
+const ML_DSA65_PUBLIC_KEY_BYTES = 1952;
+
+/**
+ * Check a payment signature the way the node does (ae-node core/crypto.ts
+ * verifyTransactionPayload): over the same text signTransaction signs, with the
+ * signature and key as lower-case hex of exactly their length. Used before the
+ * wallet countersigns someone else's payment, so a changed or damaged one is
+ * caught here with a plain message instead of being refused by the node.
+ */
+export function verifyTransaction(
+  payload: TransactionSigningPayload,
+  timestamp: number,
+  signatureHex: string,
+  publicKeyHex: string,
+  domain: ChainDomain,
+): boolean {
+  const exactHex = (hex: string, bytes: number) => hex.length === bytes * 2 && /^[0-9a-f]*$/.test(hex);
+  if (!exactHex(signatureHex, ML_DSA65_SIGNATURE_BYTES) || !exactHex(publicKeyHex, ML_DSA65_PUBLIC_KEY_BYTES)) return false;
+  try {
+    const data = new TextEncoder().encode(transactionSigningString(payload, timestamp, domain));
+    return ml_dsa65.verify(hexToBytes(signatureHex), data, hexToBytes(publicKeyHex));
+  } catch {
+    return false;
+  }
+}
+
 // The old untagged "JSON + timestamp" signer (signPayload) is gone from the
 // wallet: payments use signTransaction above and API requests use
 // request-signing.ts, each with its own tag, the network id and the genesis hash.

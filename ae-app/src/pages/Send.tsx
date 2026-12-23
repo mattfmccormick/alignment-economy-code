@@ -10,8 +10,14 @@ import type { AccountSearchResult } from '../lib/types';
 import { accountIdProblem, addContact, nameProblem, NAME_MAX, useContacts, type Contact } from '../lib/contacts';
 import { AddContactForm } from '../components/AddContactForm';
 import { AmountInput } from '../components/AmountInput';
+import { InPersonCode } from '../components/InPersonCode';
+import { QrScanner } from '../components/QrScanner';
+import { encodeInPersonCode, IN_PERSON_MEMO_MAX, makeInPersonPayment, type InPersonPayment } from '../lib/inPerson';
 
 type Tab = 'contacts' | 'search' | 'recent';
+
+/** Send now (this wallet sends it) or in person (they countersign on their wallet; lib/inPerson.ts). */
+type Mode = 'now' | 'inPerson';
 
 interface Recipient {
   accountId: string;
@@ -33,6 +39,11 @@ export function Send() {
   // percentHuman decay for the recipient. Defaults to false — an attestation
   // nobody consciously made is worth nothing.
   const [recipientIsHuman, setRecipientIsHuman] = useState(false);
+  const [mode, setMode] = useState<Mode>('now');
+  // The signed in-person payment on screen, waiting for them to confirm it.
+  const [inPerson, setInPerson] = useState<{ payment: InPersonPayment; code: string } | null>(null);
+  // The camera, reading the account number off their Receive screen.
+  const [scanning, setScanning] = useState(false);
   const [sending, setSending] = useState(false);
   const [result, setResult] = useState<{ success: boolean; message: string } | null>(null);
   // Post-send offer to save the recipient as a contact. Holds their account id
@@ -234,6 +245,60 @@ export function Send() {
     }
   }
 
+  // In person: sign the payment and show it as a code. Nothing goes to the node
+  // from here; the receiver's wallet countersigns it and sends it to theirs
+  // (lib/inPerson.ts explains why). Their node is the first to judge it, so the
+  // balance is checked here, where the payer can still fix the amount.
+  async function handleMakeCode() {
+    if (!wallet || !recipient || !amount || amountNum <= 0) return;
+    setSending(true);
+    setResult(null);
+    try {
+      if (recipient.accountId === wallet.accountId) {
+        setResult({ success: false, message: "That's your own account. Choose the person you are paying." });
+        return;
+      }
+      const storageAmount = toBaseUnits(amountNum);
+      if (account && BigInt(storageAmount) > BigInt(balance)) {
+        setResult({ success: false, message: `You have ${displayBalance} ${pointTypeLabel(pointType)} points. Lower the amount.` });
+        return;
+      }
+      const domain = await getChainDomain();
+      const payment = makeInPersonPayment(
+        {
+          from: wallet.accountId,
+          to: recipient.accountId,
+          amount: storageAmount,
+          pointType,
+          recipientIsHuman,
+          memo: memo || '',
+          timestamp: Math.floor(Date.now() / 1000),
+        },
+        wallet.privateKey,
+        domain,
+      );
+      setInPerson({ payment, code: encodeInPersonCode(payment) });
+    } catch (e) {
+      setResult({ success: false, message: e instanceof Error ? e.message : 'Could not make the code' });
+    } finally {
+      setSending(false);
+    }
+  }
+
+  // An account number read off their Receive screen picks them.
+  function onScanAccount(text: string) {
+    const id = text.trim().toLowerCase();
+    if (!accountIdProblem(id)) {
+      setScanning(false);
+      setDirectError('');
+      selectRecipient({ accountId: id });
+    } else if (/^AEPA(Y1|RT)/.test(text.trim())) {
+      setDirectError("That's a payment code. To accept a payment, open Receive, then Confirm a payment in person.");
+    } else {
+      setDirectError("That code isn't an account number. Scan the code on their Receive screen.");
+    }
+  }
+
   async function saveAsContact() {
     if (!wallet?.accountId || !wallet.privateKey || !offerSaveContact) return;
     // A contact is a name: an unnamed one is just the account number again.
@@ -291,13 +356,34 @@ export function Send() {
     setResult(null);
   }
 
+  // An in-person payment code on screen, waiting for them to confirm it.
+  if (inPerson) {
+    return (
+      <InPersonCode
+        payment={inPerson.payment}
+        code={inPerson.code}
+        receiverName={nameOf(inPerson.payment.to)}
+        onBack={() => setInPerson(null)}
+        onDone={() => {
+          setInPerson(null);
+          setAmount('');
+          setMemo('');
+          setRecipientIsHuman(false);
+          setMode('now');
+          setRecipient(null);
+        }}
+      />
+    );
+  }
+
   // If a recipient is selected, show the send form
   if (recipient) {
+    const inPersonMode = mode === 'inPerson';
     return (
       <div className="p-4 space-y-4">
         <div className="flex items-center gap-3 mb-2">
-          <button onClick={() => setRecipient(null)} className="text-gray-400 hover:text-white text-lg">&larr;</button>
-          <h2 className="text-xl font-serif text-white">Send Points</h2>
+          <button onClick={() => setRecipient(null)} aria-label="Back to choosing who to pay" className="text-gray-400 hover:text-white text-lg">&larr;</button>
+          <h2 className="text-xl font-serif text-white">{inPersonMode ? 'Pay in person' : 'Send Points'}</h2>
         </div>
 
         {/* Recipient display */}
@@ -310,6 +396,37 @@ export function Send() {
             <p className="text-xs text-gray-400 font-mono break-all">{recipient.accountId}</p>
           </div>
           <button onClick={() => setRecipient(null)} className="text-xs text-gray-500 hover:text-gray-300">Change</button>
+        </div>
+
+        {/* How: this wallet sends it now, or the two of you are together and
+            they confirm it on their wallet (lib/inPerson.ts). An in-person
+            payment records that you met, which counts toward proof of human. */}
+        <div className="space-y-2">
+          <p className="text-xs text-gray-400">How are you paying?</p>
+          <div role="group" aria-label="How are you paying?" className="grid grid-cols-2 gap-2">
+            {([
+              { key: 'now' as Mode, label: 'Send now', hint: 'From anywhere' },
+              { key: 'inPerson' as Mode, label: 'In person', hint: 'You are together' },
+            ]).map((m) => (
+              <button
+                key={m.key}
+                onClick={() => { setMode(m.key); setResult(null); }}
+                aria-pressed={mode === m.key}
+                className={`rounded-xl border px-3 py-2 text-left transition-colors ${
+                  mode === m.key ? 'border-teal bg-teal/10' : 'border-navy-light bg-navy hover:border-teal/50'
+                }`}
+              >
+                <span className={`block text-sm font-medium ${mode === m.key ? 'text-teal' : 'text-white'}`}>{m.label}</span>
+                <span className="block text-[11px] text-gray-400">{m.hint}</span>
+              </button>
+            ))}
+          </div>
+          {inPersonMode && (
+            <p className="text-xs text-gray-400">
+              Your wallet makes a payment code. They scan it on their wallet and confirm, and the payment goes through.
+              It records that you met in person, which helps show you are both real people.
+            </p>
+          )}
         </div>
 
         {/* Point type tabs */}
@@ -356,7 +473,8 @@ export function Send() {
           <label className="text-xs text-gray-400 block mb-1">Memo (optional)</label>
           <input
             value={memo}
-            onChange={(e) => setMemo(e.target.value)}
+            onChange={(e) => setMemo(inPersonMode ? e.target.value.slice(0, IN_PERSON_MEMO_MAX) : e.target.value)}
+            maxLength={inPersonMode ? IN_PERSON_MEMO_MAX : undefined}
             placeholder="What's this for?"
             className="w-full bg-navy border border-navy-light rounded-xl px-4 py-3 text-white text-sm placeholder-gray-600 focus:border-teal focus:outline-none"
           />
@@ -380,7 +498,7 @@ export function Send() {
               className="w-4 h-4 rounded border-navy-light bg-navy text-teal focus:ring-teal focus:ring-offset-0"
             />
             <span className="text-xs text-gray-400">
-              This account is a human (optional)
+              {inPersonMode ? 'This person is human (optional)' : 'This account is a human (optional)'}
             </span>
           </label>
         </div>
@@ -441,11 +559,13 @@ export function Send() {
         )}
 
         <button
-          onClick={handleSend}
+          onClick={inPersonMode ? handleMakeCode : handleSend}
           disabled={!amount || amountNum <= 0 || sending}
           className="w-full py-3.5 bg-teal text-white rounded-xl font-medium hover:bg-teal-dark transition-colors disabled:opacity-50"
         >
-          {sending ? 'Sending...' : 'Send'}
+          {inPersonMode
+            ? (sending ? 'Making the code...' : 'Make the payment code')
+            : (sending ? 'Sending...' : 'Send')}
         </button>
 
         {result && (
@@ -598,6 +718,23 @@ export function Send() {
               </button>
             </div>
             {directError && <p className="text-xs text-red-400 mt-1">{directError}</p>}
+            {/* With them in person: read the code on their Receive screen. */}
+            <div className="mt-3">
+              {scanning ? (
+                <QrScanner
+                  label="Point the camera at the code on their Receive screen."
+                  onText={onScanAccount}
+                  onClose={() => setScanning(false)}
+                />
+              ) : (
+                <button
+                  onClick={() => { setScanning(true); setDirectError(''); }}
+                  className="w-full py-2.5 rounded-xl border border-navy-light text-sm text-teal hover:border-teal/50 transition-colors"
+                >
+                  Scan the code on their Receive screen
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )}
