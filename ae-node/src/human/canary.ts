@@ -8,6 +8,12 @@
 // at or above it on a real one passes; on a same-person pair, a meeting passes
 // unless the pair check cleared them as two people. The test accounts close.
 //
+// A maker has one sealed test at a time, opened within CANARY_REVEAL_DAYS or
+// it expires (kept on chain, so a maker who seals and never opens shows). With
+// two seals at once for the same account (one "fake", one "real") a maker
+// could open whichever grades the way it likes once the scores are in. An
+// account is graded by one test only, and only while it is open.
+//
 // Tier 2 (mining/tiers.ts) reads a miner's pass rate over its last
 // canary.window graded checks. With fewer graded checks than that it passes:
 // with no makers there are no tests, and every miner passes.
@@ -16,9 +22,12 @@ import type { DatabaseSync } from 'node:sqlite';
 import { getNumberParam, getParam } from '../config/params.js';
 import { getAccount } from '../core/account.js';
 import { chainDomain } from '../core/chain-domain.js';
-import { humanRulesActive } from './rules.js';
+import { humanRulesActive, DAY_SEC } from './rules.js';
 import { canaryCommitHash, humanOpId, type CanaryCommit, type CanaryReveal } from './operations.js';
 import { closeForGood, courtHoldProblem } from './close.js';
+
+/** A sealed test must be opened within this long. */
+export const CANARY_REVEAL_DAYS = 60;
 
 export function canaryMakers(db: DatabaseSync): string[] {
   const v = getParam<unknown>(db, 'canary.makers');
@@ -29,6 +38,9 @@ export function canaryCommitProblem(db: DatabaseSync, op: CanaryCommit): string 
   if (!humanRulesActive(db)) return 'test cases start with the proof-of-human rules';
   if (!canaryMakers(db).includes(op.accountId)) return 'only an account listed as a test-case maker can make one';
   if (db.prepare('SELECT 1 FROM canaries WHERE commit_hash = ?').get(op.commitHash)) return 'this test case is already on chain';
+  if (db.prepare("SELECT 1 FROM canaries WHERE maker_id = ? AND status = 'committed'").get(op.accountId)) {
+    return 'you have a sealed test case not yet opened; open it (or let it expire) before sealing another';
+  }
   return null;
 }
 
@@ -51,15 +63,16 @@ interface CanaryRow {
   status: string;
 }
 
-export function canaryRevealProblem(db: DatabaseSync, op: CanaryReveal): string | null {
+export function canaryRevealProblem(db: DatabaseSync, op: CanaryReveal, atSec: number): string | null {
   if (!humanRulesActive(db)) return 'test cases start with the proof-of-human rules';
   const c = db.prepare('SELECT * FROM canaries WHERE id = ?').get(op.canaryId) as CanaryRow | undefined;
   if (!c) return `test case not found: ${op.canaryId}`;
   if (c.maker_id !== op.accountId) return 'only the maker can open its test case';
-  if (c.status !== 'committed') return 'this test case is already open';
+  if (c.status !== 'committed') return c.status === 'expired' ? 'this test case expired unopened' : 'this test case is already open';
+  if (atSec > Number(c.committed_at) + CANARY_REVEAL_DAYS * DAY_SEC) return 'this test case expired unopened';
   if (canaryCommitHash(op.kind, op.subjectId, op.otherId, op.salt) !== c.commit_hash) return 'this is not what the test case sealed';
   for (const id of [op.subjectId, ...(op.otherId ? [op.otherId] : [])]) {
-    if (!getAccount(db, id)) return `account not found: ${id}`;
+    if (!getAccount(db, id)?.isActive) return `account ${id} is not an open account`;
     const held = courtHoldProblem(db, id);
     if (held) return held;
   }
@@ -68,7 +81,7 @@ export function canaryRevealProblem(db: DatabaseSync, op: CanaryReveal): string 
 
 /** Applies the reveal; returns review panels the closing accounts had open, or null when it did not apply. */
 export function applyCanaryReveal(db: DatabaseSync, op: CanaryReveal, ts: number, height: number): string[] | null {
-  if (canaryRevealProblem(db, op) !== null) return null;
+  if (canaryRevealProblem(db, op, ts) !== null) return null;
   const c = db.prepare('SELECT * FROM canaries WHERE id = ?').get(op.canaryId) as unknown as CanaryRow;
   const since = Number(c.committed_at);
   db.prepare("UPDATE canaries SET status = 'revealed', kind = ?, subject_id = ?, other_id = ?, revealed_at = ?, revealed_height = ? WHERE id = ?").run(
@@ -116,6 +129,11 @@ export function applyCanaryReveal(db: DatabaseSync, op: CanaryReveal, ts: number
     if (getAccount(db, id)?.isActive) closed.push(...closeForGood(db, id, 'a test account, now revealed', `canary:${op.canaryId}:close`, ts, height));
   }
   return closed;
+}
+
+/** Every block: sealed tests past their time to open expire. */
+export function expireCanaries(db: DatabaseSync, ts: number): void {
+  db.prepare("UPDATE canaries SET status = 'expired' WHERE status = 'committed' AND committed_at < ?").run(ts - CANARY_REVEAL_DAYS * DAY_SEC);
 }
 
 export interface CanaryRecord {

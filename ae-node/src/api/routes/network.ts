@@ -143,6 +143,7 @@ export function networkRoutes(db: DatabaseSync, identity?: NodeIdentitySummary):
         ...blockOps(row.validator_changes, 'validator'),
         ...blockOps(row.court_operations, 'court'),
         ...blockOps(row.standing_operations, 'standing_order'),
+        ...blockOps(row.human_operations, 'human'),
       ];
       res.json({
         success: true,
@@ -265,7 +266,7 @@ export function networkRoutes(db: DatabaseSync, identity?: NodeIdentitySummary):
 /** One non-transfer operation a block carried, as the block view shows it. */
 interface BlockOperationSummary {
   // No 'tag' kind: tagging ops are reported only as counts (tagActivity).
-  kind: 'account' | 'vouch' | 'miner' | 'verification' | 'validator' | 'court' | 'standing_order';
+  kind: 'account' | 'vouch' | 'miner' | 'verification' | 'validator' | 'court' | 'standing_order' | 'human';
   /** The op's own type (vouch_create, register, product_register...). */
   type: string;
   /** The account that signed it, when the op names one. */

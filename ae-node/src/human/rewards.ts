@@ -7,8 +7,11 @@
 // last 30 days, each up to its cap. What they do not take joins the lottery.
 //
 // Lottery tickets: one per check a Tier 2 miner completed (a score, or a
-// meeting on a pair check) in the last mining.lottery_ticket_window_days, at
-// most mining.lottery_ticket_cap_per_day a day. The winning ticket is drawn
+// meeting on a pair check: one per seat) in the last
+// mining.lottery_ticket_window_days, at most mining.lottery_ticket_cap_per_day
+// a day. Counted from earlier blocks only: whoever makes a block knows the
+// seed, so the checks its own block carries must not move the odds. The
+// winning ticket is drawn
 // from the parent block's seed: a number below the ticket count, counted
 // through the miners in account order (the same odds as the lowest hash over
 // every ticket, without hashing each one). No tickets anywhere: the lottery
@@ -51,28 +54,39 @@ export function payFinders(db: DatabaseSync, pool: bigint, ts: number, blockNumb
   return total;
 }
 
-/** A miner's lottery tickets at `ts`: checks completed in the window, capped per UTC day. */
-export function lotteryTickets(db: DatabaseSync, miner: { id: string; accountId: string }, ts: number): number {
+/**
+ * A miner's lottery tickets for the block at `ts`, `height`: checks completed
+ * in the window by earlier blocks (a score lands at its block's time, so
+ * before `ts`; a meeting by height), capped per UTC day.
+ */
+export function lotteryTickets(db: DatabaseSync, miner: { id: string; accountId: string }, ts: number, height: number): number {
   const since = ts - Math.round(getNumberParam(db, 'mining.lottery_ticket_window_days')) * DAY_SEC;
   const cap = Math.round(getNumberParam(db, 'mining.lottery_ticket_cap_per_day'));
   const rows = db
     .prepare(
       `SELECT day, COUNT(*) AS n FROM (
-         SELECT submitted_at / 86400 AS day FROM panel_reviews WHERE miner_id = ? AND submitted_at >= ? AND submitted_at <= ?
+         SELECT submitted_at / 86400 AS day FROM panel_reviews WHERE miner_id = ? AND submitted_at >= ? AND submitted_at < ?
          UNION ALL
-         SELECT mt.met_at / 86400 AS day FROM meetings mt JOIN review_draws d ON d.subject = mt.subject
-          WHERE mt.miner_account_id = ? AND d.kind = 'pair' AND mt.met_at >= ? AND mt.met_at <= ?
+         SELECT MIN(mt.met_at) / 86400 AS day FROM meetings mt JOIN review_draws d ON d.subject = mt.subject
+          WHERE mt.miner_account_id = ? AND d.kind = 'pair' AND mt.met_at >= ? AND mt.height < ?
+          GROUP BY mt.subject
        ) GROUP BY day`,
     )
-    .all(miner.id, since, ts, miner.accountId, since, ts) as Array<{ day: number; n: number }>;
+    .all(miner.id, since, ts, miner.accountId, since, height) as Array<{ day: number; n: number }>;
   return rows.reduce((sum, r) => sum + Math.min(cap, Number(r.n)), 0);
 }
 
 /** The miner holding the winning ticket, or null when nobody holds one. `miners` in any order. */
-export function lotteryWinnerByTickets<M extends { id: string; accountId: string }>(db: DatabaseSync, miners: M[], seed: string, ts: number): M | null {
+export function lotteryWinnerByTickets<M extends { id: string; accountId: string }>(
+  db: DatabaseSync,
+  miners: M[],
+  seed: string,
+  ts: number,
+  height: number,
+): M | null {
   const held = [...miners]
     .sort((a, b) => (a.accountId < b.accountId ? -1 : a.accountId > b.accountId ? 1 : 0))
-    .map((m) => ({ m, n: lotteryTickets(db, m, ts) }))
+    .map((m) => ({ m, n: lotteryTickets(db, m, ts, height) }))
     .filter((x) => x.n > 0);
   const total = held.reduce((s, x) => s + x.n, 0);
   if (total === 0) return null;

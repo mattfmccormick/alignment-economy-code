@@ -224,10 +224,10 @@ describe('proof of human: pay per check', () => {
     add.run('old', 'miner-miner-1', ts - 40 * DAY);
     const m1 = { id: 'miner-miner-1', accountId: net.id('miner-1') };
     const m2 = { id: 'miner-miner-2', accountId: net.id('miner-2') };
-    assert.equal(lotteryTickets(db, m1, ts), 6, '5 capped on one day, 1 on another, none outside 30 days');
-    assert.equal(lotteryTickets(db, m2, ts), 0);
-    assert.equal(lotteryWinnerByTickets(db, [m2, m1], 'seed', ts)?.id, m1.id, 'only a ticket holder can win');
-    assert.equal(lotteryWinnerByTickets(db, [m2], 'seed', ts), null, 'no tickets, no winner');
+    assert.equal(lotteryTickets(db, m1, ts, 1e9), 6, '5 capped on one day, 1 on another, none outside 30 days');
+    assert.equal(lotteryTickets(db, m2, ts, 1e9), 0);
+    assert.equal(lotteryWinnerByTickets(db, [m2, m1], 'seed', ts, 1e9)?.id, m1.id, 'only a ticket holder can win');
+    assert.equal(lotteryWinnerByTickets(db, [m2], 'seed', ts, 1e9), null, 'no tickets, no winner');
   });
 
   it('takes the finder share off the top of the block fees and gives what finders leave to the miners', () => {

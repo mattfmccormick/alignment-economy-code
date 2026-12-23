@@ -25,6 +25,9 @@ export const HUMAN_TABLES = `
     flag_id TEXT,
     -- The draw's seed comes from round-0 blocks after this height.
     seed_height INTEGER NOT NULL,
+    -- Block time the check was asked for: who counts as a recent reviewer is
+    -- judged as of then, before anyone could know the seed.
+    opened_at INTEGER NOT NULL,
     seat_hours INTEGER NOT NULL,
     -- Seats to fill at once; set by the draw.
     size INTEGER,
@@ -65,6 +68,8 @@ export const HUMAN_TABLES = `
     deposit TEXT NOT NULL,
     -- The target spent no daily points in the 30 days before the flag.
     quiet INTEGER NOT NULL,
+    -- The target's percent-human score when flagged (no finder share below the pass mark).
+    target_score INTEGER NOT NULL,
     status TEXT NOT NULL CHECK(status IN ('open', 'passed', 'failed', 'cleared', 'withdrawn')),
     opened_at INTEGER NOT NULL,
     opened_height INTEGER NOT NULL,
@@ -89,6 +94,8 @@ export const HUMAN_TABLES = `
     height INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS idx_meetings_subject ON meetings(subject);
+  CREATE INDEX IF NOT EXISTS idx_meetings_miner ON meetings(miner_account_id, met_at);
+  CREATE INDEX IF NOT EXISTS idx_meetings_person ON meetings(person_id);
 
   -- Two accounts a pair check found to be two people, until it expires.
   CREATE TABLE IF NOT EXISTS pair_clearances (
@@ -114,7 +121,7 @@ export const HUMAN_TABLES = `
     commit_hash TEXT NOT NULL UNIQUE,
     committed_at INTEGER NOT NULL,
     committed_height INTEGER NOT NULL,
-    status TEXT NOT NULL CHECK(status IN ('committed', 'revealed')),
+    status TEXT NOT NULL CHECK(status IN ('committed', 'revealed', 'expired')),
     kind TEXT,
     subject_id TEXT,
     other_id TEXT,
@@ -162,7 +169,7 @@ export const HUMAN_TABLES = `
   );
 
   -- Facts about the switch itself: 'since', the timestamp of the first block
-  -- these rules applied to (written by that block's sweep, human/sweep.ts).
+  -- these rules applied to (written by that block's sweep, human/apply.ts sweepHuman).
   CREATE TABLE IF NOT EXISTS human_meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -186,7 +193,7 @@ const ONCE = { countsOnceUsed: true } as const;
 export const HUMAN_CONSENSUS_TABLES: readonly StateTableSpec[] = [
   {
     table: 'review_draws',
-    columns: ['subject', 'kind', 'account_id', 'flag_id', 'seed_height', 'seat_hours', 'size', 'drawn_at', 'drawn_height', 'status'],
+    columns: ['subject', 'kind', 'account_id', 'flag_id', 'seed_height', 'opened_at', 'seat_hours', 'size', 'drawn_at', 'drawn_height', 'status'],
     orderBy: ['subject'],
     ...ONCE,
     why: 'Which checks wait for drawn reviewers and how many seats each fills (human/seats.ts).',
@@ -201,7 +208,7 @@ export const HUMAN_CONSENSUS_TABLES: readonly StateTableSpec[] = [
   {
     table: 'flags',
     columns: [
-      'id', 'kind', 'flagger_id', 'target_id', 'other_id', 'evidence_hash', 'deposit', 'quiet', 'status',
+      'id', 'kind', 'flagger_id', 'target_id', 'other_id', 'evidence_hash', 'deposit', 'quiet', 'target_score', 'status',
       'opened_at', 'opened_height', 'respond_by', 'settled_at', 'settled_height', 'cleared_at', 'outcome',
     ],
     orderBy: ['id'],

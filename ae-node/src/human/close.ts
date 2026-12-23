@@ -1,10 +1,12 @@
 // Closing an account for good: a proven second account (human/same-owner.ts)
 // or a test account once its test case is revealed (human/canary.ts).
 //
-// Flags it filed end without a verdict (an open one's deposit goes to the
-// account it paused); flags on it end as failed, the deposit back to the
-// flagger with no finder share (nobody earns from an account its own owner
-// closed, or from a test). Its reviews and draws close, its seats pass to
+// Flags it filed end without a verdict and their deposits burn (it was a
+// second account or a test: what it locked is not its to give away); flags on
+// it end as failed, the deposit back to the flagger with no finder share
+// (nobody earns from an account its own owner closed, or from a test); a
+// same-person flag naming it as the other account ends without a verdict, the
+// deposit back to the flagger (that question can no longer be asked). Its reviews and draws close, its seats pass to
 // alternates, vouches to and from it end (a voucher's stake comes back), and
 // its earned and locked points burn, so the next rebase spreads them over
 // everyone. Then the account and its miner close.
@@ -22,9 +24,10 @@ const OPEN_CASE = "('arbitration', 'jury_pending', 'voting', 'revealing', 'verdi
 
 /**
  * Why `accountId` cannot be closed yet: it is in a court case filed before the
- * switch that has not ended (a party, a juror, or a voucher whose stake the
- * case holds). Closing it would burn locked points the court will still move.
- * No new cases are filed after the switch, so this only lasts until those end.
+ * switch that has not ended (a party, a juror, in a jury pool, a voucher whose
+ * stake the case holds) or holds a juror escrow. Closing it would burn locked
+ * points the court will still move. No new cases are filed after the switch,
+ * so this only lasts until those end.
  */
 export function courtHoldProblem(db: DatabaseSync, accountId: string): string | null {
   const busy = db
@@ -33,10 +36,12 @@ export function courtHoldProblem(db: DatabaseSync, accountId: string): string | 
           AND (c.challenger_id = ? OR c.defendant_id = ? OR c.counterpart_id = ?
             OR EXISTS (SELECT 1 FROM court_case_parties p WHERE p.case_id = c.id AND p.account_id = ?)
             OR EXISTS (SELECT 1 FROM court_jurors j WHERE j.case_id = c.id AND j.juror_account_id = ?)
+            OR EXISTS (SELECT 1 FROM court_jury_pool jp WHERE jp.case_id = c.id AND jp.juror_account_id = ?)
             OR EXISTS (SELECT 1 FROM court_held_stakes h WHERE h.case_id = c.id AND h.account_id = ?))
+        UNION ALL SELECT 1 FROM court_juror_escrow WHERE account_id = ? AND amount <> '0'
         LIMIT 1`,
     )
-    .get(accountId, accountId, accountId, accountId, accountId, accountId);
+    .get(accountId, accountId, accountId, accountId, accountId, accountId, accountId, accountId);
   return busy ? `account ${accountId} is in a court case that has not ended; try again after it ends` : null;
 }
 
@@ -45,8 +50,9 @@ export function closeForGood(db: DatabaseSync, accountId: string, reason: string
   const closed: string[] = [];
   for (const f of listFlags(db, { accountId }, 1000)) {
     if (f.status !== 'open' && f.status !== 'failed') continue;
-    if (f.flaggerId === accountId) closed.push(...withdrawFlag(db, f, 'the flagging account closed', ts, height));
+    if (f.flaggerId === accountId) closed.push(...withdrawFlag(db, f, 'the flagging account closed', ts, height, 'burn'));
     else if (f.targetId === accountId) closed.push(...settleFlag(db, f.id, 'failed', reason, true, ts, height, false));
+    else if (f.otherId === accountId) closed.push(...withdrawFlag(db, f, 'the other account closed', ts, height, 'return'));
   }
   for (const r of db
     .prepare("SELECT id FROM verification_panels WHERE account_id = ? AND status IN ('pending', 'in_progress') ORDER BY id")

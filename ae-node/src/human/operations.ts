@@ -125,6 +125,12 @@ export const MAX_HUMAN_OPS_PER_BLOCK = 100;
 /** A signed operation is good for a day (and up to 5 minutes early, for clock skew). */
 export const HUMAN_OP_MAX_AGE_SEC = 24 * 3600;
 export const HUMAN_OP_MAX_FUTURE_SEC = 300;
+/**
+ * A meeting must land within this long of the time its miner signed. The pair
+ * check compares signed times, so this bounds how far a friendly miner could
+ * backdate one, or a person hold one back, to 3 minutes.
+ */
+export const MEETING_MAX_AGE_SEC = 180;
 
 /** The bytes every signature on the op covers, behind the chain prefix. The apps build exactly the same. */
 export function humanCanonical(op: UnsignedHumanOperation | HumanOperation): string {
@@ -187,9 +193,10 @@ const KEYS: Record<HumanOperationType, readonly string[]> = {
 export function humanOperationShapeProblem(raw: unknown): string | null {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return 'not an object';
   const op = raw as Record<string, unknown>;
-  if (typeof op.type !== 'string' || !(op.type in KEYS)) return 'unknown proof-of-human operation';
+  // Own keys only: 'toString' or '__proto__' are "in" every object.
+  if (typeof op.type !== 'string' || !Object.hasOwn(KEYS, op.type)) return 'unknown proof-of-human operation';
   const keys = KEYS[op.type as HumanOperationType];
-  for (const key of keys) if (!(key in op)) return `missing field "${key}"`;
+  for (const key of keys) if (!Object.hasOwn(op, key)) return `missing field "${key}"`;
   for (const key of Object.keys(op)) if (!keys.includes(key)) return `unexpected field "${key}"`;
   if (!isId(op.accountId)) return 'accountId must be a full account number';
   if (!Number.isSafeInteger(op.timestamp) || (op.timestamp as number) < 0) return 'timestamp must be a whole number of seconds';
@@ -305,6 +312,8 @@ export function humanLaneProblem(ops: unknown[]): string | null {
 /** Why the op's signing time does not fit `atSec`, or null. */
 export function humanOpTimeProblem(op: HumanOperation, atSec: number): string | null {
   if (atSec - op.timestamp > HUMAN_OP_MAX_AGE_SEC) return 'this operation was signed more than a day ago';
+  if (op.type === 'meeting_attest' && atSec - op.timestamp > MEETING_MAX_AGE_SEC) return 'a meeting must reach the chain within 3 minutes of being signed';
+  if (op.type === 'meeting_attest' && op.timestamp - atSec > 60) return "this meeting is signed with a time in the future; check this device's clock";
   if (op.timestamp - atSec > HUMAN_OP_MAX_FUTURE_SEC) return "this operation is signed with a time in the future; check this device's clock";
   return null;
 }

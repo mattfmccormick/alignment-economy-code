@@ -113,7 +113,7 @@ export function humanRoutes(db: DatabaseSync, host?: HumanHost): Router {
                 tier: miner.tier,
                 seats: openSeatsFor(db, id, now),
                 canaries: canaryRecord(db, id),
-                lotteryTickets: lotteryTickets(db, { id: miner.id, accountId: id }, now),
+                lotteryTickets: lotteryTickets(db, { id: miner.id, accountId: id }, now, Number.MAX_SAFE_INTEGER),
               }
             : null,
           pending: pendingHumanOperations(db).filter((op) => op.accountId === id).map((op) => ({ type: op.type, timestamp: op.timestamp })),
