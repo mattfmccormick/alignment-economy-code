@@ -12,6 +12,7 @@ import { loadWallet } from '../lib/keys';
 import { reasonText, reviewMeetingCode, useHumanStatus } from '../lib/human';
 import {
   CHECK_KIND_TEXT,
+  MEETING_CLOCK_SKEW_SEC,
   MEETING_CODE_LIFETIME_SEC,
   MEETING_CODE_PREFIX,
   codeTimeProblem,
@@ -71,7 +72,7 @@ export function ConfirmMeeting() {
     setProblem('');
     try {
       const domain = await getChainDomain();
-      const late = codeTimeProblem(checked.op.timestamp, nowSec(), MEETING_CODE_LIFETIME_SEC);
+      const late = codeTimeProblem(checked.op.timestamp, nowSec(), MEETING_CODE_LIFETIME_SEC, MEETING_CLOCK_SKEW_SEC);
       if (late || !sameDomain(domain, checked.domain)) {
         setProblem(late ?? 'The node moved to another network. Ask the miner for a new code.');
         setChecked(null);
@@ -144,7 +145,7 @@ export function ConfirmMeeting() {
             </p>
           )}
           <p className="text-xs text-gray-400">
-            {left > 0 ? `This code works for ${Math.max(1, Math.ceil(left / 60))} more minutes.` : 'This code has run out. Ask the miner for a new one.'}
+            {left > 0 ? `This code works for ${left <= 60 ? `${Math.max(1, left)} more seconds` : `${Math.ceil(left / 60)} more minutes`}.` : 'This code has run out. Ask the miner for a new one.'}
           </p>
         </div>
         <p className="text-xs text-gray-400">

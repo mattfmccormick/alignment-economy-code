@@ -93,8 +93,8 @@ export default function FlagDetail() {
       <p className="text-sm text-muted">{flagStatusMeaning(f)}</p>
 
       <section className="bg-panel border border-border rounded-lg p-4 grid gap-4 md:grid-cols-2">
-        <Row label={f.kind === 'pair' ? 'Paused account (the newer one)' : 'Flagged account'}><AccountLabel id={f.targetId} /></Row>
-        {f.otherId && <Row label="Same person as (the older one)"><AccountLabel id={f.otherId} /></Row>}
+        <Row label={f.kind === 'pair' ? 'Paused account' : 'Flagged account'}><AccountLabel id={f.targetId} /></Row>
+        {f.otherId && <Row label="Said to be the same person as"><AccountLabel id={f.otherId} /></Row>}
         <Row label="Filed by"><AccountLabel id={f.flaggerId} /></Row>
         <Row label="Deposit">{displayPoints(f.deposit)} earned points</Row>
         <Row label="Opened">{whenText(f.openedAt)}</Row>

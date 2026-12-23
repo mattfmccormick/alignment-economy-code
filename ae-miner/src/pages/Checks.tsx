@@ -198,7 +198,7 @@ function MeetInPerson({ seat, me, privateKey, sameMomentSeconds, onBack }: {
           {left > 0 ? (
             <>
               <CodeDisplay code={signed.code} label="Meeting code" />
-              <p className="text-xs text-muted">Their wallet takes this code for {Math.max(1, Math.ceil(left / 60))} more minutes.</p>
+              <p className="text-xs text-muted">Their wallet takes this code for {left <= 60 ? `${Math.max(1, left)} more seconds` : `${Math.ceil(left / 60)} more minutes`}.</p>
             </>
           ) : (
             <p className="text-sm text-gold">This code has run out. Sign again when you are with them.</p>

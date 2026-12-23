@@ -232,7 +232,7 @@ export default function Verify() {
     <div className="space-y-6">
       <div className="flex items-baseline justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-white">Verification Queue</h1>
+          <h1 className="text-2xl font-bold text-white">{human.active ? 'Prove Human reviews' : 'Verification Queue'}</h1>
           <p className="text-sm text-muted mt-1">
             {human.active
               ? `Prove Human reviews the network drew you for. It picks the miners for each review at random, ${DRAW_DELAY_TEXT} after the person asks, and only drawn miners can score.`

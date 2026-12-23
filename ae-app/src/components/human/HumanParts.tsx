@@ -41,7 +41,7 @@ export function FlagCard({ flag }: { flag: Flag }) {
         <FlagStatusBadge status={flag.status} />
       </div>
       <div>
-        <p className="text-[11px] text-gray-500">{flag.kind === 'pair' ? 'Paused account (the newer one)' : 'Flagged account'}</p>
+        <p className="text-[11px] text-gray-500">{flag.kind === 'pair' ? 'Paused account' : 'Flagged account'}</p>
         <AccountName id={flag.targetId} />
       </div>
       {flag.otherId && (

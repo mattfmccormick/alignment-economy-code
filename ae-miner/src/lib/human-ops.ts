@@ -219,8 +219,15 @@ export const isAccountId = (s: string): boolean => ACCOUNT_ID.test(s);
 export const MEETING_CODE_PREFIX = 'AEMEET1';
 export const CLOSE_CODE_PREFIX = 'AECLOSE1';
 
-/** How long a person's wallet takes a meeting code: they are standing with the miner. */
-export const MEETING_CODE_LIFETIME_SEC = 15 * 60;
+/**
+ * How long a person's wallet takes a meeting code: they are with the miner.
+ * The network refuses a meeting that reaches it more than 3 minutes after the
+ * miner signed it (ae-node human/operations.ts MEETING_MAX_AGE_SEC), so the
+ * wallet stops at 2, leaving a minute for it to reach a block.
+ */
+export const MEETING_CODE_LIFETIME_SEC = 2 * 60;
+/** How far ahead of this device's clock a meeting code may be dated (the node allows 1 minute for meetings). */
+export const MEETING_CLOCK_SKEW_SEC = 60;
 /** How long the newer account's wallet takes a closing code. The network itself takes a signed operation for a day. */
 export const CLOSE_CODE_LIFETIME_SEC = 60 * 60;
 /** How far ahead of this device's clock a code may be dated (the node allows 5 minutes). */
@@ -348,10 +355,10 @@ function minutes(seconds: number): string {
 }
 
 /** Why a code dated `timestamp` can't be used at `now`, or null. */
-export function codeTimeProblem(timestamp: number, now: number, lifetimeSec: number): string | null {
+export function codeTimeProblem(timestamp: number, now: number, lifetimeSec: number, skewSec: number = CODE_CLOCK_SKEW_SEC): string | null {
   const age = now - timestamp;
   if (age > lifetimeSec) return `This code ran out ${minutes(age - lifetimeSec)} ago (a code works for ${minutes(lifetimeSec)}). Ask for a new one.`;
-  if (-age > CODE_CLOCK_SKEW_SEC) return 'This code is dated in the future, so the clock is wrong on one of the two devices. Check the time on both, then make a new one.';
+  if (-age > skewSec) return 'This code is dated in the future, so the clock is wrong on one of the two devices. Check the time on both, then make a new one.';
   return null;
 }
 
@@ -452,7 +459,7 @@ export interface Flag {
   id: string;
   kind: 'single' | 'pair';
   flaggerId: string;
-  /** The account paused (for a pair, the newer one). */
+  /** The account paused (for a pair, the newer one, or the older one if only the newer came to a pair check). */
   targetId: string;
   /** For a pair, the older account; else null. */
   otherId: string | null;

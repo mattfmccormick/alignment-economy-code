@@ -105,8 +105,8 @@ export function FlagDetail() {
       )}
 
       <div className="bg-navy rounded-xl p-4 border border-navy-light space-y-3">
-        <Row label={f.kind === 'pair' ? 'Paused account (the newer one)' : 'Flagged account'}><AccountName id={f.targetId} /></Row>
-        {f.otherId && <Row label="Same person as (the older one)"><AccountName id={f.otherId} /></Row>}
+        <Row label={f.kind === 'pair' ? 'Paused account' : 'Flagged account'}><AccountName id={f.targetId} /></Row>
+        {f.otherId && <Row label="Said to be the same person as"><AccountName id={f.otherId} /></Row>}
         <Row label="Filed by"><AccountName id={f.flaggerId} /></Row>
         <Row label="Deposit">{displayPoints(f.deposit)} earned points</Row>
         <Row label="Opened">{whenText(f.openedAt)}</Row>

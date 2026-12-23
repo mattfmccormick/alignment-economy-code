@@ -194,16 +194,20 @@ export default function Dashboard() {
           </div>
           <p className="text-sm text-muted mt-2">
             {tier === 2
-              ? 'Tier 2 miners take the larger share of network fees. Keep reviews accurate and never miss jury duty to stay here.'
+              ? humanRules.active
+                ? 'Tier 2 miners take the larger share of network fees. Finish every check you are drawn for and pass the test cases to stay here.'
+                : 'Tier 2 miners take the larger share of network fees. Keep reviews accurate and never miss jury duty to stay here.'
               : needsVerification
                 ? 'Tier 1 is where every miner starts. Your own account has to be verified as human before you can move up to Tier 2.'
-                : 'Tier 1 is where every miner starts. Do the work accurately and show up for jury duty to move up to Tier 2.'}
+                : humanRules.active
+                  ? 'Tier 1 is where every miner starts. Finish every check you are drawn for and pass the test cases to move up to Tier 2.'
+                  : 'Tier 1 is where every miner starts. Do the work accurately and show up for jury duty to move up to Tier 2.'}
             {' '}
             <button onClick={() => setShowTiers((v) => !v)} className="text-teal hover:underline">
               {showTiers ? 'Hide' : 'How tiers work'}
             </button>
           </p>
-          {showTiers && <TierExplainer />}
+          {showTiers && <TierExplainer humanRules={humanRules.active} />}
         </div>
       )}
 
@@ -380,7 +384,7 @@ function Stat({ label, value }: { label: string; value: string }) {
 // stale. The old card listed stake and uptime thresholds the protocol never had,
 // and later an "online reliably" rule that was dropped in December 2026.
 // Mirrors ae-node/src/mining/tiers.ts.
-function TierExplainer() {
+function TierExplainer({ humanRules }: { humanRules: boolean }) {
   return (
     <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
       <div className="bg-bg border border-border rounded-lg p-4">
@@ -392,7 +396,9 @@ function TierExplainer() {
       <div className="bg-bg border border-border rounded-lg p-4">
         <div className="text-sm font-semibold text-white mb-1">Tier 2</div>
         <p className="text-xs text-muted leading-relaxed">
-          Verified miners with a track record: accurate reviews, every assignment finished, no missed jury duty. They share the larger part of fees while their computer is on duty. Tiers are checked once a day. Slip on any of those and you drop back to Tier 1.
+          {humanRules
+            ? 'Miners at least 50% human who finish every check they are drawn for and pass the hidden test cases. They share the larger part of fees while their computer is on duty. Tiers are checked once a day. Slip on any of those and you drop back to Tier 1.'
+            : 'Verified miners with a track record: accurate reviews, every assignment finished, no missed jury duty. They share the larger part of fees while their computer is on duty. Tiers are checked once a day. Slip on any of those and you drop back to Tier 1.'}
         </p>
       </div>
     </div>

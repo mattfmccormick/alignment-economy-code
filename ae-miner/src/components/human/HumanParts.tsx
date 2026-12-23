@@ -43,7 +43,7 @@ export function FlagCard({ flag, me }: { flag: Flag; me: string | null }) {
       </div>
       <div className="grid gap-2 sm:grid-cols-2 text-xs">
         <div>
-          <div className="text-muted">{flag.kind === 'pair' ? 'Paused account (the newer one)' : 'Flagged account'}</div>
+          <div className="text-muted">{flag.kind === 'pair' ? 'Paused account' : 'Flagged account'}</div>
           <AccountLabel id={flag.targetId} />
         </div>
         {flag.otherId && (

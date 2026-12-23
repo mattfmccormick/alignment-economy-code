@@ -113,10 +113,10 @@ export default function FlagAccount() {
           <div className="text-sm text-gold font-medium">Deposit: {deposit !== null ? displayPoints(deposit) : '...'} earned points</div>
           <p className="text-sm text-muted">
             These points are locked from your earned points while the flag is open. If the account passes a re-check, or you take the flag back
-            while it is open, the deposit goes to that account. If no re-check passes within {status?.settings.respondDays ?? 14} days, you get it
+            while it is open, the deposit goes to that account. If no re-check passes within {status?.settings.respondDays ?? 30} days, you get it
             back, and you may earn a finder&apos;s share on top.
           </p>
-          {kind === 'pair' && <p className="text-sm text-muted">Only the newer of the two accounts is paused. Either one can ask for a pair check.</p>}
+          {kind === 'pair' && <p className="text-sm text-muted">The newer of the two accounts is paused. Either one can ask for a pair check. If the newer one comes and the older one never does, the older one is paused instead.</p>}
           {earned !== null && <p className="text-xs text-muted">Your earned points now: {displayPoints(earned)}</p>}
           {short && <p className="text-sm text-red">You need at least {displayPoints(deposit!)} earned points to flag an account.</p>}
         </section>

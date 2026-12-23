@@ -7,6 +7,7 @@ import { api, getChainDomain, isSignatureRefused, type ApiResponse, type Signer 
 import type { ChainDomain } from './crypto';
 import {
   CLOSE_CODE_LIFETIME_SEC,
+  MEETING_CLOCK_SKEW_SEC,
   MEETING_CODE_LIFETIME_SEC,
   codeTimeProblem,
   decodeCloseCode,
@@ -170,7 +171,7 @@ export async function reviewMeetingCode(
   if (op.personId !== ctx.me) {
     return { ok: false, problem: `This meeting code is for account ${op.personId}, not this one. Ask the miner to check they chose the right person.` };
   }
-  const late = codeTimeProblem(op.timestamp, ctx.now, MEETING_CODE_LIFETIME_SEC);
+  const late = codeTimeProblem(op.timestamp, ctx.now, MEETING_CODE_LIFETIME_SEC, MEETING_CLOCK_SKEW_SEC);
   if (late) return { ok: false, problem: late };
   const found = await ctx.getCheck(op.subject);
   if (!found.success) return { ok: false, problem: 'The network has no check with the number in this code.' };

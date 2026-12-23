@@ -85,7 +85,8 @@ export function RecheckCard({
       ) : (
         <p className="text-xs text-gray-300">
           Someone says this account and account <NameText id={flag.targetId} /> belong to one person. That account&apos;s daily points are
-          paused, not yours. Either account can ask for a pair check.
+          paused, not yours. Either account can ask for a pair check. If that account comes to one and yours never does by{' '}
+          {whenText(flag.respondBy)}, yours is paused instead.
         </p>
       )}
 
