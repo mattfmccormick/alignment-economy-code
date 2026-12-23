@@ -69,7 +69,11 @@ export function applyGenesisParams(
      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at,
        updated_by = excluded.updated_by, signature = NULL`,
   );
-  const values: Record<string, unknown> = { ...DEFAULT_PARAMS, ...(overrides ?? {}) };
+  // Late settings (governance.ts `since`) start with no row unless the genesis
+  // file lists them: a computer starting fresh from an older network's file
+  // must reach exactly the starting state the others did.
+  const defaults = Object.fromEntries(Object.entries(DEFAULT_PARAMS).filter(([key]) => paramSince(key) === null));
+  const values: Record<string, unknown> = { ...defaults, ...(overrides ?? {}) };
   runTransaction(db, () => {
     for (const key of Object.keys(values).sort()) {
       upsert.run(key, canonicalParamJson(values[key]), genesisTimestamp);

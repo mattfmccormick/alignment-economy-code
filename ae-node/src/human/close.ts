@@ -17,6 +17,29 @@ import { burnEarned, burnLocked } from './ledger.js';
 import { closeDraw } from './seats.js';
 import { listFlags, settleFlag, withdrawFlag } from './flags.js';
 
+/** Court case states that still hold stakes (court/stakes.ts rebaseCourtStakes). */
+const OPEN_CASE = "('arbitration', 'jury_pending', 'voting', 'revealing', 'verdict_pending')";
+
+/**
+ * Why `accountId` cannot be closed yet: it is in a court case filed before the
+ * switch that has not ended (a party, a juror, or a voucher whose stake the
+ * case holds). Closing it would burn locked points the court will still move.
+ * No new cases are filed after the switch, so this only lasts until those end.
+ */
+export function courtHoldProblem(db: DatabaseSync, accountId: string): string | null {
+  const busy = db
+    .prepare(
+      `SELECT 1 FROM court_cases c WHERE c.status IN ${OPEN_CASE}
+          AND (c.challenger_id = ? OR c.defendant_id = ? OR c.counterpart_id = ?
+            OR EXISTS (SELECT 1 FROM court_case_parties p WHERE p.case_id = c.id AND p.account_id = ?)
+            OR EXISTS (SELECT 1 FROM court_jurors j WHERE j.case_id = c.id AND j.juror_account_id = ?)
+            OR EXISTS (SELECT 1 FROM court_held_stakes h WHERE h.case_id = c.id AND h.account_id = ?))
+        LIMIT 1`,
+    )
+    .get(accountId, accountId, accountId, accountId, accountId, accountId);
+  return busy ? `account ${accountId} is in a court case that has not ended; try again after it ends` : null;
+}
+
 /** Close `accountId` for good. Returns the review panels this closed (their evidence files can go). */
 export function closeForGood(db: DatabaseSync, accountId: string, reason: string, ref: string, ts: number, height: number): string[] {
   const closed: string[] = [];

@@ -163,7 +163,7 @@ export const PARAM_GOVERNANCE: Record<string, ParamSpec> = {
   'flag.respond_days':                     { class: 'open', low: 14, high: 30, genesisLow: 1, integer: true, since: HUMAN_SINCE, description: 'Days a flagged account has to pass a re-check' },
   'flag.retry_wait_days':                  { class: 'open', low: 7, high: 30, genesisLow: 0, integer: true, since: HUMAN_SINCE, description: 'Days a flagged account waits after a failed re-check' },
   'flag.pass_mark':                        { class: 'bounded', low: 50, high: 90, since: HUMAN_SINCE, description: 'Percent human a re-check needs to pass' },
-  'flag.same_moment_blocks':               { class: 'open', low: 3, high: 12, genesisLow: 1, integer: true, since: HUMAN_SINCE, description: 'Blocks within which both meetings of a pair check must land' },
+  'flag.same_moment_seconds':              { class: 'open', low: 30, high: 120, genesisLow: 1, integer: true, since: HUMAN_SINCE, description: 'Seconds apart, at most, the two meetings of a pair check may be signed' },
   'flag.pair_clear_days':                  { class: 'open', low: 90, high: 365, genesisLow: 1, integer: true, since: HUMAN_SINCE, description: 'Days a pair found to be two people cannot be flagged as one again' },
   'decay.hold_days':                       { class: 'open', low: 180, high: 365, genesisLow: 1, integer: true, since: HUMAN_SINCE, description: 'Days a percent-human score holds before it starts to fade' },
   'leak.bounty_min_days':                  { class: 'open', low: 30, high: 180, genesisLow: 1, integer: true, since: HUMAN_SINCE, description: 'Days a second account must have passed before a two-key proof earns a finder share' },

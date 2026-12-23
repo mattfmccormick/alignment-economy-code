@@ -18,7 +18,7 @@ import { getAccount } from '../core/account.js';
 import { chainDomain } from '../core/chain-domain.js';
 import { humanRulesActive } from './rules.js';
 import { canaryCommitHash, humanOpId, type CanaryCommit, type CanaryReveal } from './operations.js';
-import { closeForGood } from './close.js';
+import { closeForGood, courtHoldProblem } from './close.js';
 
 export function canaryMakers(db: DatabaseSync): string[] {
   const v = getParam<unknown>(db, 'canary.makers');
@@ -60,6 +60,8 @@ export function canaryRevealProblem(db: DatabaseSync, op: CanaryReveal): string 
   if (canaryCommitHash(op.kind, op.subjectId, op.otherId, op.salt) !== c.commit_hash) return 'this is not what the test case sealed';
   for (const id of [op.subjectId, ...(op.otherId ? [op.otherId] : [])]) {
     if (!getAccount(db, id)) return `account not found: ${id}`;
+    const held = courtHoldProblem(db, id);
+    if (held) return held;
   }
   return null;
 }

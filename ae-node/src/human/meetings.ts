@@ -2,9 +2,14 @@
 //
 // On a review it is evidence only (the "met in person" mark of package 4): the
 // score is what counts. On a pair check it is the check: each of the two
-// accounts meets a different drawn miner, and when both meetings land within
-// flag.same_moment_blocks blocks of each other (about a minute), one person
+// accounts meets a different drawn miner, and when the two miners signed their
+// meetings within flag.same_moment_seconds of each other (a minute), one person
 // could not have been at both, so the pair is two people.
+//
+// The time that counts is the one each miner signed (met_at), not the block a
+// meeting lands in: the person countersigns too and could hold one meeting back
+// to send both together. An honest miner signs the moment it meets; a signed
+// meeting is good for a day (operations.ts HUMAN_OP_MAX_AGE_SEC).
 
 import type { DatabaseSync } from 'node:sqlite';
 import { getNumberParam } from '../config/params.js';
@@ -34,7 +39,7 @@ export function applyMeeting(db: DatabaseSync, op: MeetingAttest, ts: number, he
     op.subject,
     op.accountId,
     op.personId,
-    ts,
+    op.timestamp,
     height,
   );
   const draw = getDraw(db, op.subject)!;
@@ -42,11 +47,10 @@ export function applyMeeting(db: DatabaseSync, op: MeetingAttest, ts: number, he
   const checkId = pairCheckOf(op.subject)!;
   const other = pairDraws(db, checkId).find((d) => d.subject !== op.subject);
   if (!other || other.status !== 'open') return true;
-  const theirs = db.prepare('SELECT height FROM meetings WHERE subject = ? ORDER BY height DESC LIMIT 1').get(other.subject) as
-    | { height: number }
-    | undefined;
-  if (theirs && Math.abs(height - Number(theirs.height)) <= getNumberParam(db, 'flag.same_moment_blocks')) {
-    pairCheckPassed(db, checkId, ts, height);
-  }
+  const window = Math.round(getNumberParam(db, 'flag.same_moment_seconds'));
+  const together = db
+    .prepare('SELECT 1 FROM meetings WHERE subject = ? AND met_at BETWEEN ? AND ? LIMIT 1')
+    .get(other.subject, op.timestamp - window, op.timestamp + window);
+  if (together) pairCheckPassed(db, checkId, ts, height);
   return true;
 }

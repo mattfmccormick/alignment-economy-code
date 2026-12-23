@@ -42,7 +42,7 @@ import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js'
 import { recordStateRoot } from '../src/core/state-root.js';
 import { evidenceProblem } from '../src/core/consensus/equivocation-evidence.js';
 import { signVote } from '../src/core/consensus/votes.js';
-import { registeredParamKeys } from '../src/config/governance.js';
+import { genesisRequiredParamKeys } from '../src/config/governance.js';
 import type { ValidatorKeystore } from '../src/node/genesis-init.js';
 import { evidenceHash } from '../src/core/consensus/equivocation-evidence.js';
 import type { Vote } from '../src/core/consensus/votes.js';
@@ -307,7 +307,7 @@ describe('continuation genesis', () => {
 
   it('carries the full settings map like every genesis file, and refuses one that disagrees with the carried rows', () => {
     const spec = exportAt();
-    assert.deepEqual(Object.keys(spec.protocolParams).sort(), [...registeredParamKeys()].sort());
+    assert.deepEqual(Object.keys(spec.protocolParams).sort(), [...genesisRequiredParamKeys()].sort());
     assert.equal(spec.protocolParams['mining.panel_size'], 5, 'the setting the old chain ended with');
     assert.equal(viaFile(spec).protocolParams!['mining.panel_size'], 5);
 

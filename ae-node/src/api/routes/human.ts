@@ -70,7 +70,7 @@ export function humanRoutes(db: DatabaseSync, host?: HumanHost): Router {
             respondDays: getNumberParam(db, 'flag.respond_days'),
             retryWaitDays: getNumberParam(db, 'flag.retry_wait_days'),
             passMark: getNumberParam(db, 'flag.pass_mark'),
-            sameMomentBlocks: getNumberParam(db, 'flag.same_moment_blocks'),
+            sameMomentSeconds: getNumberParam(db, 'flag.same_moment_seconds'),
             pairClearDays: getNumberParam(db, 'flag.pair_clear_days'),
             reviewSeatHours: getNumberParam(db, 'mining.verification_deadline_hours'),
             recheckSeatHours: getNumberParam(db, 'mining.recheck_deadline_hours'),

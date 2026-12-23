@@ -174,7 +174,7 @@ export const DEFAULT_PARAMS: Record<string, unknown> = {
   'flag.respond_days': 30,
   'flag.retry_wait_days': 14,
   'flag.pass_mark': 50,
-  'flag.same_moment_blocks': 6,
+  'flag.same_moment_seconds': 60,
   'flag.pair_clear_days': 180,
   'decay.hold_days': 180,
   'leak.bounty_min_days': 90,

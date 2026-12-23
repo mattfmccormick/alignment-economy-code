@@ -144,7 +144,10 @@ export const NETWORK_ID_REGEX = /^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$/;
  */
 export function fullGenesisParams(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   const out: Record<string, unknown> = {};
+  // Late settings (governance.ts `since`) only when asked for: a network starts
+  // without them and they read as their defaults, as on one made before them.
   for (const key of registeredParamKeys()) {
+    if (paramSince(key) !== null && !(key in overrides)) continue;
     const value = key in overrides ? overrides[key] : DEFAULT_PARAMS[key];
     out[key] = value !== null && typeof value === 'object' ? structuredClone(value) : value;
   }

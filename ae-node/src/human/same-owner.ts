@@ -19,7 +19,7 @@ import { chainDomain } from '../core/chain-domain.js';
 import { humanRulesActive, DAY_SEC } from './rules.js';
 import { humanOpId, type SameOwnerProof } from './operations.js';
 import { burnEarned } from './ledger.js';
-import { closeForGood } from './close.js';
+import { closeForGood, courtHoldProblem } from './close.js';
 import { flagDeposit, newerOf, recordFinding } from './flags.js';
 
 export function sameOwnerProblem(db: DatabaseSync, op: SameOwnerProof): string | null {
@@ -31,7 +31,8 @@ export function sameOwnerProblem(db: DatabaseSync, op: SameOwnerProof): string |
   if (newerOf(db, op.olderId, op.newerId).newer !== op.newerId) return 'newerId must name the account made later';
   if (!getAccount(db, op.accountId)?.isActive) return 'the sending account is not an open account';
   if (db.prepare('SELECT 1 FROM same_owner_proofs WHERE newer_id = ?').get(op.newerId)) return 'this account was already proven a second account';
-  return null;
+  // The take-back moves the older account's earned points; the close burns the newer's.
+  return courtHoldProblem(db, op.newerId) ?? courtHoldProblem(db, op.olderId);
 }
 
 function netPaid(db: DatabaseSync, from: string, to: string): bigint {

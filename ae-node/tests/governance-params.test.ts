@@ -34,7 +34,7 @@ import {
   type GenesisSpec,
 } from '../src/node/genesis-config.js';
 import { DEFAULT_PARAMS } from '../src/config/defaults.js';
-import { registeredParamKeys } from '../src/config/governance.js';
+import { genesisRequiredParamKeys } from '../src/config/governance.js';
 import { getBlock } from '../src/core/block.js';
 import { generateKeyPair, deriveAccountId } from '../src/core/crypto.js';
 import {
@@ -137,7 +137,7 @@ describe('protocol params from genesis', () => {
     assert.equal(listParamChanges(a).length, 0);
 
     // The file lists every setting, not just the two it changed.
-    assert.deepEqual(Object.keys(withParams.spec.protocolParams!).sort(), registeredParamKeys().sort());
+    assert.deepEqual(Object.keys(withParams.spec.protocolParams!).sort(), genesisRequiredParamKeys().sort());
     // Same accounts and keys, default params: a different network.
     const defaults: GenesisSpec = { ...withParams.spec, protocolParams: fullGenesisParams() };
     assert.notEqual(genesisSpecHash(defaults), genesisSpecHash(withParams.spec));
@@ -226,7 +226,7 @@ describe('protocol params from genesis', () => {
     assert.throws(load(missingOne), /missing: court\.jury_size/);
     // The full map loads, and comes back complete.
     const loaded = load(base.protocolParams)();
-    assert.deepEqual(Object.keys(loaded.protocolParams!).sort(), registeredParamKeys().sort());
+    assert.deepEqual(Object.keys(loaded.protocolParams!).sort(), genesisRequiredParamKeys().sort());
     // Constitutional settings may appear, but only at this build's value.
     assert.equal(loaded.protocolParams!['verification.total_max'], DEFAULT_PARAMS['verification.total_max']);
   });
