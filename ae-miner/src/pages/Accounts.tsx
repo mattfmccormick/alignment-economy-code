@@ -1,5 +1,6 @@
 // All Accounts: every account on the chain, so miners can see who is verified
-// and who is not, and take a suspect account to court from its row.
+// and who is not, open an account's report (its payments, places and reviews),
+// and take a suspect account to court from its row.
 //
 // Nothing is ever deleted from the chain. A court verdict of "not human" is how
 // an account is closed, so the action here is Challenge, which opens the
@@ -256,6 +257,12 @@ export default function Accounts() {
                     </div>
                   </div>
                   <div className="flex flex-wrap gap-2 mt-3">
+                    <Link
+                      to={`/accounts/${a.id}/report`}
+                      className="px-3 py-1.5 rounded-md text-xs border border-teal/50 text-teal hover:bg-teal/10 transition-colors"
+                    >
+                      Report
+                    </Link>
                     {!isMe && <NameEditor id={a.id} current={nameOf(a.id)} />}
                     <button
                       onClick={() => copyId(a.id)}

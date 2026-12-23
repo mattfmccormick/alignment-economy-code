@@ -334,6 +334,186 @@ export interface AccountListQuery {
   limit?: number;
 }
 
+// --- Life-fingerprint reports (GET /insights/..., ae-node/src/insights/) ---
+//
+// Read-only reports a miner uses to decide whether to look closer at an
+// account. Points are base-unit strings; shares run from 0 to 1. Every report
+// is computed from the chain as of the newest block (asOf).
+
+export type InsightDays = 30 | 90 | 180;
+
+export interface InsightAsOf {
+  height: number;
+  timestamp: number;
+  days: InsightDays;
+  from: number;
+  to: number;
+}
+
+export interface InsightAccount {
+  id: string;
+  type: string;
+  percentHuman: number;
+  isActive: boolean;
+  createdAt: number;
+  isMiner: boolean;
+}
+
+export interface InsightReview {
+  accountId: string;
+  panelId: string;
+  score: number;
+  scoredAt: number;
+}
+
+/** A court case that names the account (flags join this list later). */
+export interface InsightFlag {
+  kind: 'court_case';
+  id: string;
+  caseType: string;
+  role: 'defendant' | 'counterpart';
+  status: string;
+  outcome: string | null;
+  filedAt: number;
+  open: boolean;
+}
+
+export interface AccountInsights {
+  account: InsightAccount;
+  asOf: InsightAsOf;
+  ageDays: number;
+  activeDays: number;
+  lastActivityAt: number | null;
+  sent: { count: number; amount: string; daily: string };
+  received: { count: number; amount: string };
+  uniqueRecipients: number;
+  uniqueSenders: number;
+  top1RecipientShare: number | null;
+  top5RecipientShare: number | null;
+  topRecipientId: string | null;
+  reciprocalShare: number | null;
+  daysAllDailyToOne: number;
+  daysAllDailyToOneRecipientId: string | null;
+  standingOrders: { paying: number; receiving: number };
+  standingPayments: { sent: number; received: number };
+  inPersonCount: number;
+  inPersonCounterparties: number;
+  humanTagsReceived: number;
+  uniqueTaggers: number;
+  humanTagsGiven: number;
+  timedSends: number;
+  /** Payments they signed, per hour of the week in UTC; index 0 is Sunday 00:00. */
+  hourOfWeek: number[];
+  sendTimeSpreadMinutes: number | null;
+  shareWithin10MinOfMint: number | null;
+  unusedDailyShare: number | null;
+  distinctSpaces: number;
+  topSpaceShare: number | null;
+  cities: number;
+  panels: number;
+  reviewers: InsightReview[];
+  vouchesReceived: number;
+  vouchesGiven: number;
+  flags: InsightFlag[];
+}
+
+export interface InsightOverlap {
+  count: number;
+  overlapRatio: number | null;
+  aCount: number;
+  bCount: number;
+  top: Array<{ accountId: string; a: string; b: string }>;
+}
+
+export interface PairInsights {
+  a: InsightAccount;
+  b: InsightAccount;
+  asOf: InsightAsOf;
+  aToB: { count: number; amount: string };
+  bToA: { count: number; amount: string };
+  shareOfOutflow: { a: number | null; b: number | null };
+  sharedRecipients: InsightOverlap;
+  sharedSenders: InsightOverlap;
+  sharedReviewers: string[];
+  sharedVouchers: string[];
+  vouchEachOther: boolean;
+  sharedEvidenceFile: number;
+  sharedSpaces: number;
+  sameSpaceSameDay: number;
+  createdGapSeconds: number;
+  timedSends: { a: number; b: number };
+  hourOfWeekCorrelation: number | null;
+  nearSimultaneous: number;
+  expectedNearSimultaneous: number;
+  seenApart: number;
+  seenTogether: number;
+}
+
+export interface RingFeeder {
+  accountId: string;
+  createdAt: number;
+  ageDays: number;
+  percentHuman: number;
+  recipients: number;
+  reviewers: string[];
+  dailySpent: string;
+  sentToCollector: string;
+  shareToCollector: number;
+}
+
+export interface RingInsights {
+  collector: InsightAccount;
+  asOf: InsightAsOf;
+  inflow: { count: number; amount: string };
+  feeders: RingFeeder[];
+  feederCount: number;
+  feederShareOfInflow: number | null;
+  feedersShareReviewer: Array<{ accountId: string; feeders: number }>;
+  feedersCreatedWithinHours: number | null;
+}
+
+export type LeadSignalName =
+  | 'directTransfer'
+  | 'sharedRecipients'
+  | 'sharedReviewers'
+  | 'createdClose'
+  | 'vouchEachOther'
+  | 'sharedVouchers'
+  | 'sharedEvidenceFile'
+  | 'sameSpaceSameDay'
+  | 'nearSimultaneous'
+  | 'sameWeeklyPattern'
+  | 'seenTogether';
+
+export interface LeadSignal {
+  signal: LeadSignalName;
+  value: number;
+  ratio?: number;
+  expected?: number;
+}
+
+export interface PairLead {
+  a: string;
+  b: string;
+  signals: LeadSignal[];
+  signalCount: number;
+  seenApart: number;
+}
+
+export interface RingLead {
+  collectorId: string;
+  feederCount: number;
+  feederIds: string[];
+}
+
+export interface InsightLeads {
+  asOf: InsightAsOf;
+  pairs: PairLead[];
+  pairLeadCount: number;
+  rings: RingLead[];
+  looked: { candidatePairs: number; popularRecipients: number; truncated: boolean };
+}
+
 export interface Account {
   id: string;
   type: string;
@@ -761,6 +941,16 @@ export const api = {
       `/accounts${qs ? `?${qs}` : ''}`,
     );
   },
+
+  // Life-fingerprint reports (public reads, like getAccount).
+  getAccountInsights: (id: string, days: InsightDays = 90) =>
+    request<ApiResponse<AccountInsights>>('GET', `/insights/accounts/${id}?days=${days}`),
+  getPairInsights: (a: string, b: string, days: InsightDays = 90) =>
+    request<ApiResponse<PairInsights>>('GET', `/insights/pairs/${a}/${b}?days=${days}`),
+  getRingInsights: (id: string, days: InsightDays = 90) =>
+    request<ApiResponse<RingInsights>>('GET', `/insights/rings/${id}?days=${days}`),
+  getLeads: (days: InsightDays = 90) =>
+    request<ApiResponse<InsightLeads>>('GET', `/insights/leads?days=${days}`),
 
   // The account's transaction_log (every balance change, newest first).
   // Powers the Income page. Paginated.

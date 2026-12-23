@@ -20,6 +20,7 @@ import { founderRoutes } from './routes/founder.js';
 import { evidenceRoutes, EVIDENCE_OPEN_CORS_PREFIX } from './routes/evidence.js';
 import type { EvidenceHostConfig } from '../verification/evidence-host.js';
 import { governanceRoutes, type ParamChangeBroadcaster } from './routes/governance.js';
+import { insightsRoutes } from './routes/insights.js';
 import { rateLimitMiddleware } from './middleware/rateLimit.js';
 import { requestIdMiddleware } from './middleware/requestId.js';
 import { errorHandler } from './middleware/errorHandler.js';
@@ -365,6 +366,8 @@ export function createApp(db: DatabaseSync, opts: CreateAppOptions = {}) {
   app.use('/api/v1/node', seatRoutes(opts.seat, isDirectLocalRequest));
   app.use('/api/v1/tags', tagRoutes(db, opts.taggingOpBroadcaster));
   app.use('/api/v1/governance', governanceRoutes(db, opts.paramChangeBroadcaster));
+  // Life-fingerprint reports for miners: read-only, computed from the chain on demand.
+  app.use('/api/v1/insights', insightsRoutes(db));
   app.use(
     '/api/v1/founder',
     founderRoutes(db, { validatorKeyDir: opts.validatorKeyDir ?? process.env.AE_VALIDATOR_KEY_DIR }),

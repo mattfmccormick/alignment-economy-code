@@ -138,6 +138,10 @@ const ENDPOINTS: Endpoint[] = [
   { method: 'get', path: '/accounts/{id}/ledger', summary: 'Get an account audit trail', auth: false },
   { method: 'get', path: '/court/cases', summary: 'Every court case, a page at a time (query: status all|open|closed, page, limit up to 200). data is the list; meta has total, page, limit and counts per status', auth: false },
   { method: 'get', path: '/court/cases/{id}', summary: 'Get a court case', auth: false },
+  { method: 'get', path: '/insights/accounts/{id}', summary: 'Life-fingerprint report of one account over the last 30, 90 or 180 days (query: days, default 90), computed from the chain as of the newest block. Read only; a reason to look, never a judgment', auth: false },
+  { method: 'get', path: '/insights/pairs/{a}/{b}', summary: 'Everything two accounts have in common over the window (query: days 30|90|180): money between them, shared recipients and reviewers, timing, seen apart and seen together', auth: false },
+  { method: 'get', path: '/insights/rings/{id}', summary: 'The accounts that send most of their daily points to this one (feeders) over the window (query: days 30|90|180)', auth: false },
+  { method: 'get', path: '/insights/leads', summary: 'Pairs and rings worth a look, ranked by how many signals they trip, each signal with its number (query: days 30|90|180). A lead never changes a score or pauses an account', auth: false },
   { method: 'get', path: '/evidence/uploads/mine', summary: 'List my verification photos and video on this node (owner only)', auth: true },
   { method: 'get', path: '/evidence/panels/{panelId}/files/{hash}', summary: 'Fetch one evidence file of an open review (applicant or active miner)', auth: true },
 

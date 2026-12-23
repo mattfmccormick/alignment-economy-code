@@ -8,6 +8,9 @@ import Dashboard from './pages/Dashboard';
 import Verify from './pages/Verify';
 import Court from './pages/Court';
 import Accounts from './pages/Accounts';
+import AccountReport from './pages/AccountReport';
+import Compare from './pages/Compare';
+import Leads from './pages/Leads';
 import CaseDetail from './pages/CaseDetail';
 import Income from './pages/Income';
 import Settings from './pages/Settings';
@@ -39,6 +42,10 @@ export default function App() {
         <Route path="/court" element={<Court />} />
         <Route path="/court/:id" element={<CaseDetail />} />
         <Route path="/accounts" element={<Accounts />} />
+        <Route path="/accounts/:id/report" element={<AccountReport />} />
+        <Route path="/compare/:a" element={<Compare />} />
+        <Route path="/compare/:a/:b" element={<Compare />} />
+        <Route path="/leads" element={<Leads />} />
         <Route path="/income" element={<Income />} />
         <Route path="/settings" element={<Settings />} />
         {/* Vouch, Audit and Network were removed: vouching belongs to people in
