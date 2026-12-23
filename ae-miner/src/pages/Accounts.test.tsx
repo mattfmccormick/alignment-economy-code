@@ -99,6 +99,12 @@ describe('All Accounts page', () => {
     expect(challenge.getAttribute('href')).toBe(`/court?challenge=${'b'.repeat(40)}`);
     for (const r of [mine, gone, onTrial]) expect(within(r).queryByRole('link', { name: 'Challenge in court' })).toBeNull();
 
+    // Every row, yours included, opens the account's report.
+    for (const r of rows) {
+      const id = within(r).getAllByText(/^[0-9a-f]{40}$/)[0].textContent;
+      expect(within(r).getByRole('link', { name: 'Report' }).getAttribute('href')).toBe(`/accounts/${id}/report`);
+    }
+
     // Each filter button carries its count.
     expect(await screen.findByRole('button', { name: /Not verified\s*1/ })).toBeTruthy();
     expect(screen.getByText('Showing 4 of 4 accounts')).toBeTruthy();

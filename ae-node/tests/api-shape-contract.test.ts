@@ -152,4 +152,30 @@ describe('API shape contract (frontend type drift guard)', () => {
     assertShape(body.data.points[0], { day: 'number', date: 'string', percentOfEconomy: 'number' }, 'sharePoint');
     assert.match(body.data.points[0].date, /^\d{4}-\d{2}-\d{2}$/, 'date is YYYY-MM-DD');
   });
+
+  // The miner Report, Compare and Leads pages (ae-miner/src/lib/api.ts
+  // AccountInsights, InsightLeads). Points are base-unit strings; shares are
+  // numbers or null when there is nothing to divide.
+  it('GET /insights/accounts/:id and /insights/leads: the fields the miner report pages read', async () => {
+    const report = await getJson(`/insights/accounts/${account.account.id}`);
+    assert.equal(report.success, true);
+    assertShape(report.data, {
+      account: 'object', asOf: 'object', ageDays: 'number', activeDays: 'number', sent: 'object', received: 'object',
+      uniqueRecipients: 'number', uniqueSenders: 'number', daysAllDailyToOne: 'number', standingOrders: 'object',
+      standingPayments: 'object', inPersonCount: 'number', inPersonCounterparties: 'number', humanTagsReceived: 'number',
+      uniqueTaggers: 'number', humanTagsGiven: 'number', timedSends: 'number', hourOfWeek: 'array', distinctSpaces: 'number',
+      cities: 'number', panels: 'number', reviewers: 'array', vouchesReceived: 'number', vouchesGiven: 'number', flags: 'array',
+    }, 'accountInsights');
+    for (const nullable of ['lastActivityAt', 'top1RecipientShare', 'top5RecipientShare', 'topRecipientId', 'reciprocalShare',
+      'daysAllDailyToOneRecipientId', 'sendTimeSpreadMinutes', 'shareWithin10MinOfMint', 'unusedDailyShare', 'topSpaceShare']) {
+      assert.ok(nullable in report.data, `accountInsights: missing key "${nullable}"`);
+    }
+    assertShape(report.data.sent, { count: 'number', amount: 'string', daily: 'string' }, 'accountInsights.sent');
+    assertShape(report.data.asOf, { height: 'number', timestamp: 'number', days: 'number', from: 'number', to: 'number' }, 'asOf');
+    assert.equal(report.data.hourOfWeek.length, 168);
+
+    const leads = await getJson('/insights/leads?days=30');
+    assertShape(leads.data, { asOf: 'object', pairs: 'array', pairLeadCount: 'number', rings: 'array', looked: 'object' }, 'leads');
+    assertShape(leads.data.looked, { candidatePairs: 'number', popularRecipients: 'number', truncated: 'boolean' }, 'leads.looked');
+  });
 });
