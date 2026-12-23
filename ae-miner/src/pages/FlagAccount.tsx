@@ -116,7 +116,7 @@ export default function FlagAccount() {
             while it is open, the deposit goes to that account. If no re-check passes within {status?.settings.respondDays ?? 30} days, you get it
             back, and you may earn a finder&apos;s share on top.
           </p>
-          {kind === 'pair' && <p className="text-sm text-muted">The newer of the two accounts is paused. Either one can ask for a pair check. If the newer one comes and the older one never does, the older one is paused instead.</p>}
+          {kind === 'pair' && <p className="text-sm text-muted">Both accounts need a passing score. The newer one is paused first. Either one can ask for a pair check: an account that comes is free, one that does not come is paused, and two that come but not at the same moment are both paused.</p>}
           {earned !== null && <p className="text-xs text-muted">Your earned points now: {displayPoints(earned)}</p>}
           {short && <p className="text-sm text-red">You need at least {displayPoints(deposit!)} earned points to flag an account.</p>}
         </section>

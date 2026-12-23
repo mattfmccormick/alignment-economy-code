@@ -17,8 +17,8 @@ export function FlagBanner() {
   const { active, status } = useHumanStatus();
   const { account, refresh } = useHumanAccount(wallet?.accountId ?? null, active);
   const me = wallet?.accountId ?? null;
-  // The flag that pauses this account, or a live same-person flag naming it as the older account.
-  const flag = account?.paused ?? account?.flags.find((f) => f.kind === 'pair' && f.otherId === me && isLive(f)) ?? null;
+  // The flag that pauses this account, or a live same-person flag naming it (which may pause it later).
+  const flag = account?.paused ?? account?.flags.find((f) => f.kind === 'pair' && (f.otherId === me || f.targetId === me) && isLive(f)) ?? null;
   const [detail, setDetail] = useState<FlagDetail | null>(null);
   const flagId = flag?.id ?? null;
 

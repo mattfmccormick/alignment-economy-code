@@ -8,7 +8,16 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { humanOpTimeProblem, type HumanOperation } from './operations.js';
 import { humanRulesActive, markHumanRulesSince } from './rules.js';
-import { applyFlagOpen, applyFlagWithdraw, applyRecheckRequest, flagOpenProblem, flagWithdrawProblem, recheckRequestProblem, sweepFlags } from './flags.js';
+import {
+  applyFlagOpen,
+  applyFlagWithdraw,
+  applyRecheckRequest,
+  finishPairCheck,
+  flagOpenProblem,
+  flagWithdrawProblem,
+  recheckRequestProblem,
+  sweepFlags,
+} from './flags.js';
 import { applyMeeting, meetingProblem } from './meetings.js';
 import { applyCanaryCommit, applyCanaryReveal, canaryCommitProblem, canaryRevealProblem, expireCanaries } from './canary.js';
 import { applySameOwnerProof, sameOwnerProblem } from './same-owner.js';
@@ -88,9 +97,10 @@ function onSeatEvents(db: DatabaseSync, events: SeatEvents, ts: number): string[
       db.prepare("UPDATE verification_panels SET target_reviews = ? WHERE id = ? AND status IN ('pending', 'in_progress')").run(s.size, s.subject);
     }
   }
+  for (const checkId of events.pairsOver) finishPairCheck(db, checkId, ts);
   for (const d of events.exhausted) {
     if (d.kind === 'pair') {
-      // One side has nobody left: the pair check is over without a result.
+      // Nobody could be drawn for one side: the pair check is over without a result.
       for (const other of pairDraws(db, pairCheckOf(d.subject)!)) if (other.status !== 'closed') closeDraw(db, other.subject, ts);
       continue;
     }

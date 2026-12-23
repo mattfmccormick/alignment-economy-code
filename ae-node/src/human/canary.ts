@@ -104,7 +104,7 @@ export function applyCanaryReveal(db: DatabaseSync, op: CanaryReveal, ts: number
       .prepare(
         `SELECT mt.id, mt.miner_account_id FROM meetings mt JOIN review_draws d ON d.subject = mt.subject
            JOIN flags f ON f.id = d.flag_id
-          WHERE d.kind = 'pair' AND mt.met_at >= ?
+          WHERE d.kind = 'pair' AND d.opened_at >= ?
             AND ((f.target_id = ? AND f.other_id = ?) OR (f.target_id = ? AND f.other_id = ?))
           ORDER BY mt.id`,
       )
@@ -116,7 +116,7 @@ export function applyCanaryReveal(db: DatabaseSync, op: CanaryReveal, ts: number
       .prepare(
         `SELECT pr.id, pr.score, m.account_id FROM panel_reviews pr JOIN verification_panels p ON p.id = pr.panel_id
            JOIN miners m ON m.id = pr.miner_id
-          WHERE p.account_id = ? AND pr.submitted_at >= ? ORDER BY pr.id`,
+          WHERE p.account_id = ? AND p.created_at >= ? ORDER BY pr.id`,
       )
       .all(op.subjectId, since) as Array<{ id: string; score: number; account_id: string }>;
     for (const r of reviews) {

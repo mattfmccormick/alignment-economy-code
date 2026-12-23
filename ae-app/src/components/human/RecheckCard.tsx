@@ -10,6 +10,7 @@ import { reasonText, sendRecheckRequest, SENT_TEXT } from '../../lib/human';
 import {
   DRAW_DELAY_TEXT,
   checkRunning,
+  pausedIds,
   retryAt,
   whenText,
   type Flag,
@@ -42,7 +43,10 @@ export function RecheckCard({
   if (!wallet) return null;
   const me = wallet.accountId;
   const pair = flag.kind === 'pair';
-  const paused = flag.targetId === me;
+  const paused = pausedIds(flag).includes(me);
+  // For a pair flag, the other account it names.
+  const partner = flag.targetId === me ? flag.otherId ?? '' : flag.targetId;
+  const partnerPaused = pausedIds(flag).includes(partner);
   const now = nowSec();
   const running = checkRunning(detail);
   const drawing = (detail?.checks ?? []).some((c) => c !== null && c.draw.status === 'drawing');
@@ -76,7 +80,7 @@ export function RecheckCard({
       {paused ? (
         <p className="text-xs text-gray-300">
           {pair ? (
-            <>Someone flagged this account as a second account of the same person as account <NameText id={flag.otherId ?? ''} />. </>
+            <>Someone flagged this account and account <NameText id={partner} /> as one person with two accounts. </>
           ) : (
             <>Someone flagged this account, saying it may not be a real, unique person. </>
           )}
@@ -84,9 +88,9 @@ export function RecheckCard({
         </p>
       ) : (
         <p className="text-xs text-gray-300">
-          Someone says this account and account <NameText id={flag.targetId} /> belong to one person. That account&apos;s daily points are
-          paused, not yours. Either account can ask for a pair check. If that account comes to one and yours never does by{' '}
-          {whenText(flag.respondBy)}, yours is paused instead.
+          Someone says this account and account <NameText id={partner} /> belong to one person.{' '}
+          {partnerPaused ? 'That account\'s daily points are paused, not yours. ' : ''}Either account can ask for a pair check. If one is
+          drawn and that account comes but yours does not, yours are paused.
         </p>
       )}
 
@@ -94,8 +98,9 @@ export function RecheckCard({
         <p className="text-xs text-gray-400">
           In a pair check the network picks two different miners, one for each account, {DRAW_DELAY_TEXT} after you ask. Each
           account&apos;s owner meets their miner in person within {seatHours} hours, and the two meetings must be signed within{' '}
-          {settings.sameMomentSeconds} seconds of each other, so two people have to be in two places at once. When your miner shows you a
-          meeting code, open <Link to="/meeting" className="text-teal">Confirm a meeting</Link>.
+          {settings.sameMomentSeconds} seconds of each other, so two people have to be in two places at once. If they are not, the
+          account that came is free and one that did not come is paused; two that came, but not together, are both paused. When your
+          miner shows you a meeting code, open <Link to="/meeting" className="text-teal">Confirm a meeting</Link>.
         </p>
       ) : (
         <p className="text-xs text-gray-400">
@@ -107,7 +112,8 @@ export function RecheckCard({
 
       {flag.status === 'open' && !tooLate && (
         <p className="text-xs text-white">
-          Ask by {whenText(flag.respondBy)}. If none passes by then, the pause stays and the person who flagged you gets their deposit back.
+          {mustWait ? `The next check can be asked for after ${whenText(retry!)}. ` : ''}Ask by {whenText(flag.respondBy)}. If none passes by
+          then, the pause stays and the person who flagged you gets their deposit back.
         </p>
       )}
       {flag.status === 'failed' && (

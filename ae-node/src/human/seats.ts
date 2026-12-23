@@ -14,22 +14,31 @@
 // miners until a friendly one came up; and a seat nobody met is released, not
 // missed, since the miner may not be at fault.
 //
-// Draws are made at the start of a block (drawReadyChecks, before any of its
-// operations), from the state the previous block left: once a seed is known
-// nothing in the same block can change who is drawn or take the request back.
+// Who may be drawn is fixed when the check is asked for (openDraw writes the
+// pool, draw_pool), before anyone can know the seed. The draw itself, at the
+// start of a block (drawReadyChecks, before any of its operations), only puts
+// the pool in seed order and drops miners whose account or miner closed since.
+// So nothing a block does once the seed is known (the block that completes it
+// can be made by someone who knows it) changes who is drawn: no vouch, score,
+// flag or missed seat, and a draw that waits for a later block (more than
+// MAX_DRAWS_PER_BLOCK ready at once) is drawn from the same pool.
 //
-// Eligible: an active miner on an active individual account at or above the
-// pass mark, whose own flag has not failed, who took part lately (a computer
-// on duty, a score or a meeting in the last 30 days, or joined as a miner in
-// that time), who missed no seat in the last 7 days, and is not the person
-// checked, someone who vouches for them, the flagger or someone who vouches for
-// the flagger, or (on a re-check of a passing score) a reviewer of the review
-// that set it. Only vouches others made count: a vouch is one-sided and needs
-// no consent, so counting the vouches the person made would let them strike any
-// miner from their own draw. An open flag does not take a miner out of other
-// people's draws (only a failed one does), or flagging every miner would leave
-// nobody to review anyone. Fewer eligible than the panel size: everyone
-// eligible sits.
+// In the pool: an active miner on an active individual account at or above
+// STAY_PERCENT_HUMAN (50, the score that keeps a computer on duty; not the
+// pass mark, which a vote can raise above what faded scores keep: then nobody
+// could review anyone back up), not paused by a failed flag, who took part
+// lately (a computer on duty, a score or a meeting in the last 30 days, or
+// joined as a miner in that time), who missed no seat in the last 7 days, and
+// is not the person checked, the flagger or an account the flag names. Sitting
+// only when nobody else is left: those who vouch for the person or for an
+// account the flag names, and (on a re-check of a passing score) the reviewers
+// of the review that set it. Only vouches others made count: a vouch is
+// one-sided and needs no consent, so counting the vouches the person made would
+// let them push any miner back in their own draw; and not the flagger's
+// vouchers, or a friendly flagger whom honest miners vouch for would push them
+// back. An open flag does not take a miner out of other people's draws (only a
+// failed one does), or flagging every miner would leave nobody to review
+// anyone. Fewer eligible than the panel size: everyone eligible sits.
 //
 // Every value here comes from chain state and block timestamps.
 
@@ -38,9 +47,10 @@ import { getNumberParam } from '../config/params.js';
 import { sha256 } from '../core/crypto.js';
 import { blockStore } from '../core/block.js';
 import { blockSeed } from '../core/consensus/block-vrf.js';
-import { ELECTORATE_WINDOW_BLOCKS } from '../core/consensus/seats.js';
+import { ELECTORATE_WINDOW_BLOCKS, STAY_PERCENT_HUMAN } from '../core/consensus/seats.js';
 import { JURY_SEED_BLOCKS } from '../court/case-apply.js';
 import { jurySeedEnd, panelConflicts } from '../court/jury.js';
+import { contained } from './contain.js';
 import { DAY_SEC } from './rules.js';
 
 export type DrawKind = 'review' | 'recheck' | 'pair';
@@ -118,10 +128,15 @@ export function seatsOf(db: DatabaseSync, subject: string): SeatRow[] {
   return (db.prepare('SELECT * FROM review_seats WHERE subject = ? ORDER BY seat').all(subject) as Array<Record<string, unknown>>).map(toSeat);
 }
 
+/** SQL true when account column `col` is paused by a failed flag. */
+const pausedByFailedFlag = (col: string): string =>
+  `EXISTS (SELECT 1 FROM flags f WHERE f.status = 'failed'
+    AND ((f.target_id = ${col} AND f.target_paused = 1) OR (f.other_id = ${col} AND f.other_paused = 1)))`;
+
 /**
  * The seat `accountId` holds on `subject` and may act in at `atSec`, or null:
  * seated, before its deadline, and the miner still active on an open account
- * at or above the pass mark whose own flag has not failed.
+ * at or above STAY_PERCENT_HUMAN that no failed flag pauses.
  */
 export function liveSeat(db: DatabaseSync, subject: string, accountId: string, atSec: number): SeatRow | null {
   const r = db
@@ -129,13 +144,16 @@ export function liveSeat(db: DatabaseSync, subject: string, accountId: string, a
       `SELECT s.* FROM review_seats s JOIN miners m ON m.id = s.miner_id JOIN accounts a ON a.id = s.account_id
         WHERE s.subject = ? AND s.account_id = ? AND s.status = 'seated' AND s.deadline >= ?
           AND m.is_active = 1 AND a.is_active = 1 AND a.percent_human >= ?
-          AND NOT EXISTS (SELECT 1 FROM flags f WHERE f.target_id = a.id AND f.status = 'failed')`,
+          AND NOT ${pausedByFailedFlag('a.id')}`,
     )
-    .get(subject, accountId, atSec, getNumberParam(db, 'flag.pass_mark')) as Record<string, unknown> | undefined;
+    .get(subject, accountId, atSec, STAY_PERCENT_HUMAN) as Record<string, unknown> | undefined;
   return r ? toSeat(r) : null;
 }
 
-/** Open a draw for a check. The miners are drawn JURY_SEED_BLOCKS blocks later (drawReadyChecks). */
+/**
+ * Open a draw for a check, and fix its pool (see the top of this file). The
+ * miners are drawn JURY_SEED_BLOCKS blocks later (drawReadyChecks).
+ */
 export function openDraw(
   db: DatabaseSync,
   d: { subject: string; kind: DrawKind; accountId: string; flagId: string | null; seatHours: number },
@@ -146,6 +164,10 @@ export function openDraw(
     `INSERT INTO review_draws (subject, kind, account_id, flag_id, seed_height, opened_at, seat_hours, size, drawn_at, drawn_height, status)
      VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, 'drawing')`,
   ).run(d.subject, d.kind, d.accountId, d.flagId, height + JURY_SEED_BLOCKS, ts, d.seatHours);
+  const draw = getDraw(db, d.subject)!;
+  const soft = softExclusions(db, draw);
+  const ins = db.prepare('INSERT INTO draw_pool (subject, account_id, miner_id, soft) VALUES (?, ?, ?, ?)');
+  for (const r of eligibleReviewers(db, hardExclusions(db, draw), ts, height, ts)) ins.run(d.subject, r.accountId, r.minerId, soft.has(r.accountId) ? 1 : 0);
 }
 
 /** The seed of a draw (court/jury.ts jurySeed, with its own label), or null while its blocks are not all there. */
@@ -210,7 +232,7 @@ export function eligibleReviewers(db: DatabaseSync, excluded: ReadonlySet<string
       `SELECT m.id AS miner_id, a.id AS account_id FROM miners m JOIN accounts a ON a.id = m.account_id
         WHERE m.is_active = 1 AND a.is_active = 1 AND a.type = 'individual' AND a.percent_human >= ?
           AND m.registered_at <= ?
-          AND NOT EXISTS (SELECT 1 FROM flags f WHERE f.target_id = a.id AND f.status = 'failed')
+          AND NOT ${pausedByFailedFlag('a.id')}
           AND NOT EXISTS (SELECT 1 FROM review_seats s WHERE s.account_id = a.id AND s.status = 'missed' AND s.closed_at >= ?)
           AND (m.registered_at >= ?
             OR EXISTS (SELECT 1 FROM validators v WHERE v.account_id = a.id
@@ -220,7 +242,7 @@ export function eligibleReviewers(db: DatabaseSync, excluded: ReadonlySet<string
         ORDER BY a.id`,
     )
     .all(
-      getNumberParam(db, 'flag.pass_mark'),
+      STAY_PERCENT_HUMAN,
       openedAt,
       now - MISSED_SEAT_REST_DAYS * DAY_SEC,
       since,
@@ -242,19 +264,21 @@ function hardExclusions(db: DatabaseSync, draw: DrawRow): Set<string> {
 
 /**
  * Who sits only when nobody else is left: those who vouch for the person
- * checked or for an account the flag names, and on a re-check of a passing
- * score the reviewers of the review that set it (a re-check of a failing one
- * keeps them: a friend's flag after a bad review must not buy a panel without
- * the miners who scored low). Taken out for good, they would leave a network
- * of a few miners with nobody to draw, and the flag could only fail.
+ * checked or for an account the flag names (not the flagger's: see the top of
+ * this file), and on a re-check of a passing score the reviewers of the review
+ * that set it (a re-check of a failing one keeps them: a friend's flag after a
+ * bad review must not buy a panel without the miners who scored low). Taken
+ * out for good, they would leave a network of a few miners with nobody to
+ * draw, and the flag could only fail.
  */
 function softExclusions(db: DatabaseSync, draw: DrawRow): Set<string> {
   const out = new Set<string>(vouchersOf(db, draw.accountId));
   if (draw.kind === 'recheck' && lastReviewPassed(db, draw.accountId)) for (const a of panelConflicts(db, draw.accountId)) out.add(a);
-  for (const a of flagAccounts(db, draw)) for (const v of vouchersOf(db, a)) out.add(v);
+  for (const a of flagAccounts(db, draw).slice(1)) for (const v of vouchersOf(db, a)) out.add(v);
   return out;
 }
 
+/** The flagger, then the accounts the flag names. */
 function flagAccounts(db: DatabaseSync, draw: DrawRow): string[] {
   if (draw.flagId === null) return [];
   const f = db.prepare('SELECT flagger_id, target_id, other_id FROM flags WHERE id = ?').get(draw.flagId) as
@@ -263,15 +287,26 @@ function flagAccounts(db: DatabaseSync, draw: DrawRow): string[] {
   return f ? [f.flagger_id, f.target_id, ...(f.other_id === null ? [] : [f.other_id])] : [];
 }
 
-/** The draw order for `draws` (one check, or the two sides of a pair check): the pool by seed, the soft exclusions last. */
-function drawOrder(db: DatabaseSync, draws: DrawRow[], seed: string, now: number, height: number): Reviewer[] {
-  const hard = new Set<string>();
+/**
+ * The draw order for `draws` (one check, or the two sides of a pair check):
+ * the pool fixed when it was asked for (in every side's pool, for a pair), less
+ * miners or accounts closed since, by seed; the soft ones last.
+ */
+function drawOrder(db: DatabaseSync, draws: DrawRow[], seed: string): Reviewer[] {
+  const pools = draws.map(
+    (d) =>
+      db
+        .prepare(
+          `SELECT p.account_id, p.miner_id, p.soft FROM draw_pool p JOIN miners m ON m.id = p.miner_id JOIN accounts a ON a.id = p.account_id
+            WHERE p.subject = ? AND m.is_active = 1 AND a.is_active = 1 ORDER BY p.account_id`,
+        )
+        .all(d.subject) as Array<{ account_id: string; miner_id: string; soft: number }>,
+  );
   const soft = new Set<string>();
-  for (const d of draws) {
-    for (const a of hardExclusions(db, d)) hard.add(a);
-    for (const a of softExclusions(db, d)) soft.add(a);
-  }
-  const pool = eligibleReviewers(db, hard, now, height, Math.min(...draws.map((d) => d.openedAt)));
+  for (const pool of pools) for (const r of pool) if (Number(r.soft) === 1) soft.add(r.account_id);
+  const pool = pools[0]
+    .filter((r) => pools.every((p) => p.some((x) => x.account_id === r.account_id)))
+    .map((r) => ({ accountId: r.account_id, minerId: r.miner_id }));
   return [...ordered(pool.filter((r) => !soft.has(r.accountId)), seed), ...ordered(pool.filter((r) => soft.has(r.accountId)), seed)];
 }
 
@@ -294,6 +329,8 @@ export interface SeatEvents {
   sized: Array<{ subject: string; size: number }>;
   /** Draws that ended with no seat left to fill (size 0: nobody could be drawn at all). */
   exhausted: DrawRow[];
+  /** Pair checks with no seat left to act on either side (flags.ts finishPairCheck). */
+  pairsOver: string[];
 }
 
 function seatDrawn(db: DatabaseSync, subject: string, picks: Reviewer[], size: number, hours: number, now: number): void {
@@ -308,10 +345,11 @@ function markDrawn(db: DatabaseSync, subject: string, size: number, now: number,
   db.prepare("UPDATE review_draws SET status = 'open', size = ?, drawn_at = ?, drawn_height = ? WHERE subject = ?").run(size, now, height, subject);
 }
 
-/** Close a draw: every seat still waiting or seated is released. */
+/** Close a draw: every seat still waiting or seated is released, and its pool goes. */
 export function closeDraw(db: DatabaseSync, subject: string, now: number): void {
   db.prepare("UPDATE review_seats SET status = 'released', closed_at = ? WHERE subject = ? AND status IN ('waiting', 'seated')").run(now, subject);
   db.prepare("UPDATE review_draws SET status = 'closed' WHERE subject = ?").run(subject);
+  db.prepare('DELETE FROM draw_pool WHERE subject = ?').run(subject);
 }
 
 /** Mark a seat as having acted. */
@@ -354,7 +392,7 @@ function drawPair(db: DatabaseSync, first: DrawRow, now: number, height: number,
   }
   const seed = drawSeed(db, first.seedHeight, `pair:${checkId}`);
   if (seed === null) return false;
-  const order = drawOrder(db, draws, seed, now, height);
+  const order = drawOrder(db, draws, seed);
   if (order.length < 2) {
     for (const d of draws) {
       markDrawn(db, d.subject, 0, now, height);
@@ -368,6 +406,7 @@ function drawPair(db: DatabaseSync, first: DrawRow, now: number, height: number,
   draws.forEach((d, side) => {
     seatDrawn(db, d.subject, [order[side]], 1, d.seatHours, now);
     markDrawn(db, d.subject, 1, now, height);
+    db.prepare('DELETE FROM draw_pool WHERE subject = ?').run(d.subject);
   });
   return true;
 }
@@ -377,7 +416,7 @@ function drawPair(db: DatabaseSync, first: DrawRow, now: number, height: number,
  * block. Runs at the start of a block, before its operations.
  */
 export function drawReadyChecks(db: DatabaseSync, now: number, height: number): SeatEvents {
-  const events: SeatEvents = { sized: [], exhausted: [] };
+  const events: SeatEvents = { sized: [], exhausted: [], pairsOver: [] };
   let budget = MAX_DRAWS_PER_BLOCK;
   const drawing = (db.prepare("SELECT * FROM review_draws WHERE status = 'drawing' ORDER BY seed_height, subject").all() as Array<Record<string, unknown>>).map(
     toDraw,
@@ -388,33 +427,47 @@ export function drawReadyChecks(db: DatabaseSync, now: number, height: number): 
     const ready = drawReadyAfter(db, d.seedHeight);
     if (ready === null || height <= ready) continue;
     if (d.kind === 'pair') {
-      if (drawPair(db, d, now, height, events)) budget--;
+      // Its own savepoint (human/contain.ts): one that throws undoes only itself.
+      const mine: SeatEvents = { sized: [], exhausted: [], pairsOver: [] };
+      let drew = false;
+      const ok = contained(db, `the draw for ${d.subject}`, () => {
+        drew = drawPair(db, d, now, height, mine);
+      });
+      if (ok) {
+        events.exhausted.push(...mine.exhausted);
+      }
+      if (drew) budget--;
       continue;
     }
     const seed = drawSeed(db, d.seedHeight, d.subject);
     if (seed === null) continue;
     budget--;
-    const order = drawOrder(db, [d], seed, now, height);
-    const size = Math.min(getNumberParam(db, 'mining.panel_size'), order.length);
-    markDrawn(db, d.subject, size, now, height);
-    events.sized.push({ subject: d.subject, size });
-    if (size === 0) {
-      closeDraw(db, d.subject, now);
-      events.exhausted.push({ ...d, size: 0, status: 'closed' });
-      continue;
-    }
-    seatDrawn(db, d.subject, order.slice(0, size + ALTERNATES), size, d.seatHours, now);
+    contained(db, `the draw for ${d.subject}`, () => {
+      const order = drawOrder(db, [d], seed);
+      const size = Math.min(getNumberParam(db, 'mining.panel_size'), order.length);
+      markDrawn(db, d.subject, size, now, height);
+      if (size === 0) {
+        closeDraw(db, d.subject, now);
+        events.sized.push({ subject: d.subject, size });
+        events.exhausted.push({ ...d, size: 0, status: 'closed' });
+        return;
+      }
+      seatDrawn(db, d.subject, order.slice(0, size + ALTERNATES), size, d.seatHours, now);
+      db.prepare('DELETE FROM draw_pool WHERE subject = ?').run(d.subject);
+      events.sized.push({ subject: d.subject, size });
+    });
   }
   return events;
 }
 
 /**
  * Seats past their deadline: on a review the miss is recorded and the next
- * alternate sits; on a pair check the seat is released. A draw with nobody
- * seated and nobody waiting is exhausted.
+ * alternate sits; on a pair check the seat is released. A review draw with
+ * nobody seated and nobody waiting is exhausted; a pair check with no seat
+ * left on either side is over (pairsOver).
  */
 export function expireSeats(db: DatabaseSync, now: number): SeatEvents {
-  const events: SeatEvents = { sized: [], exhausted: [] };
+  const events: SeatEvents = { sized: [], exhausted: [], pairsOver: [] };
   const overdue = (db.prepare("SELECT * FROM review_seats WHERE status = 'seated' AND deadline < ? ORDER BY subject, seat").all(now) as Array<
     Record<string, unknown>
   >).map(toSeat);
@@ -437,11 +490,18 @@ export function expireSeats(db: DatabaseSync, now: number): SeatEvents {
       );
     }
   }
+  const live = (subject: string): boolean =>
+    Number((db.prepare("SELECT COUNT(*) AS c FROM review_seats WHERE subject = ? AND status IN ('seated', 'waiting')").get(subject) as { c: number }).c) > 0;
   for (const subject of [...touched].sort()) {
     const draw = getDraw(db, subject);
     if (!draw || draw.status !== 'open') continue;
-    const live = db.prepare("SELECT COUNT(*) AS c FROM review_seats WHERE subject = ? AND status IN ('seated', 'waiting')").get(subject) as { c: number };
-    if (Number(live.c) > 0) continue;
+    if (draw.kind === 'pair') {
+      const checkId = pairCheckOf(subject)!;
+      const sides = pairDraws(db, checkId);
+      if (!events.pairsOver.includes(checkId) && sides.every((s) => s.status === 'open' && !live(s.subject))) events.pairsOver.push(checkId);
+      continue;
+    }
+    if (live(subject)) continue;
     closeDraw(db, subject, now);
     events.exhausted.push(draw);
   }

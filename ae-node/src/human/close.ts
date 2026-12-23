@@ -1,10 +1,13 @@
 // Closing an account for good: a proven second account (human/same-owner.ts)
 // or a test account once its test case is revealed (human/canary.ts).
 //
-// Flags it filed end without a verdict and their deposits burn (it was a
-// second account or a test: what it locked is not its to give away); flags on
-// it end as failed, the deposit back to the flagger with no finder share
-// (nobody earns from an account its own owner closed, or from a test); a
+// Open flags it filed end without a verdict and their deposits burn (it was a
+// second account or a test: what it locked is not its to give away); flags it
+// filed that already failed stay as they are (their deposit went back when they
+// failed, and closing the flagger must not lift the pause on an account that
+// failed its check). Flags on it end as failed, the deposit back to the flagger
+// with no finder share (nobody earns from an account its own owner closed, or
+// from a test), and a same-person flag stops pausing the other account; a
 // same-person flag naming it as the other account ends without a verdict, the
 // deposit back to the flagger (that question can no longer be asked). Its reviews and draws close, its seats pass to
 // alternates, vouches to and from it end (a voucher's stake comes back), and
@@ -50,9 +53,12 @@ export function closeForGood(db: DatabaseSync, accountId: string, reason: string
   const closed: string[] = [];
   for (const f of listFlags(db, { accountId }, 1000)) {
     if (f.status !== 'open' && f.status !== 'failed') continue;
-    if (f.flaggerId === accountId) closed.push(...withdrawFlag(db, f, 'the flagging account closed', ts, height, 'burn'));
-    else if (f.targetId === accountId) closed.push(...settleFlag(db, f.id, 'failed', reason, true, ts, height, false));
-    else if (f.otherId === accountId) closed.push(...withdrawFlag(db, f, 'the other account closed', ts, height, 'return'));
+    if (f.flaggerId === accountId) {
+      if (f.status === 'open') closed.push(...withdrawFlag(db, f, 'the flagging account closed', ts, height, 'burn'));
+    } else if (f.targetId === accountId) {
+      closed.push(...settleFlag(db, f.id, 'failed', reason, true, ts, height, false));
+      db.prepare('UPDATE flags SET other_paused = 0 WHERE id = ?').run(f.id);
+    } else if (f.otherId === accountId) closed.push(...withdrawFlag(db, f, 'the other account closed', ts, height, 'return'));
   }
   for (const r of db
     .prepare("SELECT id FROM verification_panels WHERE account_id = ? AND status IN ('pending', 'in_progress') ORDER BY id")

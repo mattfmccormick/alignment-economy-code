@@ -22,7 +22,7 @@ import { getMinerByAccount } from '../../mining/registration.js';
 import { admitHumanOperation, pendingHumanOperations } from '../../human/queue.js';
 import type { HumanOperation } from '../../human/operations.js';
 import { humanRulesActive, humanRulesSince } from '../../human/rules.js';
-import { flagDeposit, getFlag, listFlags, pausingFlag, type FlagRow, type FlagStatus } from '../../human/flags.js';
+import { flagDeposit, getFlag, listFlags, nextCheckAt, pausingFlag, type FlagRow, type FlagStatus } from '../../human/flags.js';
 import { getDraw, openSeatsFor, seatsOf } from '../../human/seats.js';
 import { holdStart, nextFadeAt, renewBy } from '../../human/fade.js';
 import { canaryMakers, canaryRecord } from '../../human/canary.js';
@@ -38,8 +38,8 @@ const FLAG_STATUSES: readonly FlagStatus[] = ['open', 'passed', 'failed', 'clear
 const ID = /^[0-9a-f]{40}$/;
 const SUBJECT = /^(?:[0-9a-f]{40}|pair:[0-9a-f]{40}:[0-9a-f]{40})$/;
 
-function flagJson(f: FlagRow) {
-  return { ...f, deposit: f.deposit.toString() };
+function flagJson(db: DatabaseSync, f: FlagRow) {
+  return { ...f, deposit: f.deposit.toString(), paidToTarget: f.paidToTarget.toString(), nextCheckAt: nextCheckAt(db, f) };
 }
 
 function meetingsOf(db: DatabaseSync, subject: string) {
@@ -102,8 +102,8 @@ export function humanRoutes(db: DatabaseSync, host?: HumanHost): Router {
         success: true,
         data: {
           accountId: id,
-          paused: pause ? flagJson(pause) : null,
-          flags: listFlags(db, { accountId: id }, 100).map(flagJson),
+          paused: pause ? flagJson(db, pause) : null,
+          flags: listFlags(db, { accountId: id }, 100).map((f) => flagJson(db, f)),
           holdStart: holdStart(db, id),
           renewBy: renewBy(db, id),
           nextFadeAt: nextFadeAt(db, id),
@@ -127,7 +127,7 @@ export function humanRoutes(db: DatabaseSync, host?: HumanHost): Router {
     try {
       const status = typeof req.query.status === 'string' && (FLAG_STATUSES as readonly string[]).includes(req.query.status) ? (req.query.status as FlagStatus) : undefined;
       const accountId = typeof req.query.account === 'string' && ID.test(req.query.account) ? req.query.account : undefined;
-      res.json({ success: true, data: { flags: listFlags(db, { status, accountId }, 500).map(flagJson) }, meta: meta() });
+      res.json({ success: true, data: { flags: listFlags(db, { status, accountId }, 500).map((f) => flagJson(db, f)) }, meta: meta() });
     } catch (e) { next(e); }
   });
 
@@ -136,7 +136,7 @@ export function humanRoutes(db: DatabaseSync, host?: HumanHost): Router {
       const f = ID.test(req.params.id as string) ? getFlag(db, req.params.id as string) : null;
       if (!f) return void notFound(res, 'Flag');
       const subjects = (db.prepare('SELECT subject FROM review_draws WHERE flag_id = ? ORDER BY seed_height, subject').all(f.id) as Array<{ subject: string }>).map((r) => r.subject);
-      res.json({ success: true, data: { flag: flagJson(f), checks: subjects.map((s) => checkJson(db, s)) }, meta: meta() });
+      res.json({ success: true, data: { flag: flagJson(db, f), checks: subjects.map((s) => checkJson(db, s)) }, meta: meta() });
     } catch (e) { next(e); }
   });
 

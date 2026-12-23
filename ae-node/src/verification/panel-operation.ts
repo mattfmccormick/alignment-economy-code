@@ -490,7 +490,8 @@ function panelLaneRuleProblem(db: DatabaseSync, op: PanelOperation, atSec: numbe
       return `you withdrew a review recently; you can start a new one in about ${minutes} minute${minutes === 1 ? '' : 's'}`;
     }
     // Proof of human (human/): a flagged account's review is its re-check, and
-    // a new review waits a week after the last one finished.
+    // a new review waits a week after the last one ended, scored or run out
+    // (letting one run out must not re-roll the reviewers).
     if (humanRulesActive(db)) {
       const flag = pausingFlag(db, op.accountId);
       if (flag) {
@@ -498,10 +499,13 @@ function panelLaneRuleProblem(db: DatabaseSync, op: PanelOperation, atSec: numbe
         const problem = recheckProblem(db, flag, op.accountId, atSec);
         if (problem) return problem;
       } else {
-        const lastDone = panels.reduce((t, p) => (p.status === 'complete' && p.completedAt !== null ? Math.max(t, p.completedAt) : t), Number.NEGATIVE_INFINITY);
+        const lastDone = panels.reduce(
+          (t, p) => ((p.status === 'complete' || p.status === 'expired') && p.completedAt !== null ? Math.max(t, p.completedAt) : t),
+          Number.NEGATIVE_INFINITY,
+        );
         if (atSec < lastDone + REVIEW_RETRY_WAIT_SEC) {
           const daysLeft = Math.max(1, Math.ceil((lastDone + REVIEW_RETRY_WAIT_SEC - atSec) / 86_400));
-          return `you finished a review recently; you can ask for a new one in ${daysLeft} day${daysLeft === 1 ? '' : 's'}`;
+          return `your last review ended recently; you can ask for a new one in ${daysLeft} day${daysLeft === 1 ? '' : 's'}`;
         }
       }
     }
@@ -526,12 +530,14 @@ function panelLaneRuleProblem(db: DatabaseSync, op: PanelOperation, atSec: numbe
     if (panel.accountId !== op.accountId) return 'only the applicant can withdraw this review';
     if (!OPEN_PANEL_STATUSES.has(panel.status)) return 'this review is already closed';
     // Once the chain has drawn its reviewers, taking it back would let an
-    // applicant throw away a draw it did not like.
-    // Nor once the seed is known, drawn yet or not (the draw happens at the
-    // start of a block, before its operations).
+    // applicant throw away a draw it did not like. Nor once the seed is known,
+    // drawn yet or not (the draw happens at the start of a block, before its
+    // operations), nor in the block that may complete it (seed_height or
+    // later): whoever makes that block knows its own VRF output, so the seed,
+    // before choosing what the block carries.
     const draw = getDraw(db, op.panelId);
     const at = height ?? (db.prepare('SELECT MAX(number) AS n FROM blocks').get() as { n: number | null }).n! + 1;
-    if (draw && (draw.status !== 'drawing' || drawSeedKnownBefore(db, draw, at))) {
+    if (draw && (draw.status !== 'drawing' || at >= draw.seedHeight || drawSeedKnownBefore(db, draw, at))) {
       return 'the reviewers are drawn; this review can no longer be taken back';
     }
     return null;

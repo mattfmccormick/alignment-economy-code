@@ -36,6 +36,18 @@ export const HUMAN_TABLES = `
     status TEXT NOT NULL CHECK(status IN ('drawing', 'open', 'closed'))
   );
   CREATE INDEX IF NOT EXISTS idx_review_draws_status ON review_draws(status);
+
+  -- The miners a check may draw, fixed when it is asked for (human/seats.ts):
+  -- nothing a block does once the seed is known changes who is in it. 'soft'
+  -- ones sit only when nobody else is left. Deleted once drawn (the seats it
+  -- filled, in order, are the record) or when the draw closes.
+  CREATE TABLE IF NOT EXISTS draw_pool (
+    subject TEXT NOT NULL,
+    account_id TEXT NOT NULL,
+    miner_id TEXT NOT NULL,
+    soft INTEGER NOT NULL,
+    PRIMARY KEY (subject, account_id)
+  );
   CREATE INDEX IF NOT EXISTS idx_review_draws_account ON review_draws(account_id);
 
   CREATE TABLE IF NOT EXISTS review_seats (
@@ -59,10 +71,18 @@ export const HUMAN_TABLES = `
     id TEXT PRIMARY KEY,
     kind TEXT NOT NULL CHECK(kind IN ('single', 'pair')),
     flagger_id TEXT NOT NULL,
-    -- The account paused: the one flagged, or the newer of a pair.
+    -- The account flagged, or the newer of a pair.
     target_id TEXT NOT NULL,
     -- The older account of a pair flag; NULL for a single one.
     other_id TEXT,
+    -- Which of the two the flag pauses while it is open or failed. A single
+    -- flag pauses its target; a pair flag starts with the newer, then each
+    -- pair check that does not pass moves it (human/flags.ts finishPairCheck).
+    target_paused INTEGER NOT NULL,
+    other_paused INTEGER NOT NULL,
+    -- Points of the deposit paid to the target (a passed flag, or one taken
+    -- back): the two-key take-back counts them like a payment.
+    paid_to_target TEXT NOT NULL,
     evidence_hash TEXT NOT NULL,
     -- Locked from the flagger's earned points, rescaled by the rebase.
     deposit TEXT NOT NULL,
@@ -81,6 +101,7 @@ export const HUMAN_TABLES = `
     outcome TEXT
   );
   CREATE INDEX IF NOT EXISTS idx_flags_target ON flags(target_id, status);
+  CREATE INDEX IF NOT EXISTS idx_flags_other ON flags(other_id, status);
   CREATE INDEX IF NOT EXISTS idx_flags_flagger ON flags(flagger_id);
   CREATE INDEX IF NOT EXISTS idx_flags_status ON flags(status, respond_by);
 
@@ -208,8 +229,8 @@ export const HUMAN_CONSENSUS_TABLES: readonly StateTableSpec[] = [
   {
     table: 'flags',
     columns: [
-      'id', 'kind', 'flagger_id', 'target_id', 'other_id', 'evidence_hash', 'deposit', 'quiet', 'target_score', 'status',
-      'opened_at', 'opened_height', 'respond_by', 'settled_at', 'settled_height', 'cleared_at', 'outcome',
+      'id', 'kind', 'flagger_id', 'target_id', 'other_id', 'target_paused', 'other_paused', 'paid_to_target', 'evidence_hash', 'deposit',
+      'quiet', 'target_score', 'status', 'opened_at', 'opened_height', 'respond_by', 'settled_at', 'settled_height', 'cleared_at', 'outcome',
     ],
     orderBy: ['id'],
     ...ONCE,
@@ -270,5 +291,12 @@ export const HUMAN_CONSENSUS_TABLES: readonly StateTableSpec[] = [
     orderBy: ['key'],
     ...ONCE,
     why: 'When these rules first applied (a block timestamp): the start of every score\'s first hold.',
+  },
+  {
+    table: 'draw_pool',
+    columns: ['subject', 'account_id', 'miner_id', 'soft'],
+    orderBy: ['subject', 'account_id'],
+    ...ONCE,
+    why: 'The miners each waiting check may draw, fixed when it was asked for (human/seats.ts).',
   },
 ];

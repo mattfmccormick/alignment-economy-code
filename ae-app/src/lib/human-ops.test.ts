@@ -66,7 +66,7 @@ describe('meeting codes', () => {
     expect(codeTimeProblem(2000, 1000, MEETING_CODE_LIFETIME_SEC)).toMatch(/clock is wrong/);
   });
 
-  it('a meeting code works for 2 minutes and may be dated at most a minute ahead, inside what the network takes (3 minutes, 1 ahead)', () => {
+  it('a meeting code works for 2 minutes and may be dated at most a minute ahead, inside what the network takes (10 minutes, 5 ahead)', () => {
     expect(MEETING_CODE_LIFETIME_SEC).toBe(120);
     expect(codeTimeProblem(1000, 1120, MEETING_CODE_LIFETIME_SEC, MEETING_CLOCK_SKEW_SEC)).toBeNull();
     expect(codeTimeProblem(1000, 1121, MEETING_CODE_LIFETIME_SEC, MEETING_CLOCK_SKEW_SEC)).toMatch(/ran out/);

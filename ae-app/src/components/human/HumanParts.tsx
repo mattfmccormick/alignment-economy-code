@@ -12,6 +12,7 @@ import {
   FLAG_STATUS_TEXT,
   SEAT_STATUS_TEXT,
   dayText,
+  pausedIds,
   whenText,
   type Check,
   type Flag,
@@ -41,12 +42,12 @@ export function FlagCard({ flag }: { flag: Flag }) {
         <FlagStatusBadge status={flag.status} />
       </div>
       <div>
-        <p className="text-[11px] text-gray-500">{flag.kind === 'pair' ? 'Paused account' : 'Flagged account'}</p>
+        <p className="text-[11px] text-gray-500">{flag.kind === 'pair' ? `Newer account${pausedIds(flag).includes(flag.targetId) ? ' (paused)' : ''}` : 'Flagged account'}</p>
         <AccountName id={flag.targetId} />
       </div>
       {flag.otherId && (
         <div>
-          <p className="text-[11px] text-gray-500">Same person as</p>
+          <p className="text-[11px] text-gray-500">{`Older account${pausedIds(flag).includes(flag.otherId!) ? ' (paused)' : ''}`}</p>
           <AccountName id={flag.otherId} />
         </div>
       )}

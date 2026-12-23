@@ -7,12 +7,16 @@
 // a fresh score and starts a fresh hold. In-person payments do not slow the
 // fade yet (decision 3).
 //
-// A computer on duty never fades below STAY_PERCENT_HUMAN (50), the score it
-// needs to stay on duty. Every score set before the switch starts its hold at
-// the same moment, so without this floor every computer would drop below it at
-// the same day boundary and leave the chain with nobody to make blocks, and
-// nobody left above the pass mark to review anyone back in. The owner still
-// renews to get back above it.
+// An active miner never fades below STAY_PERCENT_HUMAN (50): the score that
+// keeps its computer on duty and keeps it in the reviewer draw. Every score set
+// before the switch starts its hold at the same moment, so without this floor
+// every computer would drop below it at the same day boundary and leave the
+// chain with nobody to make blocks, and nobody left to review anyone back in.
+// It covers every active miner, not only computers on duty at that boundary:
+// one being restarted or updated then, or a laptop asleep, would otherwise
+// fade out of the record for good. The owner still renews to get back above
+// it; a miner who never does spends daily points at half value, and a flag
+// takes one that is not a real person out.
 
 import type { DatabaseSync } from 'node:sqlite';
 import { getNumberParam } from '../config/params.js';
@@ -54,10 +58,10 @@ export function runScoreFade(db: DatabaseSync, nowSec: number): number {
   const rows = db
     .prepare(
       `SELECT a.id, a.percent_human,
-              EXISTS (SELECT 1 FROM validators v WHERE v.account_id = a.id AND v.present_since IS NOT NULL) AS on_duty
+              EXISTS (SELECT 1 FROM miners m WHERE m.account_id = a.id AND m.is_active = 1) AS miner
          FROM accounts a WHERE a.is_active = 1 AND a.type = 'individual' AND a.percent_human > 0 ORDER BY a.id`,
     )
-    .all() as Array<{ id: string; percent_human: number; on_duty: number }>;
+    .all() as Array<{ id: string; percent_human: number; miner: number }>;
   let faded = 0;
   const mark = db.prepare(
     `INSERT INTO score_fades (account_id, faded_at, score_after) VALUES (?, ?, ?)
@@ -66,7 +70,7 @@ export function runScoreFade(db: DatabaseSync, nowSec: number): number {
   for (const r of rows) {
     const due = nextFadeAt(db, r.id);
     if (due === null || nowSec < due) continue;
-    const floor = Number(r.on_duty) === 1 ? Math.min(STAY_PERCENT_HUMAN, Number(r.percent_human)) : 0;
+    const floor = Number(r.miner) === 1 ? Math.min(STAY_PERCENT_HUMAN, Number(r.percent_human)) : 0;
     const after = Math.max(floor, Number(r.percent_human) - step);
     if (after !== Number(r.percent_human)) updatePercentHuman(db, r.id, after);
     mark.run(r.id, due, after);

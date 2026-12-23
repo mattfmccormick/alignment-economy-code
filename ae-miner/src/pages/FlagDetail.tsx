@@ -8,7 +8,7 @@ import { api, ApiError, errorText } from '../lib/api';
 import { loadMinerWallet } from '../lib/keys';
 import { displayPoints } from '../lib/formatting';
 import { flagKindText, loadFlagNote, sendFlagWithdraw, sentence, SENT_TEXT } from '../lib/human';
-import { flagStatusMeaning, isLive, whenText, type FlagDetail as FlagDetailData } from '../lib/human-ops';
+import { flagStatusMeaning, isLive, pausedIds, whenText, type FlagDetail as FlagDetailData } from '../lib/human-ops';
 import { AccountLabel } from '../components/AccountLabel';
 import { CheckCard, FlagStatusBadge } from '../components/human/HumanParts';
 import { BackLink, ErrorBox, Loading } from '../components/insights/InsightParts';
@@ -93,8 +93,8 @@ export default function FlagDetail() {
       <p className="text-sm text-muted">{flagStatusMeaning(f)}</p>
 
       <section className="bg-panel border border-border rounded-lg p-4 grid gap-4 md:grid-cols-2">
-        <Row label={f.kind === 'pair' ? 'Paused account' : 'Flagged account'}><AccountLabel id={f.targetId} /></Row>
-        {f.otherId && <Row label="Said to be the same person as"><AccountLabel id={f.otherId} /></Row>}
+        <Row label={f.kind === 'pair' ? `Newer account${pausedIds(f).includes(f.targetId) ? ' (paused)' : ''}` : 'Flagged account'}><AccountLabel id={f.targetId} /></Row>
+        {f.otherId && <Row label={`Older account, said to be the same person${pausedIds(f).includes(f.otherId!) ? ' (paused)' : ''}`}><AccountLabel id={f.otherId} /></Row>}
         <Row label="Filed by"><AccountLabel id={f.flaggerId} /></Row>
         <Row label="Deposit">{displayPoints(f.deposit)} earned points</Row>
         <Row label="Opened">{whenText(f.openedAt)}</Row>

@@ -36,11 +36,14 @@ export function sameOwnerProblem(db: DatabaseSync, op: SameOwnerProof): string |
 }
 
 /**
- * What `from` paid `to`, by payment or standing order, as far as this chain's
+ * What `from` paid `to`, by payment, standing order, or a flag deposit that went
+ * to the account flagged (a flag passed or taken back), as far as this chain's
  * blocks record. Only what is in a block counts: the transactions table also
  * holds this computer's own payments still waiting for one, which differ from
- * computer to computer. A chain restarted from a continuation file starts this
- * history empty (it carries state, not history), the same on every computer.
+ * computer to computer. A chain restarted from a continuation file starts the
+ * payment history empty (it carries state, not history), the same on every
+ * computer. Supportive and ambient tag payouts to a product or space the other
+ * account owns are not counted (a known limit: at most 158.4 points a day).
  */
 function netPaid(db: DatabaseSync, from: string, to: string): bigint {
   let total = 0n;
@@ -48,9 +51,11 @@ function netPaid(db: DatabaseSync, from: string, to: string): bigint {
     .prepare(
       `SELECT net_amount FROM transactions WHERE "from" = ? AND "to" = ? AND block_number IS NOT NULL AND applied = 1
        UNION ALL
-       SELECT net_amount FROM standing_payments WHERE from_id = ? AND to_id = ?`,
+       SELECT net_amount FROM standing_payments WHERE from_id = ? AND to_id = ?
+       UNION ALL
+       SELECT paid_to_target AS net_amount FROM flags WHERE flagger_id = ? AND target_id = ? AND paid_to_target <> '0'`,
     )
-    .all(from, to, from, to) as Array<{ net_amount: string }>) {
+    .all(from, to, from, to, from, to) as Array<{ net_amount: string }>) {
     total += BigInt(r.net_amount);
   }
   return total;

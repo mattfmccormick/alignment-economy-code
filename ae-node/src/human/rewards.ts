@@ -55,9 +55,9 @@ export function payFinders(db: DatabaseSync, pool: bigint, ts: number, blockNumb
 }
 
 /**
- * A miner's lottery tickets for the block at `ts`, `height`: checks completed
- * in the window by earlier blocks (a score lands at its block's time, so
- * before `ts`; a meeting by height), capped per UTC day.
+ * A miner's lottery tickets for the block at `height`, the window ending just
+ * before `ts`: checks completed in it by earlier blocks (a score lands at its
+ * block's time, so before `ts`; a meeting by height), capped per UTC day.
  */
 export function lotteryTickets(db: DatabaseSync, miner: { id: string; accountId: string }, ts: number, height: number): number {
   const since = ts - Math.round(getNumberParam(db, 'mining.lottery_ticket_window_days')) * DAY_SEC;
@@ -76,7 +76,12 @@ export function lotteryTickets(db: DatabaseSync, miner: { id: string; accountId:
   return rows.reduce((sum, r) => sum + Math.min(cap, Number(r.n)), 0);
 }
 
-/** The miner holding the winning ticket, or null when nobody holds one. `miners` in any order. */
+/**
+ * The miner holding the winning ticket, or null when nobody holds one. `miners`
+ * in any order. The ticket window ends at the parent block's time, not this
+ * block's: whoever makes this block picks its timestamp (within the drift
+ * limit), and with it could slide the window's start past a ticket.
+ */
 export function lotteryWinnerByTickets<M extends { id: string; accountId: string }>(
   db: DatabaseSync,
   miners: M[],
@@ -84,9 +89,11 @@ export function lotteryWinnerByTickets<M extends { id: string; accountId: string
   ts: number,
   height: number,
 ): M | null {
+  const parent = db.prepare('SELECT timestamp FROM blocks WHERE number = ?').get(height - 1) as { timestamp: number } | undefined;
+  const until = parent ? Math.min(ts, Number(parent.timestamp) + 1) : ts;
   const held = [...miners]
     .sort((a, b) => (a.accountId < b.accountId ? -1 : a.accountId > b.accountId ? 1 : 0))
-    .map((m) => ({ m, n: lotteryTickets(db, m, ts, height) }))
+    .map((m) => ({ m, n: lotteryTickets(db, m, until, height) }))
     .filter((x) => x.n > 0);
   const total = held.reduce((s, x) => s + x.n, 0);
   if (total === 0) return null;

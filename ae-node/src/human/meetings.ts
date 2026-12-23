@@ -9,12 +9,14 @@
 // The time that counts is the one each miner signed (met_at), not the block a
 // meeting lands in: the person countersigns too and could hold one meeting back
 // to send both together. An honest miner signs the moment it meets; a signed
-// meeting must land within 3 minutes (operations.ts MEETING_MAX_AGE_SEC), so
+// meeting must land within 10 minutes (operations.ts MEETING_MAX_AGE_SEC), so
 // neither a held-back meeting nor a backdated one stretches the minute far.
 //
 // One meeting per seat: on a pair check the meeting is the seat's work and
 // closes it (done); on a review the miner's score closes it, and a second
-// meeting by the same miner adds nothing.
+// meeting by the same miner adds nothing. A pair check is over once neither
+// side has a seat left to act: both met at the same moment (it passes), or not
+// (flags.ts finishPairCheck says who came and moves the pause).
 
 import type { DatabaseSync } from 'node:sqlite';
 import { getNumberParam } from '../config/params.js';
@@ -23,7 +25,7 @@ import { chainDomain } from '../core/chain-domain.js';
 import { humanRulesActive } from './rules.js';
 import { humanOpId, type MeetingAttest } from './operations.js';
 import { getDraw, liveSeat, pairCheckOf, pairDraws, seatDone } from './seats.js';
-import { pairCheckPassed } from './flags.js';
+import { finishPairCheck, pairCheckOver, pairCheckPassed } from './flags.js';
 
 export function meetingProblem(db: DatabaseSync, op: MeetingAttest, atSec: number): string | null {
   if (!humanRulesActive(db)) return 'meetings start with the proof-of-human rules';
@@ -61,5 +63,6 @@ export function applyMeeting(db: DatabaseSync, op: MeetingAttest, ts: number, he
     .prepare('SELECT 1 FROM meetings WHERE subject = ? AND met_at BETWEEN ? AND ? LIMIT 1')
     .get(other.subject, op.timestamp - window, op.timestamp + window);
   if (together) pairCheckPassed(db, checkId, ts, height);
+  else if (pairCheckOver(db, checkId)) finishPairCheck(db, checkId, ts);
   return true;
 }

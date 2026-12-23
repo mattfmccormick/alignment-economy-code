@@ -128,9 +128,12 @@ export const HUMAN_OP_MAX_FUTURE_SEC = 300;
 /**
  * A meeting must land within this long of the time its miner signed. The pair
  * check compares signed times, so this bounds how far a friendly miner could
- * backdate one, or a person hold one back, to 3 minutes.
+ * backdate one, or a person hold one back, to 10 minutes. Not less: a block
+ * may be stamped up to 5 minutes ahead (network/block-validator.ts
+ * DEFAULT_MAX_TIMESTAMP_DRIFT_SEC), and one stamped so must not be able to
+ * refuse, or clear from every queue, the meetings signed just before it.
  */
-export const MEETING_MAX_AGE_SEC = 180;
+export const MEETING_MAX_AGE_SEC = 600;
 
 /** The bytes every signature on the op covers, behind the chain prefix. The apps build exactly the same. */
 export function humanCanonical(op: UnsignedHumanOperation | HumanOperation): string {
@@ -312,8 +315,7 @@ export function humanLaneProblem(ops: unknown[]): string | null {
 /** Why the op's signing time does not fit `atSec`, or null. */
 export function humanOpTimeProblem(op: HumanOperation, atSec: number): string | null {
   if (atSec - op.timestamp > HUMAN_OP_MAX_AGE_SEC) return 'this operation was signed more than a day ago';
-  if (op.type === 'meeting_attest' && atSec - op.timestamp > MEETING_MAX_AGE_SEC) return 'a meeting must reach the chain within 3 minutes of being signed';
-  if (op.type === 'meeting_attest' && op.timestamp - atSec > 60) return "this meeting is signed with a time in the future; check this device's clock";
+  if (op.type === 'meeting_attest' && atSec - op.timestamp > MEETING_MAX_AGE_SEC) return 'a meeting must reach the chain within 10 minutes of being signed';
   if (op.timestamp - atSec > HUMAN_OP_MAX_FUTURE_SEC) return "this operation is signed with a time in the future; check this device's clock";
   return null;
 }

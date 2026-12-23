@@ -221,12 +221,13 @@ export const CLOSE_CODE_PREFIX = 'AECLOSE1';
 
 /**
  * How long a person's wallet takes a meeting code: they are with the miner.
- * The network refuses a meeting that reaches it more than 3 minutes after the
- * miner signed it (ae-node human/operations.ts MEETING_MAX_AGE_SEC), so the
- * wallet stops at 2, leaving a minute for it to reach a block.
+ * The network refuses a meeting that reaches it more than 10 minutes after
+ * the miner signed it (ae-node human/operations.ts MEETING_MAX_AGE_SEC); the
+ * wallet stops at 2, so a code is used while the two are together and there is
+ * time left for it to reach a block.
  */
 export const MEETING_CODE_LIFETIME_SEC = 2 * 60;
-/** How far ahead of this device's clock a meeting code may be dated (the node allows 1 minute for meetings). */
+/** How far ahead of this device's clock a meeting code may be dated: a minute (the two devices are side by side). */
 export const MEETING_CLOCK_SKEW_SEC = 60;
 /** How long the newer account's wallet takes a closing code. The network itself takes a signed operation for a day. */
 export const CLOSE_CODE_LIFETIME_SEC = 60 * 60;
@@ -459,10 +460,21 @@ export interface Flag {
   id: string;
   kind: 'single' | 'pair';
   flaggerId: string;
-  /** The account paused (for a pair, the newer one, or the older one if only the newer came to a pair check). */
+  /** The account flagged (for a pair, the newer one). */
   targetId: string;
   /** For a pair, the older account; else null. */
   otherId: string | null;
+  /**
+   * Whom the flag pauses while open or failed. A pair flag starts with the
+   * newer; a pair check that does not pass frees whoever came and pauses an
+   * account that did not, or both if both came but not at the same moment.
+   */
+  targetPaused: boolean;
+  otherPaused: boolean;
+  /** Base units of the deposit paid to the flagged account. */
+  paidToTarget: string;
+  /** When the waits before the next check end (unix seconds), or null. */
+  nextCheckAt: number | null;
   evidenceHash: string;
   /** Base units. */
   deposit: string;
@@ -582,11 +594,15 @@ export const FLAG_STATUS_TEXT: Record<FlagStatus, string> = {
 export function flagStatusMeaning(f: Pick<Flag, 'status' | 'kind'>): string {
   switch (f.status) {
     case 'open':
-      return 'Daily points are paused until a re-check passes.';
+      return f.kind === 'pair'
+        ? 'The paused account stays paused until a pair check passes, or until it comes to one the other account misses.'
+        : 'Daily points are paused until a re-check passes.';
     case 'passed':
       return f.kind === 'pair' ? 'A pair check found two people. The pause lifted and the deposit went to the flagged account.' : 'A re-check passed. The pause lifted and the deposit went to the flagged account.';
     case 'failed':
-      return 'No re-check passed in time. Daily points stay paused until a later re-check passes. The flagger got the deposit back.';
+      return f.kind === 'pair'
+        ? 'No pair check passed in time. The paused account stays paused until a later one passes, or until it comes to one the other misses. The flagger got the deposit back.'
+        : 'No re-check passed in time. Daily points stay paused until a later re-check passes. The flagger got the deposit back.';
     case 'cleared':
       return 'It failed at first, then a later re-check passed. The pause lifted.';
     case 'withdrawn':
@@ -621,8 +637,18 @@ export function dayText(sec: number): string {
 /** Is a flag still pausing its account (open or failed)? */
 export const isLive = (f: Pick<Flag, 'status'>): boolean => f.status === 'open' || f.status === 'failed';
 
-/** When a failed flag's account may ask for a re-check again, or null when it may now (or the flag is not failed). */
-export function retryAt(f: Pick<Flag, 'status' | 'settledAt'>, settings: Pick<HumanSettings, 'retryWaitDays'>): number | null {
+/** The accounts a live flag pauses now (none once it is settled). */
+export function pausedIds(f: Pick<Flag, 'status' | 'targetId' | 'otherId' | 'targetPaused' | 'otherPaused'>): string[] {
+  if (!isLive(f)) return [];
+  return [...(f.targetPaused ? [f.targetId] : []), ...(f.otherPaused && f.otherId ? [f.otherId] : [])];
+}
+
+/**
+ * When the account may ask for the next check, or null when nothing says to
+ * wait: the network's own answer (nextCheckAt), else a failed flag's retry wait.
+ */
+export function retryAt(f: Pick<Flag, 'status' | 'settledAt'> & { nextCheckAt?: number | null }, settings: Pick<HumanSettings, 'retryWaitDays'>): number | null {
+  if (f.nextCheckAt !== undefined && f.nextCheckAt !== null) return f.nextCheckAt;
   if (f.status !== 'failed' || f.settledAt === null) return null;
   return f.settledAt + settings.retryWaitDays * DAY_SEC;
 }

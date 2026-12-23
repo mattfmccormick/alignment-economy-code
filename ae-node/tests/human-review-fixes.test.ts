@@ -1,5 +1,6 @@
-// Proof of human, part 4: what the reviews of rules 2026-12-23.1 found, each
-// with a test that the hole is closed and that the honest case still works
+// Proof of human, part 4: what the reviews of rules 2026-12-23.1 found (and,
+// under "second review", what the reviews of those fixes found), each with a
+// test that the hole is closed and that the honest case still works
 // (human/, verification/panel-operation.ts, core/consensus/param-change.ts,
 // api/routes/verification.ts, api/routes/network.ts).
 
@@ -23,7 +24,7 @@ import {
   waitForDraw,
   type HumanNetwork,
 } from './helpers/human-chain.js';
-import { getFlag, listFlags, pausingFlag, type FlagRow } from '../src/human/flags.js';
+import { flagOpenProblem, getFlag, listFlags, pausingFlag, type FlagRow } from '../src/human/flags.js';
 import { drawSeedKnownBefore, getDraw, pairDraws, type DrawRow } from '../src/human/seats.js';
 import {
   canaryCommitHash,
@@ -31,13 +32,14 @@ import {
   type CanaryCommit,
   type CanaryReveal,
   type FlagOpen,
+  type FlagWithdraw,
   type MeetingAttest,
   type RecheckRequest,
   type SameOwnerProof,
 } from '../src/human/operations.js';
 import { runScoreFade } from '../src/human/fade.js';
 import { HUMAN_RULES, humanRulesSince } from '../src/human/rules.js';
-import { lotteryTickets } from '../src/human/rewards.js';
+import { lotteryTickets, lotteryWinnerByTickets } from '../src/human/rewards.js';
 import { courtHoldProblem } from '../src/human/close.js';
 import { checkBlockContentIntegrity } from '../src/network/block-validator.js';
 import { paramChangeProblem, type ParamChange } from '../src/core/consensus/param-change.js';
@@ -151,17 +153,17 @@ describe('review fixes: every computer agrees', () => {
 });
 
 describe('review fixes: the fade never stops the chain', () => {
-  it('a computer on duty holds at 50 however long it goes without renewing; an account without one keeps fading', () => {
-    const net = makeHumanNetwork({ miners: 1 });
+  it('an active miner holds at 50 however long it goes without renewing, its computer on duty or not; an account that is no miner keeps fading', () => {
+    const net = makeHumanNetwork({ miners: 2, people: { person: {} } });
     const db = openHumanNode(net);
     switchToHumanRules([db]);
-    const onDuty = (db.prepare('SELECT account_id FROM validators ORDER BY account_id LIMIT 1').get() as { account_id: string }).account_id;
-    db.prepare('UPDATE validators SET present_since = 1 WHERE account_id = ?').run(onDuty);
-    db.prepare("UPDATE accounts SET percent_human = 100, type = 'individual' WHERE id IN (?, ?)").run(onDuty, net.id('miner-1'));
+    // miner-1's computer is on duty; miner-2's was off at every fade (restarted, updated, asleep).
+    db.prepare('UPDATE validators SET present_since = NULL').run();
     const since = humanRulesSince(db)!;
     for (let d = 181; d <= 421; d += 30) runScoreFade(db, since + d * DAY);
-    assert.equal(percentHuman(db, net.id('miner-1')), 10, 'nine fades of 10 points');
-    assert.equal(percentHuman(db, onDuty), 50, 'stops at the score that keeps it on duty');
+    assert.equal(percentHuman(db, net.id('person')), 10, 'nine fades of 10 points');
+    assert.equal(percentHuman(db, net.id('miner-1')), 50, 'stops at the score that keeps a computer on duty');
+    assert.equal(percentHuman(db, net.id('miner-2')), 50, 'off duty at the fade, still held');
   });
 });
 
@@ -256,32 +258,49 @@ describe('review fixes: pair checks', () => {
     assert.equal(count(nodes[0], "SELECT COUNT(*) AS c FROM review_seats WHERE status = 'missed'"), 0);
   });
 
-  it('a meeting that reaches the chain more than 3 minutes after it was signed is refused; a fresh one counts', () => {
+  it('a meeting that reaches the chain more than 10 minutes after it was signed is refused; one in a block stamped 5 minutes ahead counts', () => {
     const { net, nodes, draws } = pairSetup();
     const [miner] = seatedNames(net, nodes[0], draws[0].subject);
     const t = now(nodes[0]) + 10;
-    commitHuman(nodes, { human: [meet(net, nodes[0], miner, draws[0].subject, 'second', t - 200)] });
+    commitHuman(nodes, { human: [meet(net, nodes[0], miner, draws[0].subject, 'second', t - 700)] });
     assert.equal(count(nodes[0], 'SELECT COUNT(*) AS c FROM meetings'), 0);
-    commitHuman(nodes, { human: [meet(net, nodes[0], miner, draws[0].subject, 'second', t)] });
-    assert.equal(count(nodes[0], 'SELECT COUNT(*) AS c FROM meetings'), 1);
+    const t2 = now(nodes[0]) + 300;
+    commitHuman(nodes, { human: [meet(net, nodes[0], miner, draws[0].subject, 'second', t2 - 290)], advance: 300 });
+    assert.equal(count(nodes[0], 'SELECT COUNT(*) AS c FROM meetings'), 1, 'signed just before a block made 5 minutes early');
   });
 
-  it('the newer account came and the older never did: the older is paused instead with no finder share, and meeting together later clears both', () => {
+  it('the newer account came and the older did not: the older is paused once the check ends, no finder share; it frees itself alone; meeting together clears both', () => {
     const { net, nodes, f, draws } = pairSetup();
     const [newerMiner] = seatedNames(net, nodes[0], draws[0].subject);
     commitHuman(nodes, { human: [meet(net, nodes[0], newerMiner, draws[0].subject, 'second', now(nodes[0]) + 10)] });
-    advanceHuman(nodes, 1, 31 * DAY);
+    assert.ok(pausingFlag(nodes[0], net.id('second')), 'the older side still has a day to come');
+    advanceHuman(nodes, 1, 25 * 3600);
+    for (const db of nodes) {
+      assert.equal(pausingFlag(db, net.id('second')), null, 'the newer came: free');
+      assert.equal(pausingFlag(db, net.id('first'))?.id, f.id, 'the older did not: paused');
+      assert.equal(getFlag(db, f.id)!.targetId, net.id('second'), 'the flag still names the newer as its target');
+    }
+    advanceHuman(nodes, 1, 30 * DAY);
     const after = getFlag(nodes[1], f.id)!;
     assert.equal(after.status, 'failed');
-    assert.equal(after.targetId, net.id('first'), 'the older account is the one paused now');
-    assert.equal(pausingFlag(nodes[0], net.id('second')), null);
-    assert.ok(pausingFlag(nodes[0], net.id('first')));
     assert.equal(balances(nodes[0], net.id('miner-1')).locked, 0n);
     assert.equal(balances(nodes[0], net.id('miner-1')).earned, 10_000n * PRECISION, 'the deposit went back');
-    assert.equal(count(nodes[0], 'SELECT COUNT(*) AS c FROM findings'), 0);
+    assert.equal(count(nodes[0], 'SELECT COUNT(*) AS c FROM findings'), 0, 'the older may only have been away: no finder share');
 
+    // After the retry wait, the older asks, comes alone, and the newer stays away: the older is free, the newer paused.
     advanceHuman(nodes, 1, 15 * DAY);
-    // The miners took part lately (only those who did are drawn).
+    for (const db of nodes) db.prepare('UPDATE miners SET registered_at = ?').run(now(db));
+    commitHuman(nodes, { human: [recheck(net, nodes[0], 'first', f.id)] });
+    waitForDraw(nodes);
+    const alone = pairOf(nodes[0], f.id);
+    const [olderMiner] = seatedNames(net, nodes[0], alone[1].subject);
+    commitHuman(nodes, { human: [meet(net, nodes[0], olderMiner, alone[1].subject, 'first', now(nodes[0]) + 10)] });
+    advanceHuman(nodes, 1, 25 * 3600);
+    assert.equal(pausingFlag(nodes[0], net.id('first')), null, 'a way out it finished alone');
+    assert.equal(pausingFlag(nodes[0], net.id('second'))?.id, f.id);
+
+    // Then both come at the same moment: two people, both free.
+    advanceHuman(nodes, 1, 15 * DAY);
     for (const db of nodes) db.prepare('UPDATE miners SET registered_at = ?').run(now(db));
     commitHuman(nodes, { human: [recheck(net, nodes[0], 'second', f.id)] });
     waitForDraw(nodes);
@@ -289,9 +308,10 @@ describe('review fixes: pair checks', () => {
     const [a] = seatedNames(net, nodes[0], again[0].subject);
     const [b] = seatedNames(net, nodes[0], again[1].subject);
     const t = now(nodes[0]) + 10;
-    commitHuman(nodes, { human: [meet(net, nodes[0], a, again[0].subject, 'first', t), meet(net, nodes[0], b, again[1].subject, 'second', t + 5)] });
+    commitHuman(nodes, { human: [meet(net, nodes[0], a, again[0].subject, 'second', t), meet(net, nodes[0], b, again[1].subject, 'first', t + 5)] });
     assert.equal(getFlag(nodes[0], f.id)!.status, 'cleared');
     assert.equal(pausingFlag(nodes[0], net.id('first')), null);
+    assert.equal(pausingFlag(nodes[0], net.id('second')), null);
   });
 });
 
@@ -523,5 +543,286 @@ describe('review fixes: the apps', () => {
     } finally {
       server.close();
     }
+  });
+});
+
+/** Ends the open pair check: the seats of both sides run out. */
+function endPairCheck(nodes: DatabaseSync[]): void {
+  advanceHuman(nodes, 1, 25 * 3600);
+}
+
+const drawCount = (db: DatabaseSync, flagId: string): number => count(db, 'SELECT COUNT(*) AS c FROM review_draws WHERE flag_id = ?', flagId);
+
+describe('second review: pair checks end, and who came decides the pause', () => {
+  it('both came but not at the same moment: the check ends at once and pauses both; the deposit is not stuck; at the deadline the flag fails with a finder share', () => {
+    const { net, nodes, f, draws } = pairSetup();
+    const [newerMiner] = seatedNames(net, nodes[0], draws[0].subject);
+    const [olderMiner] = seatedNames(net, nodes[0], draws[1].subject);
+    commitHuman(nodes, { human: [meet(net, nodes[0], newerMiner, draws[0].subject, 'second', now(nodes[0]) + 10)] });
+    advanceHuman(nodes, 1, 120);
+    commitHuman(nodes, { human: [meet(net, nodes[0], olderMiner, draws[1].subject, 'first', now(nodes[0]) + 10)] });
+    for (const db of nodes) {
+      assert.equal(pausingFlag(db, net.id('second'))?.id, f.id);
+      assert.equal(pausingFlag(db, net.id('first'))?.id, f.id, 'both came, two minutes apart: both paused');
+      for (const d of draws) assert.equal(getDraw(db, d.subject)!.status, 'closed', 'the check is over');
+    }
+    // The next check can be asked for after the wait, not "already under way" for ever.
+    advanceHuman(nodes, 1, 8 * DAY);
+    for (const db of nodes) db.prepare('UPDATE miners SET registered_at = ?').run(now(db));
+    commitHuman(nodes, { human: [recheck(net, nodes[0], 'second', f.id)] });
+    assert.equal(drawCount(nodes[0], f.id), 4);
+    waitForDraw(nodes);
+    endPairCheck(nodes);
+    advanceHuman(nodes, 1, 25 * DAY);
+    const after = getFlag(nodes[1], f.id)!;
+    assert.equal(after.status, 'failed');
+    assert.equal(balances(nodes[0], net.id('miner-1')).locked, 0n, 'the deposit went back');
+    assert.equal(count(nodes[0], 'SELECT COUNT(*) AS c FROM findings WHERE id = ?', f.id), 1, 'they looked like one person: a finder share');
+    assert.ok(pausingFlag(nodes[0], net.id('first')) && pausingFlag(nodes[0], net.id('second')));
+  });
+
+  it('neither came: nothing moves; the newer stays paused and the older free', () => {
+    const { net, nodes, f } = pairSetup();
+    endPairCheck(nodes);
+    assert.equal(pausingFlag(nodes[0], net.id('second'))?.id, f.id);
+    assert.equal(pausingFlag(nodes[0], net.id('first')), null);
+  });
+
+  it('a same-person flag names two accounts with a passing score: a fresh account at 0% cannot be used to pause anyone', () => {
+    const net = makeHumanNetwork({ miners: 3, people: { fresh: { percentHuman: 0 }, older: {}, newer: {} } });
+    const db = openHumanNode(net);
+    db.prepare('UPDATE accounts SET created_at = created_at + 100 WHERE id IN (?, ?)').run(net.id('fresh'), net.id('newer'));
+    switchToHumanRules([db]);
+    assert.match(flagOpenProblem(db, flagOp(net, db, 'miner-1', 'fresh', 'older'), now(db) + 10) ?? '', /below the pass mark/);
+    commitHuman([db], { human: [flagOp(net, db, 'miner-1', 'fresh', 'older')] });
+    assert.equal(listFlags(db).length, 0);
+    commitHuman([db], { human: [flagOp(net, db, 'miner-1', 'newer', 'older')] });
+    assert.equal(onlyFlag(db).targetId, net.id('newer'));
+  });
+
+  it('each check of one flag waits twice as long as the one before: 7 days, then 14', () => {
+    const { net, nodes, f } = pairSetup();
+    endPairCheck(nodes);
+    advanceHuman(nodes, 1, 7 * DAY);
+    commitHuman(nodes, { human: [recheck(net, nodes[0], 'first', f.id)] });
+    waitForDraw(nodes);
+    assert.equal(drawCount(nodes[0], f.id), 4, 'the second check');
+    endPairCheck(nodes);
+    advanceHuman(nodes, 1, 8 * DAY);
+    commitHuman(nodes, { human: [recheck(net, nodes[0], 'first', f.id)] });
+    assert.equal(drawCount(nodes[0], f.id), 4, 'refused: the third waits 14 days after the second was drawn');
+    advanceHuman(nodes, 1, 6 * DAY);
+    commitHuman(nodes, { human: [recheck(net, nodes[0], 'first', f.id)] });
+    assert.equal(drawCount(nodes[0], f.id), 6);
+  });
+});
+
+describe('second review: who may be drawn is fixed when the check is asked for', () => {
+  it('a vouch made after the request does not push a miner back, and a miner whose account closed since is not drawn', () => {
+    const net = makeHumanNetwork({ miners: 6, people: { applicant: { percentHuman: 0 } } });
+    const db = openHumanNode(net);
+    switchToHumanRules([db]);
+    commitHuman([db], { panel: [net.requestReview(db, 'applicant')] });
+    const panelId = panelIdOf(db, net.id('applicant'));
+    assert.equal(count(db, 'SELECT COUNT(*) AS c FROM draw_pool WHERE subject = ?', panelId), 6);
+    db.prepare("INSERT INTO vouches (id, voucher_id, vouched_id, stake_amount, staked_percentage, is_active, created_at) VALUES ('v-late', ?, ?, '0', 0, 1, 0)").run(
+      net.id('miner-1'),
+      net.id('applicant'),
+    );
+    db.prepare('UPDATE accounts SET is_active = 0 WHERE id = ?').run(net.id('miner-2'));
+    assert.equal(count(db, 'SELECT COUNT(*) AS c FROM draw_pool WHERE subject = ? AND account_id = ? AND soft = 0', panelId, net.id('miner-1')), 1);
+    waitForDraw([db]);
+    const drawn = (db.prepare('SELECT account_id FROM review_seats WHERE subject = ?').all(panelId) as Array<{ account_id: string }>).map((r) => r.account_id);
+    assert.equal(drawn.length, 5);
+    assert.ok(!drawn.includes(net.id('miner-2')));
+    assert.equal(count(db, 'SELECT COUNT(*) AS c FROM draw_pool WHERE subject = ?', panelId), 0, 'the pool goes once drawn');
+  });
+
+  it('a miner a failed flag paused when the check was asked for stays out, even if the flag is lifted before the draw', () => {
+    const net = makeHumanNetwork({ miners: 6, people: { applicant: { percentHuman: 0 } } });
+    const db = openHumanNode(net);
+    switchToHumanRules([db]);
+    db.prepare(
+      `INSERT INTO flags (id, kind, flagger_id, target_id, other_id, target_paused, other_paused, paid_to_target, evidence_hash, deposit, quiet,
+                          target_score, status, opened_at, opened_height, respond_by, settled_at, settled_height, cleared_at, outcome)
+       VALUES ('f-old', 'single', ?, ?, NULL, 1, 0, '0', 'e', '0', 0, 100, 'failed', 0, 0, 0, 0, 0, NULL, 'x')`,
+    ).run(net.id('miner-5'), net.id('miner-6'));
+    commitHuman([db], { panel: [net.requestReview(db, 'applicant')] });
+    const panelId = panelIdOf(db, net.id('applicant'));
+    db.prepare("UPDATE flags SET status = 'withdrawn' WHERE id = 'f-old'").run();
+    waitForDraw([db]);
+    const drawn = (db.prepare('SELECT account_id FROM review_seats WHERE subject = ?').all(panelId) as Array<{ account_id: string }>).map((r) => r.account_id);
+    assert.equal(drawn.length, 5);
+    assert.ok(!drawn.includes(net.id('miner-6')));
+  });
+
+  it("the flagger's vouchers are not pushed back (a friendly flagger cannot move honest miners out of the way); the account's own vouchers are", () => {
+    const net = makeHumanNetwork({ miners: 6, people: { flagger: {}, flagged: {} } });
+    const db = openHumanNode(net);
+    const vouch = db.prepare("INSERT INTO vouches (id, voucher_id, vouched_id, stake_amount, staked_percentage, is_active, created_at) VALUES (?, ?, ?, '0', 0, 1, 0)");
+    for (const m of ['miner-1', 'miner-2']) vouch.run(`v-${m}`, net.id(m), net.id('flagger'));
+    vouch.run('v-miner-3', net.id('miner-3'), net.id('flagged'));
+    switchToHumanRules([db]);
+    commitHuman([db], { human: [flagOp(net, db, 'flagger', 'flagged')] });
+    const f = onlyFlag(db);
+    commitHuman([db], { human: [recheck(net, db, 'flagged', f.id)] });
+    const soft = (db.prepare('SELECT account_id FROM draw_pool WHERE soft = 1').all() as Array<{ account_id: string }>).map((r) => r.account_id);
+    assert.deepEqual(soft, [net.id('miner-3')]);
+  });
+
+  it('reviewers need 50, not the pass mark: a vote raising it to 70 still leaves a miner at 55 in the draw, and one at 45 out', () => {
+    const net = makeHumanNetwork({ miners: 4, people: { applicant: { percentHuman: 0 } } });
+    const db = openHumanNode(net);
+    switchToHumanRules([db]);
+    setParam(db, 'flag.pass_mark', 70);
+    db.prepare('UPDATE accounts SET percent_human = 55 WHERE id = ?').run(net.id('miner-3'));
+    db.prepare('UPDATE accounts SET percent_human = 45 WHERE id = ?').run(net.id('miner-4'));
+    commitHuman([db], { panel: [net.requestReview(db, 'applicant')] });
+    const pool = (db.prepare('SELECT account_id FROM draw_pool').all() as Array<{ account_id: string }>).map((r) => r.account_id);
+    assert.ok(pool.includes(net.id('miner-3')));
+    assert.ok(!pool.includes(net.id('miner-4')));
+  });
+});
+
+describe('second review: taking a review back', () => {
+  it('is refused in the block that may complete the seed (its maker knows it), and works before it', () => {
+    const net = makeHumanNetwork({ miners: 6, people: { early: { percentHuman: 0 }, late: { percentHuman: 0 } } });
+    const db = openHumanNode(net);
+    switchToHumanRules([db]);
+    const withdraw = (name: string, panelId: string) =>
+      signPanelWithdraw({ accountId: net.id(name), panelId, timestamp: now(db) + 10, accountPrivateKey: net.person(name).privateKey, domain: chainDomain(db) });
+    commitHuman([db], { panel: [net.requestReview(db, 'early'), net.requestReview(db, 'late')] });
+    const early = panelIdOf(db, net.id('early'));
+    const late = panelIdOf(db, net.id('late'));
+    commitHuman([db], { panel: [withdraw('early', early)] });
+    assert.equal((db.prepare('SELECT status FROM verification_panels WHERE id = ?').get(early) as { status: string }).status, 'withdrawn');
+    const seedHeight = getDraw(db, late)!.seedHeight;
+    while (getLatestBlock(db)!.number + 1 < seedHeight) advanceHuman([db], 1);
+    assert.equal(drawSeedKnownBefore(db, getDraw(db, late)!, seedHeight), false, 'the seed is not known to everyone yet');
+    commitHuman([db], { panel: [withdraw('late', late)] });
+    assert.equal((db.prepare('SELECT status FROM verification_panels WHERE id = ?').get(late) as { status: string }).status, 'pending');
+  });
+});
+
+describe('second review: one bad draw', () => {
+  it('a draw that throws undoes only itself; the other draws in the block go ahead', () => {
+    const net = makeHumanNetwork({ miners: 6, people: { one: { percentHuman: 0 }, two: { percentHuman: 0 } } });
+    const db = openHumanNode(net);
+    switchToHumanRules([db]);
+    commitHuman([db], { panel: [net.requestReview(db, 'one'), net.requestReview(db, 'two')] });
+    const one = panelIdOf(db, net.id('one'));
+    const two = panelIdOf(db, net.id('two'));
+    // A seat already in the way: drawing `one` fails on it.
+    db.prepare("INSERT INTO review_seats (subject, seat, account_id, miner_id, status, seated_at, deadline, closed_at) VALUES (?, 0, 'x', 'x', 'released', NULL, NULL, 0)").run(one);
+    waitForDraw([db]);
+    assert.equal(getDraw(db, one)!.status, 'drawing', 'undone, tried again next block');
+    assert.equal(getDraw(db, two)!.status, 'open');
+    assert.equal(count(db, "SELECT COUNT(*) AS c FROM review_seats WHERE subject = ? AND status = 'seated'", two), 3);
+  });
+});
+
+describe('second review: the lottery', () => {
+  it("the ticket window ends at the parent block's time: this block's timestamp cannot slide a ticket out", () => {
+    const net = makeHumanNetwork({ miners: 2, people: { applicant: { percentHuman: 0 } } });
+    const db = openHumanNode(net);
+    switchToHumanRules([db]);
+    const latest = getLatestBlock(db)!;
+    const window = 30 * DAY;
+    const miner = db.prepare('SELECT id, account_id AS accountId FROM miners WHERE account_id = ?').get(net.id('miner-1')) as { id: string; accountId: string };
+    db.prepare("INSERT INTO verification_panels (id, account_id, status, created_at) VALUES ('p-edge', ?, 'complete', 0)").run(net.id('applicant'));
+    db.prepare("INSERT INTO panel_reviews (id, panel_id, miner_id, score, evidence_hash_of_review, submitted_at) VALUES ('r-edge', 'p-edge', ?, 90, 'e', ?)").run(
+      miner.id,
+      latest.timestamp + 1 - window,
+    );
+    for (const ahead of [10, 300]) {
+      assert.equal(lotteryWinnerByTickets(db, [miner], 'seed', latest.timestamp + ahead, latest.number + 1)?.id, miner.id, `stamped ${ahead} s after the parent`);
+    }
+  });
+});
+
+describe('second review: the two-key take-back', () => {
+  it('counts a flag deposit the newer account paid the older (by taking back a flag on it) like a payment', () => {
+    const net = makeHumanNetwork({ miners: 3, people: { older: {}, newer: {} } });
+    const db = openHumanNode(net);
+    db.prepare('UPDATE accounts SET created_at = created_at + 100 WHERE id = ?').run(net.id('newer'));
+    switchToHumanRules([db]);
+    payment(db, 'p1', net.id('newer'), net.id('older'), 10_000n, 'earned', now(db), true);
+    payment(db, 'p2', net.id('older'), net.id('newer'), 4_320n, 'earned', now(db), true);
+    commitHuman([db], { human: [flagOp(net, db, 'newer', 'older')] });
+    const f = onlyFlag(db);
+    commitHuman([db], { human: [net.sign<FlagWithdraw>(db, 'newer', { type: 'flag_withdraw', flagId: f.id })] });
+    assert.equal(getFlag(db, f.id)!.paidToTarget, DEPOSIT);
+    commitHuman([db], { human: [proof(net, db, 'miner-2', 'older', 'newer')] });
+    const row = db.prepare('SELECT clawback FROM same_owner_proofs').get() as { clawback: string };
+    assert.equal(BigInt(row.clawback), 10_000n * PRECISION, '10,000 + 4,320 from the newer, less the 4,320 back');
+  });
+});
+
+describe('second review: closing a flagger', () => {
+  it('leaves a flag it filed that already failed as it is: the account that failed stays paused', () => {
+    const net = makeHumanNetwork({ miners: 3, people: { older: {}, flagger: {}, flagged: {} } });
+    const db = openHumanNode(net);
+    db.prepare('UPDATE accounts SET created_at = created_at + 100 WHERE id = ?').run(net.id('flagger'));
+    switchToHumanRules([db]);
+    commitHuman([db], { human: [flagOp(net, db, 'flagger', 'flagged')] });
+    const f = onlyFlag(db);
+    advanceHuman([db], 1, 31 * DAY);
+    assert.equal(getFlag(db, f.id)!.status, 'failed');
+    commitHuman([db], { human: [proof(net, db, 'miner-2', 'older', 'flagger')] });
+    assert.equal(getFlag(db, f.id)!.status, 'failed');
+    assert.equal(pausingFlag(db, net.id('flagged'))?.id, f.id);
+  });
+});
+
+describe('second review: test cases', () => {
+  it('grade only checks asked for after the test was sealed: a maker cannot see who sits first', () => {
+    const net = makeHumanNetwork({ miners: 2, people: { maker: {}, fake: { percentHuman: 0 }, fake2: { percentHuman: 0 } } });
+    const db = openHumanNode(net);
+    switchToHumanRules([db]);
+    setParam(db, 'canary.makers', [net.id('maker')]);
+    const reviewed = (name: string) => {
+      commitHuman([db], { panel: [net.requestReview(db, name)] });
+      const panelId = panelIdOf(db, net.id(name));
+      waitForDraw([db]);
+      commitHuman([db], { panel: seatedNames(net, db, panelId).map((m) => net.score(db, m, panelId, 80)) });
+    };
+    const seal = (name: string, salt: string) => {
+      commitHuman([db], { human: [net.sign<CanaryCommit>(db, 'maker', { type: 'canary_commit', commitHash: canaryCommitHash('fake', net.id(name), null, salt) })] });
+      return (db.prepare("SELECT id FROM canaries WHERE status = 'committed'").get() as { id: string }).id;
+    };
+    const open = (canaryId: string, name: string, salt: string) => {
+      const op = net.sign<CanaryReveal>(db, 'maker', {
+        type: 'canary_reveal', canaryId, kind: 'fake', subjectId: net.id(name), otherId: null, salt, subjectSignature: '', otherSignature: null,
+      } as never);
+      commitHuman([db], { human: [{ ...op, subjectSignature: net.cosign(db, name, op) }] });
+    };
+    reviewed('fake');
+    const first = seal('fake', SALT);
+    open(first, 'fake', SALT);
+    assert.equal(count(db, 'SELECT COUNT(*) AS c FROM canary_grades WHERE canary_id = ?', first), 0, 'the review was asked for before the seal');
+    const second = seal('fake2', 'ef'.repeat(32));
+    advanceHuman([db], 1, 8 * DAY);
+    reviewed('fake2');
+    open(second, 'fake2', 'ef'.repeat(32));
+    assert.equal(count(db, 'SELECT COUNT(*) AS c FROM canary_grades WHERE canary_id = ? AND passed = 0', second), 2, 'both scored a test fake 80: both fail it');
+  });
+});
+
+describe('second review: letting a review run out', () => {
+  it('starts the same week-long wait as finishing one', () => {
+    const net = makeHumanNetwork({ miners: 6, people: { applicant: { percentHuman: 0 } } });
+    const db = openHumanNode(net);
+    switchToHumanRules([db]);
+    commitHuman([db], { panel: [net.requestReview(db, 'applicant')] });
+    const panelId = panelIdOf(db, net.id('applicant'));
+    waitForDraw([db]);
+    const status = () => (db.prepare('SELECT status FROM verification_panels WHERE id = ?').get(panelId) as { status: string }).status;
+    for (let i = 0; i < 20 && status() !== 'expired'; i++) advanceHuman([db], 1, 12 * 3600);
+    assert.equal(status(), 'expired', 'every drawn miner missed');
+    commitHuman([db], { panel: [net.requestReview(db, 'applicant')] });
+    assert.equal(count(db, 'SELECT COUNT(*) AS c FROM verification_panels WHERE account_id = ?', net.id('applicant')), 1, 'too soon');
+    advanceHuman([db], 1, 7 * DAY);
+    commitHuman([db], { panel: [net.requestReview(db, 'applicant')] });
+    assert.equal(count(db, 'SELECT COUNT(*) AS c FROM verification_panels WHERE account_id = ?', net.id('applicant')), 2);
   });
 });

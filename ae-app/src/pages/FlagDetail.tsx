@@ -8,7 +8,7 @@ import { api } from '../lib/api';
 import { loadWallet } from '../lib/keys';
 import { displayPoints } from '../lib/formatting';
 import { flagKindText, loadFlagNote, reasonText, sendFlagWithdraw, SENT_TEXT, useHumanAccount, useHumanStatus } from '../lib/human';
-import { flagStatusMeaning, isLive, whenText, type FlagDetail as FlagDetailData } from '../lib/human-ops';
+import { flagStatusMeaning, isLive, pausedIds, whenText, type FlagDetail as FlagDetailData } from '../lib/human-ops';
 import { AccountName } from '../components/AccountName';
 import { CheckCard, FlagStatusBadge } from '../components/human/HumanParts';
 import { RecheckCard } from '../components/human/RecheckCard';
@@ -105,8 +105,8 @@ export function FlagDetail() {
       )}
 
       <div className="bg-navy rounded-xl p-4 border border-navy-light space-y-3">
-        <Row label={f.kind === 'pair' ? 'Paused account' : 'Flagged account'}><AccountName id={f.targetId} /></Row>
-        {f.otherId && <Row label="Said to be the same person as"><AccountName id={f.otherId} /></Row>}
+        <Row label={f.kind === 'pair' ? `Newer account${pausedIds(f).includes(f.targetId) ? ' (paused)' : ''}` : 'Flagged account'}><AccountName id={f.targetId} /></Row>
+        {f.otherId && <Row label={`Older account, said to be the same person${pausedIds(f).includes(f.otherId!) ? ' (paused)' : ''}`}><AccountName id={f.otherId} /></Row>}
         <Row label="Filed by"><AccountName id={f.flaggerId} /></Row>
         <Row label="Deposit">{displayPoints(f.deposit)} earned points</Row>
         <Row label="Opened">{whenText(f.openedAt)}</Row>
