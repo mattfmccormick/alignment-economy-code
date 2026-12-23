@@ -1,6 +1,6 @@
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import { DEFAULT_PARAMS } from './defaults.js';
-import { PARAM_GOVERNANCE, canonicalParamJson, paramHardRange, validateParamChange, type ParamClass } from './governance.js';
+import { PARAM_GOVERNANCE, canonicalParamJson, paramHardRange, paramSince, validateParamChange, type ParamClass } from './governance.js';
 import { runTransaction } from '../db/connection.js';
 
 // Protocol params are chain state. A network's starting values come from its
@@ -43,6 +43,9 @@ export function seedParams(db: DatabaseSync, now: number = Math.floor(Date.now()
   );
   runTransaction(db, () => {
     for (const [key, value] of Object.entries(DEFAULT_PARAMS)) {
+      // A late setting (governance.ts `since`) has no row until a change sets
+      // it, as on a running network; it reads as its default.
+      if (paramSince(key) !== null) continue;
       insert.run(key, canonicalParamJson(value), now);
     }
   });

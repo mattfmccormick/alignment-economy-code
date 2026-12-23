@@ -40,7 +40,7 @@ import { registerValidator } from '../core/consensus/registration.js';
 import type { Block, AccountType } from '../core/types.js';
 import { applyGenesisParams } from '../config/params.js';
 import { DEFAULT_PARAMS } from '../config/defaults.js';
-import { canonicalParamJson, genesisParamProblem, registeredParamKeys } from '../config/governance.js';
+import { canonicalParamJson, genesisParamProblem, genesisRequiredParamKeys, paramSince, registeredParamKeys } from '../config/governance.js';
 import { runTransaction } from '../db/connection.js';
 import {
   checkContinuationAgainstPreviousChain,
@@ -161,8 +161,18 @@ export function fullGenesisParams(overrides: Record<string, unknown> = {}): Reco
  * spec loaded from a file always has the full map (validateGenesisSpec).
  */
 function effectiveGenesisParams(spec: GenesisSpec): Record<string, unknown> {
-  return { ...DEFAULT_PARAMS, ...(spec.protocolParams ?? {}) };
+  return { ...GENESIS_DEFAULTS, ...(spec.protocolParams ?? {}) };
 }
+
+/**
+ * The defaults a spec without its own value starts with: every setting but the
+ * late ones (governance.ts `since`). A late setting enters a starting state only
+ * when the genesis file itself lists it, so a network made before it existed
+ * keeps the genesis hash and starting state it had.
+ */
+const GENESIS_DEFAULTS: Record<string, unknown> = Object.fromEntries(
+  Object.entries(DEFAULT_PARAMS).filter(([key]) => paramSince(key) === null),
+);
 
 /**
  * Stable, single-line digest of a GenesisSpec. Two operators can compare
@@ -233,7 +243,7 @@ function validateProtocolParams(raw: unknown): Record<string, unknown> {
     throw new Error('protocolParams must be an object of { "param.key": value }');
   }
   const given = raw as Record<string, unknown>;
-  const missing = registeredParamKeys().filter((k) => !(k in given));
+  const missing = genesisRequiredParamKeys().filter((k) => !(k in given));
   if (missing.length > 0) {
     throw new Error(
       `This genesis file does not list every protocol setting (missing: ${missing.slice(0, 5).join(', ')}` +

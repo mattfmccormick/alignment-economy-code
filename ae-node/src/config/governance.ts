@@ -38,10 +38,24 @@ export interface ParamSpec {
   genesisHigh?: number;
   /** The value must be a whole number. */
   integer?: boolean;
-  /** 'policy': the whole verification policy object, checked by verificationPolicyProblem. Default 'number'. */
-  kind?: 'number' | 'policy';
+  /**
+   * 'policy': the whole verification policy object, checked by verificationPolicyProblem.
+   * 'accounts': a sorted list of account ids (accountListProblem). Default 'number'.
+   */
+  kind?: 'number' | 'policy' | 'accounts';
+  /**
+   * A setting added after networks were already running: the rules version it
+   * starts with (core/rules-upgrade.ts). A genesis file need not list it, a
+   * network's starting state never holds it (it reads as its default until a
+   * change sets it), and no change may set it before the chain switches to
+   * those rules. So a running network keeps its genesis file and its history.
+   */
+  since?: string;
   description: string;
 }
+
+/** Settings that start with the proof-of-human rules. Their keys need no row in an older genesis file. */
+export const HUMAN_SINCE = '2026-12-23.1';
 
 export const PARAM_GOVERNANCE: Record<string, ParamSpec> = {
 
@@ -135,11 +149,54 @@ export const PARAM_GOVERNANCE: Record<string, ParamSpec> = {
   'network.day_length_seconds':            { class: 'constitutional', description: 'Day length (86,400 seconds, not governable)' },
   'network.block_interval_seconds':        { class: 'open', low: 1, high: 600, integer: true, description: 'Target block interval' },
   'network.max_peers':                     { class: 'open', low: 1, high: 1000, integer: true, description: 'Maximum peer connections' },
+
+  // ── Proof of human (rules 2026-12-23.1, docs/proof-of-human-plan.md) ──
+
+  'mining.lottery_ticket_window_days':     { class: 'open', low: 7, high: 90, genesisLow: 1, integer: true, since: HUMAN_SINCE, description: 'Days a finished check keeps its lottery ticket' },
+  'mining.lottery_ticket_cap_per_day':     { class: 'open', low: 1, high: 20, integer: true, since: HUMAN_SINCE, description: 'Most lottery tickets a miner earns in one day' },
+  'mining.finder_fee_share':               { class: 'bounded', low: 0, high: 0.20, since: HUMAN_SINCE, description: 'Share of each block\'s fees for settled flags and two-key proofs' },
+  'mining.recheck_deadline_hours':         { class: 'open', low: 12, high: 72, genesisLow: 1, integer: true, since: HUMAN_SINCE, description: 'Hours a drawn reviewer has on a re-check before an alternate takes the seat' },
+  'mining.tier2_canary_pass_rate':         { class: 'bounded', low: 0.80, high: 0.90, since: HUMAN_SINCE, description: 'Test-case pass rate a miner needs for Tier 2' },
+  'canary.makers':                         { class: 'open', kind: 'accounts', since: HUMAN_SINCE, description: 'Accounts allowed to make test cases (canaries)' },
+  'canary.window':                         { class: 'open', low: 10, high: 50, genesisLow: 1, integer: true, since: HUMAN_SINCE, description: 'Graded checks a miner\'s test-case pass rate is measured over' },
+  'flag.deposit_points':                   { class: 'bounded', low: 1440, high: 7200, genesisLow: 1, integer: true, since: HUMAN_SINCE, description: 'Points a flagger locks to flag an account' },
+  'flag.respond_days':                     { class: 'open', low: 14, high: 30, genesisLow: 1, integer: true, since: HUMAN_SINCE, description: 'Days a flagged account has to pass a re-check' },
+  'flag.retry_wait_days':                  { class: 'open', low: 7, high: 30, genesisLow: 0, integer: true, since: HUMAN_SINCE, description: 'Days a flagged account waits after a failed re-check' },
+  'flag.pass_mark':                        { class: 'bounded', low: 50, high: 90, since: HUMAN_SINCE, description: 'Percent human a re-check needs to pass' },
+  'flag.same_moment_blocks':               { class: 'open', low: 3, high: 12, genesisLow: 1, integer: true, since: HUMAN_SINCE, description: 'Blocks within which both meetings of a pair check must land' },
+  'flag.pair_clear_days':                  { class: 'open', low: 90, high: 365, genesisLow: 1, integer: true, since: HUMAN_SINCE, description: 'Days a pair found to be two people cannot be flagged as one again' },
+  'decay.hold_days':                       { class: 'open', low: 180, high: 365, genesisLow: 1, integer: true, since: HUMAN_SINCE, description: 'Days a percent-human score holds before it starts to fade' },
+  'leak.bounty_min_days':                  { class: 'open', low: 30, high: 180, genesisLow: 1, integer: true, since: HUMAN_SINCE, description: 'Days a second account must have passed before a two-key proof earns a finder share' },
 };
 
 /** Every registered param key, sorted. */
 export function registeredParamKeys(): string[] {
   return Object.keys(PARAM_GOVERNANCE).sort();
+}
+
+/** The keys every genesis file must list: all but the late ones (`since`), which older files predate. */
+export function genesisRequiredParamKeys(): string[] {
+  return registeredParamKeys().filter((k) => PARAM_GOVERNANCE[k].since === undefined);
+}
+
+/** The rules version a late setting starts with, or null for one every network has had from genesis. */
+export function paramSince(key: string): string | null {
+  return PARAM_GOVERNANCE[key]?.since ?? null;
+}
+
+/** Most accounts an account-list setting may hold. */
+export const MAX_ACCOUNT_LIST = 50;
+
+/** Why `value` is not a list of account ids (40 lower-case hex, strictly ascending, at most MAX_ACCOUNT_LIST), or null. */
+export function accountListProblem(value: unknown): string | null {
+  if (!Array.isArray(value)) return 'must be a list of account numbers';
+  if (value.length > MAX_ACCOUNT_LIST) return `holds ${value.length} accounts; the most is ${MAX_ACCOUNT_LIST}`;
+  for (let i = 0; i < value.length; i++) {
+    const v = value[i];
+    if (typeof v !== 'string' || !/^[0-9a-f]{40}$/.test(v)) return `entry ${i + 1} is not a full account number`;
+    if (i > 0 && !(value[i - 1] < v)) return 'account numbers must be sorted and each listed once';
+  }
+  return null;
 }
 
 /** The range readers clamp a number param to (the genesis range, which contains the live range). */
@@ -184,6 +241,11 @@ export function validateParamChange(key: string, value: unknown): void {
   if (spec.kind === 'policy') {
     const problem = verificationPolicyProblem(value);
     if (problem) throw new Error(`Parameter '${key}' is not a valid verification policy: ${problem}`);
+    return;
+  }
+  if (spec.kind === 'accounts') {
+    const problem = accountListProblem(value);
+    if (problem) throw new Error(`Parameter '${key}' ${problem}`);
     return;
   }
 
@@ -412,6 +474,11 @@ export function genesisParamProblem(key: string, value: unknown): string | null 
   if (spec.kind === 'policy') {
     const problem = verificationPolicyProblem(value);
     if (problem) return `'${key}' is not a valid verification policy: ${problem}`;
+    return paramValueProblem(key, value);
+  }
+  if (spec.kind === 'accounts') {
+    const problem = accountListProblem(value);
+    if (problem) return `'${key}' ${problem}`;
     return paramValueProblem(key, value);
   }
   const range = paramHardRange(key);

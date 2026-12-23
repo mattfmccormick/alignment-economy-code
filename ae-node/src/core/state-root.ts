@@ -50,6 +50,7 @@
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { COURT_CONSENSUS_TABLES } from '../court/tables.js';
+import { HUMAN_CONSENSUS_TABLES } from '../human/tables.js';
 
 /** Digest format tag. Part of every table digest and of the root. */
 export const STATE_ROOT_VERSION = 'ae.stateRoot.v4';
@@ -291,6 +292,10 @@ export const STATE_TABLES: readonly StateTableSpec[] = [
   // arguments, held voucher stakes, juror duty and miner jury service. Kept
   // last, as one block.
   ...COURT_CONSENSUS_TABLES,
+  // Proof of human (rules 2026-12-23.1, human/tables.ts): drawn reviewers,
+  // flags, meetings, test cases, findings, fades and two-key proofs. Every one
+  // counts once used, so a running network takes them along.
+  ...HUMAN_CONSENSUS_TABLES,
 ];
 
 /** Every other table in the schema, with the reason it is not consensus state. */
@@ -328,6 +333,7 @@ export const EXCLUDED_TABLES: Readonly<Record<string, string>> = {
     'What standing orders paid, kept for people\'s history. Derived from standing_orders, balances and the day, the ' +
     'effects are in balances and the fee pool, and it grows every day.',
   pending_standing_operations: 'This node\'s queue of operations waiting for a block.',
+  pending_human_operations: 'This node\'s queue of proof-of-human operations waiting for a block.',
   vouch_requests: 'Requests between users, kept by the node that received them.',
   pending_court_operations: "This node's queue of operations waiting for a block (created_at is this node's clock).",
   miner_verification_assignments:

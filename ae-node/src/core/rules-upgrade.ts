@@ -37,6 +37,7 @@ import { quorumOf } from './consensus/quorum.js';
 export const RULES_UPGRADES: readonly string[] = [
   '2026-12-21.1', // juries only from miners who still take part (court/jury.ts)
   '2026-12-21.2', // fees only to miners whose computer is on duty (mining/rewards.ts)
+  '2026-12-23.1', // proof of human: drawn reviewers, flags, test cases, pay per check, fade, two-key proofs (human/)
 ];
 
 /** The rules a proposer running this version moves the chain to. */

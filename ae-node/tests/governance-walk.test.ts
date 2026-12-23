@@ -32,6 +32,7 @@ import {
   registeredParamKeys,
   validateParamChange,
   verificationPolicyProblem,
+  accountListProblem,
 } from '../src/config/governance.js';
 import { getNumberParam, getParam } from '../src/config/params.js';
 import { getPolicy } from '../src/verification/policy.js';
@@ -118,9 +119,13 @@ describe('every governable setting is bounded', () => {
         for (const v of [spec.low!, spec.high!, hard.low, hard.high, def]) assert.ok(Number.isInteger(v), `${key}: ${v} is whole`);
       }
     }
-    // The one governable object has a schema, and its default passes it.
-    assert.deepEqual(governable.filter((k) => !governableNumbers.includes(k)), ['verification_policy']);
+    // The governable non-numbers have a shape check, and their defaults pass it:
+    // the verification policy, and the list of who may make test cases.
+    assert.deepEqual(governable.filter((k) => !governableNumbers.includes(k)), ['canary.makers', 'verification_policy']);
     assert.equal(verificationPolicyProblem(DEFAULT_PARAMS.verification_policy), null);
+    assert.equal(accountListProblem(DEFAULT_PARAMS['canary.makers']), null);
+    assert.notEqual(accountListProblem(['bb'.repeat(20), 'aa'.repeat(20)]), null, 'an unsorted list is refused');
+    assert.notEqual(accountListProblem(['not an account']), null, 'a list of something else is refused');
   });
 
   it('an on-chain change accepts each end of the live range and refuses one step outside', () => {

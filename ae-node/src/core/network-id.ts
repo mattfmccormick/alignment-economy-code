@@ -323,10 +323,10 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
 // or not, and even at 0% human (the first miners' start-up exemption), took a
 // share. Chains of 2026-12-21.1 and older replay exactly as they were until
 // that block; no new table or field.
-export const CHAIN_RULES_VERSION = '2026-12-21.2';
+export const CHAIN_RULES_VERSION = '2026-12-23.1';
 
 /** Older rules whose blocks this version replays to the last bit as they did. */
-const REPLAYED_UNCHANGED: readonly string[] = ['2026-12-14.1', '2026-12-20.1', '2026-12-21.1'];
+const REPLAYED_UNCHANGED: readonly string[] = ['2026-12-14.1', '2026-12-20.1', '2026-12-21.1', '2026-12-21.2'];
 
 /** Can this version carry on a chain built under `rules`? */
 export function carriesOn(rules: string | undefined): boolean {

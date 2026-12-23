@@ -158,4 +158,24 @@ export const DEFAULT_PARAMS: Record<string, unknown> = {
   'network.day_length_seconds': 86400,
   'network.block_interval_seconds': 10,
   'network.max_peers': 20,
+
+  // Proof of human (rules 2026-12-23.1, docs/proof-of-human-plan.md). Late
+  // settings (governance.ts `since`): a running network reads these defaults
+  // until a change sets them, and an older genesis file need not list them.
+  'mining.lottery_ticket_window_days': 30,
+  'mining.lottery_ticket_cap_per_day': 5,
+  'mining.finder_fee_share': 0.10,
+  'mining.recheck_deadline_hours': 24,
+  'mining.tier2_canary_pass_rate': 0.85,
+  // Nobody makes test cases until a settings change names who may.
+  'canary.makers': [],
+  'canary.window': 20,
+  'flag.deposit_points': 4320,
+  'flag.respond_days': 30,
+  'flag.retry_wait_days': 14,
+  'flag.pass_mark': 50,
+  'flag.same_moment_blocks': 6,
+  'flag.pair_clear_days': 180,
+  'decay.hold_days': 180,
+  'leak.bounty_min_days': 90,
 };

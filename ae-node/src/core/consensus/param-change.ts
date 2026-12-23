@@ -59,7 +59,8 @@ import { randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { sign, verify, sha256 } from '../crypto.js';
 import { getNetworkId } from '../network-id.js';
-import { canonicalParamJson, paramValueProblem, validateParamChange } from '../../config/governance.js';
+import { canonicalParamJson, paramSince, paramValueProblem, validateParamChange } from '../../config/governance.js';
+import { upgradeActive } from '../rules-upgrade.js';
 import { getParam, isParamProposalApplied, writeParamFromChain } from '../../config/params.js';
 import { getAccount } from '../account.js';
 import { rulesElectorate } from './seats.js';
@@ -310,6 +311,12 @@ export function paramChangeProblem(
   }
   const typeProblem = paramValueProblem(change.key, change.value);
   if (typeProblem) return typeProblem;
+  // A late setting (governance.ts `since`) is unknown to a computer on older
+  // rules, which refuses the change; so is it here until the chain switches.
+  const since = paramSince(change.key);
+  if (since !== null && !upgradeActive(db, since)) {
+    return `${change.key} starts with rules ${since}, which this chain has not switched to yet`;
+  }
 
   const height = opts.blockHeight ?? headHeight(db) + 1;
   if (height > change.expiresAtHeight) {
