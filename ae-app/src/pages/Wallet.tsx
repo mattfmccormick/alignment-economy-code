@@ -12,6 +12,7 @@ import { AllocationBar } from '../components/wallet/AllocationBar';
 import { displayPoints, timeAgo, countdown, secondsUntilDailyExpiry } from '../lib/formatting';
 import type { TransactionData, NetworkStatus } from '../lib/types';
 import { useContacts } from '../lib/contacts';
+import { FlagBanner } from '../components/human/FlagBanner';
 
 /** While a payment is waiting for its block, look again this often. */
 const PENDING_REFRESH_MS = 10_000;
@@ -167,6 +168,8 @@ export function Wallet() {
           </div>
         </div>
       )}
+
+      <FlagBanner />
 
       {notSent.length > 0 && (
         <div role="alert" className="mx-4 bg-gold/10 rounded-xl p-4 border border-gold/40">

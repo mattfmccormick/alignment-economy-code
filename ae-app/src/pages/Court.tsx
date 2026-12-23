@@ -11,6 +11,8 @@ import { CaseTracker } from '../components/court/CaseTracker';
 import { pointsText } from '../lib/courtParams';
 import { useCourtParams } from '../lib/useCourtParams';
 import { AllCases } from '../components/court/AllCases';
+import { useHumanStatus } from '../lib/human';
+import { dayText } from '../lib/human-ops';
 
 type View = 'mine' | 'all';
 // The view you were on, so going back from a case returns to it.
@@ -38,6 +40,9 @@ type MyCase = MyCaseData & { isDefendant: boolean; isChallenger: boolean };
 export function Court() {
   const p = useCourtParams();
   const wallet = loadWallet();
+  // After the switch to the proof-of-human rules the court takes no new
+  // cases; the ones filed before it finish under the old rules.
+  const human = useHumanStatus();
   const [cases, setCases] = useState<MyCase[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -101,7 +106,18 @@ export function Court() {
 
   return (
     <div className="p-4 space-y-4">
-      <h2 className="text-xl font-serif text-white">Court Cases</h2>
+      <h2 className="text-xl font-serif text-white">{human.active ? 'Old court cases' : 'Court Cases'}</h2>
+      {human.active && (
+        <div className="bg-navy rounded-xl p-4 border border-navy-light text-sm text-gray-300 space-y-1">
+          <p>
+            The court takes no new cases{human.status?.since ? ` since ${dayText(human.status.since)}` : ''}. Cases filed before then finish
+            under the old rules.
+          </p>
+          <p>
+            To report an account now, <Link to="/flags/new" className="text-teal">flag it</Link>.
+          </p>
+        </div>
+      )}
 
       <div className="flex bg-navy rounded-lg p-1 border border-navy-light">
         {(['mine', 'all'] as View[]).map((v) => (
@@ -133,7 +149,7 @@ export function Court() {
         <div className="bg-navy rounded-xl p-6 border border-navy-light text-center">
           <p className="text-gray-500">No active cases involving your account</p>
           <p className="text-xs text-gray-500 mt-2">
-            If someone challenges your identity verification, it will appear here.
+            {human.active ? 'Cases filed before the switch to flags show up here.' : 'If someone challenges your identity verification, it will appear here.'}
           </p>
         </div>
       ) : (

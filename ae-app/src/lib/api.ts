@@ -34,6 +34,7 @@ import type {
   BalanceDay,
 } from './types';
 import { signCourtOp, type UnsignedCourtOp } from './court-ops';
+import type { Check, Flag, FlagDetail, FlagStatus, HumanAccount, HumanOp, HumanStatus } from './human-ops';
 import { randomNonce, signRequest } from './request-signing';
 import { setChain } from './chain';
 import { deriveAccountId, type ChainDomain } from './crypto';
@@ -811,6 +812,33 @@ export const api = {
   // defendant appeals free (stakePercent 0); a challenger stakes again.
   appealCase: (caseId: string, signer: Signer, stakePercent = 0) =>
     sendCourtOp(signer, `/court/cases/${caseId}/appeal`, { type: 'court_appeal', caseId, stakePercent }),
+
+  // Proof of human (rules 2026-12-23.1, lib/human-ops.ts). Reads are public,
+  // like the chain. A write is an operation signed on this device; the node
+  // checks and queues it (202), or says in plain words why not (400
+  // HUMAN_OPERATION_REFUSED), and it counts once a block carries it.
+  getHumanStatus: () =>
+    request<HumanStatus>('GET', '/human/status'),
+
+  getHumanAccount: (accountId: string) =>
+    request<HumanAccount>('GET', `/human/accounts/${accountId}`),
+
+  listFlags: (query: { status?: FlagStatus; account?: string } = {}) => {
+    const params = new URLSearchParams();
+    if (query.status) params.set('status', query.status);
+    if (query.account) params.set('account', query.account);
+    const qs = params.toString();
+    return request<{ flags: Flag[] }>('GET', `/human/flags${qs ? `?${qs}` : ''}`);
+  },
+
+  getFlag: (flagId: string) =>
+    request<FlagDetail>('GET', `/human/flags/${flagId}`),
+
+  getCheck: (subject: string) =>
+    request<Check>('GET', `/human/checks/${encodeURIComponent(subject)}`),
+
+  sendHumanOperation: (op: HumanOp) =>
+    request<{ status: string }>('POST', '/human/operations', { op }),
 
   // Network
   getNetworkStatus: () =>

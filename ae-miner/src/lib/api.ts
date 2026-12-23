@@ -3,6 +3,7 @@ import type { ChainDomain, SeatConsent } from './crypto';
 import type { ComputerStatus } from './computer';
 import type { ChainProgress } from './chain';
 import { computeVoteCommitment, deriveVoteSalt, signCourtOp, type JuryVote, type UnsignedCourtOp } from './court-ops';
+import type { Check, Flag, FlagDetail, FlagStatus, HumanAccount, HumanOp, HumanStatus, LeakReport } from './human-ops';
 import {
   EVIDENCE_FETCH_TIMEOUT_MS,
   EVIDENCE_MAX_FILE_BYTES,
@@ -951,6 +952,30 @@ export const api = {
     request<ApiResponse<RingInsights>>('GET', `/insights/rings/${id}?days=${days}`),
   getLeads: (days: InsightDays = 90) =>
     request<ApiResponse<InsightLeads>>('GET', `/insights/leads?days=${days}`),
+  // Proven second accounts, a month at a time (two-key proofs).
+  getLeak: () =>
+    request<ApiResponse<LeakReport>>('GET', '/insights/leak'),
+
+  // Proof of human (rules 2026-12-23.1, lib/human-ops.ts). Reads are public.
+  // A write is an operation signed on this device: the node checks and queues
+  // it (202) or says why not (400 HUMAN_OPERATION_REFUSED, thrown as ApiError).
+  getHumanStatus: () =>
+    request<ApiResponse<HumanStatus>>('GET', '/human/status'),
+  getHumanAccount: (accountId: string) =>
+    request<ApiResponse<HumanAccount>>('GET', `/human/accounts/${accountId}`),
+  listFlags: (query: { status?: FlagStatus; account?: string } = {}) => {
+    const params = new URLSearchParams();
+    if (query.status) params.set('status', query.status);
+    if (query.account) params.set('account', query.account);
+    const qs = params.toString();
+    return request<ApiResponse<{ flags: Flag[] }>>('GET', `/human/flags${qs ? `?${qs}` : ''}`);
+  },
+  getFlag: (flagId: string) =>
+    request<ApiResponse<FlagDetail>>('GET', `/human/flags/${flagId}`),
+  getCheck: (subject: string) =>
+    request<ApiResponse<Check>>('GET', `/human/checks/${encodeURIComponent(subject)}`),
+  sendHumanOperation: (op: HumanOp) =>
+    request<ApiResponse<{ status: string }>>('POST', '/human/operations', { op }),
 
   // The account's transaction_log (every balance change, newest first).
   // Powers the Income page. Paginated.

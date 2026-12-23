@@ -1,9 +1,12 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useRef, useState, useCallback } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { api, getChainDomain, type CallMessage, type PanelAssignment, type PanelDetail } from '../lib/api';
 import { loadMinerWallet } from '../lib/keys';
 import { signPanelScore } from '../lib/crypto';
 import { wsClient } from '../lib/websocket';
 import { EvidenceViewer } from '../components/EvidenceViewer';
+import { useHumanAccount, useHumanStatus } from '../lib/human';
+import { DRAW_DELAY_TEXT, whenText } from '../lib/human-ops';
 
 /** A panel still taking scores. withdrawn and expired are closed like complete. */
 function isOpenStatus(status: string): boolean {
@@ -37,6 +40,15 @@ const EVIDENCE_LABELS: Record<string, string> = {
 };
 
 export default function Verify() {
+  // After the switch to the proof-of-human rules the chain draws the miners
+  // for each review, and only a drawn miner can score it: the queue lists only
+  // the reviews this miner holds a seat on (from My checks).
+  const human = useHumanStatus();
+  const { account: humanAccount, refresh: refreshSeats } = useHumanAccount(loadMinerWallet()?.accountId ?? null, human.active);
+  // My checks opens a review here with ?panel=<id>.
+  const [search] = useSearchParams();
+  const askedPanel = search.get('panel');
+  const openedAsked = useRef(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [assignments, setAssignments] = useState<PanelAssignment[]>([]);
@@ -97,9 +109,15 @@ export default function Verify() {
     loadCallMessages();
 
     // Live refresh when a new verification is assigned to this miner
-    const offAssigned = wsClient.on('verification:assigned', () => loadAssignments());
+    const offAssigned = wsClient.on('verification:assigned', () => { void loadAssignments(); void refreshSeats(); });
     return () => { offAssigned(); };
-  }, [loadAssignments, loadCallMessages]);
+  }, [loadAssignments, loadCallMessages, refreshSeats]);
+
+  useEffect(() => {
+    if (!askedPanel || openedAsked.current || loading) return;
+    openedAsked.current = true;
+    void openPanel(askedPanel);
+  }, [askedPanel, loading]);
 
   async function openPanel(panelId: string) {
     setSelectedPanelId(panelId);
@@ -205,7 +223,8 @@ export default function Verify() {
     );
   }
 
-  const pending = assignments.filter((a) => !a.myReviewSubmitted && isOpenStatus(a.panelStatus));
+  const seats = new Map((humanAccount?.miner?.seats ?? []).map((s) => [s.subject, s]));
+  const pending = assignments.filter((a) => !a.myReviewSubmitted && isOpenStatus(a.panelStatus) && (!human.active || seats.has(a.panelId)));
   const past = assignments.filter((a) => a.myReviewSubmitted || !isOpenStatus(a.panelStatus));
   const selected = assignments.find((a) => a.panelId === selectedPanelId);
 
@@ -214,7 +233,11 @@ export default function Verify() {
       <div className="flex items-baseline justify-between">
         <div>
           <h1 className="text-2xl font-bold text-white">Verification Queue</h1>
-          <p className="text-sm text-muted mt-1">Open verification requests awaiting your %Human score.</p>
+          <p className="text-sm text-muted mt-1">
+            {human.active
+              ? `Prove Human reviews the network drew you for. It picks the miners for each review at random, ${DRAW_DELAY_TEXT} after the person asks, and only drawn miners can score.`
+              : 'Open verification requests awaiting your %Human score.'}
+          </p>
         </div>
         <button
           onClick={loadAssignments}
@@ -234,7 +257,9 @@ export default function Verify() {
           <div className="text-xs uppercase tracking-wider text-muted">Pending ({pending.length})</div>
           {pending.length === 0 ? (
             <div className="bg-panel border border-border rounded-xl p-6 text-center text-sm text-muted">
-              Queue is empty. New assignments arrive in FIFO order.
+              {human.active
+                ? 'Nothing to review. When the network draws you for a review, it shows up here and on My checks.'
+                : 'Queue is empty. New assignments arrive in FIFO order.'}
             </div>
           ) : (
             pending.map((a) => (
@@ -245,11 +270,13 @@ export default function Verify() {
                   selectedPanelId === a.panelId ? 'border-teal ring-2 ring-teal/20' : 'border-border hover:border-border/60'
                 }`}
               >
-                <div className="text-sm font-medium text-white truncate">
-                  {a.applicantAccountId.slice(0, 16)}…
+                <div className="text-sm font-medium text-white font-mono break-all">
+                  {a.applicantAccountId}
                 </div>
                 <div className="text-xs text-muted mt-1">
-                  Assigned {new Date(a.assignedAt * 1000).toLocaleString()}
+                  {seats.get(a.panelId)?.deadline
+                    ? `${seats.get(a.panelId)!.kind === 'recheck' ? 'Re-check. ' : ''}Score by ${whenText(seats.get(a.panelId)!.deadline!)}`
+                    : `Assigned ${new Date(a.assignedAt * 1000).toLocaleString()}`}
                 </div>
               </button>
             ))
@@ -266,8 +293,8 @@ export default function Verify() {
                     selectedPanelId === a.panelId ? 'border-teal ring-2 ring-teal/20' : 'border-border'
                   }`}
                 >
-                  <div className="text-sm font-medium text-white truncate">
-                    {a.applicantAccountId.slice(0, 16)}…
+                  <div className="text-sm font-medium text-white font-mono break-all">
+                    {a.applicantAccountId}
                   </div>
                   <div className="text-xs text-muted mt-1 flex items-center gap-2">
                     <span className={a.panelStatus === 'complete' ? 'text-green' : 'text-muted'}>

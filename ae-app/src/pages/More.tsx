@@ -17,17 +17,29 @@ import { api, getChainDomain } from '../lib/api';
 import type { MinerStatus } from '../lib/types';
 import { signMinerRegister } from '../lib/crypto';
 import { SessionReauthModal } from '../components/SessionReauthModal';
+import { useHumanStatus } from '../lib/human';
 
 const links = [
   { to: '/contacts', label: 'Contacts', desc: 'Manage your saved contacts' },
   { to: '/recurring', label: 'Recurring Transfers', desc: 'Automatic scheduled payments' },
   { to: '/history', label: 'Transaction History', desc: 'View all past transactions' },
   { to: '/network', label: 'Network', desc: 'Block explorer and stats' },
-  { to: '/court', label: 'Court Cases', desc: 'Active cases involving your account' },
+];
+
+const COURT_LINK = { to: '/court', label: 'Court Cases', desc: 'Active cases involving your account' };
+
+// After the network switches to the proof-of-human rules, flags take the
+// court's place. Cases filed before the switch stay readable.
+const HUMAN_LINKS = [
+  { to: '/flags', label: 'Flags', desc: 'Flags on your account, flags you filed, and flagging an account' },
+  { to: '/meeting', label: 'Confirm a meeting', desc: 'Sign a meeting with a miner you met in person for a check' },
+  { to: '/close-account', label: 'Close a second account', desc: 'If you have two accounts, close the newer one with both keys' },
+  { to: '/court', label: 'Old court cases', desc: 'Cases filed before the switch to flags' },
 ];
 
 export function More() {
   const wallet = loadWallet();
+  const humanRules = useHumanStatus();
   const [currentTheme, setCurrentTheme] = useState(getTheme());
   const [minerStatus, setMinerStatus] = useState<MinerStatus | null>(null);
   const [registering, setRegistering] = useState(false);
@@ -658,7 +670,7 @@ export function More() {
 
       {/* Navigation links */}
       <div className="space-y-2">
-        {links.map((link) => (
+        {[...links, ...(humanRules.active ? HUMAN_LINKS : [COURT_LINK])].map((link) => (
           <Link
             key={link.to}
             to={link.to}

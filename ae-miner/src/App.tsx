@@ -14,6 +14,10 @@ import Leads from './pages/Leads';
 import CaseDetail from './pages/CaseDetail';
 import Income from './pages/Income';
 import Settings from './pages/Settings';
+import Checks from './pages/Checks';
+import Flags from './pages/Flags';
+import FlagDetail from './pages/FlagDetail';
+import FlagAccount from './pages/FlagAccount';
 
 function RequireAuth({ children }: { children: React.ReactNode }) {
   const [, force] = useState(0);
@@ -41,6 +45,10 @@ export default function App() {
         <Route path="/verify" element={<Verify />} />
         <Route path="/court" element={<Court />} />
         <Route path="/court/:id" element={<CaseDetail />} />
+        <Route path="/checks" element={<Checks />} />
+        <Route path="/flags" element={<Flags />} />
+        <Route path="/flags/new" element={<FlagAccount />} />
+        <Route path="/flags/:id" element={<FlagDetail />} />
         <Route path="/accounts" element={<Accounts />} />
         <Route path="/accounts/:id/report" element={<AccountReport />} />
         <Route path="/compare/:a" element={<Compare />} />

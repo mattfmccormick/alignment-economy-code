@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import Verify from './Verify';
 import { api } from '../lib/api';
 import type { PanelAssignment, PanelDetail } from '../lib/api';
@@ -94,7 +95,7 @@ describe('Verify panel-score flow', () => {
       data: { status: 'pending', reviewId: 'r1' },
     });
 
-    render(<Verify />);
+    render(<MemoryRouter><Verify /></MemoryRouter>);
     const submitBtn = await openPanelAndScore(65);
     fireEvent.click(submitBtn);
 
@@ -115,7 +116,7 @@ describe('Verify panel-score flow', () => {
       error: { code: 'OP_NOT_APPLICABLE', message: 'panel already complete' },
     });
 
-    render(<Verify />);
+    render(<MemoryRouter><Verify /></MemoryRouter>);
     const submitBtn = await openPanelAndScore(65);
     fireEvent.click(submitBtn);
 
@@ -142,7 +143,7 @@ describe('Verify panel arrives with no answer pre-filled', () => {
   afterEach(() => cleanup());
 
   it('cannot be submitted until the miner sets a score', async () => {
-    render(<Verify />);
+    render(<MemoryRouter><Verify /></MemoryRouter>);
     fireEvent.click(await screen.findByRole('button', { name: /applicant-xyz/ }));
 
     const prompt = await screen.findByRole('button', { name: /Move the slider to set a score/ });
@@ -156,7 +157,7 @@ describe('Verify panel arrives with no answer pre-filled', () => {
   });
 
   it('enables submission once a score is chosen', async () => {
-    render(<Verify />);
+    render(<MemoryRouter><Verify /></MemoryRouter>);
     fireEvent.click(await screen.findByRole('button', { name: /applicant-xyz/ }));
     fireEvent.change(await screen.findByRole('slider'), { target: { value: '30' } });
 
@@ -186,7 +187,7 @@ describe('Verify closed reviews', () => {
       },
     });
 
-    render(<Verify />);
+    render(<MemoryRouter><Verify /></MemoryRouter>);
     expect(await screen.findByText('Withdrawn by the applicant')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /applicant-xyz/ }));
     expect(await screen.findByText(/This review is closed/)).toBeTruthy();
@@ -201,7 +202,7 @@ describe('Verify closed reviews', () => {
     });
     mockApi.getPanel.mockResolvedValue({ success: true, data: panelDetail });
 
-    render(<Verify />);
+    render(<MemoryRouter><Verify /></MemoryRouter>);
     fireEvent.click(await screen.findByRole('button', { name: /applicant-xyz/ }));
     fireEvent.click(await screen.findByRole('button', { name: /Back to queue/ }));
     expect(await screen.findByText(/Select a panel to review/)).toBeTruthy();

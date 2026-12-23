@@ -3,8 +3,14 @@ import { api, type Account, type LedgerEntry } from '../lib/api';
 import { loadMinerWallet } from '../lib/keys';
 import { displayPoints, timeAgo } from '../lib/formatting';
 import { filterIncome, incomeBySource, changeMeta, amountSign } from '../lib/ledger';
+import { useHumanAccount, useHumanStatus } from '../lib/human';
+import type { HumanAccount, HumanSettings } from '../lib/human-ops';
 
 export default function Income() {
+  // After the switch to the proof-of-human rules: lottery tickets for checks
+  // done, and the test-case record Tier 2 needs.
+  const human = useHumanStatus();
+  const { account: humanAccount } = useHumanAccount(loadMinerWallet()?.accountId ?? null, human.active);
   const [account, setAccount] = useState<Account | null>(null);
   const [ledger, setLedger] = useState<LedgerEntry[]>([]);
   const [loading, setLoading] = useState(true);
@@ -72,7 +78,7 @@ export default function Income() {
           <div className="text-xs text-muted mt-1">saveable points</div>
         </div>
         <div className="bg-panel border border-border rounded-lg p-5">
-          <div className="text-xs text-muted mb-1">Active Balance</div>
+          <div className="text-xs text-muted mb-1">Daily Balance</div>
           <div className="text-2xl font-bold">
             {account ? displayPoints(account.activeBalance) : '0'}
           </div>
@@ -83,7 +89,7 @@ export default function Income() {
           <div className="text-2xl font-bold text-teal">
             {account ? displayPoints(account.lockedBalance) : '0'}
           </div>
-          <div className="text-xs text-muted mt-1">staked in vouches and court cases</div>
+          <div className="text-xs text-muted mt-1">{human.active ? 'held in vouches, flag deposits and old court cases' : 'staked in vouches and court cases'}</div>
         </div>
         <div className="bg-panel border border-border rounded-lg p-5">
           <div className="text-xs text-muted mb-1">% Human Score</div>
@@ -91,6 +97,8 @@ export default function Income() {
           <div className="text-xs text-muted mt-1">share of each daily-point spend that counts</div>
         </div>
       </div>
+
+      {human.active && human.status && <CheckRecord account={humanAccount} settings={human.status.settings} />}
 
       {/* Income breakdown - empty state */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
@@ -125,7 +133,9 @@ export default function Income() {
               </svg>
               <p className="text-sm text-muted mb-1">No income yet</p>
               <p className="text-xs text-muted max-w-sm">
-                Income from verifications, court service, and fee pool distributions will appear here as you participate in the network.
+                {human.active
+                  ? 'Income from the fee pool, the lottery and finder\'s shares will appear here as you do checks for the network.'
+                  : 'Income from verifications, court service, and fee pool distributions will appear here as you participate in the network.'}
               </p>
             </div>
           )}
@@ -176,7 +186,9 @@ export default function Income() {
               <h4 className="text-sm font-semibold">Moving Up to Tier 2</h4>
             </div>
             <p className="text-xs text-muted">
-              Every miner starts at Tier 1. Tier 2 needs your own account verified as human, a strong accuracy record, every assigned review finished, and no missed jury duty. Tiers are checked once a day. Slip on any of those and you drop back to Tier 1. Reviews don't pay on their own; miners are paid from the fee pool and the court.
+              {human.active
+                ? "Every miner starts at Tier 1. Tier 2 needs your own account verified as human, every check you were drawn for finished, and a good record on test cases. Tiers are checked once a day. Slip on any of those and you drop back to Tier 1. Checks don't pay on their own; each one earns a lottery ticket."
+                : "Every miner starts at Tier 1. Tier 2 needs your own account verified as human, a strong accuracy record, every assigned review finished, and no missed jury duty. Tiers are checked once a day. Slip on any of those and you drop back to Tier 1. Reviews don't pay on their own; miners are paid from the fee pool and the court."}
             </p>
           </div>
           <div>
@@ -186,10 +198,12 @@ export default function Income() {
                   <path strokeLinecap="round" strokeLinejoin="round" d="M12 3v17.25m0 0c-1.472 0-2.882.265-4.185.75M12 20.25c1.472 0 2.882.265 4.185.75M18.75 4.97A48.416 48.416 0 0012 4.5c-2.291 0-4.545.16-6.75.47m13.5 0c1.01.143 2.01.317 3 .52m-3-.52l2.62 10.726c.122.499-.106 1.028-.589 1.202a5.989 5.989 0 01-2.031.352 5.989 5.989 0 01-2.031-.352c-.483-.174-.711-.703-.59-1.202L18.75 4.971zm-16.5.52c.99-.203 1.99-.377 3-.52m0 0l2.62 10.726c.122.499-.106 1.028-.589 1.202a5.989 5.989 0 01-2.031.352 5.989 5.989 0 01-2.031-.352c-.483-.174-.711-.703-.59-1.202L5.25 4.971z" />
                 </svg>
               </div>
-              <h4 className="text-sm font-semibold">Court Service</h4>
+              <h4 className="text-sm font-semibold">{human.active ? "Finder's Share" : 'Court Service'}</h4>
             </div>
             <p className="text-xs text-muted">
-              Jurors who vote with the final verdict get their stake back, plus an even share of the stakes of jurors who voted the other way or never voted. A challenger who proves an account isn't human gets a bounty from that account's savings.
+              {human.active
+                ? "When no re-check passes on an account you flagged, you get your deposit back, and for 30 days a share of each block's fees, up to the deposit. Proving that two accounts belong to one person can pay a share too, when the newer one had passed reviews for a long time."
+                : "Jurors who vote with the final verdict get their stake back, plus an even share of the stakes of jurors who voted the other way or never voted. A challenger who proves an account isn't human gets a bounty from that account's savings."}
             </p>
           </div>
           <div>
@@ -202,10 +216,52 @@ export default function Income() {
               <h4 className="text-sm font-semibold">Fee Pool</h4>
             </div>
             <p className="text-xs text-muted">
-              Every block, the fee pool goes to miners whose computer is on duty: fees on payments and tags, and court fees. A miner whose computer is off gets nothing for that block. Tier 1 miners split the smaller part evenly. Tier 2 miners split the larger part: some of it evenly, the rest to one Tier 2 miner drawn by lottery each block. If only one tier has miners on duty, it takes the whole pool.
+              {human.active
+                ? "Every block, the fee pool goes to miners whose computer is on duty, after the finder's share comes off the top. A miner whose computer is off gets nothing for that block. Tier 1 miners split the smaller part evenly. Tier 2 miners split the larger part: some of it evenly, the rest to one Tier 2 miner whose lottery ticket is drawn each block. If only one tier has miners on duty, it takes the whole pool."
+                : 'Every block, the fee pool goes to miners whose computer is on duty: fees on payments and tags, and court fees. A miner whose computer is off gets nothing for that block. Tier 1 miners split the smaller part evenly. Tier 2 miners split the larger part: some of it evenly, the rest to one Tier 2 miner drawn by lottery each block. If only one tier has miners on duty, it takes the whole pool.'}
             </p>
           </div>
         </div>
+      </div>
+    </div>
+  );
+}
+
+/** Lottery tickets for checks done, and the test-case record Tier 2 needs. */
+function CheckRecord({ account, settings }: { account: HumanAccount | null; settings: HumanSettings }) {
+  const miner = account?.miner ?? null;
+  const c = miner?.canaries ?? null;
+  const bar = Math.round(settings.tier2CanaryPassRate * 100);
+  return (
+    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div className="bg-panel border border-border rounded-lg p-5">
+        <div className="text-xs text-muted mb-1">Lottery tickets</div>
+        <div className="text-2xl font-bold text-gold tabular-nums">{miner ? miner.lotteryTickets.toLocaleString('en-US') : '--'}</div>
+        <p className="text-xs text-muted mt-2">
+          One ticket for each check you finished in the last {settings.ticketWindowDays} days (a score, or a meeting on a pair check), at most{' '}
+          {settings.ticketCapPerDay} a day. Each block, one Tier 2 miner&apos;s ticket is drawn for the lottery part of the fee pool.
+        </p>
+      </div>
+      <div className="bg-panel border border-border rounded-lg p-5">
+        <div className="text-xs text-muted mb-1">Test cases</div>
+        {c ? (
+          <>
+            <div className="text-2xl font-bold tabular-nums">
+              {c.passed.toLocaleString('en-US')} of {c.graded.toLocaleString('en-US')} right
+              {c.rate !== null && <span className="text-base text-muted font-normal"> ({Math.round(c.rate * 100)}%)</span>}
+            </div>
+            <div className={`text-sm mt-1 ${c.passing ? 'text-teal' : 'text-gold'}`}>
+              {c.passing ? "Meets Tier 2's bar" : `Below Tier 2's bar of ${bar}%`}
+            </div>
+            <p className="text-xs text-muted mt-2">
+              {settings.canaryMakers.length === 0
+                ? 'Nobody is making test cases yet, so every miner meets this part of Tier 2.'
+                : `Some checks are test cases with a known answer, sealed on the network before anyone checks them. Tier 2 needs ${bar}% of your last ${c.window} graded test cases right. Until ${c.window} are graded, you meet the bar.`}
+            </p>
+          </>
+        ) : (
+          <p className="text-sm text-muted">This account is not a registered miner.</p>
+        )}
       </div>
     </div>
   );

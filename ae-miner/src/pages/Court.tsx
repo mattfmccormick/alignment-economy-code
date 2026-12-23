@@ -7,7 +7,7 @@
 
 import { useState, useEffect, useCallback, type ChangeEvent } from 'react';
 import { AccountLabel } from '../components/AccountLabel';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import { api, errorText, type JuryAssignment, type MyCase } from '../lib/api';
 import { loadMinerWallet } from '../lib/keys';
 import { displayPoints } from '../lib/formatting';
@@ -18,6 +18,8 @@ import { percentText, pointsText, shareText } from '../lib/courtParams';
 import { useCourtParams } from '../lib/useCourtParams';
 import { CaseTracker } from '../components/court/CaseTracker';
 import { AllCases } from '../components/court/AllCases';
+import { useHumanStatus } from '../lib/human';
+import { dayText } from '../lib/human-ops';
 
 type Tab = 'jury' | 'cases' | 'all' | 'file';
 const TABS: Tab[] = ['jury', 'cases', 'all', 'file'];
@@ -43,6 +45,9 @@ function shortDate(ts: number): string {
 
 export default function Court() {
   const p = useCourtParams();
+  // After the switch to the proof-of-human rules the court takes no new cases
+  // (flags replace it); the ones filed before it finish under the old rules.
+  const human = useHumanStatus();
   // The All Accounts page sends ?challenge=<account ID> to open the form with
   // that account filled in.
   const [searchParams] = useSearchParams();
@@ -167,17 +172,33 @@ export default function Court() {
   const votesNeeded = assignments.filter(needsMe).length;
   const hashing = files.some((f) => f.hash === null);
 
+  // The All Accounts page's "challenge" link goes to the flag form now.
+  if (human.active && challengeId) return <Navigate to={`/flags/new?target=${challengeId}`} replace />;
+  const tabs = human.active ? TABS.filter((t) => t !== 'file') : TABS;
+  const view: Tab = human.active && tab === 'file' ? 'jury' : tab;
+
   return (
     <div className="space-y-4">
-      <h1 className="text-2xl font-bold text-white">Court</h1>
+      <h1 className="text-2xl font-bold text-white">{human.active ? 'Old court cases' : 'Court'}</h1>
+      {human.active && (
+        <div className="bg-panel border border-border rounded-lg p-4 text-sm text-muted space-y-1">
+          <p>
+            The court takes no new cases{human.status?.since ? ` since ${dayText(human.status.since)}` : ''}. Cases filed before then finish under
+            the old rules, so jurors still vote on them here.
+          </p>
+          <p>
+            To report an account now, <Link to="/flags/new" className="text-teal hover:underline">flag it</Link>.
+          </p>
+        </div>
+      )}
 
       <div className="flex gap-1 bg-panel border border-border rounded-lg p-1">
-        {TABS.map((t) => (
+        {tabs.map((t) => (
           <button
             key={t}
             onClick={() => { setTab(t); setError(''); setNotice(''); }}
             className={`flex-1 px-2 sm:px-4 py-2.5 rounded-md text-xs sm:text-sm font-medium transition-colors ${
-              tab === t ? 'bg-teal/10 text-teal' : 'text-muted hover:text-white'
+              view === t ? 'bg-teal/10 text-teal' : 'text-muted hover:text-white'
             }`}
           >
             {t === 'jury'
@@ -194,7 +215,7 @@ export default function Court() {
       {error && <div className="p-3 bg-red/10 border border-red/20 rounded-lg text-sm text-red">{error}</div>}
       {notice && !error && <div className="p-3 bg-teal/10 border border-teal/20 rounded-lg text-sm text-teal">{notice}</div>}
 
-      {tab === 'jury' &&
+      {view === 'jury' &&
         (assignments.length === 0 ? (
           <div className="bg-panel border border-border rounded-lg p-8 text-center space-y-1">
             <p className="text-sm text-white">No jury duty right now.</p>
@@ -245,11 +266,13 @@ export default function Court() {
           </div>
         ))}
 
-      {tab === 'cases' &&
+      {view === 'cases' &&
         (myCases.length === 0 ? (
           <div className="bg-panel border border-border rounded-lg p-8 text-center space-y-1">
             <p className="text-sm text-white">You haven&apos;t filed any cases.</p>
-            <p className="text-xs text-muted">If you think an account isn&apos;t a real, unique person, file a challenge.</p>
+            <p className="text-xs text-muted">
+              {human.active ? 'If you think an account is not a real, unique person, flag it.' : "If you think an account isn't a real, unique person, file a challenge."}
+            </p>
           </div>
         ) : (
           <div className="space-y-3">
@@ -283,9 +306,9 @@ export default function Court() {
           </div>
         ))}
 
-      {tab === 'all' && <AllCases me={loadMinerWallet()?.accountId ?? null} />}
+      {view === 'all' && <AllCases me={loadMinerWallet()?.accountId ?? null} />}
 
-      {tab === 'file' && (
+      {view === 'file' && !human.active && (
         <div className="bg-panel border border-border rounded-lg p-6 space-y-4">
           <div>
             <h3 className="text-sm font-semibold text-white">File a challenge</h3>

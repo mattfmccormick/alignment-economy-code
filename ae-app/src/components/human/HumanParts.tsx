@@ -1,0 +1,161 @@
+// Pieces the proof-of-human pages share: a flag's status, a flag in a list,
+// one check with its drawn miners, and an account picker that takes any full
+// account number as well as a contact.
+
+import { Link } from 'react-router-dom';
+import { AccountName } from '../AccountName';
+import { accountIdProblem, useContacts } from '../../lib/contacts';
+import { loadWallet } from '../../lib/keys';
+import { flagKindText } from '../../lib/human';
+import {
+  CHECK_KIND_TEXT,
+  FLAG_STATUS_TEXT,
+  SEAT_STATUS_TEXT,
+  dayText,
+  whenText,
+  type Check,
+  type Flag,
+  type FlagStatus,
+} from '../../lib/human-ops';
+
+const BADGE: Record<FlagStatus, string> = {
+  open: 'bg-gold/15 text-gold',
+  failed: 'bg-red-500/10 text-red-400',
+  passed: 'bg-teal/15 text-teal',
+  cleared: 'bg-teal/15 text-teal',
+  withdrawn: 'bg-navy-light text-gray-300',
+};
+
+export function FlagStatusBadge({ status }: { status: FlagStatus }) {
+  return <span className={`text-[11px] px-2 py-0.5 rounded-full font-medium shrink-0 ${BADGE[status]}`}>{FLAG_STATUS_TEXT[status]}</span>;
+}
+
+
+/** A flag in a list; opens its page. */
+export function FlagCard({ flag }: { flag: Flag }) {
+  const me = loadWallet()?.accountId;
+  return (
+    <Link to={`/flags/${flag.id}`} className="block bg-navy rounded-xl p-4 border border-navy-light hover:border-teal/50 transition-colors space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-sm text-white font-medium">{flagKindText(flag)}</p>
+        <FlagStatusBadge status={flag.status} />
+      </div>
+      <div>
+        <p className="text-[11px] text-gray-500">{flag.kind === 'pair' ? 'Paused account (the newer one)' : 'Flagged account'}</p>
+        <AccountName id={flag.targetId} />
+      </div>
+      {flag.otherId && (
+        <div>
+          <p className="text-[11px] text-gray-500">Same person as</p>
+          <AccountName id={flag.otherId} />
+        </div>
+      )}
+      <p className="text-xs text-gray-400">
+        {flag.flaggerId === me ? 'You filed it' : 'Filed'} on {dayText(flag.openedAt)}
+      </p>
+    </Link>
+  );
+}
+
+function checkStateText(c: Check): string {
+  if (c.draw.status === 'drawing') return 'The network is picking the miners';
+  if (c.draw.status === 'open') return 'Open';
+  return 'Finished';
+}
+
+/** One check of a flag (a re-check, or one side of a pair check), with every drawn miner by full account number. */
+export function CheckCard({ check }: { check: Check }) {
+  const seated = check.seats.filter((s) => s.status !== 'waiting' && s.status !== 'released');
+  const alternates = check.seats.filter((s) => s.status === 'waiting');
+  return (
+    <div className="bg-navy-dark/60 rounded-lg p-3 space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-sm text-white">{CHECK_KIND_TEXT[check.draw.kind]}</p>
+        <span className="text-[11px] text-gray-400">{checkStateText(check)}</span>
+      </div>
+      <div>
+        <p className="text-[11px] text-gray-500">{check.draw.kind === 'pair' ? 'This side is for' : 'Checks'}</p>
+        <AccountName id={check.draw.accountId} />
+      </div>
+      {check.draw.drawnAt !== null && <p className="text-xs text-gray-400">Miners picked {whenText(check.draw.drawnAt)}</p>}
+      {seated.length > 0 && (
+        <div className="space-y-2">
+          <p className="text-[11px] text-gray-500">Drawn {seated.length === 1 ? 'miner' : 'miners'}</p>
+          <ul className="space-y-2">
+            {seated.map((s) => (
+              <li key={`${s.subject}-${s.seat}`} className="border-l-2 border-navy-light pl-2">
+                <AccountName id={s.accountId} />
+                <p className="text-[11px] text-gray-400">
+                  {SEAT_STATUS_TEXT[s.status]}
+                  {s.status === 'seated' && s.deadline !== null ? `, by ${whenText(s.deadline)}` : ''}
+                </p>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {alternates.length > 0 && (
+        <p className="text-[11px] text-gray-500">
+          {alternates.length} more {alternates.length === 1 ? 'miner waits' : 'miners wait'} as alternates, in case a drawn miner misses the deadline.
+        </p>
+      )}
+      {check.meetings.length > 0 && (
+        <div className="space-y-1">
+          <p className="text-[11px] text-gray-500">Met in person</p>
+          {check.meetings.map((m) => (
+            <p key={m.id} className="text-xs text-gray-300">
+              {whenText(m.metAt)}: miner <span className="font-mono break-all">{m.minerAccountId}</span> met{' '}
+              <span className="font-mono break-all">{m.personId}</span>
+            </p>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+const FIELD = 'w-full mt-1 bg-navy-dark border border-navy-light rounded-lg px-3 py-2.5 text-white text-sm placeholder-gray-600 focus:border-teal focus:outline-none';
+
+/**
+ * Pick an account: paste any full account number, or tap a contact. Someone
+ * who is not in your contacts can always be named by their number.
+ */
+export function AccountPicker({ label, value, onChange, inputId }: { label: string; value: string; onChange: (id: string) => void; inputId: string }) {
+  const { contacts } = useContacts();
+  const typed = value.trim().toLowerCase();
+  const problem = typed ? accountIdProblem(typed) : null;
+  return (
+    <div className="space-y-1.5">
+      <label htmlFor={inputId} className="text-xs text-gray-400 block">
+        {label}
+        <input
+          id={inputId}
+          value={value}
+          onChange={(e) => onChange(e.target.value.trim().toLowerCase())}
+          placeholder="Paste the full account number"
+          spellCheck={false}
+          autoComplete="off"
+          className={`${FIELD} font-mono`}
+        />
+      </label>
+      {problem && <p className="text-xs text-gold">{problem}</p>}
+      {!problem && typed && <AccountName id={typed} />}
+      {contacts.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {contacts.slice(0, 12).map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              onClick={() => onChange(c.accountId)}
+              className={`px-2.5 py-1 rounded-full text-xs border transition-colors ${
+                c.accountId === typed ? 'border-teal text-teal bg-teal/10' : 'border-navy-light text-gray-300 hover:text-white'
+              }`}
+            >
+              {c.nickname}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

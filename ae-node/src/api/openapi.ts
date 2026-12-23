@@ -98,6 +98,49 @@ const STANDING_OPERATION_BODY: Record<string, unknown> = {
   },
 };
 
+const HUMAN_OPERATION_BODY: Record<string, unknown> = {
+  type: 'object',
+  description:
+    'One proof-of-human operation (rules 2026-12-23.1, human/operations.ts). Every signature is ML-DSA-65 over ' +
+    '"ae-chain-op-v1\\n<networkId>\\n<genesisHash>\\n<humanCanonical(op)>", the same bytes for each co-signer. ' +
+    'The node checks the shape (no extra fields), the signatures and the rules, then queues it (202); a block applies it. ' +
+    'Refused: 400 HUMAN_OPERATION_REFUSED with the reason. Good for 24 hours after its timestamp, and up to 5 minutes ahead.',
+  required: ['op'],
+  properties: {
+    op: {
+      type: 'object',
+      required: ['type', 'accountId', 'timestamp', 'signature'],
+      properties: {
+        type: {
+          type: 'string',
+          enum: ['flag_open', 'flag_withdraw', 'recheck_request', 'meeting_attest', 'canary_commit', 'canary_reveal', 'same_owner_proof'],
+        },
+        accountId: { type: 'string', description: 'The account that sends and signs it (40 hex)' },
+        timestamp: { type: 'integer', description: 'Unix seconds' },
+        signature: { type: 'string', description: 'By accountId, lower-case hex' },
+        targetId: { type: 'string', description: 'flag_open: the account flagged' },
+        otherId: { type: ['string', 'null'], description: 'flag_open: the second account of a same-person flag, else null. canary_reveal: the second account of a pair test case' },
+        evidenceHash: { type: 'string', description: 'flag_open: sha256 of what the flagger saw (64 hex); the evidence itself stays off chain' },
+        flagId: { type: 'string', description: 'flag_withdraw (by the flagger) and recheck_request (by a flagged account)' },
+        subject: { type: 'string', description: 'meeting_attest: a review id, or pair:<check id>:<account> for one side of a pair check' },
+        personId: { type: 'string', description: 'meeting_attest: the person the drawn miner met' },
+        personSignature: { type: 'string', description: 'meeting_attest: by personId over the same bytes' },
+        commitHash: { type: 'string', description: 'canary_commit: sha256 of the test case, sealed until it is revealed' },
+        canaryId: { type: 'string', description: 'canary_reveal' },
+        kind: { type: 'string', enum: ['fake', 'real', 'pair'], description: 'canary_reveal' },
+        subjectId: { type: 'string', description: 'canary_reveal' },
+        salt: { type: 'string', description: 'canary_reveal' },
+        subjectSignature: { type: 'string', description: 'canary_reveal: by subjectId' },
+        otherSignature: { type: ['string', 'null'], description: 'canary_reveal: by otherId for a pair' },
+        olderId: { type: 'string', description: 'same_owner_proof: the account that stays' },
+        newerId: { type: 'string', description: 'same_owner_proof: the account created later, which closes for good' },
+        olderSignature: { type: 'string', description: 'same_owner_proof: by olderId' },
+        newerSignature: { type: 'string', description: 'same_owner_proof: by newerId' },
+      },
+    },
+  },
+};
+
 // Write endpoints validated by validateBody(). The payload here is exactly the
 // schema enforced at runtime.
 const ENDPOINTS: Endpoint[] = [
@@ -142,6 +185,14 @@ const ENDPOINTS: Endpoint[] = [
   { method: 'get', path: '/insights/pairs/{a}/{b}', summary: 'Everything two accounts have in common over the window (query: days 30|90|180): money between them, shared recipients and reviewers, timing, seen apart and seen together', auth: false },
   { method: 'get', path: '/insights/rings/{id}', summary: 'The accounts that send most of their daily points to this one (feeders) over the window (query: days 30|90|180)', auth: false },
   { method: 'get', path: '/insights/leads', summary: 'Pairs and rings worth a look, ranked by how many signals they trip, each signal with its number (query: days 30|90|180). A lead never changes a score or pauses an account', auth: false },
+  { method: 'get', path: '/insights/leak', summary: 'Proven second accounts (two-key proofs), a month at a time: how many, how each was found, which reviewers had passed them, and how old they were', auth: false },
+  { method: 'get', path: '/human/status', summary: 'Whether the network has switched to the proof-of-human rules (active, since) and their settings: flag deposit (base units), days to respond, re-check wait, pass mark, seconds a pair check\'s two meetings may be apart, seat hours, hold days, fade, finder share, lottery tickets, test-case window and pass rate', auth: false },
+  { method: 'get', path: '/human/accounts/{id}', summary: 'One account under the proof-of-human rules: the flag pausing it (or null), its flags, when its score holds until (renewBy) and fades next, and for a miner its seats now, test-case record, tier and lottery tickets; plus its operations waiting for a block', auth: false },
+  { method: 'get', path: '/human/flags', summary: 'Flags, newest first (query: status open|passed|failed|cleared|withdrawn, account = flagger, flagged or second account)', auth: false },
+  { method: 'get', path: '/human/flags/{id}', summary: 'One flag and each of its checks (re-checks and pair-check sides): the draw, the drawn miners\' seats and the meetings', auth: false },
+  { method: 'get', path: '/human/checks/{subject}', summary: 'One check (a review, a re-check, or pair:<check id>:<account>): the draw, its seats and its meetings', auth: false },
+  { method: 'get', path: '/human/canaries', summary: 'Test cases: sealed, then revealed with how many miners graded each and how many got it right', auth: false },
+  { method: 'post', path: '/human/operations', summary: 'Submit a signed proof-of-human operation: flag an account, take a flag back, ask for a re-check, a meeting, a test case, or a two-key proof (answers 202 pending until a block carries it)', auth: false, body: HUMAN_OPERATION_BODY },
   { method: 'get', path: '/evidence/uploads/mine', summary: 'List my verification photos and video on this node (owner only)', auth: true },
   { method: 'get', path: '/evidence/panels/{panelId}/files/{hash}', summary: 'Fetch one evidence file of an open review (applicant or active miner)', auth: true },
 

@@ -4,6 +4,7 @@ import { api, type MinerStatus, type Account, type NetworkStatus } from '../lib/
 import { clearMinerWallet, loadMinerWallet } from '../lib/keys';
 import { displayPoints } from '../lib/formatting';
 import ComputerCard from '../components/ComputerCard';
+import { useHumanAccount, useHumanStatus } from '../lib/human';
 import {
   submitMinerRegistration,
   registrationSentAgoMs,
@@ -32,6 +33,16 @@ function isUnknownAccount(reason: unknown): boolean {
 }
 
 export default function Dashboard() {
+  // After the switch to the proof-of-human rules, the work waiting is the
+  // checks the network drew this miner for (My checks).
+  const humanRules = useHumanStatus();
+  const { account: humanAccount, refresh: refreshSeats } = useHumanAccount(loadMinerWallet()?.accountId ?? null, humanRules.active);
+  const seatCount = humanAccount?.miner ? humanAccount.miner.seats.length : null;
+  useEffect(() => {
+    if (!humanRules.active) return;
+    const t = setInterval(() => void refreshSeats(), 30_000);
+    return () => clearInterval(t);
+  }, [humanRules.active, refreshSeats]);
   const [minerStatus, setMinerStatus] = useState<MinerStatus | null>(null);
   const [account, setAccount] = useState<Account | null>(null);
   const [network, setNetwork] = useState<NetworkStatus | null>(null);
@@ -263,13 +274,23 @@ export default function Dashboard() {
 
       {/* 3. Is there work waiting?   4. What have I earned? */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <Tile
-          to="/verify"
-          label="People to verify"
-          value={regState === 'active' ? fmtCount(toReview) : '--'}
-          hint={toReview ? 'Review them now' : 'Nothing waiting'}
-          highlight={regState === 'active' && !!toReview}
-        />
+        {humanRules.active ? (
+          <Tile
+            to="/checks"
+            label="Checks to do"
+            value={regState === 'active' ? fmtCount(seatCount) : '--'}
+            hint={seatCount ? 'Do them before the deadline' : 'Nothing waiting'}
+            highlight={regState === 'active' && !!seatCount}
+          />
+        ) : (
+          <Tile
+            to="/verify"
+            label="People to verify"
+            value={regState === 'active' ? fmtCount(toReview) : '--'}
+            hint={toReview ? 'Review them now' : 'Nothing waiting'}
+            highlight={regState === 'active' && !!toReview}
+          />
+        )}
         <Tile
           to="/court"
           label="Jury votes due"

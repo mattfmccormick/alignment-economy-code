@@ -28,6 +28,11 @@ import { Receive } from './pages/Receive';
 import { ConfirmInPerson } from './pages/ConfirmInPerson';
 import { ShareHistory } from './pages/ShareHistory';
 import { BalanceHistory } from './pages/BalanceHistory';
+import { Flags } from './pages/Flags';
+import { FlagDetail } from './pages/FlagDetail';
+import { FlagAccount } from './pages/FlagAccount';
+import { ConfirmMeeting } from './pages/ConfirmMeeting';
+import { CloseAccount } from './pages/CloseAccount';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   // Bump on unlock so this re-renders and re-reads the (module-level) session.
@@ -65,6 +70,11 @@ export default function App() {
           <Route path="/block/:number" element={<BlockDetail />} />
           <Route path="/court" element={<Court />} />
           <Route path="/court/:id" element={<CaseDetail />} />
+          <Route path="/flags" element={<Flags />} />
+          <Route path="/flags/new" element={<FlagAccount />} />
+          <Route path="/flags/:id" element={<FlagDetail />} />
+          <Route path="/meeting" element={<ConfirmMeeting />} />
+          <Route path="/close-account" element={<CloseAccount />} />
           <Route path="/tx/:id" element={<TransactionDetail />} />
           <Route path="/contacts" element={<Contacts />} />
           <Route path="/recurring" element={<Recurring />} />

@@ -15,6 +15,7 @@ import { api, type AccountListFilter, type AccountListRow, type AccountListSort 
 import { loadMinerWallet } from '../lib/keys';
 import { displayPoints } from '../lib/formatting';
 import { NAME_MAX, nameAccount, useContacts } from '../lib/contacts';
+import { useHumanStatus } from '../lib/human';
 
 const PAGE_SIZE = 50;
 
@@ -55,6 +56,7 @@ const TYPE_LABEL: Record<string, string> = { company: 'Company', government: 'Go
 
 export default function Accounts() {
   const me = loadMinerWallet()?.accountId ?? null;
+  const humanRules = useHumanStatus();
   // Your names for accounts (your contacts). Saved here or in the wallet.
   const { contacts, nameOf } = useContacts();
   const [filter, setFilter] = useState<AccountListFilter>('all');
@@ -272,10 +274,10 @@ export default function Accounts() {
                     </button>
                     {canChallenge && (
                       <Link
-                        to={`/court?challenge=${a.id}`}
+                        to={humanRules.active ? `/flags/new?target=${a.id}` : `/court?challenge=${a.id}`}
                         className="px-3 py-1.5 rounded-md text-xs border border-gold/40 text-gold hover:bg-gold/10 transition-colors"
                       >
-                        Challenge in court
+                        {humanRules.active ? 'Flag this account' : 'Challenge in court'}
                       </Link>
                     )}
                   </div>

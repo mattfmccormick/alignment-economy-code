@@ -7,6 +7,9 @@ import { signVouchCreate, signVouchWithdraw, signPanelCreate, signPanelWithdraw 
 import { wsClient } from '../lib/websocket';
 import { displayPoints } from '../lib/formatting';
 import { AccountName, NameText } from '../components/AccountName';
+import { useHumanAccount, useHumanStatus } from '../lib/human';
+import { DRAW_DELAY_TEXT, REVIEW_RETRY_WAIT_SEC, whenText } from '../lib/human-ops';
+import { DrawnReviewers, ScoreHoldCard } from '../components/human/ProveHumanParts';
 
 type Modal = null | 'request-vouch' | 'submit-evidence';
 
@@ -71,6 +74,11 @@ type Vouch = VouchData;
 export function Verify() {
   const wallet = loadWallet();
   const { account } = useAccount(wallet?.accountId ?? null);
+  // After the switch to the proof-of-human rules the chain draws the
+  // reviewers, a score holds for a while and then fades, and a new review
+  // waits a week after the last one finished.
+  const human = useHumanStatus();
+  const { account: humanAccount } = useHumanAccount(wallet?.accountId ?? null, human.active);
 
   const [modal, setModal] = useState<Modal>(null);
 
@@ -480,6 +488,10 @@ export function Verify() {
   const evidenceLimits = myEvidence?.limits ?? DEFAULT_EVIDENCE_LIMITS;
 
   const score = account?.percentHuman ?? 0;
+  const lastDone = panels.reduce((t, p) => (p.status === 'complete' && p.completedAt !== null ? Math.max(t, p.completedAt) : t), 0);
+  const nextReviewAt = human.active && lastDone > 0 ? lastDone + REVIEW_RETRY_WAIT_SEC : 0;
+  const mustWait = !openPanel && nextReviewAt > Math.floor(Date.now() / 1000);
+  const pausedByPair = humanAccount?.paused?.kind === 'pair';
   const scoreColor = score >= 80 ? 'text-green-400' : score >= 50 ? 'text-yellow-400' : 'text-red-400';
   const ringColor = score >= 80 ? 'stroke-green-400' : score >= 50 ? 'stroke-yellow-400' : 'stroke-red-400';
 
@@ -563,15 +575,37 @@ export function Verify() {
             action={draftFiles.length > 0 ? `Photos and video (${draftFiles.length} ready)` : 'Add photos or video'}
             onClick={() => { setModal('submit-evidence'); setEvidenceError(null); setEvidenceNotice(null); void loadMyEvidence(); }}
           />
-          <ProveStep
-            n={3}
-            title="Have a call with a miner"
-            detail="A live call raises your % human score. The miner also reviews your vouches and evidence."
-            action={panelLoading ? 'Requesting…' : reviewRequested ? 'Requested' : 'Request a call'}
-            onClick={handleRequestPanel}
-            disabled={panelLoading || reviewRequested}
-          />
+          {human.active ? (
+            <ProveStep
+              n={3}
+              title="Ask for a Prove Human review"
+              detail={`The network picks the miners who review you, ${DRAW_DELAY_TEXT} after you ask. They read your vouches, photos and video, and may meet you in person.`}
+              action={panelLoading ? 'Asking…' : reviewRequested ? 'Asked' : 'Prove Human'}
+              onClick={handleRequestPanel}
+              disabled={panelLoading || reviewRequested || mustWait || pausedByPair}
+            />
+          ) : (
+            <ProveStep
+              n={3}
+              title="Have a call with a miner"
+              detail="A live call raises your % human score. The miner also reviews your vouches and evidence."
+              action={panelLoading ? 'Requesting…' : reviewRequested ? 'Requested' : 'Request a call'}
+              onClick={handleRequestPanel}
+              disabled={panelLoading || reviewRequested}
+            />
+          )}
         </ol>
+        {mustWait && (
+          <p className="text-xs text-gray-400">
+            A new review waits 7 days after the last one finished. You can ask again after {whenText(nextReviewAt)}.
+          </p>
+        )}
+        {pausedByPair && !openPanel && (
+          <p className="text-xs text-gray-400">
+            This account is flagged as the same person as another. Ask for a pair check on the home screen instead of a review.
+          </p>
+        )}
+        {human.active && openPanel && <DrawnReviewers panelId={openPanel.id} />}
         {panelError && !panelLoading && <p className="text-xs text-gold">{panelError}</p>}
         {openPanel && (
           <OpenReviewNotice
@@ -583,8 +617,12 @@ export function Verify() {
             onConfirm={() => handleWithdrawPanel(openPanel.id)}
           />
         )}
-        {reviewRequested && !panelError && !panelLoading && callMessages.length === 0 && (
-          <p className="text-xs text-teal">Request sent. When a miner sends you a call link, it shows up here.</p>
+        {reviewRequested && !panelError && !panelLoading && callMessages.length === 0 && !(human.active && openPanel) && (
+          <p className="text-xs text-teal">
+            {human.active
+              ? `Sent. The network picks your reviewers ${DRAW_DELAY_TEXT} after the next block carries it. A miner may also send you a link to talk; it shows up here.`
+              : 'Request sent. When a miner sends you a call link, it shows up here.'}
+          </p>
         )}
         {callMessages.length > 0 && (
           <div className="border-t border-navy-light pt-3 space-y-2">
@@ -775,7 +813,10 @@ export function Verify() {
         </div>
       )}
 
-      {/* Decay status */}
+      {/* How long the score holds (after the switch), or the old decay card */}
+      {human.active && human.status ? (
+        <ScoreHoldCard account={humanAccount} settings={human.status.settings} percentHuman={score} />
+      ) : (
       <div className="bg-navy rounded-xl p-4 border border-navy-light">
         <h3 className="text-sm font-medium text-gray-300 mb-2">Decay Status</h3>
         <p className="text-xs text-gray-400">
@@ -787,6 +828,7 @@ export function Verify() {
           <span className="text-white">0 / 5 for offset</span>
         </div>
       </div>
+      )}
 
       {/* Request Vouch Modal */}
       {modal === 'request-vouch' && (

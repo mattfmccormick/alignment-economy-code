@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import { loadMinerWallet, clearMinerWallet } from '../../lib/keys';
 import { api, type MinerStatus } from '../../lib/api';
-import { truncateId } from '../../lib/formatting';
+import { useHumanAccount, useHumanStatus } from '../../lib/human';
 
 // The places a miner actually goes, plus Settings. Leads lists accounts worth
 // a closer look. Vouch lives in the wallet (people vouch, miners verify); Audit
@@ -73,11 +73,42 @@ const navItems = [
   },
 ];
 
+const icon = (d: string) => (
+  <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+    <path strokeLinecap="round" strokeLinejoin="round" d={d} />
+  </svg>
+);
+
+// After the switch to the proof-of-human rules: My checks and Flags take the
+// court's place; the court stays readable as Old court cases.
+const CHECKS_ITEM = {
+  to: '/checks',
+  label: 'My checks',
+  icon: icon('M11.35 3.836c-.065.21-.1.433-.1.664 0 .414.336.75.75.75h4.5a.75.75 0 00.75-.75 2.25 2.25 0 00-.1-.664m-5.8 0A2.251 2.251 0 0113.5 2.25H15c1.012 0 1.867.668 2.15 1.586m-5.8 0c-.376.023-.75.05-1.124.08C9.095 4.01 8.25 4.973 8.25 6.108V8.25m8.9-4.414c.376.023.75.05 1.124.08 1.131.094 1.976 1.057 1.976 2.192V16.5A2.25 2.25 0 0118 18.75h-2.25m-7.5-10.5H4.875c-.621 0-1.125.504-1.125 1.125v11.25c0 .621.504 1.125 1.125 1.125h9.75c.621 0 1.125-.504 1.125-1.125V18.75m-7.5-10.5h6.375c.621 0 1.125.504 1.125 1.125v9.375m-8.25-3l1.5 1.5 3-3.75'),
+};
+const FLAGS_ITEM = {
+  to: '/flags',
+  label: 'Flags',
+  icon: icon('M3 3v1.5M3 21v-6m0 0l2.77-.693a9 9 0 016.208.682l.108.054a9 9 0 006.086.71l3.114-.732a48.524 48.524 0 01-.005-10.499l-3.11.732a9 9 0 01-6.085-.711l-.108-.054a9 9 0 00-6.208-.682L3 4.5M3 15V4.5'),
+};
+
+/** The menu: the court until the switch, then checks and flags, with the old court near the bottom. */
+function menuFor(active: boolean) {
+  if (!active) return navItems;
+  const court = navItems.find((i) => i.to === '/court')!;
+  const rest = navItems.filter((i) => i.to !== '/court' && i.to !== '/settings');
+  const settings = navItems.find((i) => i.to === '/settings')!;
+  return [rest[0], CHECKS_ITEM, rest[1], FLAGS_ITEM, ...rest.slice(2), { ...court, label: 'Old court cases' }, settings];
+}
+
 export default function Sidebar({ isOpen = false, onClose }: { isOpen?: boolean; onClose?: () => void }) {
   const navigate = useNavigate();
   const wallet = loadMinerWallet();
   const accountId = wallet?.accountId;
   const [minerStatus, setMinerStatus] = useState<MinerStatus | null>(null);
+  const humanRules = useHumanStatus();
+  const { account: humanAccount, refresh: refreshSeats } = useHumanAccount(accountId ?? null, humanRules.active);
+  const seatCount = humanAccount?.miner?.seats.length ?? 0;
 
   useEffect(() => {
     if (!accountId) return;
@@ -91,9 +122,9 @@ export default function Sidebar({ isOpen = false, onClose }: { isOpen?: boolean;
     load();
     // Registration lands when a block commits, so a status read once at mount
     // went stale the moment it mattered. Re-read on the same beat as the header.
-    const interval = setInterval(load, 15000);
+    const interval = setInterval(() => { load(); void refreshSeats(); }, 15000);
     return () => { cancelled = true; clearInterval(interval); };
-  }, [accountId]);
+  }, [accountId, refreshSeats]);
 
   function handleLogout() {
     clearMinerWallet();
@@ -126,7 +157,7 @@ export default function Sidebar({ isOpen = false, onClose }: { isOpen?: boolean;
 
       {/* Navigation */}
       <nav className="flex-1 px-3 pt-4">
-        {navItems.map((item) => (
+        {menuFor(humanRules.active).map((item) => (
           <NavLink
             key={item.to}
             to={item.to}
@@ -142,6 +173,9 @@ export default function Sidebar({ isOpen = false, onClose }: { isOpen?: boolean;
           >
             {item.icon}
             <span className="flex-1">{item.label}</span>
+            {item.to === '/checks' && seatCount > 0 && (
+              <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-gold/15 text-gold tabular-nums">{seatCount}</span>
+            )}
           </NavLink>
         ))}
       </nav>
@@ -149,8 +183,8 @@ export default function Sidebar({ isOpen = false, onClose }: { isOpen?: boolean;
       {/* Bottom: account + status + logout */}
       <div className="px-4 py-4 border-t border-border">
         <div className="text-[10px] text-muted mb-1">ACCOUNT</div>
-        <div className="text-xs font-mono text-muted truncate">
-          {wallet ? truncateId(wallet.accountId) : 'Not connected'}
+        <div className="text-[10px] font-mono text-muted break-all">
+          {wallet ? wallet.accountId : 'Not connected'}
         </div>
         <div className="flex items-center justify-between mt-2">
           <div className="flex items-center gap-1.5">
