@@ -11,6 +11,7 @@ import { calculateScore } from '../../verification/scoring.js';
 import { getMinerByAccount } from '../../mining/registration.js';
 import { getAccount } from '../../core/account.js';
 import { chainDomain } from '../../core/chain-domain.js';
+import { humanRulesActive } from '../../human/rules.js';
 import {
   verifyPanelOperation,
   validatePanelOperationApplicable,
@@ -285,16 +286,28 @@ export function verificationRoutes(
         return;
       }
       const minerId = miner.id;
-      const rows = db.prepare(
-        `SELECT p.id as panel_id, p.account_id, p.status, p.created_at, p.completed_at,
-                p.median_score, p.deadline,
-                EXISTS(SELECT 1 FROM panel_reviews r WHERE r.panel_id = p.id AND r.miner_id = ?) AS reviewed
-         FROM verification_panels p
-         WHERE p.account_id != ?
-           AND (p.status IN ('pending', 'in_progress')
-                OR EXISTS(SELECT 1 FROM panel_reviews r2 WHERE r2.panel_id = p.id AND r2.miner_id = ?))
-         ORDER BY p.created_at DESC`
-      ).all(minerId, accountId, minerId) as Array<Record<string, unknown>>;
+      // Under the proof-of-human rules the chain draws each review's miners:
+      // a miner sees the reviews it holds a seat on (deadline: its seat's),
+      // and its history. Before them, every open review.
+      const rows = (humanRulesActive(db)
+        ? db.prepare(
+            `SELECT p.id as panel_id, p.account_id, p.status, p.created_at, p.completed_at,
+                    p.median_score, s.deadline, s.seated_at, s.status AS seat_status,
+                    EXISTS(SELECT 1 FROM panel_reviews r WHERE r.panel_id = p.id AND r.miner_id = ?) AS reviewed
+             FROM review_seats s JOIN verification_panels p ON p.id = s.subject
+             WHERE s.account_id = ? AND s.status IN ('seated', 'done', 'missed')
+             ORDER BY p.created_at DESC`
+          ).all(minerId, accountId)
+        : db.prepare(
+            `SELECT p.id as panel_id, p.account_id, p.status, p.created_at, p.completed_at,
+                    p.median_score, p.deadline,
+                    EXISTS(SELECT 1 FROM panel_reviews r WHERE r.panel_id = p.id AND r.miner_id = ?) AS reviewed
+             FROM verification_panels p
+             WHERE p.account_id != ?
+               AND (p.status IN ('pending', 'in_progress')
+                    OR EXISTS(SELECT 1 FROM panel_reviews r2 WHERE r2.panel_id = p.id AND r2.miner_id = ?))
+             ORDER BY p.created_at DESC`
+          ).all(minerId, accountId, minerId)) as Array<Record<string, unknown>>;
 
       res.json({
         success: true,
@@ -307,10 +320,10 @@ export function verificationRoutes(
             panelCreatedAt: r.created_at,
             panelCompletedAt: r.completed_at,
             medianScore: r.median_score,
-            assignedAt: r.created_at,
+            assignedAt: r.seated_at ?? r.created_at,
             deadline: r.deadline,
             myReviewSubmitted: (r.reviewed as number) === 1,
-            missed: false,
+            missed: r.seat_status === 'missed',
           })),
         },
         meta: { timestamp: Math.floor(Date.now() / 1000) },

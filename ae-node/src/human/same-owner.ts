@@ -35,19 +35,38 @@ export function sameOwnerProblem(db: DatabaseSync, op: SameOwnerProof): string |
   return courtHoldProblem(db, op.newerId) ?? courtHoldProblem(db, op.olderId);
 }
 
+/**
+ * What `from` paid `to`, by payment or standing order, as far as this chain's
+ * blocks record. Only what is in a block counts: the transactions table also
+ * holds this computer's own payments still waiting for one, which differ from
+ * computer to computer. A chain restarted from a continuation file starts this
+ * history empty (it carries state, not history), the same on every computer.
+ */
 function netPaid(db: DatabaseSync, from: string, to: string): bigint {
   let total = 0n;
-  for (const r of db.prepare('SELECT net_amount FROM transactions WHERE "from" = ? AND "to" = ?').all(from, to) as Array<{ net_amount: string }>) {
+  for (const r of db
+    .prepare(
+      `SELECT net_amount FROM transactions WHERE "from" = ? AND "to" = ? AND block_number IS NOT NULL AND applied = 1
+       UNION ALL
+       SELECT net_amount FROM standing_payments WHERE from_id = ? AND to_id = ?`,
+    )
+    .all(from, to, from, to) as Array<{ net_amount: string }>) {
     total += BigInt(r.net_amount);
   }
   return total;
 }
 
-/** Days the account has held a passing score: since its first completed review at or above the pass mark. */
+/** Days the account has held a passing score without a break: since its first passing review after its last failing one. */
 function passedDays(db: DatabaseSync, accountId: string, ts: number): number {
+  const mark = getNumberParam(db, 'flag.pass_mark');
   const r = db
-    .prepare("SELECT MIN(completed_at) AS t FROM verification_panels WHERE account_id = ? AND status = 'complete' AND median_score >= ?")
-    .get(accountId, getNumberParam(db, 'flag.pass_mark')) as { t: number | null };
+    .prepare(
+      `SELECT MIN(completed_at) AS t FROM verification_panels
+        WHERE account_id = ? AND status = 'complete' AND median_score >= ?
+          AND completed_at > COALESCE((SELECT MAX(completed_at) FROM verification_panels
+                                        WHERE account_id = ? AND status = 'complete' AND median_score < ?), -1)`,
+    )
+    .get(accountId, mark, accountId, mark) as { t: number | null };
   return r.t === null ? 0 : Math.max(0, Math.floor((ts - Number(r.t)) / DAY_SEC));
 }
 

@@ -119,7 +119,7 @@ import { isLoopbackEvidenceHost, isValidEvidenceHostUrl } from './evidence-host.
 import { EVIDENCE_MAX_FILES, PANEL_OP_MAX_AGE_SEC, PANEL_OP_MAX_FUTURE_SEC } from './evidence-files.js';
 import { openCaseAgainst } from '../court/freeze.js';
 import { humanRulesActive } from '../human/rules.js';
-import { getDraw, liveSeat, openDraw, closeDraw, seatDone } from '../human/seats.js';
+import { getDraw, liveSeat, openDraw, closeDraw, seatDone, drawSeedKnownBefore } from '../human/seats.js';
 import { onPanelFinished, pausingFlag, recheckProblem, REVIEW_RETRY_WAIT_SEC } from '../human/flags.js';
 
 export interface PanelOpCreate {
@@ -441,10 +441,10 @@ function activeValidatorCount(db: DatabaseSync): number {
  * Does not cover the per-block create cap (applyBlockOperations counts that)
  * or anything about this node's queue (panelQueueProblem).
  */
-export function panelOperationProblem(db: DatabaseSync, op: PanelOperation, atSec: number): string | null {
+export function panelOperationProblem(db: DatabaseSync, op: PanelOperation, atSec: number, height?: number): string | null {
   // The lane rules first, so a refusal names the most useful reason; then the
   // signing time. Either way the op skips on every node.
-  return panelLaneRuleProblem(db, op, atSec) ?? panelOpTimeProblem(op, atSec);
+  return panelLaneRuleProblem(db, op, atSec, height) ?? panelOpTimeProblem(op, atSec);
 }
 
 /**
@@ -463,7 +463,8 @@ export function panelOpTimeProblem(op: PanelOperation, atSec: number): string | 
   return null;
 }
 
-function panelLaneRuleProblem(db: DatabaseSync, op: PanelOperation, atSec: number): string | null {
+/** `height`: the block the op would land in (default: the one after the newest block, for intake). */
+function panelLaneRuleProblem(db: DatabaseSync, op: PanelOperation, atSec: number, height?: number): string | null {
   const verif = verificationStore(db);
   if (op.type === 'panel_create') {
     const acct = getAccount(db, op.accountId);
@@ -526,8 +527,13 @@ function panelLaneRuleProblem(db: DatabaseSync, op: PanelOperation, atSec: numbe
     if (!OPEN_PANEL_STATUSES.has(panel.status)) return 'this review is already closed';
     // Once the chain has drawn its reviewers, taking it back would let an
     // applicant throw away a draw it did not like.
+    // Nor once the seed is known, drawn yet or not (the draw happens at the
+    // start of a block, before its operations).
     const draw = getDraw(db, op.panelId);
-    if (draw && draw.status !== 'drawing') return 'the reviewers are drawn; this review can no longer be taken back';
+    const at = height ?? (db.prepare('SELECT MAX(number) AS n FROM blocks').get() as { n: number | null }).n! + 1;
+    if (draw && (draw.status !== 'drawing' || drawSeedKnownBefore(db, draw, at))) {
+      return 'the reviewers are drawn; this review can no longer be taken back';
+    }
     return null;
   }
   // panel_score. A finished, withdrawn or expired panel takes no more scores,
@@ -620,13 +626,14 @@ export function applyPanelOperation(
           seatHours: Math.round(getNumberParam(db, flag ? 'mining.recheck_deadline_hours' : 'mining.verification_deadline_hours')),
         },
         height,
+        blockTimestampSec,
       );
     }
     return null;
   }
 
   if (op.type === 'panel_withdraw') {
-    if (panelOperationProblem(db, op, blockTimestampSec) !== null) return null;
+    if (panelOperationProblem(db, op, blockTimestampSec, height) !== null) return null;
     verif.withdrawPanel(op.panelId, blockTimestampSec);
     if (getDraw(db, op.panelId)) closeDraw(db, op.panelId, blockTimestampSec);
     return op.panelId;

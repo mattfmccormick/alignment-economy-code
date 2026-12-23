@@ -6,10 +6,18 @@
 // decay.monthly_decay_percent points, until a new review completes, which sets
 // a fresh score and starts a fresh hold. In-person payments do not slow the
 // fade yet (decision 3).
+//
+// A computer on duty never fades below STAY_PERCENT_HUMAN (50), the score it
+// needs to stay on duty. Every score set before the switch starts its hold at
+// the same moment, so without this floor every computer would drop below it at
+// the same day boundary and leave the chain with nobody to make blocks, and
+// nobody left above the pass mark to review anyone back in. The owner still
+// renews to get back above it.
 
 import type { DatabaseSync } from 'node:sqlite';
 import { getNumberParam } from '../config/params.js';
 import { updatePercentHuman } from '../core/account.js';
+import { STAY_PERCENT_HUMAN } from '../core/consensus/seats.js';
 import { humanRulesSince, DAY_SEC } from './rules.js';
 
 export const FADE_EVERY_SEC = 30 * DAY_SEC;
@@ -44,8 +52,12 @@ export function runScoreFade(db: DatabaseSync, nowSec: number): number {
   if (humanRulesSince(db) === null) return 0;
   const step = Math.round(getNumberParam(db, 'decay.monthly_decay_percent'));
   const rows = db
-    .prepare("SELECT id, percent_human FROM accounts WHERE is_active = 1 AND type = 'individual' AND percent_human > 0 ORDER BY id")
-    .all() as Array<{ id: string; percent_human: number }>;
+    .prepare(
+      `SELECT a.id, a.percent_human,
+              EXISTS (SELECT 1 FROM validators v WHERE v.account_id = a.id AND v.present_since IS NOT NULL) AS on_duty
+         FROM accounts a WHERE a.is_active = 1 AND a.type = 'individual' AND a.percent_human > 0 ORDER BY a.id`,
+    )
+    .all() as Array<{ id: string; percent_human: number; on_duty: number }>;
   let faded = 0;
   const mark = db.prepare(
     `INSERT INTO score_fades (account_id, faded_at, score_after) VALUES (?, ?, ?)
@@ -54,8 +66,9 @@ export function runScoreFade(db: DatabaseSync, nowSec: number): number {
   for (const r of rows) {
     const due = nextFadeAt(db, r.id);
     if (due === null || nowSec < due) continue;
-    const after = Math.max(0, Number(r.percent_human) - step);
-    updatePercentHuman(db, r.id, after);
+    const floor = Number(r.on_duty) === 1 ? Math.min(STAY_PERCENT_HUMAN, Number(r.percent_human)) : 0;
+    const after = Math.max(floor, Number(r.percent_human) - step);
+    if (after !== Number(r.percent_human)) updatePercentHuman(db, r.id, after);
     mark.run(r.id, due, after);
     faded++;
   }

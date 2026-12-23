@@ -130,6 +130,8 @@ describe('proof of human: a flag on one account', () => {
     scoreAll(net, nodes, second, 90);
     assert.equal(getFlag(nodes[0], f.id)!.status, 'cleared');
     assert.equal(pausingFlag(nodes[0], net.id('flagged')), null);
+    const stopped = nodes[0].prepare('SELECT cap, paid FROM findings WHERE id = ?').get(f.id) as { cap: string; paid: string };
+    assert.equal(stopped.cap, stopped.paid, 'the finding was wrong after all: it stops paying');
   });
 
   it('nobody answers: the flag fails at its time, and flagging an account that was quiet anyway earns nothing', () => {
@@ -258,11 +260,12 @@ describe('proof of human: a same-person flag and its pair check', () => {
     assert.equal(listFlags(nodes[0]).length, 1, 'a cleared pair cannot be flagged as one again for now');
   });
 
-  it('meetings signed five minutes apart do not clear the pair, even when they land in the same block', () => {
+  it('meetings signed two minutes apart do not clear the pair, even when they land in the same block', () => {
     const { net, nodes, f, draws } = pairSetup();
     const [a, b] = draws.map((d) => seatedNames(net, nodes[0], d.subject));
     const t = getLatestBlock(nodes[0])!.timestamp + 10;
-    commitHuman(nodes, { human: [meet(net, nodes[0], a[0], draws[0].subject, 'second', t - 300), meet(net, nodes[0], b[0], draws[1].subject, 'first', t)] });
+    commitHuman(nodes, { human: [meet(net, nodes[0], a[0], draws[0].subject, 'second', t - 120), meet(net, nodes[0], b[0], draws[1].subject, 'first', t)] });
+    assert.equal((nodes[0].prepare('SELECT COUNT(*) AS c FROM meetings').get() as { c: number }).c, 2, 'both meetings landed');
     assert.equal(getFlag(nodes[0], f.id)!.status, 'open');
     assert.ok(pausingFlag(nodes[0], net.id('second')));
   });

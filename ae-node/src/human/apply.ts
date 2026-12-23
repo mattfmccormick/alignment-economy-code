@@ -10,9 +10,9 @@ import { humanOpTimeProblem, type HumanOperation } from './operations.js';
 import { humanRulesActive, markHumanRulesSince } from './rules.js';
 import { applyFlagOpen, applyFlagWithdraw, applyRecheckRequest, flagOpenProblem, flagWithdrawProblem, recheckRequestProblem, sweepFlags } from './flags.js';
 import { applyMeeting, meetingProblem } from './meetings.js';
-import { applyCanaryCommit, applyCanaryReveal, canaryCommitProblem, canaryRevealProblem } from './canary.js';
+import { applyCanaryCommit, applyCanaryReveal, canaryCommitProblem, canaryRevealProblem, expireCanaries } from './canary.js';
 import { applySameOwnerProof, sameOwnerProblem } from './same-owner.js';
-import { closeDraw, pairCheckOf, pairDraws, sweepDraws } from './seats.js';
+import { closeDraw, drawReadyChecks, expireSeats, pairCheckOf, pairDraws, type SeatEvents } from './seats.js';
 
 /** Why `op` cannot apply against this chain state at `atSec`, or null. Signatures are checked apart (block validation, admission). */
 export function humanOperationProblem(db: DatabaseSync, op: HumanOperation, atSec: number): string | null {
@@ -30,7 +30,7 @@ export function humanOperationProblem(db: DatabaseSync, op: HumanOperation, atSe
     case 'canary_commit':
       return canaryCommitProblem(db, op);
     case 'canary_reveal':
-      return canaryRevealProblem(db, op);
+      return canaryRevealProblem(db, op, atSec);
     case 'same_owner_proof':
       return sameOwnerProblem(db, op);
   }
@@ -70,15 +70,19 @@ export function applyHumanOperation(db: DatabaseSync, op: HumanOperation, ts: nu
 }
 
 /**
- * Every block once these rules hold: draw the checks whose seed is complete,
- * pass missed seats to alternates, close checks with no seat left, and fail
- * flags nobody answered in time. Returns review panels it closed.
+ * At the start of every block once these rules hold, before any of its
+ * operations: draw the checks whose seed is complete, from the state the
+ * previous block left. Whoever makes this block knows the seed, so nothing it
+ * carries may change who is drawn, or take the request back first. Returns
+ * review panels it closed (nobody could be drawn).
  */
-export function sweepHuman(db: DatabaseSync, ts: number, height: number): string[] {
+export function drawHuman(db: DatabaseSync, ts: number, height: number): string[] {
   if (!humanRulesActive(db)) return [];
-  markHumanRulesSince(db, ts);
+  return onSeatEvents(db, drawReadyChecks(db, ts, height), ts);
+}
+
+function onSeatEvents(db: DatabaseSync, events: SeatEvents, ts: number): string[] {
   const closed: string[] = [];
-  const events = sweepDraws(db, ts, height);
   for (const s of events.sized) {
     if (s.size > 0) {
       db.prepare("UPDATE verification_panels SET target_reviews = ? WHERE id = ? AND status IN ('pending', 'in_progress')").run(s.size, s.subject);
@@ -95,6 +99,19 @@ export function sweepHuman(db: DatabaseSync, ts: number, height: number): string
       .run(ts, d.subject);
     if (Number(res.changes) > 0) closed.push(d.subject);
   }
+  return closed;
+}
+
+/**
+ * Every block once these rules hold, after its operations: pass missed seats
+ * to alternates, close checks with no seat left, and fail flags nobody
+ * answered in time. Returns review panels it closed.
+ */
+export function sweepHuman(db: DatabaseSync, ts: number, height: number): string[] {
+  if (!humanRulesActive(db)) return [];
+  markHumanRulesSince(db, ts);
+  const closed = onSeatEvents(db, expireSeats(db, ts), ts);
   closed.push(...sweepFlags(db, ts, height));
+  expireCanaries(db, ts);
   return closed;
 }

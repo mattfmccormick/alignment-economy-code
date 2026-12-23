@@ -14,19 +14,33 @@
 // a protection window starts. Below it, or no answer by flag.respond_days: the
 // flag fails, the deposit goes back to the flagger with a finder share (none if
 // the account never answered and spent no daily points in the 30 days before
-// the flag), and the account stays paused until a later re-check passes, which
-// it may ask for flag.retry_wait_days after each failure.
+// the flag, and none unless it held a passing score when flagged: flagging an
+// account nobody counts as a person finds nothing), and the account stays
+// paused until a later re-check passes, which it may ask for
+// flag.retry_wait_days after each failure.
+//
+// A same-person flag where the newer account met its drawn miner and the older
+// one never came to any pair check by the deadline pauses the older one
+// instead (no finder share): otherwise naming an absent account would pause
+// anyone for good, and the owner of two accounts could keep both by never
+// bringing the older one. Either account may then ask for a new pair check.
+//
+// A new re-check of the same flag, and a re-check soon after a review, wait
+// REVIEW_RETRY_WAIT_SEC: nobody re-rolls their reviewers until friendly ones
+// come up, or uses a friend's flag to skip the wait after a bad review.
 //
 // The flagger may take a flag back: the deposit goes to the account (for its
-// trouble) and the pause lifts.
+// trouble) and the pause lifts. A flagger whose savings a court case froze
+// cannot flag (the deposit would let it move them).
 
 import type { DatabaseSync } from 'node:sqlite';
 import { getNumberParam } from '../config/params.js';
 import { getAccount } from '../core/account.js';
 import { chainDomain } from '../core/chain-domain.js';
 import { PRECISION } from '../core/constants.js';
+import { frozenProblem } from '../court/freeze.js';
 import { humanRulesActive, DAY_SEC } from './rules.js';
-import { lockEarned, payLocked, unlockEarned } from './ledger.js';
+import { burnLocked, lockEarned, payLocked, unlockEarned } from './ledger.js';
 import { humanOpId, type FlagOpen, type FlagWithdraw, type RecheckRequest } from './operations.js';
 import { closeDraw, getDraw, openDraw, pairDraws, pairSubjects } from './seats.js';
 
@@ -41,6 +55,8 @@ export interface FlagRow {
   evidenceHash: string;
   deposit: bigint;
   quiet: boolean;
+  /** The flagged account's percent-human score when flagged. */
+  targetScore: number;
   status: FlagStatus;
   openedAt: number;
   openedHeight: number;
@@ -66,6 +82,7 @@ function toFlag(r: Record<string, unknown>): FlagRow {
     evidenceHash: r.evidence_hash as string,
     deposit: BigInt(r.deposit as string),
     quiet: Number(r.quiet) === 1,
+    targetScore: Number(r.target_score),
     status: r.status as FlagStatus,
     openedAt: Number(r.opened_at),
     openedHeight: Number(r.opened_height),
@@ -129,10 +146,22 @@ export function pairCleared(db: DatabaseSync, a: string, b: string, atSec: numbe
   return r !== undefined && atSec < Number(r.cleared_at) + days(db, 'flag.pair_clear_days');
 }
 
-function spentDailySince(db: DatabaseSync, accountId: string, since: number): boolean {
+/**
+ * Did `accountId` spend daily points since `since`, by a payment or a standing
+ * order? Only what is in a block counts: the transactions table also holds
+ * this computer's own payments still waiting for one (state-root.ts leaves it
+ * out for that reason), and those differ from computer to computer.
+ */
+export function spentDailySince(db: DatabaseSync, accountId: string, since: number): boolean {
   return (
-    db.prepare("SELECT 1 FROM transactions WHERE \"from\" = ? AND point_type = 'active' AND timestamp >= ? LIMIT 1").get(accountId, since) !==
-    undefined
+    db
+      .prepare(
+        `SELECT 1 FROM transactions WHERE "from" = ? AND point_type = 'active' AND timestamp >= ? AND block_number IS NOT NULL AND applied = 1
+         UNION ALL
+         SELECT 1 FROM standing_payments WHERE from_id = ? AND point_type = 'active' AND timestamp >= ?
+         LIMIT 1`,
+      )
+      .get(accountId, since, accountId, since) !== undefined
   );
 }
 
@@ -140,6 +169,9 @@ export function flagOpenProblem(db: DatabaseSync, op: FlagOpen, atSec: number): 
   if (!humanRulesActive(db)) return 'flags start with the proof-of-human rules, which this chain has not switched to yet';
   const flagger = getAccount(db, op.accountId);
   if (!flagger?.isActive) return 'the flagging account is not an open account';
+  const frozen = frozenProblem(db, op.accountId);
+  if (frozen) return frozen;
+  if (op.targetId === op.accountId || op.otherId === op.accountId) return 'an account cannot flag itself';
   const accounts = [op.targetId, ...(op.otherId ? [op.otherId] : [])];
   for (const id of accounts) {
     const a = getAccount(db, id);
@@ -147,7 +179,7 @@ export function flagOpenProblem(db: DatabaseSync, op: FlagOpen, atSec: number): 
     if (a.type !== 'individual') return 'only a person\'s account can be flagged';
   }
   const { newer } = op.otherId ? newerOf(db, op.targetId, op.otherId) : { newer: op.targetId };
-  if (pausingFlag(db, newer)) return `account ${newer} is already flagged`;
+  for (const id of accounts) if (pausingFlag(db, id)) return `account ${id} is already flagged`;
   if (op.otherId && pairCleared(db, op.targetId, op.otherId, atSec)) {
     return 'these two accounts were found to be two people recently; they cannot be flagged as one again yet';
   }
@@ -182,9 +214,9 @@ export function applyFlagOpen(db: DatabaseSync, op: FlagOpen, ts: number, height
   const deposit = flagDeposit(db);
   lockEarned(db, op.accountId, deposit, `flag:${id}:deposit`, ts);
   db.prepare(
-    `INSERT INTO flags (id, kind, flagger_id, target_id, other_id, evidence_hash, deposit, quiet, status, opened_at, opened_height,
+    `INSERT INTO flags (id, kind, flagger_id, target_id, other_id, evidence_hash, deposit, quiet, target_score, status, opened_at, opened_height,
                         respond_by, settled_at, settled_height, cleared_at, outcome)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, NULL, NULL, NULL, NULL)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, NULL, NULL, NULL, NULL)`,
   ).run(
     id,
     pair ? 'pair' : 'single',
@@ -194,6 +226,7 @@ export function applyFlagOpen(db: DatabaseSync, op: FlagOpen, ts: number, height
     op.evidenceHash,
     deposit.toString(),
     spentDailySince(db, target, ts - QUIET_DAYS * DAY_SEC) ? 0 : 1,
+    Math.round(getAccount(db, target)!.percentHuman),
     ts,
     height,
     ts + days(db, 'flag.respond_days'),
@@ -233,10 +266,26 @@ export function applyFlagWithdraw(db: DatabaseSync, op: FlagWithdraw, ts: number
   return withdrawFlag(db, getFlag(db, op.flagId)!, 'taken back by the flagger', ts, height);
 }
 
-/** End a flag without a verdict. An open flag's deposit goes to the account it paused; a failed one's finding stops paying. */
-export function withdrawFlag(db: DatabaseSync, f: FlagRow, outcome: string, ts: number, height: number): string[] {
-  if (f.status === 'open') payLocked(db, f.flaggerId, f.targetId, f.deposit, `flag:${f.id}:withdrawn`, ts);
-  else db.prepare('UPDATE findings SET cap = paid WHERE id = ?').run(f.id);
+/**
+ * End a flag without a verdict. An open flag's deposit goes to the account it
+ * paused ('pay', burned instead if that account is closed), burns ('burn': the
+ * flagger was closed as a second account or a test), or goes back to the
+ * flagger ('return': the question can no longer be asked). A failed flag's
+ * finding stops paying.
+ */
+export function withdrawFlag(
+  db: DatabaseSync,
+  f: FlagRow,
+  outcome: string,
+  ts: number,
+  height: number,
+  deposit: 'pay' | 'burn' | 'return' = 'pay',
+): string[] {
+  if (f.status === 'open') {
+    if (deposit === 'return') unlockEarned(db, f.flaggerId, f.deposit, `flag:${f.id}:returned`, ts);
+    else if (deposit === 'burn' || !getAccount(db, f.targetId)?.isActive) burnLocked(db, f.flaggerId, f.deposit, `flag:${f.id}:burned`, ts);
+    else payLocked(db, f.flaggerId, f.targetId, f.deposit, `flag:${f.id}:withdrawn`, ts);
+  } else db.prepare('UPDATE findings SET cap = paid WHERE id = ?').run(f.id);
   db.prepare("UPDATE flags SET status = 'withdrawn', settled_at = ?, settled_height = ?, outcome = ? WHERE id = ?").run(ts, height, outcome, f.id);
   return closeFlagChecks(db, f.id, ts);
 }
@@ -247,16 +296,33 @@ export function runningChecks(db: DatabaseSync, flagId: string): number {
   return Number(r.c);
 }
 
+/** When the account's last review completed, or null. */
+function lastReviewAt(db: DatabaseSync, accountId: string): number | null {
+  const r = db.prepare("SELECT MAX(completed_at) AS t FROM verification_panels WHERE account_id = ? AND status = 'complete'").get(accountId) as {
+    t: number | null;
+  };
+  return r.t === null ? null : Number(r.t);
+}
+
 /** Why the flagged account (or for a pair, either account) cannot ask for a re-check of `f` at `atSec`, or null. */
 export function recheckProblem(db: DatabaseSync, f: FlagRow, accountId: string, atSec: number): string | null {
   if (f.status !== 'open' && f.status !== 'failed') return 'this flag is settled';
   const allowed = f.kind === 'pair' ? [f.targetId, f.otherId] : [f.targetId];
   if (!allowed.includes(accountId)) return 'only the flagged account can ask for a re-check';
+  for (const id of allowed) if (!getAccount(db, id!)?.isActive) return `account ${id} is closed`;
   if (f.status === 'open' && atSec > f.respondBy) return 'the time to answer this flag has passed';
   if (f.status === 'failed' && f.settledAt !== null && atSec < f.settledAt + days(db, 'flag.retry_wait_days')) {
     return 'a re-check failed recently; you can ask again after the wait';
   }
   if (runningChecks(db, f.id) > 0) return 'a re-check of this flag is already under way';
+  const lastDraw = db.prepare('SELECT MAX(drawn_at) AS t FROM review_draws WHERE flag_id = ?').get(f.id) as { t: number | null };
+  if (lastDraw.t !== null && atSec < Number(lastDraw.t) + REVIEW_RETRY_WAIT_SEC) {
+    return 'the last re-check of this flag was drawn less than 7 days ago; you can ask again after that';
+  }
+  if (f.kind === 'single') {
+    const reviewed = lastReviewAt(db, f.targetId);
+    if (reviewed !== null && atSec < reviewed + REVIEW_RETRY_WAIT_SEC) return 'this account finished a review less than 7 days ago; you can ask after that';
+  }
   const open = db.prepare("SELECT 1 FROM verification_panels WHERE account_id = ? AND status IN ('pending', 'in_progress') LIMIT 1").get(f.targetId);
   if (open) return 'a review of this account is already open';
   return null;
@@ -276,7 +342,12 @@ export function openRecheckPanel(db: DatabaseSync, panelId: string, f: FlagRow, 
        (id, account_id, status, created_at, completed_at, median_score, target_reviews, deadline, evidence_hashes, evidence_host)
      VALUES (?, ?, 'pending', ?, NULL, NULL, ?, NULL, NULL, NULL)`,
   ).run(panelId, f.targetId, ts, Math.max(1, Math.round(getNumberParam(db, 'mining.panel_size'))));
-  openDraw(db, { subject: panelId, kind: 'recheck', accountId: f.targetId, flagId: f.id, seatHours: Math.round(getNumberParam(db, 'mining.recheck_deadline_hours')) }, height);
+  openDraw(
+    db,
+    { subject: panelId, kind: 'recheck', accountId: f.targetId, flagId: f.id, seatHours: Math.round(getNumberParam(db, 'mining.recheck_deadline_hours')) },
+    height,
+    ts,
+  );
 }
 
 export function applyRecheckRequest(db: DatabaseSync, op: RecheckRequest, ts: number, height: number): boolean {
@@ -290,8 +361,8 @@ export function applyRecheckRequest(db: DatabaseSync, op: RecheckRequest, ts: nu
   }
   const checkId = humanOpId(op, domain, 'human.paircheck.v1');
   const [a, b] = pairSubjects(checkId, f.targetId, f.otherId!);
-  openDraw(db, { subject: a, kind: 'pair', accountId: f.targetId, flagId: f.id, seatHours: hours }, height);
-  openDraw(db, { subject: b, kind: 'pair', accountId: f.otherId!, flagId: f.id, seatHours: hours }, height);
+  openDraw(db, { subject: a, kind: 'pair', accountId: f.targetId, flagId: f.id, seatHours: hours }, height, ts);
+  openDraw(db, { subject: b, kind: 'pair', accountId: f.otherId!, flagId: f.id, seatHours: hours }, height, ts);
   return true;
 }
 
@@ -336,12 +407,17 @@ export function settleFlag(
       db.prepare("UPDATE flags SET status = 'passed', settled_at = ?, settled_height = ?, outcome = ? WHERE id = ?").run(ts, height, outcome, f.id);
     } else {
       db.prepare("UPDATE flags SET status = 'cleared', cleared_at = ?, outcome = ? WHERE id = ?").run(ts, outcome, f.id);
+      // The finding was wrong after all: it stops paying.
+      db.prepare('UPDATE findings SET cap = paid WHERE id = ?').run(f.id);
     }
     if (f.kind === 'pair' && f.otherId) clearPair(db, f.targetId, f.otherId, ts, height);
   } else if (f.status === 'open') {
     unlockEarned(db, f.flaggerId, f.deposit, `flag:${f.id}:returned`, ts);
-    // Change 5: flagging an account that was quiet anyway and never answered earns nothing.
-    if (reward && (answered || !f.quiet)) recordFinding(db, f.id, 'flag', f.flaggerId, f.deposit, ts, height);
+    // Change 5: flagging an account that was quiet anyway and never answered
+    // earns nothing; nor does flagging one that held no passing score.
+    if (reward && (answered || !f.quiet) && f.targetScore >= getNumberParam(db, 'flag.pass_mark')) {
+      recordFinding(db, f.id, 'flag', f.flaggerId, f.deposit, ts, height);
+    }
     db.prepare("UPDATE flags SET status = 'failed', settled_at = ?, settled_height = ?, outcome = ? WHERE id = ?").run(ts, height, outcome, f.id);
   } else {
     // Failed again: the wait before the next re-check starts over.
@@ -368,6 +444,10 @@ export function sweepFlags(db: DatabaseSync, ts: number, height: number): string
   >).map(toFlag);
   for (const f of due) {
     if (runningChecks(db, f.id) > 0) continue;
+    if (f.kind === 'pair' && f.otherId !== null && sideMet(db, f.id, f.targetId) && !sideMet(db, f.id, f.otherId)) {
+      pauseOlderInstead(db, f, ts, height);
+      continue;
+    }
     // A pair check that ran (and failed to meet) counts as an answer.
     const tried = db.prepare('SELECT 1 FROM review_draws WHERE flag_id = ? LIMIT 1').get(f.id) !== undefined;
     closed.push(...settleFlag(db, f.id, 'failed', tried ? 'no re-check passed in time' : 'no answer in time', tried, ts, height));
@@ -375,6 +455,23 @@ export function sweepFlags(db: DatabaseSync, ts: number, height: number): string
   // Clearances past their time are no longer needed.
   db.prepare('DELETE FROM pair_clearances WHERE cleared_at < ?').run(ts - days(db, 'flag.pair_clear_days'));
   return closed;
+}
+
+/** Did `accountId` meet its drawn miner in any pair check of flag `flagId`? */
+function sideMet(db: DatabaseSync, flagId: string, accountId: string): boolean {
+  return (
+    db
+      .prepare("SELECT 1 FROM meetings mt JOIN review_draws d ON d.subject = mt.subject WHERE d.flag_id = ? AND d.kind = 'pair' AND mt.person_id = ? LIMIT 1")
+      .get(flagId, accountId) !== undefined
+  );
+}
+
+/** The newer account came and the older never did: the older is the one paused (see the top of this file). */
+function pauseOlderInstead(db: DatabaseSync, f: FlagRow, ts: number, height: number): void {
+  unlockEarned(db, f.flaggerId, f.deposit, `flag:${f.id}:returned`, ts);
+  db.prepare(
+    `UPDATE flags SET target_id = other_id, other_id = target_id, status = 'failed', settled_at = ?, settled_height = ?, outcome = ? WHERE id = ?`,
+  ).run(ts, height, 'the older account never came to a pair check: it is paused in place of the newer', f.id);
 }
 
 /** Flag deposits sit in locked balances, which the rebase rescales: move the records by the same ratio. */

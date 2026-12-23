@@ -1,9 +1,9 @@
 // This node's queue of proof-of-human operations waiting for a block
 // (pending_human_operations, not consensus), and what a proposer puts in one.
 //
-// No gossip: an operation is sent to a node, which keeps it until it is in a
-// block or can never be. Any computer's proposer can carry it; a wallet sends
-// to the node it uses, which proposes in turn.
+// An operation is sent to a node, which keeps it until it is in a block or can
+// never be, and passes it to its peers (network/peer.ts 'new_human_op'), so
+// whichever computer proposes next can carry it.
 
 import type { DatabaseSync } from 'node:sqlite';
 import { getAccount } from '../core/account.js';

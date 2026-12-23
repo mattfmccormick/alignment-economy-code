@@ -68,7 +68,7 @@ import { pruneScoreHistory } from '../../court/jury.js';
 import { applyStandingOperation, orderStandingOperationsForApply, type StandingOperation } from '../standing-order.js';
 import { applyRulesUpgrade } from '../rules-upgrade.js';
 import { orderHumanOperationsForApply, type HumanOperation } from '../../human/operations.js';
-import { applyHumanOperation, sweepHuman } from '../../human/apply.js';
+import { applyHumanOperation, drawHuman, sweepHuman } from '../../human/apply.js';
 import { isCourtPoolOperation, MAX_COURT_POOL_OPS_PER_BLOCK } from '../../court/court-operation.js';
 
 export type OperationLane =
@@ -255,6 +255,12 @@ export function applyBlockOperations(
   blockTimestampSec: number,
   height: number,
 ): void {
+  // Reviewers for checks whose seed is now complete, before anything this
+  // block carries (human/apply.ts drawHuman).
+  const drawnClosed: string[] = [];
+  applyOrSkip(db, 'human', 'proof-of-human draws', height, () => {
+    drawnClosed.push(...drawHuman(db, blockTimestampSec, height));
+  });
   for (const ev of asList(ops.evidence)) {
     applyOrSkip(
       db,
@@ -287,7 +293,7 @@ export function applyBlockOperations(
   }
   // Panels this block closes (completed, withdrawn, expired): their evidence
   // files on this node go once the lane has applied.
-  const closedPanels: string[] = [];
+  const closedPanels: string[] = [...drawnClosed];
   let panelCreates = 0;
   for (const op of asList(ops.panelOperations)) {
     // Block validation refuses a block over the create cap; past it this
