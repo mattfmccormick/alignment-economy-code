@@ -480,9 +480,9 @@ describe('second review: who may be drawn is fixed when the check is asked for',
     const db = openHumanNode(net);
     switchToHumanRules([db]);
     db.prepare(
-      `INSERT INTO flags (id, kind, flagger_id, target_id, other_id, target_paused, other_paused, paid_to_target, evidence_hash, deposit, quiet,
-                          target_score, status, opened_at, opened_height, respond_by, settled_at, settled_height, cleared_at, outcome)
-       VALUES ('f-old', 'single', ?, ?, NULL, 1, 0, '0', 'e', '0', 0, 100, 'failed', 0, 0, 0, 0, 0, NULL, 'x')`,
+      `INSERT INTO flags (id, kind, flagger_id, target_id, other_id, target_paused, other_paused, paid_to_target, paid_to_other, evidence_hash, deposit,
+                          quiet, target_score, status, opened_at, opened_height, respond_by, settled_at, settled_height, cleared_at, outcome)
+       VALUES ('f-old', 'single', ?, ?, NULL, 1, 0, '0', '0', 'e', '0', 0, 100, 'failed', 0, 0, 0, 0, 0, NULL, 'x')`,
     ).run(net.id('miner-5'), net.id('miner-6'));
     commitHuman([db], { panel: [net.requestReview(db, 'applicant')] });
     const panelId = panelIdOf(db, net.id('applicant'));
@@ -577,6 +577,25 @@ describe('second review: the two-key take-back', () => {
     commitHuman([db], { human: [proof(net, db, 'miner-2', 'older', 'newer')] });
     const row = db.prepare('SELECT clawback FROM same_owner_proofs').get() as { clawback: string };
     assert.equal(BigInt(row.clawback), 10_000n * PRECISION, '10,000 + 4,320 from the newer, less the 4,320 back');
+  });
+
+  it('counts the half of a same-person flag deposit the newer account paid the older like a payment', () => {
+    const net = makeHumanNetwork({ miners: 3, people: { older: {}, newer: {}, third: {} } });
+    const db = openHumanNode(net);
+    db.prepare('UPDATE accounts SET created_at = created_at + 100 WHERE id = ?').run(net.id('newer'));
+    db.prepare('UPDATE accounts SET created_at = created_at + 200 WHERE id = ?').run(net.id('third'));
+    switchToHumanRules([db]);
+    payment(db, 'p1', net.id('newer'), net.id('older'), 10_000n, 'earned', now(db), true);
+    commitHuman([db], { human: [flagOp(net, db, 'newer', 'older', 'third')] });
+    const f = onlyFlag(db);
+    commitHuman([db], { human: [net.sign<FlagWithdraw>(db, 'newer', { type: 'flag_withdraw', flagId: f.id })] });
+    const g = getFlag(db, f.id)!;
+    assert.equal(g.otherId, net.id('older'));
+    assert.equal(g.paidToOther, DEPOSIT / 2n);
+    assert.equal(g.paidToTarget, DEPOSIT / 2n, 'the other half went to the third account');
+    commitHuman([db], { human: [proof(net, db, 'miner-2', 'older', 'newer')] });
+    const row = db.prepare('SELECT clawback FROM same_owner_proofs').get() as { clawback: string };
+    assert.equal(BigInt(row.clawback), 10_000n * PRECISION + DEPOSIT / 2n);
   });
 });
 

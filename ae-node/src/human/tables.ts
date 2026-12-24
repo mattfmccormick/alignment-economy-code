@@ -97,9 +97,11 @@ export const HUMAN_TABLES = `
     -- check that ends without an answer may move it (human/pair-check.ts).
     target_paused INTEGER NOT NULL,
     other_paused INTEGER NOT NULL,
-    -- Points of the deposit paid to the target (a passed flag, or one taken
-    -- back): the two-key take-back counts them like a payment.
+    -- Points of the deposit paid to the target and, on a same-person flag, to
+    -- the other account (a passed flag, or one taken back): the two-key
+    -- take-back counts them like a payment.
     paid_to_target TEXT NOT NULL,
+    paid_to_other TEXT NOT NULL,
     evidence_hash TEXT NOT NULL,
     -- Locked from the flagger's earned points, rescaled by the rebase.
     deposit TEXT NOT NULL,
@@ -246,7 +248,7 @@ export const HUMAN_CONSENSUS_TABLES: readonly StateTableSpec[] = [
   {
     table: 'flags',
     columns: [
-      'id', 'kind', 'flagger_id', 'target_id', 'other_id', 'target_paused', 'other_paused', 'paid_to_target', 'evidence_hash', 'deposit',
+      'id', 'kind', 'flagger_id', 'target_id', 'other_id', 'target_paused', 'other_paused', 'paid_to_target', 'paid_to_other', 'evidence_hash', 'deposit',
       'quiet', 'target_score', 'status', 'opened_at', 'opened_height', 'respond_by', 'settled_at', 'settled_height', 'cleared_at', 'outcome',
     ],
     orderBy: ['id'],
@@ -327,7 +329,7 @@ export const HUMAN_CONSENSUS_TABLES: readonly StateTableSpec[] = [
 
 /** Columns a database made by an earlier test build of these rules (also schema 38) may lack. */
 const REQUIRED_COLUMNS: Record<string, string[]> = {
-  flags: ['target_paused', 'other_paused', 'paid_to_target'],
+  flags: ['target_paused', 'other_paused', 'paid_to_target', 'paid_to_other'],
   review_draws: ['pool_height'],
   review_seats: ['done_height', 'verdict'],
   draw_pool: ['pool_height'],

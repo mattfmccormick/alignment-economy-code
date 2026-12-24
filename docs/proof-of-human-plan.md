@@ -46,7 +46,7 @@ the decisions in "What changed from the spec". Where the two disagree, the chang
 
 ## What the reviews changed (December 24)
 
-Six rounds of adversarial review (looking for ways to stall the chain or cheat)
+Seven rounds of adversarial review (looking for ways to stall the chain or cheat)
 changed these. Where they disagree with the spec below, they win.
 
 1. **Pair checks: drawn miners meet both accounts (Matt chose this, December 24).**
@@ -103,13 +103,28 @@ changed these. Where they disagree with the spec below, they win.
 11. **Any closed account's flags end**, however it closed (also by a court's
     guilty verdict on a case filed before the switch), so a same-person flag
     can't hold the other account paused with no check left to ask for.
-12. **Flagging a test case pays nothing** once the test is revealed. A cleared
-    pair protects only that pair (for `flag.pair_clear_days`); the older account
-    gets no wider protection, or a staged check with a friend would shield one
-    person's other account from every flag.
-13. **A court's guilty verdict** on one account of a pair found to be one person
-    frees the other (one account is left) and the flagger's finder share keeps
-    paying.
+12. **Flagging a test case pays nothing** once the test is revealed.
+13. **Protection after a check:**
+    - A flagger whose flag named an account (either account of a pair) and
+      passed, cleared or ended early waits before naming it again in any flag
+      (180 days after a pass, 30 after an early end).
+    - A passed re-check protects its account from everyone's new single flags
+      for 30 days, but not from same-person flags: a person check says nothing
+      about a second account, so a staged flag can't shield one.
+    - A cleared pair protects only that pair (for `flag.pair_clear_days`).
+14. **A same-person flag's deposit goes half to each account** when the pair
+    passes or the flag is taken back: both had to meet the miners, so naming
+    someone's account beside a friend's costs the flagger half each time. The
+    two-key take-back counts both halves like payments.
+15. **A court's guilty verdict pays no new finder share**: flags exist only after
+    the switch and court cases only before it, so any flag still open was opened
+    during the case and would be paid for the court's work. A share a check
+    already earned keeps paying, on every way an account closes.
+16. **A failed flag can't be taken back.** Otherwise a friend could collect the
+    finder share on one person's two accounts and then free them. The paused
+    account clears it by passing a later check. Known limit: a flagger who made
+    an honest mistake can't undo it, and in a network too small to draw anyone
+    for a check the account stays paused.
 
 ---
 

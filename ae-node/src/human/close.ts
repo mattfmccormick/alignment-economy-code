@@ -55,24 +55,19 @@ export function courtHoldProblem(db: DatabaseSync, accountId: string): string | 
  * does a court's guilty verdict (court/settlement.ts), which closes an account
  * its own way. Returns the review panels this closed.
  */
-export function endHumanDuties(
-  db: DatabaseSync,
-  accountId: string,
-  reason: string,
-  ts: number,
-  height: number,
-  /** A court found it not a person: its flaggers were right and earn as usual. False when its owner proved it a second account or it was a test. */
-  reward = false,
-): string[] {
+export function endHumanDuties(db: DatabaseSync, accountId: string, reason: string, ts: number, height: number): string[] {
   const closed: string[] = [];
   for (const f of listFlags(db, { accountId }, 1000)) {
     if (f.status !== 'open' && f.status !== 'failed') continue;
     if (f.flaggerId === accountId) {
       if (f.status === 'open') closed.push(...withdrawFlag(db, f, 'the flagging account closed', ts, height, 'burn'));
     } else if (f.targetId === accountId) {
-      closed.push(...settleFlag(db, f.id, 'failed', reason, true, ts, height, reward));
+      // No check found this, so no new finder share (a flag opened during a
+      // court case would otherwise be paid for the court's work). A share a
+      // check already earned keeps paying.
+      closed.push(...settleFlag(db, f.id, 'failed', reason, true, ts, height, false));
       db.prepare('UPDATE flags SET other_paused = 0 WHERE id = ?').run(f.id);
-    } else if (f.otherId === accountId) closed.push(...withdrawFlag(db, f, 'the other account closed', ts, height, 'return', reward));
+    } else if (f.otherId === accountId) closed.push(...withdrawFlag(db, f, 'the other account closed', ts, height, 'return', true));
   }
   for (const r of db
     .prepare("SELECT id FROM verification_panels WHERE account_id = ? AND status IN ('pending', 'in_progress') ORDER BY id")

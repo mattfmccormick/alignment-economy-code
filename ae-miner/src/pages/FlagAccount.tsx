@@ -113,7 +113,7 @@ export default function FlagAccount() {
           <div className="text-sm text-gold font-medium">Deposit: {deposit !== null ? displayPoints(deposit) : '...'} earned points</div>
           <p className="text-sm text-muted">
             These points are locked from your earned points while the flag is open. If the account passes a re-check, or you take the flag back
-            while it is open, the deposit goes to that account. If no re-check passes within {status?.settings.respondDays ?? 30} days, you get it
+            while it is open, the deposit goes to {kind === 'pair' ? 'the two accounts, half each' : 'that account'}. If no re-check passes within {status?.settings.respondDays ?? 30} days, you get it
             back.{' '}
             {kind === 'pair'
               ? 'If most of the drawn miners say they are one person, you also earn a finder\'s share.'

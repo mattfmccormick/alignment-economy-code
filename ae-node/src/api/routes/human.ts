@@ -39,7 +39,7 @@ const FLAG_STATUSES: readonly FlagStatus[] = ['open', 'passed', 'failed', 'clear
 const ID = /^[0-9a-f]{40}$/;
 
 function flagJson(db: DatabaseSync, f: FlagRow) {
-  return { ...f, deposit: f.deposit.toString(), paidToTarget: f.paidToTarget.toString(), nextCheckAt: nextCheckAt(db, f) };
+  return { ...f, deposit: f.deposit.toString(), paidToTarget: f.paidToTarget.toString(), paidToOther: f.paidToOther.toString(), nextCheckAt: nextCheckAt(db, f) };
 }
 
 function meetingsOf(db: DatabaseSync, subject: string) {

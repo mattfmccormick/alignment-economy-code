@@ -99,7 +99,7 @@ export default function FlagDetail() {
         <Row label="Deposit">{displayPoints(f.deposit)} earned points</Row>
         <Row label="Opened">{whenText(f.openedAt)}</Row>
         {f.status === 'open' && <Row label="Answer by">{whenText(f.respondBy)}</Row>}
-        {f.settledAt !== null && <Row label={f.status === 'withdrawn' ? 'Taken back' : 'Decided'}>{whenText(f.settledAt)}</Row>}
+        {f.settledAt !== null && <Row label={f.status === 'withdrawn' ? 'Ended' : 'Decided'}>{whenText(f.settledAt)}</Row>}
         {f.clearedAt !== null && <Row label="Cleared">{whenText(f.clearedAt)}</Row>}
         {f.outcome && <Row label="Outcome">{sentence(f.outcome)}</Row>}
         <div className="md:col-span-2">
@@ -138,8 +138,8 @@ export default function FlagDetail() {
           <div className="bg-panel border border-gold/40 rounded-lg p-4 space-y-3">
             <p className="text-sm text-gold">Take back this flag?</p>
             <p className="text-sm text-muted">
-              The pause on the account lifts. Your deposit of {displayPoints(f.deposit)} earned points goes to the flagged account, for its
-              trouble. You cannot flag this account again for a while.
+              The pause on the account lifts. Your deposit of {displayPoints(f.deposit)} earned points goes to{' '}
+              {f.kind === 'pair' ? 'the two accounts, half each,' : 'the flagged account,'} for their trouble. You cannot flag this account again for a while.
             </p>
             <div className="flex gap-2">
               <button onClick={() => setConfirming(false)} disabled={busy} className="px-4 py-2 rounded-lg border border-border text-sm text-muted hover:text-white">

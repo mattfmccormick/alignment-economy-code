@@ -61,6 +61,7 @@ export interface FlagRow {
   otherPaused: boolean;
   /** What of the deposit went to the target. */
   paidToTarget: bigint;
+  paidToOther: bigint;
   evidenceHash: string;
   deposit: bigint;
   quiet: boolean;
@@ -93,6 +94,7 @@ function toFlag(r: Record<string, unknown>): FlagRow {
     targetPaused: Number(r.target_paused) === 1,
     otherPaused: Number(r.other_paused) === 1,
     paidToTarget: BigInt(r.paid_to_target as string),
+    paidToOther: BigInt(r.paid_to_other as string),
     evidenceHash: r.evidence_hash as string,
     deposit: BigInt(r.deposit as string),
     quiet: Number(r.quiet) === 1,
@@ -217,29 +219,34 @@ export function flagOpenProblem(db: DatabaseSync, op: FlagOpen, atSec: number): 
   if (op.otherId && pairCleared(db, op.targetId, op.otherId, atSec)) {
     return 'these two accounts were found to be two people recently; they cannot be flagged as one again yet';
   }
-  // The court's protection after an innocent verdict, and its refile wait, for
-  // each account named, from its own flags. (A cleared pair protects only that
-  // pair, by pair_clearances: otherwise a staged check with a friend would
-  // shield one person's other account from every flag.)
+  // The court's protection after an innocent verdict, and its refile wait.
+  // - A flagger whose flag named an account (either account of a pair) and
+  //   passed, cleared or ended early waits before naming it again in any flag,
+  //   so one flagger cannot call the same person to check after check.
+  // - A passed re-check protects its account from everyone's new single flags
+  //   for a while. Not from same-person flags: a person check says nothing
+  //   about a second account, so a staged flag must not shield one. A cleared
+  //   pair protects only that pair (pair_clearances, above).
   const last = accounts.flatMap(
     (id) =>
       db
         .prepare(
-          `SELECT flagger_id, status, COALESCE(cleared_at, settled_at) AS ended FROM flags
-            WHERE target_id = ? AND status IN ('passed', 'cleared', 'withdrawn') ORDER BY ended DESC LIMIT 20`,
+          `SELECT kind, flagger_id, status, COALESCE(cleared_at, settled_at) AS ended FROM flags
+            WHERE (target_id = ? OR other_id = ?) AND status IN ('passed', 'cleared', 'withdrawn') ORDER BY ended DESC, id LIMIT 20`,
         )
-        .all(id) as Array<{ flagger_id: string; status: string; ended: number }>,
+        .all(id, id) as Array<{ kind: string; flagger_id: string; status: string; ended: number }>,
   );
   for (const f of last) {
     const ended = Number(f.ended);
+    const mine = f.flagger_id === op.accountId;
     if (f.status === 'withdrawn') {
-      if (f.flagger_id === op.accountId && atSec < ended + days(db, 'court.refile_cooldown_days')) {
-        return 'you took back a flag on this account recently; you can flag it again later';
-      }
+      if (mine && atSec < ended + days(db, 'court.refile_cooldown_days')) return 'your flag on this account ended recently; you can flag it again later';
       continue;
     }
-    const window = f.flagger_id === op.accountId ? days(db, 'court.protection_window_days') : days(db, 'court.protection_window_others_days');
-    if (atSec < ended + window) return 'this account passed a re-check recently and is protected from new flags for now';
+    if (mine && atSec < ended + days(db, 'court.protection_window_days')) return 'a check cleared this account of your earlier flag; you can flag it again later';
+    if (!op.otherId && f.kind === 'single' && atSec < ended + days(db, 'court.protection_window_others_days')) {
+      return 'this account passed a re-check recently and is protected from new flags for now';
+    }
   }
   if (flagger.earnedBalance < flagDeposit(db)) return 'not enough earned points for the flag deposit';
   return null;
@@ -254,9 +261,9 @@ export function applyFlagOpen(db: DatabaseSync, op: FlagOpen, ts: number, height
   const deposit = flagDeposit(db);
   lockEarned(db, op.accountId, deposit, `flag:${id}:deposit`, ts);
   db.prepare(
-    `INSERT INTO flags (id, kind, flagger_id, target_id, other_id, target_paused, other_paused, paid_to_target, evidence_hash, deposit, quiet,
-                        target_score, status, opened_at, opened_height, respond_by, settled_at, settled_height, cleared_at, outcome)
-     VALUES (?, ?, ?, ?, ?, 1, 0, '0', ?, ?, ?, ?, 'open', ?, ?, ?, NULL, NULL, NULL, NULL)`,
+    `INSERT INTO flags (id, kind, flagger_id, target_id, other_id, target_paused, other_paused, paid_to_target, paid_to_other, evidence_hash, deposit,
+                        quiet, target_score, status, opened_at, opened_height, respond_by, settled_at, settled_height, cleared_at, outcome)
+     VALUES (?, ?, ?, ?, ?, 1, 0, '0', '0', ?, ?, ?, ?, 'open', ?, ?, ?, NULL, NULL, NULL, NULL)`,
   ).run(
     id,
     pair ? 'pair' : 'single',
@@ -324,20 +331,29 @@ export function withdrawFlag(
   ts: number,
   height: number,
   deposit: 'pay' | 'burn' | 'return' = 'pay',
-  /** A failed flag ended because its other account closed for not being a person: the finding still pays. */
+  /** A failed flag ended because its other account closed: the finding a check earned still pays. */
   keepFinding = false,
 ): string[] {
   if (f.status === 'open') {
     if (deposit === 'return') unlockEarned(db, f.flaggerId, f.deposit, `flag:${f.id}:returned`, ts);
     else if (deposit === 'burn' || !getAccount(db, f.targetId)?.isActive) burnLocked(db, f.flaggerId, f.deposit, `flag:${f.id}:burned`, ts);
-    else recordPaid(db, f.id, payLocked(db, f.flaggerId, f.targetId, f.deposit, `flag:${f.id}:withdrawn`, ts));
+    else payDeposit(db, f, `flag:${f.id}:withdrawn`, ts);
   } else if (!keepFinding) db.prepare('UPDATE findings SET cap = paid WHERE id = ?').run(f.id);
   db.prepare("UPDATE flags SET status = 'withdrawn', settled_at = ?, settled_height = ?, outcome = ? WHERE id = ?").run(ts, height, outcome, f.id);
   return closeFlagChecks(db, f.id, ts);
 }
 
-function recordPaid(db: DatabaseSync, flagId: string, amount: bigint): void {
-  db.prepare('UPDATE flags SET paid_to_target = ? WHERE id = ?').run(amount.toString(), flagId);
+/**
+ * The deposit goes to the accounts the flag named, for their trouble: on a
+ * same-person flag half to each (both had to meet the miners), so a flagger
+ * who names someone's account beside a friend's loses half to them each time.
+ * The two-key take-back counts what each got like a payment.
+ */
+function payDeposit(db: DatabaseSync, f: FlagRow, ref: string, ts: number): void {
+  const other = f.kind === 'pair' && f.otherId && getAccount(db, f.otherId)?.isActive ? f.otherId : null;
+  const toOther = other ? payLocked(db, f.flaggerId, other, f.deposit / 2n, ref, ts) : 0n;
+  const toTarget = payLocked(db, f.flaggerId, f.targetId, f.deposit - toOther, ref, ts);
+  db.prepare('UPDATE flags SET paid_to_target = ?, paid_to_other = ? WHERE id = ?').run(toTarget.toString(), toOther.toString(), f.id);
 }
 
 /**
@@ -534,7 +550,7 @@ export function settleFlag(
   if (!f || (f.status !== 'open' && f.status !== 'failed')) return [];
   if (result === 'passed') {
     if (f.status === 'open') {
-      recordPaid(db, f.id, payLocked(db, f.flaggerId, f.targetId, f.deposit, `flag:${f.id}:passed`, ts));
+      payDeposit(db, f, `flag:${f.id}:passed`, ts);
       db.prepare("UPDATE flags SET status = 'passed', settled_at = ?, settled_height = ?, outcome = ? WHERE id = ?").run(ts, height, outcome, f.id);
     } else {
       db.prepare("UPDATE flags SET status = 'cleared', cleared_at = ?, outcome = ? WHERE id = ?").run(ts, outcome, f.id);

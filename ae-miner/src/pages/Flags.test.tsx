@@ -127,7 +127,7 @@ describe("a flag's page", () => {
     expect(await screen.findByText(drawn.accountId)).toBeTruthy();
     expect(screen.getByRole('link', { name: /Back to flags/ })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Take back' }));
-    expect(screen.getByText(/goes to the flagged account, for its trouble/)).toBeTruthy();
+    expect(screen.getByText(/goes to the flagged account, for their trouble/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Yes, take it back' }));
     await waitFor(() => expect(mockApi.sendHumanOperation).toHaveBeenCalledTimes(1));
     const op = mockApi.sendHumanOperation.mock.calls[0][0] as FlagWithdrawOp;

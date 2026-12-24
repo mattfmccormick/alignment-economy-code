@@ -150,7 +150,7 @@ describe("a flag's page", () => {
     expect(screen.getByText('Re-check')).toBeTruthy();
     expect(screen.getByText('4,320.00 earned points')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Take back' }));
-    expect(screen.getByText(/goes to the flagged account, for its trouble/)).toBeTruthy();
+    expect(screen.getByText(/goes to the flagged account, for their trouble/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Yes, take it back' }));
     await waitFor(() => expect(mockApi.sendHumanOperation).toHaveBeenCalledTimes(1));
     expect(mockApi.sendHumanOperation.mock.calls[0][0] as FlagWithdrawOp).toMatchObject({ type: 'flag_withdraw', accountId: me.accountId, flagId: flag.id });

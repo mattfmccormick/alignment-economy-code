@@ -491,6 +491,7 @@ export interface Flag {
   otherPaused: boolean;
   /** Base units of the deposit paid to the flagged account. */
   paidToTarget: string;
+  paidToOther: string;
   /** When the waits before the next check end (unix seconds), or null. */
   nextCheckAt: number | null;
   evidenceHash: string;
@@ -614,7 +615,7 @@ export const FLAG_STATUS_TEXT: Record<FlagStatus, string> = {
   passed: 'Passed',
   failed: 'Failed',
   cleared: 'Cleared',
-  withdrawn: 'Taken back',
+  withdrawn: 'Ended early',
 };
 
 /** What a status means, in a sentence. */
@@ -626,7 +627,7 @@ export function flagStatusMeaning(f: Pick<Flag, 'status' | 'kind'>): string {
         : 'Daily points are paused until a re-check passes.';
     case 'passed':
       return f.kind === 'pair'
-        ? 'The miners who met both accounts found two people. The pause lifted and the deposit went to the flagged account.'
+        ? 'The miners who met both accounts found two people. The pause lifted and the deposit went to the two accounts, half each.'
         : 'A re-check passed. The pause lifted and the deposit went to the flagged account.';
     case 'failed':
       return f.kind === 'pair'
@@ -635,7 +636,7 @@ export function flagStatusMeaning(f: Pick<Flag, 'status' | 'kind'>): string {
     case 'cleared':
       return 'It failed at first, then a later re-check passed. The pause lifted.';
     case 'withdrawn':
-      return 'The flagger took it back. The pause lifted.';
+      return 'The flagger took it back while it was open, or an account it named closed. The pause lifted.';
   }
 }
 

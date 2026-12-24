@@ -53,9 +53,11 @@ function netPaid(db: DatabaseSync, from: string, to: string): bigint {
        UNION ALL
        SELECT net_amount FROM standing_payments WHERE from_id = ? AND to_id = ?
        UNION ALL
-       SELECT paid_to_target AS net_amount FROM flags WHERE flagger_id = ? AND target_id = ? AND paid_to_target <> '0'`,
+       SELECT paid_to_target AS net_amount FROM flags WHERE flagger_id = ? AND target_id = ? AND paid_to_target <> '0'
+       UNION ALL
+       SELECT paid_to_other AS net_amount FROM flags WHERE flagger_id = ? AND other_id = ? AND paid_to_other <> '0'`,
     )
-    .all(from, to, from, to, from, to) as Array<{ net_amount: string }>) {
+    .all(from, to, from, to, from, to, from, to) as Array<{ net_amount: string }>) {
     total += BigInt(r.net_amount);
   }
   return total;

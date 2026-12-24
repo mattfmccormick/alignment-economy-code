@@ -517,10 +517,16 @@ export function expireSeats(db: DatabaseSync, now: number): SeatEvents {
         );
       }
     });
-    // It threw, the same on every computer: release it, so its check can still end.
+    // It threw, the same on every computer: release it and the check's
+    // alternates (one that threw may throw again when seated), so the check
+    // still ends with whoever is seated.
     if (!ok) {
       contained(db, `releasing the seat ${s.seat} of check ${s.subject}`, () => {
-        db.prepare("UPDATE review_seats SET status = 'released', closed_at = ? WHERE subject = ? AND seat = ?").run(now, s.subject, s.seat);
+        db.prepare("UPDATE review_seats SET status = 'released', closed_at = ? WHERE subject = ? AND (seat = ? OR status = 'waiting')").run(
+          now,
+          s.subject,
+          s.seat,
+        );
         touched.add(s.subject);
       });
     }

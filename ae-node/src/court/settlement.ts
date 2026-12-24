@@ -341,7 +341,7 @@ export function settleCase(db: DatabaseSync, c: CourtCaseRow, final: 'guilty' | 
   // Under the proof-of-human rules a closed account's flags, checks and seats
   // end as for any closing account, or a same-person flag naming it would hold
   // the other account paused with no check it could ask for.
-  if (final === 'guilty' && humanRulesActive(db)) endHumanDuties(db, c.defendantId, 'found not human by a court', now, height, true);
+  if (final === 'guilty' && humanRulesActive(db)) endHumanDuties(db, c.defendantId, 'found not human by a court', now, height);
 }
 
 /**

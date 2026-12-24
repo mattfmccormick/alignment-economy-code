@@ -50,6 +50,7 @@ export function testFlag(over: Partial<Flag> = {}): Flag {
     targetPaused: true,
     otherPaused: false,
     paidToTarget: '0',
+    paidToOther: '0',
     nextCheckAt: null,
     evidenceHash: 'e'.repeat(64),
     deposit: TEST_SETTINGS.flagDeposit,
