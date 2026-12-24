@@ -125,6 +125,14 @@ describe("a flag's page", () => {
     mockApi.sendHumanOperation.mockResolvedValue({ success: true, data: { status: 'pending' } });
     at(`/flags/${flag.id}`);
     expect(await screen.findByText(drawn.accountId)).toBeTruthy();
+    // While the check runs, it cannot be taken back (that would re-roll the miners).
+    expect(screen.getByText('You can take this flag back once its check ends.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Take back' })).toBeNull();
+    cleanup();
+    const over = { ...check, seats: check.seats.map((s) => ({ ...s, status: 'done' as const })) };
+    mockApi.getFlag.mockResolvedValue({ success: true, data: { flag, checks: [over] } });
+    at(`/flags/${flag.id}`);
+    expect(await screen.findByText(drawn.accountId)).toBeTruthy();
     expect(screen.getByRole('link', { name: /Back to flags/ })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Take back' }));
     expect(screen.getByText(/goes to the flagged account, for their trouble/)).toBeTruthy();

@@ -109,14 +109,14 @@ export function FlagAccount() {
           <p className="text-sm text-gold font-medium">Deposit: {deposit !== null ? displayPoints(deposit) : '...'} earned points</p>
           <p className="text-xs text-gray-300">
             These points are locked from your earned points while the flag is open. If the account passes a re-check, or you take the flag
-            back while it is open, the deposit goes to {kind === 'pair' ? 'the two accounts, half each' : 'that account'}. If no re-check passes within {status?.settings.respondDays ?? 30} days,
+            back while it is open, the deposit goes to {kind === 'pair' ? 'the paused account (half of it; the other half is burned)' : 'that account'}. If no re-check passes within {status?.settings.respondDays ?? 30} days,
             you get it back.{' '}
             {kind === 'pair'
               ? 'If most of the drawn miners say they are one person, you also earn a finder\'s share.'
               : 'You may earn a finder\'s share on top.'}
           </p>
           {kind === 'pair' && (
-            <p className="text-xs text-gray-300">Both accounts need a passing score. The newer one is paused first and can ask for a pair check: drawn miners meet both accounts and say whether they are one person or two, and an account that stays away from most of them while the other one comes is paused.</p>
+            <p className="text-xs text-gray-300">Both accounts need a passing score. The newer one is paused first and can ask for a pair check: drawn miners meet both accounts and say whether they are one person or two, and an account that stays away from most of them while the other one comes is paused; the one that came cannot be paused by this flag again.</p>
           )}
           {earned !== null && <p className="text-xs text-gray-400">Your earned points now: {displayPoints(earned)}</p>}
           {short && <p className="text-xs text-red-400">You need at least {displayPoints(deposit!)} earned points to flag an account.</p>}

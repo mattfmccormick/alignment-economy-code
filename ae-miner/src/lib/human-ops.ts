@@ -627,7 +627,7 @@ export function flagStatusMeaning(f: Pick<Flag, 'status' | 'kind'>): string {
         : 'Daily points are paused until a re-check passes.';
     case 'passed':
       return f.kind === 'pair'
-        ? 'The miners who met both accounts found two people. The pause lifted and the deposit went to the two accounts, half each.'
+        ? 'The miners who met both accounts found two people. The pause lifted, half the deposit went to the paused account and half was burned.'
         : 'A re-check passed. The pause lifted and the deposit went to the flagged account.';
     case 'failed':
       return f.kind === 'pair'
@@ -636,7 +636,7 @@ export function flagStatusMeaning(f: Pick<Flag, 'status' | 'kind'>): string {
     case 'cleared':
       return 'It failed at first, then a later re-check passed. The pause lifted.';
     case 'withdrawn':
-      return 'The flagger took it back while it was open, or an account it named closed. The pause lifted.';
+      return 'It ended before a decision: the flagger took it back, or an account it named closed. The pause lifted.';
   }
 }
 
@@ -696,7 +696,13 @@ export function retryAt(f: Pick<Flag, 'status' | 'settledAt'> & { nextCheckAt?: 
   return f.settledAt + settings.retryWaitDays * DAY_SEC;
 }
 
-/** Is any check of this flag still running (being drawn, or open)? */
+/**
+ * Is any check of this flag still running: being drawn, or with a miner seated
+ * or waiting to be (as the network counts it)? No new check can be asked for
+ * then, and the flag cannot be taken back.
+ */
 export function checkRunning(detail: Pick<FlagDetail, 'checks'> | null): boolean {
-  return (detail?.checks ?? []).some((c) => c !== null && c.draw.status !== 'closed');
+  return (detail?.checks ?? []).some(
+    (c) => c !== null && (c.draw.status === 'drawing' || (c.draw.status === 'open' && c.seats.some((s) => s.status === 'seated' || s.status === 'waiting'))),
+  );
 }

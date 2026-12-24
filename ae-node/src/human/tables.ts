@@ -102,6 +102,9 @@ export const HUMAN_TABLES = `
     -- take-back counts them like a payment.
     paid_to_target TEXT NOT NULL,
     paid_to_other TEXT NOT NULL,
+    -- On a same-person flag, the account that came to a pair check the other
+    -- stayed away from: this flag cannot pause it again (human/pair-check.ts).
+    came_id TEXT,
     evidence_hash TEXT NOT NULL,
     -- Locked from the flagger's earned points, rescaled by the rebase.
     deposit TEXT NOT NULL,
@@ -248,7 +251,7 @@ export const HUMAN_CONSENSUS_TABLES: readonly StateTableSpec[] = [
   {
     table: 'flags',
     columns: [
-      'id', 'kind', 'flagger_id', 'target_id', 'other_id', 'target_paused', 'other_paused', 'paid_to_target', 'paid_to_other', 'evidence_hash', 'deposit',
+      'id', 'kind', 'flagger_id', 'target_id', 'other_id', 'target_paused', 'other_paused', 'paid_to_target', 'paid_to_other', 'came_id', 'evidence_hash', 'deposit',
       'quiet', 'target_score', 'status', 'opened_at', 'opened_height', 'respond_by', 'settled_at', 'settled_height', 'cleared_at', 'outcome',
     ],
     orderBy: ['id'],
@@ -329,7 +332,7 @@ export const HUMAN_CONSENSUS_TABLES: readonly StateTableSpec[] = [
 
 /** Columns a database made by an earlier test build of these rules (also schema 38) may lack. */
 const REQUIRED_COLUMNS: Record<string, string[]> = {
-  flags: ['target_paused', 'other_paused', 'paid_to_target', 'paid_to_other'],
+  flags: ['target_paused', 'other_paused', 'paid_to_target', 'paid_to_other', 'came_id'],
   review_draws: ['pool_height'],
   review_seats: ['done_height', 'verdict'],
   draw_pool: ['pool_height'],

@@ -46,7 +46,7 @@ the decisions in "What changed from the spec". Where the two disagree, the chang
 
 ## What the reviews changed (December 24)
 
-Seven rounds of adversarial review (looking for ways to stall the chain or cheat)
+Eight rounds of adversarial review (looking for ways to stall the chain or cheat)
 changed these. Where they disagree with the spec below, they win.
 
 1. **Pair checks: drawn miners meet both accounts (Matt chose this, December 24).**
@@ -67,9 +67,15 @@ changed these. Where they disagree with the spec below, they win.
    - A seat that met one account or neither ends with no alternate, so staying
      away can't skip honest miners to reach friendlier ones. A seat whose miner
      closed its account passes to an alternate at once.
-   - Waits between pair checks count every pair check of the same two accounts
-     across flags, so taking a flag back after seeing who was drawn and flagging
-     again restarts nothing. Checks of a pair with some other account don't count.
+   - Waits count each flag's own checks. A flag can't be taken back while a
+     check of it runs, so nobody sees who was drawn and starts over, and a
+     stranger's flags can't lengthen an account's waits.
+   - The account that came to a check the other stayed away from is kept free
+     by that flag for good: a later check it skips changes nothing. Otherwise
+     whoever stayed away could call it to check after check. Only a majority
+     saying "one person" can still pause it. Known limit: if the account that
+     stayed away was honest and just missed the window, it now needs the other
+     account to come to a later check to clear the pair.
    - A flag that a check upheld can't be taken back, so a friend can't collect the
      finder share and then free one person's two accounts.
    - `flag.same_moment_seconds` is gone.
@@ -78,8 +84,8 @@ changed these. Where they disagree with the spec below, they win.
      a passing score, plus one friendly drawn miner out of three, can split a
      check and keep an honest newer account paused until its next check (7 days,
      then 14, 28...). The attacker gains nothing (no finder share) and, without
-     the friendly miner, pauses their own account or pays the deposit to the
-     person they flagged. The reverse rule (a split frees both) would let one
+     the friendly miner, pauses their own account or loses the deposit (half to the
+     paused account, half burned). The reverse rule (a split frees both) would let one
      person with two accounts and one friendly miner get both accounts back.
 2. **Reviewers need 50% human**, a fixed bar, not the votable pass mark.
 3. **The pool is frozen when a check is asked for**: the miners who can be drawn
@@ -112,10 +118,11 @@ changed these. Where they disagree with the spec below, they win.
       for 30 days, but not from same-person flags: a person check says nothing
       about a second account, so a staged flag can't shield one.
     - A cleared pair protects only that pair (for `flag.pair_clear_days`).
-14. **A same-person flag's deposit goes half to each account** when the pair
-    passes or the flag is taken back: both had to meet the miners, so naming
-    someone's account beside a friend's costs the flagger half each time. The
-    two-key take-back counts both halves like payments.
+14. **A same-person flag's deposit: half goes to the paused account and half
+    burns** when the pair passes or the flag is taken back. Whichever of the two
+    accounts is a friend's, the flagger loses at least half each time. (A single
+    flag's deposit still goes all to the account.) The two-key take-back counts
+    what each account got like a payment.
 15. **A court's guilty verdict pays no new finder share**: flags exist only after
     the switch and court cases only before it, so any flag still open was opened
     during the case and would be paid for the court's work. A share a check

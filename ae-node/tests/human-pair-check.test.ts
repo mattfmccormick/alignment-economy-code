@@ -115,7 +115,7 @@ describe('pair checks: the draw', () => {
 });
 
 describe('pair checks: the answer', () => {
-  it('two of three saying two people clears the pair at once: the pause lifts, the deposit goes half to each, and the pair cannot be flagged as one again', () => {
+  it('two of three saying two people clears the pair at once: the pause lifts, half the deposit goes to the paused account, and the pair cannot be flagged as one again', () => {
     const { net, nodes, f, subject } = pairSetup();
     const seated = seatedNames(net, nodes[0], subject);
     meetBothAndAnswer(net, nodes, subject, seated.slice(0, 2), 'two');
@@ -127,8 +127,9 @@ describe('pair checks: the answer', () => {
       assert.equal(getDraw(db, subject)!.status, 'closed');
       assert.equal(seatStatus(db, subject, net.id(seated[2])), 'released', 'the third was not needed');
     }
-    assert.equal(balances(nodes[0], net.id('newer')).earned, 10_000n * PRECISION + DEPOSIT / 2n);
-    assert.equal(balances(nodes[0], net.id('older')).earned, 10_000n * PRECISION + DEPOSIT / 2n);
+    assert.equal(balances(nodes[0], net.id('newer')).earned, 10_000n * PRECISION + DEPOSIT / 2n, 'half to the paused account');
+    assert.equal(balances(nodes[0], net.id('older')).earned, 10_000n * PRECISION);
+    assert.equal(balances(nodes[0], net.id('miner-1')).locked, 0n, 'the other half burned');
     assert.equal(count(nodes[0], 'SELECT COUNT(*) AS c FROM pair_clearances'), 1);
     commitHuman(nodes, { human: [flagOp(net, nodes[0], 'miner-2', 'older', 'newer', 'again')] });
     assert.equal(listFlags(nodes[0]).length, 1, 'a cleared pair cannot be flagged as one again for now');
@@ -231,7 +232,7 @@ describe('pair checks: nobody can spoil one', () => {
     assert.equal(pausingFlag(nodes[0], net.id('older'))?.id, f.id);
   });
 
-  it('a paused account frees itself alone the same way, and an answer still beats who came', () => {
+  it('an account that stayed away cannot win the pause back alone, and an answer still beats who came', () => {
     const { net, nodes, f, subject } = pairSetup();
     for (const m of seatedNames(net, nodes[0], subject)) commitHuman(nodes, { human: [meet(net, nodes[0], m, subject, 'newer')] });
     endSeats(nodes);
@@ -243,16 +244,16 @@ describe('pair checks: nobody can spoil one', () => {
     const second = checkOf(nodes[0], f.id);
     for (const m of seatedNames(net, nodes[0], second)) commitHuman(nodes, { human: [meet(net, nodes[0], m, second, 'older')] });
     endSeats(nodes);
-    assert.equal(pausingFlag(nodes[0], net.id('older')), null, 'a way out it finished alone');
-    assert.equal(pausingFlag(nodes[0], net.id('newer'))?.id, f.id);
+    assert.equal(pausingFlag(nodes[0], net.id('older'))?.id, f.id, 'the newer came before, so the older cannot call it back alone');
+    assert.equal(pausingFlag(nodes[0], net.id('newer')), null);
     // The third check: both come, and two say one person.
-    advanceHuman(nodes, 1, 12 * DAY);
-    commitHuman(nodes, { human: [recheck(net, nodes[0], 'newer', f.id)] });
+    advanceHuman(nodes, 1, 15 * DAY);
+    commitHuman(nodes, { human: [recheck(net, nodes[0], 'older', f.id)] });
     waitForDraw(nodes);
     const third = checkOf(nodes[0], f.id);
     meetBothAndAnswer(net, nodes, third, seatedNames(net, nodes[0], third).slice(0, 2), 'one');
     assert.equal(getFlag(nodes[0], f.id)!.status, 'failed');
-    assert.equal(pausingFlag(nodes[0], net.id('newer'))?.id, f.id);
+    assert.equal(pausingFlag(nodes[0], net.id('newer'))?.id, f.id, 'found to be one person: the newer is paused, whoever came before');
     assert.equal(pausingFlag(nodes[0], net.id('older')), null);
     assert.equal(count(nodes[0], 'SELECT COUNT(*) AS c FROM findings WHERE id = ?', f.id), 1, 'found to be one person: a finder share');
   });
@@ -355,18 +356,38 @@ describe('fourth review: pair checks', () => {
     assert.equal(count(db, 'SELECT COUNT(*) AS c FROM findings'), 0, 'no finder share at the deadline of a same-person flag');
   });
 
-  it('taking a flag back after seeing who was drawn and flagging again does not start the waits over', () => {
-    const { net, nodes, f } = pairSetup();
+  it('a flag cannot be taken back while its check runs, so nobody starts over after seeing who was drawn', () => {
+    const { net, nodes, f, subject } = pairSetup();
+    const back = net.sign<FlagWithdraw>(nodes[0], 'miner-1', { type: 'flag_withdraw', flagId: f.id });
+    assert.match(humanOperationProblem(nodes[0], back, now(nodes[0]) + 10) ?? '', /check of this flag is under way/);
+    commitHuman(nodes, { human: [back] });
+    assert.equal(getFlag(nodes[0], f.id)!.status, 'open');
+    // Once the check has ended with nothing decided, it may be taken back, and a new flag starts its own waits.
+    endSeats(nodes);
+    assert.equal(getDraw(nodes[0], subject)!.status, 'closed');
     commitHuman(nodes, { human: [net.sign<FlagWithdraw>(nodes[0], 'miner-1', { type: 'flag_withdraw', flagId: f.id })] });
     assert.equal(getFlag(nodes[0], f.id)!.status, 'withdrawn');
     commitHuman(nodes, { human: [flagOp(net, nodes[0], 'miner-2', 'older', 'newer', 'again')] });
     const g = listFlags(nodes[0]).find((x) => x.id !== f.id)!;
-    assert.match(humanOperationProblem(nodes[0], recheck(net, nodes[0], 'newer', g.id), now(nodes[0]) + 10) ?? '', /last check of these accounts/);
-    advanceHuman(nodes, 1, 7 * DAY + 60);
-    commitHuman(nodes, { human: [recheck(net, nodes[0], 'newer', g.id)] });
+    assert.equal(humanOperationProblem(nodes[0], recheck(net, nodes[0], 'newer', g.id), now(nodes[0]) + 10), null, 'a stranger\'s flag cannot lengthen the wait');
+  });
+
+  it('an account that came to a pair check the other stayed away from cannot be paused by that flag again', () => {
+    // The newer asks and stays away; the older comes to every miner. Then the newer comes and the older does not.
+    const { net, nodes, f, subject } = pairSetup();
+    for (const m of seatedNames(net, nodes[0], subject)) commitHuman(nodes, { human: [meet(net, nodes[0], m, subject, 'older')] });
+    endSeats(nodes);
+    assert.equal(getFlag(nodes[0], f.id)!.cameId, net.id('older'));
+    assert.equal(pausingFlag(nodes[0], net.id('newer'))?.id, f.id);
+    advanceHuman(nodes, 1, 7 * DAY);
+    commitHuman(nodes, { human: [recheck(net, nodes[0], 'newer', f.id)] });
     waitForDraw(nodes);
-    assert.equal(count(nodes[0], 'SELECT COUNT(*) AS c FROM review_draws WHERE flag_id = ?', g.id), 1);
-    assert.equal(flagRetryWaitSec(nodes[0], getFlag(nodes[0], g.id)!), 14 * DAY, 'the next waits 14 days: both checks count');
+    const again = checkOf(nodes[0], f.id);
+    assert.notEqual(again, subject);
+    for (const m of seatedNames(net, nodes[0], again)) commitHuman(nodes, { human: [meet(net, nodes[0], m, again, 'newer')] });
+    endSeats(nodes);
+    assert.equal(pausingFlag(nodes[0], net.id('older')), null, 'it came before: this flag cannot call it to check after check');
+    assert.equal(pausingFlag(nodes[0], net.id('newer'))?.id, f.id);
   });
 
   it('one miner who claims an account never came cannot move the pause alone', () => {
@@ -468,14 +489,13 @@ describe('sixth review: who pays and who is protected', () => {
   const single = (net: HumanNetwork, db: DatabaseSync, by: string, target: string): FlagOpen =>
     net.sign<FlagOpen>(db, by, { type: 'flag_open', targetId: net.id(target), otherId: null, evidenceHash: evidence(`${by}-${target}`) });
 
-  it('a passed pair pays the deposit half to each account, and its flagger waits before naming either again', () => {
+  it('a passed pair pays half the deposit to the paused account and burns half, and its flagger waits before naming either again', () => {
     const { net, nodes, f, subject } = pairSetup();
     meetBothAndAnswer(net, nodes, subject, seatedNames(net, nodes[0], subject).slice(0, 2), 'two');
     const g = getFlag(nodes[0], f.id)!;
     assert.equal(g.status, 'passed');
-    assert.ok(g.paidToOther > 0n, 'the older, who also had to come, gets half');
-    assert.equal(g.paidToTarget, g.paidToOther);
-    assert.equal(g.paidToTarget + g.paidToOther, g.deposit);
+    assert.equal(g.paidToTarget, g.deposit - g.deposit / 2n);
+    assert.equal(g.paidToOther, 0n);
     const at = now(nodes[0]) + 10;
     assert.match(humanOperationProblem(nodes[0], single(net, nodes[0], 'miner-1', 'older'), at) ?? '', /cleared this account of your earlier flag/);
     assert.equal(humanOperationProblem(nodes[0], single(net, nodes[0], 'miner-2', 'older'), at), null, "a staged check cannot shield one person's other account");

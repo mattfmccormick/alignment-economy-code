@@ -8,7 +8,7 @@ import { api } from '../lib/api';
 import { loadWallet } from '../lib/keys';
 import { displayPoints } from '../lib/formatting';
 import { flagKindText, loadFlagNote, reasonText, sendFlagWithdraw, SENT_TEXT, useHumanAccount, useHumanStatus } from '../lib/human';
-import { flagStatusMeaning, isLive, pausedIds, whenText, type FlagDetail as FlagDetailData } from '../lib/human-ops';
+import { checkRunning, flagStatusMeaning, isLive, pausedIds, whenText, type FlagDetail as FlagDetailData } from '../lib/human-ops';
 import { AccountName } from '../components/AccountName';
 import { CheckCard, FlagStatusBadge } from '../components/human/HumanParts';
 import { RecheckCard } from '../components/human/RecheckCard';
@@ -139,13 +139,16 @@ export function FlagDetail() {
       {notice && <p role="status" className="text-sm text-teal">{notice}</p>}
       {actionError && <p role="alert" className="text-sm text-red-400">{actionError}</p>}
 
-      {iFiled && f.status === 'open' && !notice && (
+      {iFiled && f.status === 'open' && !notice && checkRunning(detail) && (
+        <p className="text-xs text-gray-400">You can take this flag back once its check ends.</p>
+      )}
+      {iFiled && f.status === 'open' && !notice && !checkRunning(detail) && (
         confirming ? (
           <div className="bg-navy rounded-xl p-4 border border-gold/40 space-y-3">
             <p className="text-sm text-gold">Take back this flag?</p>
             <p className="text-xs text-gray-300">
               The pause on the account lifts. Your deposit of {displayPoints(f.deposit)} earned points goes to{' '}
-              {f.kind === 'pair' ? 'the two accounts, half each,' : 'the flagged account,'} for their trouble. You cannot flag this account again for a while.
+              {f.kind === 'pair' ? 'the paused account (half; the other half is burned),' : 'the flagged account,'} for their trouble. You cannot flag this account again for a while.
             </p>
             <div className="flex gap-2">
               <button onClick={() => setConfirming(false)} disabled={busy} className="flex-1 py-2.5 rounded-xl border border-navy-light text-sm text-gray-300 hover:text-white">

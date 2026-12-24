@@ -8,7 +8,7 @@ import { api, ApiError, errorText } from '../lib/api';
 import { loadMinerWallet } from '../lib/keys';
 import { displayPoints } from '../lib/formatting';
 import { flagKindText, loadFlagNote, sendFlagWithdraw, sentence, SENT_TEXT } from '../lib/human';
-import { flagStatusMeaning, pausedIds, whenText, type FlagDetail as FlagDetailData } from '../lib/human-ops';
+import { checkRunning, flagStatusMeaning, pausedIds, whenText, type FlagDetail as FlagDetailData } from '../lib/human-ops';
 import { AccountLabel } from '../components/AccountLabel';
 import { CheckCard, FlagStatusBadge } from '../components/human/HumanParts';
 import { BackLink, ErrorBox, Loading } from '../components/insights/InsightParts';
@@ -133,13 +133,16 @@ export default function FlagDetail() {
       {notice && <p role="status" className="text-sm text-teal">{notice}</p>}
       {actionError && <ErrorBox message={actionError} />}
 
-      {iFiled && f.status === 'open' && !notice && (
+      {iFiled && f.status === 'open' && !notice && checkRunning(detail) && (
+        <p className="text-sm text-muted">You can take this flag back once its check ends.</p>
+      )}
+      {iFiled && f.status === 'open' && !notice && !checkRunning(detail) && (
         confirming ? (
           <div className="bg-panel border border-gold/40 rounded-lg p-4 space-y-3">
             <p className="text-sm text-gold">Take back this flag?</p>
             <p className="text-sm text-muted">
               The pause on the account lifts. Your deposit of {displayPoints(f.deposit)} earned points goes to{' '}
-              {f.kind === 'pair' ? 'the two accounts, half each,' : 'the flagged account,'} for their trouble. You cannot flag this account again for a while.
+              {f.kind === 'pair' ? 'the paused account (half; the other half is burned),' : 'the flagged account,'} for their trouble. You cannot flag this account again for a while.
             </p>
             <div className="flex gap-2">
               <button onClick={() => setConfirming(false)} disabled={busy} className="px-4 py-2 rounded-lg border border-border text-sm text-muted hover:text-white">
