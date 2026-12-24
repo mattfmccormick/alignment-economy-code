@@ -46,7 +46,7 @@ the decisions in "What changed from the spec". Where the two disagree, the chang
 
 ## What the reviews changed (December 24)
 
-Five rounds of adversarial review (looking for ways to stall the chain or cheat)
+Six rounds of adversarial review (looking for ways to stall the chain or cheat)
 changed these. Where they disagree with the spec below, they win.
 
 1. **Pair checks: drawn miners meet both accounts (Matt chose this, December 24).**
@@ -67,9 +67,11 @@ changed these. Where they disagree with the spec below, they win.
    - A seat that met one account or neither ends with no alternate, so staying
      away can't skip honest miners to reach friendlier ones. A seat whose miner
      closed its account passes to an alternate at once.
-   - Waits between pair checks count every pair check of either account across
-     flags, so taking a flag back after seeing who was drawn and flagging again
-     restarts nothing.
+   - Waits between pair checks count every pair check of the same two accounts
+     across flags, so taking a flag back after seeing who was drawn and flagging
+     again restarts nothing. Checks of a pair with some other account don't count.
+   - A flag that a check upheld can't be taken back, so a friend can't collect the
+     finder share and then free one person's two accounts.
    - `flag.same_moment_seconds` is gone.
    - **Known limit:** the chain can't tell a miner who refused to meet someone
      from a person who stayed away. So an attacker who owns an older account with
@@ -101,8 +103,13 @@ changed these. Where they disagree with the spec below, they win.
 11. **Any closed account's flags end**, however it closed (also by a court's
     guilty verdict on a case filed before the switch), so a same-person flag
     can't hold the other account paused with no check left to ask for.
-12. **Flagging a test case pays nothing** once the test is revealed, and the older
-    account of a cleared pair is protected from new flags like the newer.
+12. **Flagging a test case pays nothing** once the test is revealed. A cleared
+    pair protects only that pair (for `flag.pair_clear_days`); the older account
+    gets no wider protection, or a staged check with a friend would shield one
+    person's other account from every flag.
+13. **A court's guilty verdict** on one account of a pair found to be one person
+    frees the other (one account is left) and the flagger's finder share keeps
+    paying.
 
 ---
 

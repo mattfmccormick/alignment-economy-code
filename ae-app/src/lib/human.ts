@@ -182,8 +182,8 @@ export async function reviewMeetingCode(
   if (check.draw.status !== 'open') return { ok: false, problem: 'This check is finished, so a meeting no longer counts for it.' };
   const seat = check.seats.find((s) => s.accountId === op.accountId && s.status === 'seated');
   if (!seat) return { ok: false, problem: `Account ${op.accountId} is not a miner drawn for this check.` };
-  // The network takes a meeting up to 10 minutes past the miner's deadline (signed in time).
-  if (seat.deadline !== null && ctx.now > seat.deadline + SEAT_GRACE_SEC) {
+  // The network takes a meeting signed by the miner's deadline, landing up to 10 minutes after it.
+  if (seat.deadline !== null && (op.timestamp > seat.deadline || ctx.now > seat.deadline + SEAT_GRACE_SEC)) {
     return { ok: false, problem: "This miner's time on this check has run out, so the meeting would not count." };
   }
   if (check.meetings.some((m) => m.minerAccountId === op.accountId && m.personId === ctx.me)) {

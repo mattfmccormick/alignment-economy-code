@@ -489,7 +489,7 @@ export function expireSeats(db: DatabaseSync, now: number): SeatEvents {
   const touched = new Set<string>();
   const metCount = db.prepare('SELECT COUNT(DISTINCT person_id) AS c FROM meetings WHERE subject = ? AND miner_account_id = ?');
   for (const s of overdue) {
-    contained(db, `the seat ${s.seat} of check ${s.subject}`, () => {
+    const ok = contained(db, `the seat ${s.seat} of check ${s.subject}`, () => {
       const draw = getDraw(db, s.subject);
       const pair = draw?.kind === 'pair';
       const met = pair ? Number((metCount.get(s.subject, s.accountId) as { c: number }).c) : 0;
@@ -517,6 +517,13 @@ export function expireSeats(db: DatabaseSync, now: number): SeatEvents {
         );
       }
     });
+    // It threw, the same on every computer: release it, so its check can still end.
+    if (!ok) {
+      contained(db, `releasing the seat ${s.seat} of check ${s.subject}`, () => {
+        db.prepare("UPDATE review_seats SET status = 'released', closed_at = ? WHERE subject = ? AND seat = ?").run(now, s.subject, s.seat);
+        touched.add(s.subject);
+      });
+    }
   }
   const count = (subject: string, statuses: string): number =>
     Number((db.prepare(`SELECT COUNT(*) AS c FROM review_seats WHERE subject = ? AND status IN (${statuses})`).get(subject) as { c: number }).c);

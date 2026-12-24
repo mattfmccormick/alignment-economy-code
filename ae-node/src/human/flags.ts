@@ -28,11 +28,11 @@
 // after the second, and so on up to MAX_RETRY_WAIT_SEC; a re-check soon after
 // a review waits too: nobody re-rolls their reviewers until friendly ones come
 // up, or uses a friend's flag to skip the wait after a bad review. Pair checks
-// count across every same-person flag naming either account (one that cleared
-// the pair aside), so taking a flag back and flagging again restarts nothing.
+// count across every same-person flag naming the same two accounts (one that
+// cleared them aside), so taking a flag back and flagging again restarts nothing.
 //
-// The flagger may take a flag back: the deposit goes to the account (for its
-// trouble) and the pause lifts. A flagger whose savings a court case froze
+// The flagger may take an open flag back: the deposit goes to the account (for
+// its trouble) and the pause lifts. A failed flag cannot be taken back. A flagger whose savings a court case froze
 // cannot flag (the deposit would let it move them).
 
 import type { DatabaseSync } from 'node:sqlite';
@@ -218,15 +218,17 @@ export function flagOpenProblem(db: DatabaseSync, op: FlagOpen, atSec: number): 
     return 'these two accounts were found to be two people recently; they cannot be flagged as one again yet';
   }
   // The court's protection after an innocent verdict, and its refile wait, for
-  // each account named (the older of a cleared pair is protected too).
+  // each account named, from its own flags. (A cleared pair protects only that
+  // pair, by pair_clearances: otherwise a staged check with a friend would
+  // shield one person's other account from every flag.)
   const last = accounts.flatMap(
     (id) =>
       db
         .prepare(
           `SELECT flagger_id, status, COALESCE(cleared_at, settled_at) AS ended FROM flags
-            WHERE (target_id = ? OR other_id = ?) AND status IN ('passed', 'cleared', 'withdrawn') ORDER BY ended DESC LIMIT 20`,
+            WHERE target_id = ? AND status IN ('passed', 'cleared', 'withdrawn') ORDER BY ended DESC LIMIT 20`,
         )
-        .all(id, id) as Array<{ flagger_id: string; status: string; ended: number }>,
+        .all(id) as Array<{ flagger_id: string; status: string; ended: number }>,
   );
   for (const f of last) {
     const ended = Number(f.ended);
@@ -277,7 +279,11 @@ export function flagWithdrawProblem(db: DatabaseSync, op: FlagWithdraw): string 
   const f = getFlag(db, op.flagId);
   if (!f) return `flag not found: ${op.flagId}`;
   if (f.flaggerId !== op.accountId) return 'only the flagger can take a flag back';
-  if (f.status !== 'open' && f.status !== 'failed') return 'this flag is already settled';
+  // A failed flag stands: a check upheld it, and taking it back would let a
+  // friend who flagged one person's two accounts collect the finder share and
+  // then free them. The account clears it by passing a later check.
+  if (f.status === 'failed') return 'a check upheld this flag, so it cannot be taken back; the account clears it by passing a later check';
+  if (f.status !== 'open') return 'this flag is already settled';
   return null;
 }
 
@@ -318,12 +324,14 @@ export function withdrawFlag(
   ts: number,
   height: number,
   deposit: 'pay' | 'burn' | 'return' = 'pay',
+  /** A failed flag ended because its other account closed for not being a person: the finding still pays. */
+  keepFinding = false,
 ): string[] {
   if (f.status === 'open') {
     if (deposit === 'return') unlockEarned(db, f.flaggerId, f.deposit, `flag:${f.id}:returned`, ts);
     else if (deposit === 'burn' || !getAccount(db, f.targetId)?.isActive) burnLocked(db, f.flaggerId, f.deposit, `flag:${f.id}:burned`, ts);
     else recordPaid(db, f.id, payLocked(db, f.flaggerId, f.targetId, f.deposit, `flag:${f.id}:withdrawn`, ts));
-  } else db.prepare('UPDATE findings SET cap = paid WHERE id = ?').run(f.id);
+  } else if (!keepFinding) db.prepare('UPDATE findings SET cap = paid WHERE id = ?').run(f.id);
   db.prepare("UPDATE flags SET status = 'withdrawn', settled_at = ?, settled_height = ?, outcome = ? WHERE id = ?").run(ts, height, outcome, f.id);
   return closeFlagChecks(db, f.id, ts);
 }
@@ -376,8 +384,10 @@ export function nextReviewAt(db: DatabaseSync, accountId: string): number | null
 /**
  * The checks a flag's waits count (one nobody could be drawn for does not):
  * its own, or on a same-person flag every pair check of a same-person flag
- * naming either account that did not clear the pair, so taking a flag back
+ * naming the same two accounts that did not clear them, so taking a flag back
  * after seeing who was drawn and flagging again does not start a fresh count.
+ * Only the same two: checks of a pair with some other account cannot lengthen
+ * an account's waits.
  */
 function countedChecks(db: DatabaseSync, f: FlagRow): { last: number | null; count: number } {
   const r = (
@@ -386,9 +396,9 @@ function countedChecks(db: DatabaseSync, f: FlagRow): { last: number | null; cou
           .prepare(
             `SELECT MAX(d.opened_at) AS t, COUNT(*) AS c FROM review_draws d JOIN flags g ON g.id = d.flag_id
               WHERE d.kind = 'pair' AND (d.size IS NULL OR d.size > 0) AND g.status NOT IN ('passed', 'cleared')
-                AND (g.target_id IN (?, ?) OR g.other_id IN (?, ?))`,
+                AND ((g.target_id = ? AND g.other_id = ?) OR (g.target_id = ? AND g.other_id = ?))`,
           )
-          .get(f.targetId, f.otherId, f.targetId, f.otherId)
+          .get(f.targetId, f.otherId, f.otherId, f.targetId)
       : db.prepare('SELECT MAX(opened_at) AS t, COUNT(*) AS c FROM review_draws WHERE flag_id = ? AND (size IS NULL OR size > 0)').get(f.id)
   ) as { t: number | null; c: number };
   return { last: r.t === null ? null : Number(r.t), count: Number(r.c) };

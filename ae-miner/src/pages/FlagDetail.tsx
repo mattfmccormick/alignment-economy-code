@@ -8,7 +8,7 @@ import { api, ApiError, errorText } from '../lib/api';
 import { loadMinerWallet } from '../lib/keys';
 import { displayPoints } from '../lib/formatting';
 import { flagKindText, loadFlagNote, sendFlagWithdraw, sentence, SENT_TEXT } from '../lib/human';
-import { flagStatusMeaning, isLive, pausedIds, whenText, type FlagDetail as FlagDetailData } from '../lib/human-ops';
+import { flagStatusMeaning, pausedIds, whenText, type FlagDetail as FlagDetailData } from '../lib/human-ops';
 import { AccountLabel } from '../components/AccountLabel';
 import { CheckCard, FlagStatusBadge } from '../components/human/HumanParts';
 import { BackLink, ErrorBox, Loading } from '../components/insights/InsightParts';
@@ -133,16 +133,13 @@ export default function FlagDetail() {
       {notice && <p role="status" className="text-sm text-teal">{notice}</p>}
       {actionError && <ErrorBox message={actionError} />}
 
-      {iFiled && isLive(f) && !notice && (
+      {iFiled && f.status === 'open' && !notice && (
         confirming ? (
           <div className="bg-panel border border-gold/40 rounded-lg p-4 space-y-3">
             <p className="text-sm text-gold">Take back this flag?</p>
             <p className="text-sm text-muted">
-              The pause on the account lifts.{' '}
-              {f.status === 'open'
-                ? `Your deposit of ${displayPoints(f.deposit)} earned points goes to the flagged account, for its trouble.`
-                : 'Your deposit came back to you when the flag failed.'}{' '}
-              You cannot flag this account again for a while.
+              The pause on the account lifts. Your deposit of {displayPoints(f.deposit)} earned points goes to the flagged account, for its
+              trouble. You cannot flag this account again for a while.
             </p>
             <div className="flex gap-2">
               <button onClick={() => setConfirming(false)} disabled={busy} className="px-4 py-2 rounded-lg border border-border text-sm text-muted hover:text-white">

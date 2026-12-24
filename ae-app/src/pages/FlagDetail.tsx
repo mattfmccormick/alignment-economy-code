@@ -139,16 +139,13 @@ export function FlagDetail() {
       {notice && <p role="status" className="text-sm text-teal">{notice}</p>}
       {actionError && <p role="alert" className="text-sm text-red-400">{actionError}</p>}
 
-      {iFiled && isLive(f) && !notice && (
+      {iFiled && f.status === 'open' && !notice && (
         confirming ? (
           <div className="bg-navy rounded-xl p-4 border border-gold/40 space-y-3">
             <p className="text-sm text-gold">Take back this flag?</p>
             <p className="text-xs text-gray-300">
-              The pause on the account lifts.{' '}
-              {f.status === 'open'
-                ? `Your deposit of ${displayPoints(f.deposit)} earned points goes to the flagged account, for its trouble.`
-                : 'Your deposit came back to you when the flag failed.'}{' '}
-              You cannot flag this account again for a while.
+              The pause on the account lifts. Your deposit of {displayPoints(f.deposit)} earned points goes to the flagged account, for its
+              trouble. You cannot flag this account again for a while.
             </p>
             <div className="flex gap-2">
               <button onClick={() => setConfirming(false)} disabled={busy} className="flex-1 py-2.5 rounded-xl border border-navy-light text-sm text-gray-300 hover:text-white">
