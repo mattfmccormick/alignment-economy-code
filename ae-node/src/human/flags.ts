@@ -613,10 +613,12 @@ export function sweepFlags(db: DatabaseSync, ts: number, height: number): string
   for (const f of due) {
     if (runningChecks(db, f.id) > 0) continue;
     const settled = contained(db, `the deadline of flag ${f.id}`, () => {
-      // Only a check that drew miners counts as an answer: one taken back
-      // before its draw is the same as none (so a quiet account still earns
-      // its flagger nothing). A same-person flag earns a finder share only
-      // from a majority of miners saying "one person", never here.
+      // Only a check that drew miners counts as an answer: none asked, or one
+      // taken back before its draw, is no answer (so a quiet account still
+      // earns its flagger nothing). A draw that found nobody to seat is no
+      // answer either, and deadlineShare() pays nothing for it. A same-person
+      // flag earns a finder share only from a majority of miners saying "one
+      // person", never here.
       const tried = db.prepare('SELECT 1 FROM review_draws WHERE flag_id = ? LIMIT 1').get(f.id) !== undefined;
       const answered = db.prepare('SELECT 1 FROM review_draws WHERE flag_id = ? AND size > 0 LIMIT 1').get(f.id) !== undefined;
       closed.push(
@@ -634,10 +636,12 @@ export function sweepFlags(db: DatabaseSync, ts: number, height: number): string
 
 /**
  * Whether a single flag failing at its deadline earns its finder share: when
- * no check of it was drawn (taking one back before its draw changes nothing),
- * or when a drawn check's scores already in are mostly below the pass mark (a
+ * no draw of it was made (none asked, or each taken back before its draw), or
+ * when a drawn check's scores already in are mostly below the pass mark (a
  * majority of its seats). A drawn check that got too few scores says nothing
- * against the account, and neither does one nobody could be drawn for.
+ * against the account, and neither does a draw that found nobody to seat
+ * (size 0, which the account cannot cause on a network with miners besides
+ * its flagger).
  */
 function deadlineShare(db: DatabaseSync, flagId: string): boolean {
   const draws = db.prepare('SELECT subject, size FROM review_draws WHERE flag_id = ? AND size IS NOT NULL ORDER BY subject').all(flagId) as Array<{

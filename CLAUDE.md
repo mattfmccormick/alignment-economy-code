@@ -76,7 +76,7 @@ How the switch happens:
 
 A change that cannot replay old blocks unchanged needs a new genesis (a new network): warn Matt first.
 
-## Recent changes (December 14 to 22, 2026)
+## Recent changes (December 14 to 24, 2026)
 
 - `d35c692` Every miner's computer keeps the record (no stake, no commands; on duty at 90% human, stays down to 50%).
 - `81b8389` The network recovers by itself after an outage and the apps say when it is paused.
@@ -91,7 +91,13 @@ A change that cannot replay old blocks unchanged needs a new genesis (a new netw
 - `addbbaf` The wallet and miner windows no longer stop when the node says "too many requests".
 - `e0ea39c` Fees only to miners whose computer is on duty (voting or standing by), from the block after the switch (chain rules 2026-12-21.2, switched on at block 8,378 with no reset; `mining/rewards.ts`, test `fee-duty.test.ts`). Until then the two 0% miners and 754aa9b7... (no computer) took a share of every fee: about 10% of the 10,329 points paid by block 8,079. With no miner on duty the pool keeps the fees for the next block.
 - December 22, wallet: tap the balance to see it for each past day like a bank statement (`/balance`), tap the % for the same (`/share`). Points are always written in full with commas and two decimals (no 1.4M) in both apps, and the Send and recurring amount boxes show commas while typing (`AmountInput.tsx`; the page still gets the plain number). Read-only on the node: `core/balance-history.ts` reads the balance log for `GET /accounts/:id/balance-history` and `/share-history`. Not a chain rule: no switch, no reset, and a computer needs it only for its own wallet.
-- December 23, branch `human-screens`, both apps: screens for the proof-of-human rules. Nothing changes until a chain switches to rules 2026-12-23.1 (`GET /human/status` says `active`). Wallet: a notice on the home screen when daily points are paused (ask for a re-check or a pair check), More gets Flags (list, flag page with drawn miners in full and Take back, Flag an account with the 4,320.00 deposit shown first), Confirm a meeting (scan the miner's code and countersign), Close a second account (two-key proof), and Old court cases in place of Court; Prove Human shows the drawn reviewers, the 7-day wait and how long the score holds. Miner app: My checks (reviews open the scoring screen; pair checks sign a meeting code), Flags with a status filter, lottery tickets and test cases on Income, proven second accounts on Leads, Verify lists only reviews this miner is drawn for, Old court cases without filing. The shared code is `lib/human-ops.ts`, the same file in both apps (`ae-node/tests/human-app-signing.test.ts` checks they match and that the node takes every op they sign). The miner app now needs `qrcode` (run `npm ci` in `ae-miner` after pulling). `/human/*` and `/insights/leak` are in the OpenAPI spec.
+- December 24: **proof of human replaces new court cases** (chain rules `2026-12-23.1`, schema 38, switch with no reset; plan and every review change in `docs/proof-of-human-plan.md`, code in `ae-node/src/human/`, see `docs/ARCHITECTURE.md`). Nothing changes until the switch (`GET /human/status` says `active`). Then:
+  - **Flags:** anyone may flag an account by locking 4,320 earned points; its daily points pause until a re-check by 3 drawn miners (24 hours each) scores it at 50 or more. Fail or no answer in 30 days: the flagger gets the deposit back plus a finder share (none when the account was quiet anyway, or its check got too few scores). Waits between checks grow 7, 14, 28, 56, 112 days (28 at most on same-person flags).
+  - **Same-person flags** name two accounts and pause the newer. Its pair check draws 3 miners (plus 2 alternates); each meets both accounts within 72 hours and answers one person or two. Most say two: both free, that pair can't be flagged again for 180 days, and half the deposit goes to the paused account (half burns). Most say one: the newer stays paused. An account that stays away from most of the miners pauses itself; each account's waits count only the checks it asked for. A flag can't be taken back once a check of it is asked for.
+  - **Two-key proof:** signing one message with both keys closes the newer account and takes back what it paid the older.
+  - **Test cases** (`canary.makers`, empty at launch) grade miners; Tier 2 rests on their pass rate. A lottery ticket per finished check. Scores hold 180 days, then fade 10% a month unless checked again.
+  - **Miner app:** My checks, Flags, life-fingerprint reports (Accounts → Report, Compare, Leads), lottery tickets and test cases on Income. **Wallet:** a notice when paused, Flags, Confirm a meeting, Close a second account. Both: Old court cases in place of Court. The shared code is `lib/human-ops.ts`, the same file in both apps (`ae-node/tests/human-app-signing.test.ts` checks it). The miner app now needs `qrcode` (`npm ci` in `ae-miner` after pulling).
+  - Court cases filed before the switch finish under the old rules (the three due December 28 included). Twelve adversarial reviews before the push.
 - December 22, both apps: the white view reads properly on every page. `index.css` (`html.light`) now gives every color name its own white-view value instead of overriding single classes, which missed see-through ones (white text on white, dark grey boxes). `whiteView.test.ts` in each app fails when a page uses a color the white view does not cover or that is too faint. Also: the wallet keeps to a centered column on a big screen, the miner app's menu stays in view, and pages open at their top.
 
 ## Open items
@@ -105,7 +111,16 @@ Things to fix or watch, roughly in order:
 - **The rules switch's 12-hour wait** starts over if an updated computer briefly drops off (it can only delay a switch).
 - **A continuation** (`docs/recover-a-stopped-chain.md`) gives no on-duty credit to computers left off its list, by design.
 - **Packaged desktop apps** cannot join a shared network yet; run from source.
-- **Proof-of-human screens (branch `human-screens`):** the closing warning describes the take-back in words because no endpoint gives the amount; `/human/accounts/:id` lists only current seats (no history of a miner's past checks); a flag's note fingerprint is a plain sha256 of the note, so a short note can be guessed (a salt would fix it); Old court cases still lets jurors and parties act on cases filed before the switch (only filing is gone).
+- **Proof of human, known limits** (details in `docs/proof-of-human-plan.md`):
+  - A split pair check (one miner says two people, one met only each account) leaves the pause where it is: an attacker with an older account and one friendly drawn miner out of three can keep an honest newer account paused until its next check. Decision pending with Matt (see Open decisions, 20).
+  - Miners on a pair check see only account numbers, not the accounts' review evidence, so a friend could stand in for one account.
+  - The two-key take-back counts payments, not supportive or ambient tag payouts; reads pre-rebase amounts; and forgets history a continuation or pruning dropped. A proof that closes a voting miner drops a voter.
+  - Test-case makers are trusted: colluding makers could grade miners wrongly.
+  - A failed flag can't be taken back, so a flagger's honest mistake stands until the account passes a later check; in a network too small to draw anyone, it stays paused.
+  - On a same-person flag the paused account picks when its check happens, so the other must be ready to meet the drawn miners within 72 hours whenever that is; an honest account caught out waits up to 28 days for its own check, and one person with two accounts who moves the pause back and forth gets about two draws every 28 days (the 28-day cap balances the two).
+  - A miner's signed time is its own, so in effect every seat lasts 10 minutes past its deadline. After a long chain outage the first block marks drawn miners missed and fails overdue flags.
+  - A miner without a working computer fades.
+  - Screens: the closing warning describes the take-back in words (no endpoint gives the amount); `/human/accounts/:id` lists only current seats; a flag's note fingerprint is an unsalted sha256, so a short note can be guessed; Old court cases still lets jurors and parties act on cases filed before the switch.
 
 ## Open decisions (judgment calls for Matt, not bugs)
 
@@ -130,6 +145,12 @@ Things to fix or watch, roughly in order:
 14. The rebase counts every active person equally, whatever their percent human.
 15. Verification accuracy is never recorded, so Tier 2 and proposer weight rest on the jury record alone.
 16. Evidence files are not end-to-end encrypted (the node operator can read them).
+
+*Proof of human (rules 2026-12-23.1)*
+17. **The court is replaced** for new cases by flags, drawn re-checks and pair checks. The paper's court sections need rewriting.
+18. **Score fade:** scores hold 180 days, then fade 10% a month; a fresh check renews them. The paper says five in-person payments a month slow the fade: not built.
+19. **Miner pay and tiers:** a lottery ticket per finished check; Tier 2 rests on the test-case pass rate (85% of the last 20 graded), not jury attendance and accuracy.
+20. **Same-person accounts:** a flag pauses the newer account; a pair check (3 drawn miners each meet both) decides, and the pause can move to whichever account stays away. A split check leaves the pause where it is (Open items); the other choice, freeing both, would let one person with two accounts and one friendly miner keep both.
 
 **Known engineering limits:** no privacy layer (payments, balances, vouches and ambient tags, which are places and times, are stored in plain text); rate limits live in memory and reset when a node restarts; sync cannot serve an 8 MiB block once the validator set passes about 5,000; inheritance (`core/inheritance.ts`) is signed and checked but nothing calls it; an outside advisor recommended moving consensus to CometBFT (not started, awaiting Matt). Full detail: `docs/STATE-OF-THE-CODE-2026-10.md` (December update).
 

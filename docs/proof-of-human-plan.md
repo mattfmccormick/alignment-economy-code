@@ -135,12 +135,15 @@ changed these. Where they disagree with the spec below, they win.
     during the case and would be paid for the court's work. A share a check
     already earned keeps paying, on every way an account closes.
 16. **At a single flag's deadline the finder share depends on the checks:**
-    - No check drew miners: as if the account never answered (asking and taking
-      a check back before its draw changes nothing). A busy account earns its
-      flagger a share; a quiet one doesn't.
+    - No check asked, or each taken back before its draw: as if the account
+      never answered. A busy account earns its flagger a share; a quiet one
+      doesn't.
     - A drawn check: paid when most of its seats already scored below the pass
       mark; not paid when it got too few scores (miners who let their seats run
-      out instead of scoring a no-show low), or nobody could be drawn.
+      out instead of scoring a no-show low).
+    - A draw that found nobody to seat: not paid. Only possible when every
+      miner is ruled out (the flagger, the account, accounts it names), so on a
+      network that small a busy fake account escapes the share by asking.
 17. **A failed flag can't be taken back.** Otherwise a friend could collect the
     finder share on one person's two accounts and then free them. The paused
     account clears it by passing a later check. Known limit: a flagger who made
