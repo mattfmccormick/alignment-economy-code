@@ -187,7 +187,7 @@ export function liveSeat(db: DatabaseSync, subject: string, accountId: string, a
  */
 export function openDraw(
   db: DatabaseSync,
-  d: { subject: string; kind: DrawKind; accountId: string; flagId: string | null; seatHours: number },
+  d: { subject: string; kind: DrawKind; accountId: string; flagId: string | null; seatHours: number; askedBy?: string },
   height: number,
   ts: number,
 ): void {
@@ -201,9 +201,9 @@ export function openDraw(
     for (const r of eligibleReviewers(db, ts, height, ts)) ins.run(height, r.accountId, r.minerId);
   }
   db.prepare(
-    `INSERT INTO review_draws (subject, kind, account_id, flag_id, seed_height, pool_height, opened_at, seat_hours, size, drawn_at, drawn_height, status)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, 'drawing')`,
-  ).run(d.subject, d.kind, d.accountId, d.flagId, height + JURY_SEED_BLOCKS, height, ts, d.seatHours);
+    `INSERT INTO review_draws (subject, kind, account_id, flag_id, seed_height, pool_height, opened_at, seat_hours, asked_by, size, drawn_at, drawn_height, status)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, 'drawing')`,
+  ).run(d.subject, d.kind, d.accountId, d.flagId, height + JURY_SEED_BLOCKS, height, ts, d.seatHours, d.askedBy ?? null);
   const draw = getDraw(db, d.subject)!;
   const inPool = db.prepare('SELECT 1 FROM draw_pool WHERE pool_height = ? AND account_id = ?');
   const strike = db.prepare('INSERT OR IGNORE INTO draw_strikes (subject, account_id, soft) VALUES (?, ?, ?)');

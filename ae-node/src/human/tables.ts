@@ -32,6 +32,9 @@ export const HUMAN_TABLES = `
     -- judged as of then, before anyone could know the seed.
     opened_at INTEGER NOT NULL,
     seat_hours INTEGER NOT NULL,
+    -- On a pair check, the account that asked for it (the one paused then):
+    -- each account's waits count the checks it asked for itself.
+    asked_by TEXT,
     -- Seats to fill at once; set by the draw.
     size INTEGER,
     drawn_at INTEGER,
@@ -102,9 +105,6 @@ export const HUMAN_TABLES = `
     -- take-back counts them like a payment.
     paid_to_target TEXT NOT NULL,
     paid_to_other TEXT NOT NULL,
-    -- On a same-person flag, the account that came to a pair check the other
-    -- stayed away from: this flag cannot pause it again (human/pair-check.ts).
-    came_id TEXT,
     evidence_hash TEXT NOT NULL,
     -- Locked from the flagger's earned points, rescaled by the rebase.
     deposit TEXT NOT NULL,
@@ -236,7 +236,7 @@ const ONCE = { countsOnceUsed: true } as const;
 export const HUMAN_CONSENSUS_TABLES: readonly StateTableSpec[] = [
   {
     table: 'review_draws',
-    columns: ['subject', 'kind', 'account_id', 'flag_id', 'seed_height', 'pool_height', 'opened_at', 'seat_hours', 'size', 'drawn_at', 'drawn_height', 'status'],
+    columns: ['subject', 'kind', 'account_id', 'flag_id', 'seed_height', 'pool_height', 'opened_at', 'seat_hours', 'asked_by', 'size', 'drawn_at', 'drawn_height', 'status'],
     orderBy: ['subject'],
     ...ONCE,
     why: 'Which checks wait for drawn reviewers and how many seats each fills (human/seats.ts).',
@@ -251,7 +251,7 @@ export const HUMAN_CONSENSUS_TABLES: readonly StateTableSpec[] = [
   {
     table: 'flags',
     columns: [
-      'id', 'kind', 'flagger_id', 'target_id', 'other_id', 'target_paused', 'other_paused', 'paid_to_target', 'paid_to_other', 'came_id', 'evidence_hash', 'deposit',
+      'id', 'kind', 'flagger_id', 'target_id', 'other_id', 'target_paused', 'other_paused', 'paid_to_target', 'paid_to_other', 'evidence_hash', 'deposit',
       'quiet', 'target_score', 'status', 'opened_at', 'opened_height', 'respond_by', 'settled_at', 'settled_height', 'cleared_at', 'outcome',
     ],
     orderBy: ['id'],
@@ -332,8 +332,8 @@ export const HUMAN_CONSENSUS_TABLES: readonly StateTableSpec[] = [
 
 /** Columns a database made by an earlier test build of these rules (also schema 38) may lack. */
 const REQUIRED_COLUMNS: Record<string, string[]> = {
-  flags: ['target_paused', 'other_paused', 'paid_to_target', 'paid_to_other', 'came_id'],
-  review_draws: ['pool_height'],
+  flags: ['target_paused', 'other_paused', 'paid_to_target', 'paid_to_other'],
+  review_draws: ['pool_height', 'asked_by'],
   review_seats: ['done_height', 'verdict'],
   draw_pool: ['pool_height'],
   draw_strikes: ['subject'],

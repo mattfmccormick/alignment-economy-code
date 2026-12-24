@@ -28,11 +28,12 @@
 // after the second, and so on up to MAX_RETRY_WAIT_SEC; a re-check soon after
 // a review waits too: nobody re-rolls their reviewers until friendly ones come
 // up, or uses a friend's flag to skip the wait after a bad review. The waits
-// count the flag's own checks: a flag cannot be taken back while a check of it
-// runs, so nobody sees who was drawn and starts over, and a stranger's flags
-// cannot lengthen an account's waits.
+// count the flag's own checks (on a pair, those the paused account asked for
+// itself): a flag cannot be taken back once a check of it is asked for, so
+// nobody sees who was drawn and starts over, and a stranger's flags cannot
+// lengthen an account's waits.
 //
-// The flagger may take an open flag back while no check of it runs: the
+// The flagger may take an open flag back until a check of it is asked for: the
 // deposit goes to the paused account (half of it on a same-person flag; the
 // rest burns) and the pause lifts. A failed flag cannot be taken back. A flagger whose savings a court case froze
 // cannot flag (the deposit would let it move them).
@@ -64,8 +65,6 @@ export interface FlagRow {
   /** What of the deposit went to the target. */
   paidToTarget: bigint;
   paidToOther: bigint;
-  /** On a same-person flag, the account that came to a check the other stayed away from: this flag cannot pause it again. */
-  cameId: string | null;
   evidenceHash: string;
   deposit: bigint;
   quiet: boolean;
@@ -99,7 +98,6 @@ function toFlag(r: Record<string, unknown>): FlagRow {
     otherPaused: Number(r.other_paused) === 1,
     paidToTarget: BigInt(r.paid_to_target as string),
     paidToOther: BigInt(r.paid_to_other as string),
-    cameId: (r.came_id as string | null) ?? null,
     evidenceHash: r.evidence_hash as string,
     deposit: BigInt(r.deposit as string),
     quiet: Number(r.quiet) === 1,
@@ -266,9 +264,9 @@ export function applyFlagOpen(db: DatabaseSync, op: FlagOpen, ts: number, height
   const deposit = flagDeposit(db);
   lockEarned(db, op.accountId, deposit, `flag:${id}:deposit`, ts);
   db.prepare(
-    `INSERT INTO flags (id, kind, flagger_id, target_id, other_id, target_paused, other_paused, paid_to_target, paid_to_other, came_id, evidence_hash,
-                        deposit, quiet, target_score, status, opened_at, opened_height, respond_by, settled_at, settled_height, cleared_at, outcome)
-     VALUES (?, ?, ?, ?, ?, 1, 0, '0', '0', NULL, ?, ?, ?, ?, 'open', ?, ?, ?, NULL, NULL, NULL, NULL)`,
+    `INSERT INTO flags (id, kind, flagger_id, target_id, other_id, target_paused, other_paused, paid_to_target, paid_to_other, evidence_hash, deposit,
+                        quiet, target_score, status, opened_at, opened_height, respond_by, settled_at, settled_height, cleared_at, outcome)
+     VALUES (?, ?, ?, ?, ?, 1, 0, '0', '0', ?, ?, ?, ?, 'open', ?, ?, ?, NULL, NULL, NULL, NULL)`,
   ).run(
     id,
     pair ? 'pair' : 'single',
@@ -297,7 +295,8 @@ export function flagWithdrawProblem(db: DatabaseSync, op: FlagWithdraw): string 
   if (f.status === 'failed') return 'a check upheld this flag, so it cannot be taken back; the account clears it by passing a later check';
   if (f.status !== 'open') return 'this flag is already settled';
   // Taking it back after seeing who was drawn, then flagging again, would re-roll the miners.
-  if (runningChecks(db, f.id) > 0) return 'a check of this flag is under way; you can take it back once it ends';
+  const asked = db.prepare("SELECT 1 FROM review_draws WHERE flag_id = ? AND (status = 'drawing' OR size > 0) LIMIT 1").get(f.id);
+  if (asked) return 'a check of this flag has been asked for, so it can no longer be taken back; it ends by the check or at its deadline';
   return null;
 }
 
@@ -350,6 +349,11 @@ export function withdrawFlag(
   return closeFlagChecks(db, f.id, ts);
 }
 
+/** The account a flag pauses now (on a pair the newer unless a pair check moved the pause). */
+function pausedAccount(f: FlagRow): string {
+  return f.kind === 'pair' && f.otherId !== null && f.otherPaused && !f.targetPaused ? f.otherId : f.targetId;
+}
+
 /**
  * The deposit goes to the paused account, for its trouble (burned if it has
  * closed). On a same-person flag only half does and half burns: whichever of
@@ -357,7 +361,7 @@ export function withdrawFlag(
  * The two-key take-back counts what each account got like a payment.
  */
 function payDeposit(db: DatabaseSync, f: FlagRow, ref: string, ts: number): void {
-  const pausedId = f.kind === 'pair' && f.otherId !== null && f.otherPaused && !f.targetPaused ? f.otherId : f.targetId;
+  const pausedId = pausedAccount(f);
   const share = f.kind === 'pair' ? f.deposit - f.deposit / 2n : f.deposit;
   const paid = getAccount(db, pausedId)?.isActive ? payLocked(db, f.flaggerId, pausedId, share, ref, ts) : 0n;
   if (f.deposit > paid) burnLocked(db, f.flaggerId, f.deposit - paid, `${ref}:burned`, ts);
@@ -407,15 +411,21 @@ export function nextReviewAt(db: DatabaseSync, accountId: string): number | null
  * nobody could be drawn for.
  */
 /**
- * The checks a flag's waits count: its own (one nobody could be drawn for does
- * not). A flag cannot be taken back while a check of it runs, so starting over
- * after seeing who was drawn is not possible, and a stranger's flags naming
- * the account cannot lengthen its waits.
+ * The checks a flag's waits count (one nobody could be drawn for does not):
+ * its own, and on a same-person flag only those the account it pauses now
+ * asked for itself. Only the paused account can ask, so the other cannot fish
+ * for a window it misses and then leave it a long wait. Once miners are drawn
+ * a flag cannot be taken back, so nobody starts over after seeing who was
+ * drawn, and a stranger's flags naming the account cannot lengthen its waits.
  */
 function countedChecks(db: DatabaseSync, f: FlagRow): { last: number | null; count: number } {
-  const r = db
-    .prepare('SELECT MAX(opened_at) AS t, COUNT(*) AS c FROM review_draws WHERE flag_id = ? AND (size IS NULL OR size > 0)')
-    .get(f.id) as { t: number | null; c: number };
+  const r = (
+    f.kind === 'pair'
+      ? db
+          .prepare('SELECT MAX(opened_at) AS t, COUNT(*) AS c FROM review_draws WHERE flag_id = ? AND asked_by = ? AND (size IS NULL OR size > 0)')
+          .get(f.id, pausedAccount(f))
+      : db.prepare('SELECT MAX(opened_at) AS t, COUNT(*) AS c FROM review_draws WHERE flag_id = ? AND (size IS NULL OR size > 0)').get(f.id)
+  ) as { t: number | null; c: number };
   return { last: r.t === null ? null : Number(r.t), count: Number(r.c) };
 }
 
@@ -508,7 +518,12 @@ export function applyRecheckRequest(db: DatabaseSync, op: RecheckRequest, ts: nu
   }
   // One draw for both accounts: the miners drawn meet each (human/pair-check.ts).
   const hours = Math.round(getNumberParam(db, 'flag.pair_check_hours'));
-  openDraw(db, { subject: humanOpId(op, domain, 'human.paircheck.v1'), kind: 'pair', accountId: f.targetId, flagId: f.id, seatHours: hours }, height, ts);
+  openDraw(
+    db,
+    { subject: humanOpId(op, domain, 'human.paircheck.v1'), kind: 'pair', accountId: f.targetId, flagId: f.id, seatHours: hours, askedBy: op.accountId },
+    height,
+    ts,
+  );
   return true;
 }
 

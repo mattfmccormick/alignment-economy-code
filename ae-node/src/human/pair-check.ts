@@ -20,9 +20,9 @@
 // met anyone, if most met only the newer, the older is paused and the newer
 // is free; if most met only the older, the newer is paused and the older is
 // free; otherwise (nobody came, both came, or the seats split) nothing
-// changes. The account that came is then kept free by this flag for good
-// (came_id): a later check it stays away from changes nothing, so the other
-// cannot call it to check after check. A seat that met both counts against moving the pause either way,
+// changes. Each account's waits count only the checks it asked for, so one
+// that keeps asking to catch the other out waits longer each time, and one
+// caught out once asks for its own check at once. A seat that met both counts against moving the pause either way,
 // so one miner who claims only one account came cannot move it alone. The
 // flag stays open until its deadline, which never pays a finder share on a
 // same-person flag: only a majority saying "one person" does.
@@ -99,20 +99,8 @@ export function settlePairCheck(db: DatabaseSync, subject: string, ts: number, h
   const bar = majority(met.filter((m) => m.size > 0).length);
   const onlyNewer = met.filter((m) => m.size === 1 && m.has(flag.targetId)).length;
   const onlyOlder = met.filter((m) => m.size === 1 && m.has(flag.otherId!)).length;
-  // The one that came is kept free by this flag from then on, so whoever
-  // stayed away cannot call it to check after check: it pauses the other, or
-  // (if it came before) changes nothing.
-  if (onlyNewer >= bar) {
-    if (flag.cameId !== flag.otherId) setPauses(db, flag.id, false, true);
-    if (flag.cameId === null) setCame(db, flag.id, flag.targetId);
-  } else if (onlyOlder >= bar) {
-    if (flag.cameId !== flag.targetId) setPauses(db, flag.id, true, false);
-    if (flag.cameId === null) setCame(db, flag.id, flag.otherId);
-  }
-}
-
-function setCame(db: DatabaseSync, flagId: string, accountId: string): void {
-  db.prepare('UPDATE flags SET came_id = ? WHERE id = ?').run(accountId, flagId);
+  if (onlyNewer >= bar) setPauses(db, flag.id, false, true);
+  else if (onlyOlder >= bar) setPauses(db, flag.id, true, false);
 }
 
 function setPauses(db: DatabaseSync, flagId: string, newer: boolean, older: boolean): void {

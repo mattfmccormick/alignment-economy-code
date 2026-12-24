@@ -696,6 +696,11 @@ export function retryAt(f: Pick<Flag, 'status' | 'settledAt'> & { nextCheckAt?: 
   return f.settledAt + settings.retryWaitDays * DAY_SEC;
 }
 
+/** Has a check of this flag been asked for (being drawn, or miners drawn)? Then the flag can no longer be taken back. */
+export function checkAsked(detail: Pick<FlagDetail, 'checks'> | null): boolean {
+  return (detail?.checks ?? []).some((c) => c !== null && (c.draw.status === 'drawing' || (c.draw.size ?? 0) > 0));
+}
+
 /**
  * Is any check of this flag still running: being drawn, or with a miner seated
  * or waiting to be (as the network counts it)? No new check can be asked for

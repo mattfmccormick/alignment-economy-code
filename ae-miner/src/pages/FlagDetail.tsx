@@ -8,7 +8,7 @@ import { api, ApiError, errorText } from '../lib/api';
 import { loadMinerWallet } from '../lib/keys';
 import { displayPoints } from '../lib/formatting';
 import { flagKindText, loadFlagNote, sendFlagWithdraw, sentence, SENT_TEXT } from '../lib/human';
-import { checkRunning, flagStatusMeaning, pausedIds, whenText, type FlagDetail as FlagDetailData } from '../lib/human-ops';
+import { checkAsked, flagStatusMeaning, pausedIds, whenText, type FlagDetail as FlagDetailData } from '../lib/human-ops';
 import { AccountLabel } from '../components/AccountLabel';
 import { CheckCard, FlagStatusBadge } from '../components/human/HumanParts';
 import { BackLink, ErrorBox, Loading } from '../components/insights/InsightParts';
@@ -133,10 +133,10 @@ export default function FlagDetail() {
       {notice && <p role="status" className="text-sm text-teal">{notice}</p>}
       {actionError && <ErrorBox message={actionError} />}
 
-      {iFiled && f.status === 'open' && !notice && checkRunning(detail) && (
-        <p className="text-sm text-muted">You can take this flag back once its check ends.</p>
+      {iFiled && f.status === 'open' && !notice && checkAsked(detail) && (
+        <p className="text-sm text-muted">A check of this flag has been asked for, so it can no longer be taken back. It ends by the check, or at its deadline.</p>
       )}
-      {iFiled && f.status === 'open' && !notice && !checkRunning(detail) && (
+      {iFiled && f.status === 'open' && !notice && !checkAsked(detail) && (
         confirming ? (
           <div className="bg-panel border border-gold/40 rounded-lg p-4 space-y-3">
             <p className="text-sm text-gold">Take back this flag?</p>
