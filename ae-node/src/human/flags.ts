@@ -613,10 +613,15 @@ export function sweepFlags(db: DatabaseSync, ts: number, height: number): string
   for (const f of due) {
     if (runningChecks(db, f.id) > 0) continue;
     const settled = contained(db, `the deadline of flag ${f.id}`, () => {
-      // A check asked for counts as an answer. A same-person flag earns a finder
-      // share only from a majority of miners saying "one person", never here.
+      // Only a check that drew miners counts as an answer: one taken back
+      // before its draw is the same as none (so a quiet account still earns
+      // its flagger nothing). A same-person flag earns a finder share only
+      // from a majority of miners saying "one person", never here.
       const tried = db.prepare('SELECT 1 FROM review_draws WHERE flag_id = ? LIMIT 1').get(f.id) !== undefined;
-      closed.push(...settleFlag(db, f.id, 'failed', tried ? 'no re-check passed in time' : 'no answer in time', tried, ts, height, f.kind !== 'pair' && deadlineShare(db, f.id)));
+      const answered = db.prepare('SELECT 1 FROM review_draws WHERE flag_id = ? AND size > 0 LIMIT 1').get(f.id) !== undefined;
+      closed.push(
+        ...settleFlag(db, f.id, 'failed', tried ? 'no re-check passed in time' : 'no answer in time', answered, ts, height, f.kind !== 'pair' && deadlineShare(db, f.id)),
+      );
     });
     // It threw, the same on every computer: try again in a day, behind the
     // others, so it never holds up the deadlines after it.

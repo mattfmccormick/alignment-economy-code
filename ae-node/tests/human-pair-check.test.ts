@@ -588,20 +588,32 @@ describe('ninth review: waits and deadlines', () => {
   };
   const recheckPanel = (db: DatabaseSync, flagId: string): string => (db.prepare('SELECT subject FROM review_draws WHERE flag_id = ?').get(flagId) as { subject: string }).subject;
 
-  it('asking for a re-check and taking it back before the draw does not cancel the finder share', () => {
-    const net = makeHumanNetwork({ miners: 6, people: { a: {} } });
+  it('asking for a re-check and taking it back before the draw is the same as never answering', () => {
+    // A busy account (it spent daily points lately) still earns its flagger a share; a quiet one still earns nothing.
+    const net = makeHumanNetwork({ miners: 6, people: { a: {}, b: {} } });
     const db = openHumanNode(net);
     switchToHumanRules([db]);
-    const f = singleFlag(net, db);
-    commitHuman([db], { human: [recheck(net, db, 'a', f.id)] });
-    const panelId = recheckPanel(db, f.id);
-    const back = signPanelWithdraw({ accountId: net.id('a'), panelId, timestamp: now(db) + 10, accountPrivateKey: net.person('a').privateKey, domain: chainDomain(db) });
-    commitHuman([db], { panel: [back] });
-    assert.equal(getDraw(db, panelId)!.status, 'closed');
-    assert.equal(getDraw(db, panelId)!.size, null, 'taken back before its draw');
+    db.prepare(
+      `INSERT INTO transactions (id, "from", "to", amount, fee, net_amount, point_type, is_in_person, memo, signature, timestamp, block_number)
+       VALUES ('t-busy', ?, ?, '100000000', '0', '100000000', 'active', 0, '', 'x', ?, 1)`,
+    ).run(net.id('a'), net.id('miner-3'), now(db));
+    commitHuman([db], {
+      human: ['a', 'b'].map((t, i) => net.sign<FlagOpen>(db, `miner-${i + 1}`, { type: 'flag_open', targetId: net.id(t), otherId: null, evidenceHash: evidence(t) })),
+    });
+    const flagOf = (t: string) => listFlags(db).find((x) => x.targetId === net.id(t))!;
+    assert.equal(flagOf('a').quiet, false);
+    assert.equal(flagOf('b').quiet, true);
+    commitHuman([db], { human: [recheck(net, db, 'a', flagOf('a').id), recheck(net, db, 'b', flagOf('b').id)] });
+    const backs = ['a', 'b'].map((t) =>
+      signPanelWithdraw({ accountId: net.id(t), panelId: recheckPanel(db, flagOf(t).id), timestamp: now(db) + 10, accountPrivateKey: net.person(t).privateKey, domain: chainDomain(db) }),
+    );
+    commitHuman([db], { panel: backs });
+    for (const t of ['a', 'b']) assert.equal(getDraw(db, recheckPanel(db, flagOf(t).id))!.size, null, 'taken back before its draw');
     advanceHuman([db], 1, 30 * DAY);
-    assert.equal(getFlag(db, f.id)!.status, 'failed');
-    assert.equal(count(db, 'SELECT COUNT(*) AS c FROM findings WHERE id = ?', f.id), 1);
+    assert.equal(flagOf('a').status, 'failed');
+    assert.equal(flagOf('b').status, 'failed');
+    assert.equal(count(db, 'SELECT COUNT(*) AS c FROM findings WHERE id = ?', flagOf('a').id), 1, 'busy: the share stands');
+    assert.equal(count(db, 'SELECT COUNT(*) AS c FROM findings WHERE id = ?', flagOf('b').id), 0, 'quiet: taking a check back does not make it an answer');
   });
 
   it('a drawn re-check whose scores so far are mostly below the pass mark earns the finder share at the deadline', () => {
