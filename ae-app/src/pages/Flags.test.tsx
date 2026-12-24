@@ -128,7 +128,7 @@ describe('flagging an account', () => {
 
     fireEvent.change(screen.getByLabelText('What did you see?'), { target: { value: 'Both accounts pay the same shops.' } });
     fireEvent.click(screen.getByRole('button', { name: 'Next: see the deposit' }));
-    expect(await screen.findByText(/two that come but not at the same moment are both paused/)).toBeTruthy();
+    expect(await screen.findByText(/drawn miners meet both accounts and say whether they are one person or two/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Flag it and lock the deposit' }));
     expect(await screen.findByText('This account passed a re-check recently and is protected from new flags for now.')).toBeTruthy();
     expect((mockApi.sendHumanOperation.mock.calls[0][0] as FlagOpenOp).otherId).toBe(second.accountId);

@@ -77,6 +77,8 @@ export const HUMAN_TABLES = `
     closed_at INTEGER,
     -- The block where the seat acted (a lottery ticket, human/rewards.ts).
     done_height INTEGER,
+    -- A pair check's answer from this seat: one person or two (human/pair-check.ts).
+    verdict TEXT CHECK(verdict IS NULL OR verdict IN ('one', 'two')),
     PRIMARY KEY (subject, seat)
   );
   CREATE INDEX IF NOT EXISTS idx_review_seats_account ON review_seats(account_id, status);
@@ -91,8 +93,8 @@ export const HUMAN_TABLES = `
     -- The older account of a pair flag; NULL for a single one.
     other_id TEXT,
     -- Which of the two the flag pauses while it is open or failed. A single
-    -- flag pauses its target; a pair flag starts with the newer, then each
-    -- pair check that does not pass moves it (human/flags.ts finishPairCheck).
+    -- flag pauses its target; a pair flag starts with the newer, and a pair
+    -- check that ends without an answer may move it (human/pair-check.ts).
     target_paused INTEGER NOT NULL,
     other_paused INTEGER NOT NULL,
     -- Points of the deposit paid to the target (a passed flag, or one taken
@@ -236,7 +238,7 @@ export const HUMAN_CONSENSUS_TABLES: readonly StateTableSpec[] = [
   },
   {
     table: 'review_seats',
-    columns: ['subject', 'seat', 'account_id', 'miner_id', 'status', 'seated_at', 'deadline', 'closed_at', 'done_height'],
+    columns: ['subject', 'seat', 'account_id', 'miner_id', 'status', 'seated_at', 'deadline', 'closed_at', 'done_height', 'verdict'],
     orderBy: ['subject', 'seat'],
     ...ONCE,
     why: 'The miners the chain drew for each check, in draw order, and what each did.',
@@ -327,7 +329,7 @@ export const HUMAN_CONSENSUS_TABLES: readonly StateTableSpec[] = [
 const REQUIRED_COLUMNS: Record<string, string[]> = {
   flags: ['target_paused', 'other_paused', 'paid_to_target'],
   review_draws: ['pool_height'],
-  review_seats: ['done_height'],
+  review_seats: ['done_height', 'verdict'],
   draw_pool: ['pool_height'],
   draw_strikes: ['subject'],
 };

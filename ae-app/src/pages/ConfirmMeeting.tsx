@@ -9,7 +9,7 @@ import { Link } from 'react-router-dom';
 import { api, getChainDomain } from '../lib/api';
 import type { ChainDomain } from '../lib/crypto';
 import { loadWallet } from '../lib/keys';
-import { reasonText, reviewMeetingCode, useHumanStatus } from '../lib/human';
+import { reasonText, reviewMeetingCode } from '../lib/human';
 import {
   CHECK_KIND_TEXT,
   MEETING_CLOCK_SKEW_SEC,
@@ -29,7 +29,6 @@ const nowSec = () => Math.floor(Date.now() / 1000);
 
 export function ConfirmMeeting() {
   const wallet = loadWallet();
-  const { status } = useHumanStatus();
   const [checking, setChecking] = useState(false);
   const [problem, setProblem] = useState('');
   const [checked, setChecked] = useState<{ op: MeetingAttestOp; check: Check; domain: ChainDomain } | null>(null);
@@ -140,8 +139,8 @@ export function ConfirmMeeting() {
           </div>
           {pair && (
             <p className="text-xs text-gray-300">
-              This is one side of a pair check. The miner meeting the other account must sign within {status?.settings.sameMomentSeconds ?? 60}{' '}
-              seconds of this time, or the pair check does not pass.
+              This is a pair check. Each miner drawn meets both accounts, one at a time, then says whether they are one person or two.
+              Confirm only your own meeting.
             </p>
           )}
           <p className="text-xs text-gray-400">

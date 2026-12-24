@@ -5852,6 +5852,7 @@
                           "flag_withdraw",
                           "recheck_request",
                           "meeting_attest",
+                          "pair_verdict",
                           "canary_commit",
                           "canary_reveal",
                           "same_owner_proof"
@@ -5890,11 +5891,19 @@
                       },
                       "subject": {
                         "type": "string",
-                        "description": "meeting_attest: a review id, or pair:<check id>:<account> for one side of a pair check"
+                        "description": "meeting_attest: the review or pair check the miner was drawn for. pair_verdict: the pair check"
                       },
                       "personId": {
                         "type": "string",
-                        "description": "meeting_attest: the person the drawn miner met"
+                        "description": "meeting_attest: the person the drawn miner met (on a pair check, either account the flag names)"
+                      },
+                      "verdict": {
+                        "type": "string",
+                        "enum": [
+                          "one",
+                          "two"
+                        ],
+                        "description": "pair_verdict: one person or two, after meeting both accounts"
                       },
                       "personSignature": {
                         "type": "string",

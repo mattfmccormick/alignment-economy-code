@@ -5,7 +5,7 @@
 //                                      seats, test-case record and lottery tickets
 //   GET  /human/flags                  flags, newest first (?status=open|passed|failed|cleared|withdrawn, ?account=)
 //   GET  /human/flags/:id              one flag, with its checks, seats and meetings
-//   GET  /human/checks/:subject        one check (a review id or a pair-check subject): seats, meetings
+//   GET  /human/checks/:subject        one check (a review's or a pair check's id): seats, answers, meetings
 //   GET  /human/canaries               test cases, sealed and opened
 //   POST /human/operations             a signed operation ({ op }); counts once a block carries it
 //   GET  /insights/leak                two-key proofs per month (mounted by server.ts)
@@ -24,6 +24,7 @@ import type { HumanOperation } from '../../human/operations.js';
 import { humanRulesActive, humanRulesSince } from '../../human/rules.js';
 import { flagDeposit, getFlag, listFlags, nextCheckAt, nextReviewAt, pausingFlag, type FlagRow, type FlagStatus } from '../../human/flags.js';
 import { getDraw, openSeatsFor, seatsOf } from '../../human/seats.js';
+import { checkPeople } from '../../human/meetings.js';
 import { holdStart, nextFadeAt, renewBy } from '../../human/fade.js';
 import { canaryMakers, canaryRecord } from '../../human/canary.js';
 import { lotteryTickets } from '../../human/rewards.js';
@@ -36,7 +37,6 @@ export interface HumanHost {
 
 const FLAG_STATUSES: readonly FlagStatus[] = ['open', 'passed', 'failed', 'cleared', 'withdrawn'];
 const ID = /^[0-9a-f]{40}$/;
-const SUBJECT = /^(?:[0-9a-f]{40}|pair:[0-9a-f]{40}:[0-9a-f]{40})$/;
 
 function flagJson(db: DatabaseSync, f: FlagRow) {
   return { ...f, deposit: f.deposit.toString(), paidToTarget: f.paidToTarget.toString(), nextCheckAt: nextCheckAt(db, f) };
@@ -49,7 +49,7 @@ function meetingsOf(db: DatabaseSync, subject: string) {
 function checkJson(db: DatabaseSync, subject: string) {
   const draw = getDraw(db, subject);
   if (!draw) return null;
-  return { draw, seats: seatsOf(db, subject), meetings: meetingsOf(db, subject) };
+  return { draw, people: checkPeople(db, subject), seats: seatsOf(db, subject), meetings: meetingsOf(db, subject) };
 }
 
 export function humanRoutes(db: DatabaseSync, host?: HumanHost): Router {
@@ -70,7 +70,7 @@ export function humanRoutes(db: DatabaseSync, host?: HumanHost): Router {
             respondDays: getNumberParam(db, 'flag.respond_days'),
             retryWaitDays: getNumberParam(db, 'flag.retry_wait_days'),
             passMark: getNumberParam(db, 'flag.pass_mark'),
-            sameMomentSeconds: getNumberParam(db, 'flag.same_moment_seconds'),
+            pairCheckHours: getNumberParam(db, 'flag.pair_check_hours'),
             pairClearDays: getNumberParam(db, 'flag.pair_clear_days'),
             reviewSeatHours: getNumberParam(db, 'mining.verification_deadline_hours'),
             recheckSeatHours: getNumberParam(db, 'mining.recheck_deadline_hours'),
@@ -144,7 +144,7 @@ export function humanRoutes(db: DatabaseSync, host?: HumanHost): Router {
   router.get('/checks/:subject', (req, res, next) => {
     try {
       const subject = req.params.subject as string;
-      const check = SUBJECT.test(subject) ? checkJson(db, subject) : null;
+      const check = ID.test(subject) ? checkJson(db, subject) : null;
       if (!check) return void notFound(res, 'Check');
       res.json({ success: true, data: check, meta: meta() });
     } catch (e) { next(e); }

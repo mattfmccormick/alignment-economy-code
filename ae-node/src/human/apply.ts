@@ -12,7 +12,6 @@ import {
   applyFlagOpen,
   applyFlagWithdraw,
   applyRecheckRequest,
-  finishPairCheck,
   flagOpenProblem,
   flagWithdrawProblem,
   recheckRequestProblem,
@@ -21,7 +20,8 @@ import {
 import { applyMeeting, meetingProblem } from './meetings.js';
 import { applyCanaryCommit, applyCanaryReveal, canaryCommitProblem, canaryRevealProblem, expireCanaries } from './canary.js';
 import { applySameOwnerProof, sameOwnerProblem } from './same-owner.js';
-import { closeDraw, drawReadyChecks, expireSeats, pairCheckOf, pairDraws, type SeatEvents } from './seats.js';
+import { applyPairVerdict, pairVerdictProblem, settlePairCheck } from './pair-check.js';
+import { drawReadyChecks, expireSeats, type SeatEvents } from './seats.js';
 
 /** Why `op` cannot apply against this chain state at `atSec`, or null. Signatures are checked apart (block validation, admission). */
 export function humanOperationProblem(db: DatabaseSync, op: HumanOperation, atSec: number): string | null {
@@ -36,6 +36,8 @@ export function humanOperationProblem(db: DatabaseSync, op: HumanOperation, atSe
       return recheckRequestProblem(db, op, atSec);
     case 'meeting_attest':
       return meetingProblem(db, op, atSec);
+    case 'pair_verdict':
+      return pairVerdictProblem(db, op, atSec);
     case 'canary_commit':
       return canaryCommitProblem(db, op);
     case 'canary_reveal':
@@ -65,6 +67,8 @@ export function applyHumanOperation(db: DatabaseSync, op: HumanOperation, ts: nu
       return { applied: applyRecheckRequest(db, op, ts, height), closedPanels: [] };
     case 'meeting_attest':
       return { applied: applyMeeting(db, op, ts, height), closedPanels: [] };
+    case 'pair_verdict':
+      return { applied: applyPairVerdict(db, op, ts, height), closedPanels: [] };
     case 'canary_commit':
       return { applied: applyCanaryCommit(db, op, ts, height), closedPanels: [] };
     case 'canary_reveal': {
@@ -87,23 +91,20 @@ export function applyHumanOperation(db: DatabaseSync, op: HumanOperation, ts: nu
  */
 export function drawHuman(db: DatabaseSync, ts: number, height: number): string[] {
   if (!humanRulesActive(db)) return [];
-  return onSeatEvents(db, drawReadyChecks(db, ts, height), ts);
+  return onSeatEvents(db, drawReadyChecks(db, ts, height), ts, height);
 }
 
-function onSeatEvents(db: DatabaseSync, events: SeatEvents, ts: number): string[] {
+function onSeatEvents(db: DatabaseSync, events: SeatEvents, ts: number, height: number): string[] {
   const closed: string[] = [];
   for (const s of events.sized) {
     if (s.size > 0) {
       db.prepare("UPDATE verification_panels SET target_reviews = ? WHERE id = ? AND status IN ('pending', 'in_progress')").run(s.size, s.subject);
     }
   }
-  for (const checkId of events.pairsOver) finishPairCheck(db, checkId, ts);
+  for (const subject of events.pairsOver) settlePairCheck(db, subject, ts, height, true);
   for (const d of events.exhausted) {
-    if (d.kind === 'pair') {
-      // Nobody could be drawn for one side: the pair check is over without a result.
-      for (const other of pairDraws(db, pairCheckOf(d.subject)!)) if (other.status !== 'closed') closeDraw(db, other.subject, ts);
-      continue;
-    }
+    // A pair check nobody could be drawn for, or with nobody left: over without a result.
+    if (d.kind === 'pair') continue;
     const res = db
       .prepare("UPDATE verification_panels SET status = 'expired', completed_at = ? WHERE id = ? AND status IN ('pending', 'in_progress')")
       .run(ts, d.subject);
@@ -120,7 +121,7 @@ function onSeatEvents(db: DatabaseSync, events: SeatEvents, ts: number): string[
 export function sweepHuman(db: DatabaseSync, ts: number, height: number): string[] {
   if (!humanRulesActive(db)) return [];
   markHumanRulesSince(db, ts);
-  const closed = onSeatEvents(db, expireSeats(db, ts), ts);
+  const closed = onSeatEvents(db, expireSeats(db, ts), ts, height);
   closed.push(...sweepFlags(db, ts, height));
   expireCanaries(db, ts);
   return closed;

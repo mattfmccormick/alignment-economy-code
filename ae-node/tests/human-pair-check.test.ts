@@ -1,0 +1,335 @@
+// Pair checks (human/pair-check.ts, rules 2026-12-23.1): drawn miners each meet
+// both accounts of a same-person flag, then say whether they are one person or
+// two. Neither account can spoil the check: staying away only pauses itself.
+
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import type { DatabaseSync } from 'node:sqlite';
+import {
+  advanceHuman,
+  balances,
+  commitHuman,
+  evidence,
+  makeHumanNetwork,
+  openHumanNode,
+  seatedNames,
+  switchToHumanRules,
+  waitForDraw,
+  type HumanNetwork,
+} from './helpers/human-chain.js';
+import { getFlag, listFlags, pausingFlag, type FlagRow } from '../src/human/flags.js';
+import { getDraw, SEAT_GRACE_SEC } from '../src/human/seats.js';
+import {
+  canaryCommitHash,
+  humanOperationShapeProblem,
+  type CanaryCommit,
+  type CanaryReveal,
+  type FlagOpen,
+  type MeetingAttest,
+  type PairVerdict,
+  type RecheckRequest,
+} from '../src/human/operations.js';
+import { humanOperationProblem } from '../src/human/apply.js';
+import { lotteryTickets } from '../src/human/rewards.js';
+import { PRECISION } from '../src/core/constants.js';
+import { getLatestBlock } from '../src/core/block.js';
+
+const DAY = 86_400;
+const DEPOSIT = 4_320n * PRECISION;
+const now = (db: DatabaseSync): number => getLatestBlock(db)!.timestamp;
+const count = (db: DatabaseSync, sql: string, ...args: Array<string | number>): number => Number((db.prepare(sql).get(...args) as { c: number }).c);
+
+function flagOp(net: HumanNetwork, db: DatabaseSync, by: string, target: string, other: string, label = 'x'): FlagOpen {
+  return net.sign<FlagOpen>(db, by, { type: 'flag_open', targetId: net.id(target), otherId: net.id(other), evidenceHash: evidence(label) });
+}
+
+function recheck(net: HumanNetwork, db: DatabaseSync, by: string, flagId: string): RecheckRequest {
+  return net.sign<RecheckRequest>(db, by, { type: 'recheck_request', flagId });
+}
+
+function meet(net: HumanNetwork, db: DatabaseSync, miner: string, subject: string, person: string, timestamp = now(db) + 10): MeetingAttest {
+  const op = net.sign<MeetingAttest>(db, miner, { type: 'meeting_attest', subject, personId: net.id(person), personSignature: '', timestamp } as never);
+  return { ...op, personSignature: net.cosign(db, person, op) };
+}
+
+function answer(net: HumanNetwork, db: DatabaseSync, miner: string, subject: string, verdict: 'one' | 'two', timestamp = now(db) + 10): PairVerdict {
+  return net.sign<PairVerdict>(db, miner, { type: 'pair_verdict', subject, verdict, timestamp });
+}
+
+/** Seated miners meet both accounts, then answer. */
+function meetBothAndAnswer(net: HumanNetwork, nodes: DatabaseSync[], subject: string, miners: string[], verdict: 'one' | 'two'): void {
+  for (const m of miners) commitHuman(nodes, { human: [meet(net, nodes[0], m, subject, 'newer'), meet(net, nodes[0], m, subject, 'older')] });
+  for (const m of miners) commitHuman(nodes, { human: [answer(net, nodes[0], m, subject, verdict)] });
+}
+
+function onlyFlag(db: DatabaseSync): FlagRow {
+  const all = listFlags(db);
+  assert.equal(all.length, 1);
+  return all[0];
+}
+
+/** A same-person flag by miner-1 on `older` and the newer `newer`, its pair check asked for by `asker` and drawn. */
+function pairSetup(miners = 6, asker = 'newer') {
+  const net = makeHumanNetwork({ miners, people: { older: {}, newer: {} } });
+  const nodes = [openHumanNode(net), openHumanNode(net)];
+  for (const db of nodes) db.prepare('UPDATE accounts SET created_at = created_at + 100 WHERE id = ?').run(net.id('newer'));
+  switchToHumanRules(nodes);
+  commitHuman(nodes, { human: [flagOp(net, nodes[0], 'miner-1', 'older', 'newer')] });
+  const f = onlyFlag(nodes[0]);
+  commitHuman(nodes, { human: [recheck(net, nodes[0], asker, f.id)] });
+  waitForDraw(nodes);
+  return { net, nodes, f, subject: checkOf(nodes[0], f.id) };
+}
+
+/** The newest pair check of a flag. */
+function checkOf(db: DatabaseSync, flagId: string): string {
+  return (db.prepare("SELECT subject FROM review_draws WHERE flag_id = ? AND kind = 'pair' ORDER BY seed_height DESC, subject LIMIT 1").get(flagId) as { subject: string })
+    .subject;
+}
+
+const seatStatus = (db: DatabaseSync, subject: string, accountId: string): string =>
+  (db.prepare('SELECT status FROM review_seats WHERE subject = ? AND account_id = ?').get(subject, accountId) as { status: string }).status;
+
+/** Past every seat's deadline and its grace. */
+function endSeats(nodes: DatabaseSync[]): void {
+  advanceHuman(nodes, 1, 72 * 3600 + SEAT_GRACE_SEC + 10);
+}
+
+describe('pair checks: the draw', () => {
+  it('draws three miners and two alternates for both accounts, never the flagger or the two accounts', () => {
+    const { net, nodes, f, subject } = pairSetup();
+    assert.equal(f.targetId, net.id('newer'));
+    assert.equal(f.otherId, net.id('older'));
+    assert.ok(pausingFlag(nodes[0], net.id('newer')), 'the newer is paused to start with');
+    assert.equal(pausingFlag(nodes[0], net.id('older')), null);
+    assert.equal(count(nodes[0], "SELECT COUNT(*) AS c FROM review_draws WHERE flag_id = ? AND kind = 'pair'", f.id), 1, 'one draw for both accounts');
+    assert.equal(getDraw(nodes[0], subject)!.size, 3);
+    const seats = nodes[0].prepare('SELECT account_id, status FROM review_seats WHERE subject = ? ORDER BY seat').all(subject) as Array<{ account_id: string; status: string }>;
+    assert.deepEqual(seats.map((s) => s.status), ['seated', 'seated', 'seated', 'waiting', 'waiting']);
+    assert.ok(!seats.some((s) => [net.id('miner-1'), net.id('older'), net.id('newer')].includes(s.account_id)));
+  });
+});
+
+describe('pair checks: the answer', () => {
+  it('two of three saying two people clears the pair at once: the pause lifts, the deposit goes to the newer, and the pair cannot be flagged as one again', () => {
+    const { net, nodes, f, subject } = pairSetup();
+    const seated = seatedNames(net, nodes[0], subject);
+    meetBothAndAnswer(net, nodes, subject, seated.slice(0, 2), 'two');
+    for (const db of nodes) {
+      const after = getFlag(db, f.id)!;
+      assert.equal(after.status, 'passed');
+      assert.match(after.outcome ?? '', /two people, said 2 of 3/);
+      assert.equal(pausingFlag(db, net.id('newer')), null);
+      assert.equal(getDraw(db, subject)!.status, 'closed');
+      assert.equal(seatStatus(db, subject, net.id(seated[2])), 'released', 'the third was not needed');
+    }
+    assert.equal(balances(nodes[0], net.id('newer')).earned, 10_000n * PRECISION + DEPOSIT);
+    assert.equal(count(nodes[0], 'SELECT COUNT(*) AS c FROM pair_clearances'), 1);
+    commitHuman(nodes, { human: [flagOp(net, nodes[0], 'miner-2', 'older', 'newer', 'again')] });
+    assert.equal(listFlags(nodes[0]).length, 1, 'a cleared pair cannot be flagged as one again for now');
+    assert.equal(lotteryTickets(nodes[0], net.id(seated[0]), now(nodes[0]), 1e9), 1, 'an answer is a lottery ticket');
+  });
+
+  it('two of three saying one person fails the flag at once: the newer stays paused, the older is free, and the flagger gets the deposit back with a finder share', () => {
+    const { net, nodes, f, subject } = pairSetup();
+    meetBothAndAnswer(net, nodes, subject, seatedNames(net, nodes[0], subject).slice(0, 2), 'one');
+    for (const db of nodes) {
+      const after = getFlag(db, f.id)!;
+      assert.equal(after.status, 'failed');
+      assert.match(after.outcome ?? '', /one person, said 2 of 3/);
+      assert.equal(pausingFlag(db, net.id('newer'))?.id, f.id);
+      assert.equal(pausingFlag(db, net.id('older')), null);
+    }
+    assert.equal(balances(nodes[0], net.id('miner-1')).locked, 0n);
+    assert.equal(count(nodes[0], 'SELECT COUNT(*) AS c FROM findings WHERE id = ?', f.id), 1);
+  });
+
+  it('one answer each way waits for the third; the third decides', () => {
+    const { net, nodes, f, subject } = pairSetup();
+    const [a, b, c] = seatedNames(net, nodes[0], subject);
+    meetBothAndAnswer(net, nodes, subject, [a], 'one');
+    meetBothAndAnswer(net, nodes, subject, [b], 'two');
+    assert.equal(getFlag(nodes[0], f.id)!.status, 'open');
+    meetBothAndAnswer(net, nodes, subject, [c], 'two');
+    assert.equal(getFlag(nodes[0], f.id)!.status, 'passed');
+  });
+
+  it('a miner answers only after meeting both accounts, once; a miner with no seat cannot meet or answer', () => {
+    const { net, nodes, subject } = pairSetup(8);
+    const [a] = seatedNames(net, nodes[0], subject);
+    commitHuman(nodes, { human: [meet(net, nodes[0], a, subject, 'newer')] });
+    assert.match(humanOperationProblem(nodes[0], answer(net, nodes[0], a, subject, 'two'), now(nodes[0]) + 10) ?? '', /meet both accounts/);
+    commitHuman(nodes, { human: [answer(net, nodes[0], a, subject, 'two')] });
+    assert.equal(seatStatus(nodes[0], subject, net.id(a)), 'seated', 'refused');
+    assert.match(humanOperationProblem(nodes[0], meet(net, nodes[0], a, subject, 'newer'), now(nodes[0]) + 10) ?? '', /already recorded a meeting with this person/);
+    commitHuman(nodes, { human: [meet(net, nodes[0], a, subject, 'older')] });
+    commitHuman(nodes, { human: [answer(net, nodes[0], a, subject, 'two')] });
+    assert.equal(seatStatus(nodes[0], subject, net.id(a)), 'done');
+    assert.match(humanOperationProblem(nodes[0], answer(net, nodes[0], a, subject, 'one'), now(nodes[0]) + 10) ?? '', /do not hold a seat/);
+    const outsider = net.miners.find((m) => m !== 'miner-1' && count(nodes[0], 'SELECT COUNT(*) AS c FROM review_seats WHERE subject = ? AND account_id = ?', subject, net.id(m)) === 0)!;
+    assert.match(humanOperationProblem(nodes[0], meet(net, nodes[0], outsider, subject, 'newer'), now(nodes[0]) + 10) ?? '', /do not hold a seat/);
+    assert.match(humanOperationProblem(nodes[0], meet(net, nodes[0], a, subject, 'miner-2'), now(nodes[0]) + 10) ?? '', /not one this check is for/);
+  });
+
+  it('refuses a meeting the person did not countersign, and an answer that is not one or two', () => {
+    const { net, nodes, subject } = pairSetup();
+    const [a] = seatedNames(net, nodes[0], subject);
+    const unsigned = net.sign<MeetingAttest>(nodes[0], a, { type: 'meeting_attest', subject, personId: net.id('newer'), personSignature: 'ab', timestamp: now(nodes[0]) + 10 } as never);
+    assert.throws(() => commitHuman(nodes, { human: [unsigned] }), /signature/i);
+    assert.equal(humanOperationShapeProblem({ ...answer(net, nodes[0], a, subject, 'two'), verdict: 'maybe' }), 'verdict must be one or two');
+    assert.equal(humanOperationShapeProblem({ ...answer(net, nodes[0], a, subject, 'two'), subject: `pair:${subject}:${net.id('newer')}` }), 'subject must name a pair check');
+  });
+
+  it('an answer signed before the deadline counts in a block stamped up to 10 minutes after it; one signed after does not', () => {
+    const { net, nodes, subject } = pairSetup();
+    const [a, b] = seatedNames(net, nodes[0], subject);
+    for (const m of [a, b]) commitHuman(nodes, { human: [meet(net, nodes[0], m, subject, 'newer'), meet(net, nodes[0], m, subject, 'older')] });
+    const deadline = (nodes[0].prepare('SELECT deadline FROM review_seats WHERE subject = ? AND account_id = ?').get(subject, net.id(a)) as { deadline: number }).deadline;
+    advanceHuman(nodes, 1, deadline - now(nodes[0]) - 5);
+    // The next block is stamped 5 minutes after the deadline.
+    const late = deadline + 300;
+    const inTime = answer(net, nodes[0], a, subject, 'two', deadline - 2);
+    const tooLate = answer(net, nodes[0], b, subject, 'two', deadline + 1);
+    commitHuman(nodes, { human: [inTime, tooLate], advance: late - now(nodes[0]) });
+    assert.equal(seatStatus(nodes[0], subject, net.id(a)), 'done');
+    assert.equal(seatStatus(nodes[0], subject, net.id(b)), 'seated', 'signed after its deadline');
+  });
+});
+
+describe('pair checks: nobody can spoil one', () => {
+  it('an account that stays away from every miner pauses itself and frees the other; no alternate sits for it; the flag then fails with no finder share', () => {
+    const { net, nodes, f, subject } = pairSetup();
+    for (const m of seatedNames(net, nodes[0], subject)) commitHuman(nodes, { human: [meet(net, nodes[0], m, subject, 'newer')] });
+    endSeats(nodes);
+    for (const db of nodes) {
+      assert.equal(pausingFlag(db, net.id('newer')), null, 'came to every miner: free');
+      assert.equal(pausingFlag(db, net.id('older'))?.id, f.id, 'stayed away: paused');
+      assert.equal(getDraw(db, subject)!.status, 'closed');
+      assert.equal(count(db, "SELECT COUNT(*) AS c FROM review_seats WHERE subject = ? AND seated_at IS NOT NULL", subject), 3, 'no alternate sat');
+      assert.equal(count(db, "SELECT COUNT(*) AS c FROM review_seats WHERE subject = ? AND status = 'missed'", subject), 0, 'no miner is blamed');
+    }
+    advanceHuman(nodes, 1, 30 * DAY);
+    assert.equal(getFlag(nodes[1], f.id)!.status, 'failed');
+    assert.equal(balances(nodes[0], net.id('miner-1')).locked, 0n, 'the deposit went back');
+    assert.equal(count(nodes[0], 'SELECT COUNT(*) AS c FROM findings'), 0, 'the older only stayed away: no finder share');
+    assert.equal(pausingFlag(nodes[0], net.id('older'))?.id, f.id);
+  });
+
+  it('an account that meets one miner only cannot stop the others from counting against it', () => {
+    const { net, nodes, f, subject } = pairSetup();
+    const [a, b, c] = seatedNames(net, nodes[0], subject);
+    meetBothAndAnswer(net, nodes, subject, [a], 'two');
+    for (const m of [b, c]) commitHuman(nodes, { human: [meet(net, nodes[0], m, subject, 'newer')] });
+    endSeats(nodes);
+    assert.equal(getFlag(nodes[0], f.id)!.status, 'open', 'one answer is no majority');
+    assert.equal(pausingFlag(nodes[0], net.id('newer')), null);
+    assert.equal(pausingFlag(nodes[0], net.id('older'))?.id, f.id);
+  });
+
+  it('a paused account frees itself alone the same way, and an answer still beats who came', () => {
+    const { net, nodes, f, subject } = pairSetup();
+    for (const m of seatedNames(net, nodes[0], subject)) commitHuman(nodes, { human: [meet(net, nodes[0], m, subject, 'newer')] });
+    endSeats(nodes);
+    assert.equal(pausingFlag(nodes[0], net.id('older'))?.id, f.id, 'the older stayed away');
+    // The older asks after the wait and comes to every miner; now the newer stays away.
+    advanceHuman(nodes, 1, 8 * DAY);
+    commitHuman(nodes, { human: [recheck(net, nodes[0], 'older', f.id)] });
+    waitForDraw(nodes);
+    const second = checkOf(nodes[0], f.id);
+    for (const m of seatedNames(net, nodes[0], second)) commitHuman(nodes, { human: [meet(net, nodes[0], m, second, 'older')] });
+    endSeats(nodes);
+    assert.equal(pausingFlag(nodes[0], net.id('older')), null, 'a way out it finished alone');
+    assert.equal(pausingFlag(nodes[0], net.id('newer'))?.id, f.id);
+    // The third check: both come, and two say one person.
+    advanceHuman(nodes, 1, 12 * DAY);
+    commitHuman(nodes, { human: [recheck(net, nodes[0], 'newer', f.id)] });
+    waitForDraw(nodes);
+    const third = checkOf(nodes[0], f.id);
+    meetBothAndAnswer(net, nodes, third, seatedNames(net, nodes[0], third).slice(0, 2), 'one');
+    assert.equal(getFlag(nodes[0], f.id)!.status, 'failed');
+    assert.equal(pausingFlag(nodes[0], net.id('newer'))?.id, f.id);
+    assert.equal(pausingFlag(nodes[0], net.id('older')), null);
+    assert.equal(count(nodes[0], 'SELECT COUNT(*) AS c FROM findings WHERE id = ?', f.id), 1, 'found to be one person: a finder share');
+  });
+
+  it('nobody came: nothing moves; the newer stays paused and the older free, and no miner is blamed', () => {
+    const { net, nodes, f, subject } = pairSetup();
+    endSeats(nodes);
+    assert.equal(pausingFlag(nodes[0], net.id('newer'))?.id, f.id);
+    assert.equal(pausingFlag(nodes[0], net.id('older')), null);
+    assert.equal(count(nodes[0], "SELECT COUNT(*) AS c FROM review_seats WHERE subject = ? AND status = 'missed'", subject), 0);
+    assert.equal(count(nodes[0], "SELECT COUNT(*) AS c FROM review_seats WHERE subject = ? AND seated_at IS NOT NULL", subject), 5, 'the alternates sat');
+    endSeats(nodes);
+    assert.equal(getDraw(nodes[0], subject)!.status, 'closed');
+  });
+});
+
+describe('pair checks: seats', () => {
+  it('a miner who met both and did not answer missed its seat: an alternate sits and the miner sits out a week', () => {
+    const { net, nodes, subject } = pairSetup();
+    const [a] = seatedNames(net, nodes[0], subject);
+    commitHuman(nodes, { human: [meet(net, nodes[0], a, subject, 'newer'), meet(net, nodes[0], a, subject, 'older')] });
+    endSeats(nodes);
+    assert.equal(seatStatus(nodes[0], subject, net.id(a)), 'missed');
+    assert.ok(count(nodes[0], "SELECT COUNT(*) AS c FROM review_seats WHERE subject = ? AND seat >= 3 AND status = 'seated'", subject) >= 1);
+  });
+});
+
+describe('pair checks: waits', () => {
+  it('each check of one flag waits twice as long as the one before: 7 days, then 14', () => {
+    const { net, nodes, f } = pairSetup();
+    const draws = () => count(nodes[0], 'SELECT COUNT(*) AS c FROM review_draws WHERE flag_id = ?', f.id);
+    endSeats(nodes);
+    endSeats(nodes);
+    commitHuman(nodes, { human: [recheck(net, nodes[0], 'older', f.id)] });
+    assert.equal(draws(), 1, 'refused: the second waits 7 days');
+    advanceHuman(nodes, 1, 2 * DAY);
+    commitHuman(nodes, { human: [recheck(net, nodes[0], 'older', f.id)] });
+    waitForDraw(nodes);
+    assert.equal(draws(), 2, 'the second check');
+    endSeats(nodes);
+    endSeats(nodes);
+    advanceHuman(nodes, 1, 6 * DAY);
+    commitHuman(nodes, { human: [recheck(net, nodes[0], 'older', f.id)] });
+    assert.equal(draws(), 2, 'refused: the third waits 14 days after the second was asked for');
+    advanceHuman(nodes, 1, 3 * DAY);
+    commitHuman(nodes, { human: [recheck(net, nodes[0], 'older', f.id)] });
+    assert.equal(draws(), 3);
+  });
+});
+
+describe('pair checks: test cases', () => {
+  it('a maker\'s two accounts are one person: miners who answer one pass the test, one who answers two fails it', () => {
+    const net = makeHumanNetwork({ miners: 6, people: { maker: {}, twin: {} } });
+    const nodes = [openHumanNode(net)];
+    const db = nodes[0];
+    db.prepare('UPDATE accounts SET created_at = created_at + 100 WHERE id = ?').run(net.id('twin'));
+    switchToHumanRules(nodes);
+    db.prepare("INSERT OR REPLACE INTO protocol_params (key, value, updated_at, updated_by, signature) VALUES ('canary.makers', ?, 0, 'test', NULL)").run(
+      JSON.stringify([net.id('maker')]),
+    );
+    const salt = 'ab'.repeat(32);
+    commitHuman(nodes, { human: [net.sign<CanaryCommit>(db, 'maker', { type: 'canary_commit', commitHash: canaryCommitHash('pair', net.id('maker'), net.id('twin'), salt) })] });
+    const canaryId = (db.prepare("SELECT id FROM canaries WHERE status = 'committed'").get() as { id: string }).id;
+    commitHuman(nodes, { human: [net.sign<FlagOpen>(db, 'miner-1', { type: 'flag_open', targetId: net.id('maker'), otherId: net.id('twin'), evidenceHash: evidence('t') })] });
+    const f = onlyFlag(db);
+    commitHuman(nodes, { human: [recheck(net, db, 'twin', f.id)] });
+    waitForDraw(nodes);
+    const subject = checkOf(db, f.id);
+    const [a, b, c] = seatedNames(net, db, subject);
+    const both = (m: string) => commitHuman(nodes, { human: [meet(net, db, m, subject, 'twin'), meet(net, db, m, subject, 'maker')] });
+    for (const m of [a, b, c]) both(m);
+    commitHuman(nodes, { human: [answer(net, db, a, subject, 'two'), answer(net, db, b, subject, 'one')] });
+    commitHuman(nodes, { human: [answer(net, db, c, subject, 'one')] });
+    const op = net.sign<CanaryReveal>(db, 'maker', {
+      type: 'canary_reveal', canaryId, kind: 'pair', subjectId: net.id('maker'), otherId: net.id('twin'), salt, subjectSignature: '', otherSignature: '',
+    } as never);
+    commitHuman(nodes, { human: [{ ...op, subjectSignature: net.cosign(db, 'maker', op), otherSignature: net.cosign(db, 'twin', op) }] });
+    const grades = db.prepare('SELECT miner_account_id AS m, passed FROM canary_grades WHERE canary_id = ? ORDER BY m').all(canaryId) as Array<{ m: string; passed: number }>;
+    const byMiner = new Map(grades.map((g) => [g.m, Number(g.passed)]));
+    assert.equal(grades.length, 3);
+    assert.equal(byMiner.get(net.id(a)), 0);
+    assert.equal(byMiner.get(net.id(b)), 1);
+    assert.equal(byMiner.get(net.id(c)), 1);
+  });
+});

@@ -113,7 +113,7 @@ const HUMAN_OPERATION_BODY: Record<string, unknown> = {
       properties: {
         type: {
           type: 'string',
-          enum: ['flag_open', 'flag_withdraw', 'recheck_request', 'meeting_attest', 'canary_commit', 'canary_reveal', 'same_owner_proof'],
+          enum: ['flag_open', 'flag_withdraw', 'recheck_request', 'meeting_attest', 'pair_verdict', 'canary_commit', 'canary_reveal', 'same_owner_proof'],
         },
         accountId: { type: 'string', description: 'The account that sends and signs it (40 hex)' },
         timestamp: { type: 'integer', description: 'Unix seconds' },
@@ -122,8 +122,9 @@ const HUMAN_OPERATION_BODY: Record<string, unknown> = {
         otherId: { type: ['string', 'null'], description: 'flag_open: the second account of a same-person flag, else null. canary_reveal: the second account of a pair test case' },
         evidenceHash: { type: 'string', description: 'flag_open: sha256 of what the flagger saw (64 hex); the evidence itself stays off chain' },
         flagId: { type: 'string', description: 'flag_withdraw (by the flagger) and recheck_request (by a flagged account)' },
-        subject: { type: 'string', description: 'meeting_attest: a review id, or pair:<check id>:<account> for one side of a pair check' },
-        personId: { type: 'string', description: 'meeting_attest: the person the drawn miner met' },
+        subject: { type: 'string', description: 'meeting_attest: the review or pair check the miner was drawn for. pair_verdict: the pair check' },
+        personId: { type: 'string', description: 'meeting_attest: the person the drawn miner met (on a pair check, either account the flag names)' },
+        verdict: { type: 'string', enum: ['one', 'two'], description: 'pair_verdict: one person or two, after meeting both accounts' },
         personSignature: { type: 'string', description: 'meeting_attest: by personId over the same bytes' },
         commitHash: { type: 'string', description: 'canary_commit: sha256 of the test case, sealed until it is revealed' },
         canaryId: { type: 'string', description: 'canary_reveal' },

@@ -176,11 +176,14 @@ export async function reviewMeetingCode(
   const found = await ctx.getCheck(op.subject);
   if (!found.success) return { ok: false, problem: 'The network has no check with the number in this code.' };
   const check = found.data;
-  if (check.draw.accountId !== ctx.me) return { ok: false, problem: 'This code names a check of another account.' };
+  if (!check.people.includes(ctx.me)) return { ok: false, problem: 'This code names a check of another account.' };
   if (check.draw.status === 'drawing') return { ok: false, problem: 'This check has no miners yet. The network picks them a few minutes after it opens.' };
   if (check.draw.status !== 'open') return { ok: false, problem: 'This check is finished, so a meeting no longer counts for it.' };
   if (!check.seats.some((s) => s.accountId === op.accountId && s.status === 'seated')) {
     return { ok: false, problem: `Account ${op.accountId} is not a miner drawn for this check.` };
+  }
+  if (check.meetings.some((m) => m.minerAccountId === op.accountId && m.personId === ctx.me)) {
+    return { ok: false, problem: 'This miner already has a meeting with you on this check. Nothing more to confirm.' };
   }
   const miner = await ctx.getAccount(op.accountId);
   if (!miner.success || !verifyHumanBytes(op, op.signature, miner.data.publicKey, ctx.domain)) {

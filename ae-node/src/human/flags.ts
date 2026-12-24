@@ -8,28 +8,20 @@
 // above the pass mark (one person with only one account the network counts is
 // not two shares of anything), and pauses the newer to start with.
 //
-// The account answers by asking for a re-check: a review by drawn miners (or,
-// for a same-person flag, a pair check: each account meets a different drawn
-// miner at the same moment). At or above flag.pass_mark (or met at the same
-// moment): the flag passes, the deposit goes to the account, the pause lifts and
-// a protection window starts. Below it, or no answer by flag.respond_days: the
-// flag fails, the deposit goes back to the flagger with a finder share (none if
-// the account never answered and spent no daily points in the 30 days before
-// the flag, and none unless it held a passing score when flagged: flagging an
-// account nobody counts as a person finds nothing), and the account stays
-// paused until a later re-check passes, which it may ask for
-// flag.retry_wait_days after each failure.
-//
-// A pair check answers only when both accounts come at the same moment. One
-// that does not pass still says who came, and that decides the pause
-// (finishPairCheck): the account that came and the other did not is free and
-// the other is paused; both came, but not together, pauses both; neither came
-// changes nothing. So every account has a way out it can finish alone (ask for
-// a pair check and come), an account that will not come, or comes at the wrong
-// moment on purpose, loses its own daily points too, and one person with two
-// accounts keeps at most one of them going (or proves both theirs and closes
-// the newer, human/same-owner.ts). Either account may ask; finder shares go
-// only where the newer ends up paused.
+// The account answers by asking for a re-check: a review by drawn miners, or
+// for a same-person flag a pair check (human/pair-check.ts: drawn miners each
+// meet both accounts and say whether they are one person or two). At or above
+// flag.pass_mark (or two people): the flag passes, the deposit goes to the
+// account, the pause lifts and a protection window starts. Below it (or one
+// person), or no answer by flag.respond_days: the flag fails, the deposit goes
+// back to the flagger with a finder share (none if the account never answered
+// and spent no daily points in the 30 days before the flag, none unless it held
+// a passing score when flagged: flagging an account nobody counts as a person
+// finds nothing, and on a same-person flag none unless the newer ends up paused
+// and the older free), and the account stays paused until a later re-check
+// passes, which it may ask for flag.retry_wait_days after each failure. A pair
+// check that ends without an answer can move the pause to the account that
+// stayed away (human/pair-check.ts).
 //
 // A new re-check of the same flag waits REVIEW_RETRY_WAIT_SEC, twice that
 // after the second, and so on up to MAX_RETRY_WAIT_SEC; a re-check soon after
@@ -51,7 +43,7 @@ import { burnLocked, lockEarned, payLocked, unlockEarned } from './ledger.js';
 import { humanOpId, type FlagOpen, type FlagWithdraw, type RecheckRequest } from './operations.js';
 import { contained } from './contain.js';
 import { pausingFlagId } from './pause.js';
-import { closeDraw, getDraw, openDraw, pairDraws, pairSubjects } from './seats.js';
+import { closeDraw, getDraw, openDraw } from './seats.js';
 
 export type FlagStatus = 'open' | 'passed' | 'failed' | 'cleared' | 'withdrawn';
 
@@ -386,8 +378,7 @@ function lastCheckAt(db: DatabaseSync, flagId: string): number | null {
 /** How long the next check of a flag waits after the last one was asked for: 7 days, doubling with each check, at most 112. */
 export function flagRetryWaitSec(db: DatabaseSync, f: FlagRow): number {
   const r = db.prepare(`SELECT COUNT(*) AS c FROM review_draws WHERE ${COUNTED_CHECKS}`).get(f.id) as { c: number };
-  const checks = f.kind === 'pair' ? Math.ceil(Number(r.c) / 2) : Number(r.c);
-  return Math.min(MAX_RETRY_WAIT_SEC, REVIEW_RETRY_WAIT_SEC * 2 ** Math.max(0, Math.min(10, checks - 1)));
+  return Math.min(MAX_RETRY_WAIT_SEC, REVIEW_RETRY_WAIT_SEC * 2 ** Math.max(0, Math.min(10, Number(r.c) - 1)));
 }
 
 /**
@@ -423,10 +414,9 @@ export function recheckProblem(db: DatabaseSync, f: FlagRow, accountId: string, 
   if (last !== null && atSec < last + wait) {
     return `the last check of this flag was asked for less than ${Math.round(wait / DAY_SEC)} days ago; you can ask again after that`;
   }
-  if (f.kind === 'single') {
-    const reviewed = lastReviewAt(db, f.targetId);
-    if (reviewed !== null && atSec < reviewed + REVIEW_RETRY_WAIT_SEC) return "this account's last review ended less than 7 days ago; you can ask after that";
-  }
+  if (f.kind === 'pair') return null;
+  const reviewed = lastReviewAt(db, f.targetId);
+  if (reviewed !== null && atSec < reviewed + REVIEW_RETRY_WAIT_SEC) return "this account's last review ended less than 7 days ago; you can ask after that";
   const open = db.prepare("SELECT 1 FROM verification_panels WHERE account_id = ? AND status IN ('pending', 'in_progress') LIMIT 1").get(f.targetId);
   if (open) return 'a review of this account is already open';
   return null;
@@ -458,15 +448,13 @@ export function applyRecheckRequest(db: DatabaseSync, op: RecheckRequest, ts: nu
   if (recheckRequestProblem(db, op, ts) !== null) return false;
   const f = getFlag(db, op.flagId)!;
   const domain = chainDomain(db);
-  const hours = Math.round(getNumberParam(db, 'mining.recheck_deadline_hours'));
   if (f.kind === 'single') {
     openRecheckPanel(db, humanOpId(op, domain, 'human.recheck.v1'), f, ts, height);
     return true;
   }
-  const checkId = humanOpId(op, domain, 'human.paircheck.v1');
-  const [a, b] = pairSubjects(checkId, f.targetId, f.otherId!);
-  openDraw(db, { subject: a, kind: 'pair', accountId: f.targetId, flagId: f.id, seatHours: hours }, height, ts);
-  openDraw(db, { subject: b, kind: 'pair', accountId: f.otherId!, flagId: f.id, seatHours: hours }, height, ts);
+  // One draw for both accounts: the miners drawn meet each (human/pair-check.ts).
+  const hours = Math.round(getNumberParam(db, 'flag.pair_check_hours'));
+  openDraw(db, { subject: humanOpId(op, domain, 'human.paircheck.v1'), kind: 'pair', accountId: f.targetId, flagId: f.id, seatHours: hours }, height, ts);
   return true;
 }
 
@@ -519,9 +507,9 @@ export function settleFlag(
     unlockEarned(db, f.flaggerId, f.deposit, `flag:${f.id}:returned`, ts);
     // Change 5: flagging an account that was quiet anyway and never answered
     // earns nothing; nor does flagging one that held no passing score; nor a
-    // same-person flag whose newer account came and the older did not (the
-    // older may only be absent: nothing says they are one person).
-    if (reward && (answered || !f.quiet) && f.targetScore >= getNumberParam(db, 'flag.pass_mark') && f.targetPaused) {
+    // same-person flag that ends with the older paused (it only stayed away:
+    // nothing says they are one person).
+    if (reward && (answered || !f.quiet) && f.targetScore >= getNumberParam(db, 'flag.pass_mark') && f.targetPaused && !f.otherPaused) {
       recordFinding(db, f.id, 'flag', f.flaggerId, f.deposit, ts, height);
     }
     db.prepare("UPDATE flags SET status = 'failed', settled_at = ?, settled_height = ?, outcome = ? WHERE id = ?").run(ts, height, outcome, f.id);
@@ -551,7 +539,7 @@ export function sweepFlags(db: DatabaseSync, ts: number, height: number): string
   for (const f of due) {
     if (runningChecks(db, f.id) > 0) continue;
     const settled = contained(db, `the deadline of flag ${f.id}`, () => {
-      // A pair check that ran (and failed to meet) counts as an answer.
+      // A check that ran (on a same-person flag, one that ended without an answer) counts as an answer.
       const tried = db.prepare('SELECT 1 FROM review_draws WHERE flag_id = ? LIMIT 1').get(f.id) !== undefined;
       closed.push(...settleFlag(db, f.id, 'failed', tried ? 'no re-check passed in time' : 'no answer in time', tried, ts, height));
     });
@@ -564,47 +552,10 @@ export function sweepFlags(db: DatabaseSync, ts: number, height: number): string
   return closed;
 }
 
-/**
- * A pair check that did not pass is over (both seats acted or ended): who came
- * decides the pause (see the top of this file). Closes both draws.
- */
-export function finishPairCheck(db: DatabaseSync, checkId: string, ts: number): void {
-  const draws = pairDraws(db, checkId);
-  if (draws.length !== 2 || draws.some((d) => d.status === 'drawing')) return;
-  const flag = draws[0].flagId ? getFlag(db, draws[0].flagId) : null;
-  const came = draws.map((d) => db.prepare('SELECT 1 FROM meetings WHERE subject = ? LIMIT 1').get(d.subject) !== undefined);
-  for (const d of draws) if (d.status !== 'closed') closeDraw(db, d.subject, ts);
-  if (!flag || (flag.status !== 'open' && flag.status !== 'failed') || flag.kind !== 'pair') return;
-  // draws[0] is the flag's target (the newer account), draws[1] the other.
-  const [newerCame, olderCame] = came;
-  if (!newerCame && !olderCame) return;
-  const targetPaused = newerCame && olderCame ? 1 : newerCame ? 0 : 1;
-  const otherPaused = newerCame && olderCame ? 1 : olderCame ? 0 : 1;
-  db.prepare('UPDATE flags SET target_paused = ?, other_paused = ? WHERE id = ?').run(targetPaused, otherPaused, flag.id);
-}
-
-/** Is the pair check `checkId` over: drawn, and no seat on either side still to act? */
-export function pairCheckOver(db: DatabaseSync, checkId: string): boolean {
-  const draws = pairDraws(db, checkId);
-  if (draws.length !== 2 || draws.some((d) => d.status !== 'open')) return false;
-  return draws.every(
-    (d) => db.prepare("SELECT 1 FROM review_seats WHERE subject = ? AND status IN ('seated', 'waiting') LIMIT 1").get(d.subject) === undefined,
-  );
-}
-
 /** Flag deposits sit in locked balances, which the rebase rescales: move the records by the same ratio. */
 export function rebaseFlagDeposits(db: DatabaseSync, targetTotal: bigint, preRebaseTotal: bigint): void {
   if (preRebaseTotal <= 0n || targetTotal < 0n) return;
   const rows = db.prepare("SELECT id, deposit FROM flags WHERE status = 'open'").all() as Array<{ id: string; deposit: string }>;
   const upd = db.prepare('UPDATE flags SET deposit = ? WHERE id = ?');
   for (const r of rows) upd.run(((BigInt(r.deposit) * targetTotal) / preRebaseTotal).toString(), r.id);
-}
-
-/** The pair check for flag `f` passed: both met their miners at the same moment. */
-export function pairCheckPassed(db: DatabaseSync, checkId: string, ts: number, height: number): void {
-  const draws = pairDraws(db, checkId);
-  const flagId = draws[0]?.flagId;
-  if (!flagId) return;
-  for (const d of draws) db.prepare("UPDATE review_seats SET status = 'done', closed_at = ? WHERE subject = ? AND status = 'seated'").run(ts, d.subject);
-  settleFlag(db, flagId, 'passed', 'met two miners at the same moment', true, ts, height);
 }

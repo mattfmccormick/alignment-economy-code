@@ -19,7 +19,7 @@ export const TEST_SETTINGS: HumanSettings = {
   respondDays: 14,
   retryWaitDays: 7,
   passMark: 50,
-  sameMomentSeconds: 60,
+  pairCheckHours: 72,
   pairClearDays: 365,
   reviewSeatHours: 72,
   recheckSeatHours: 48,
@@ -68,6 +68,7 @@ export function testFlag(over: Partial<Flag> = {}): Flag {
 export function testCheck(subject: string, kind: CheckKind, accountId: string, over: Partial<Check> = {}): Check {
   return {
     draw: { subject, kind, accountId, flagId: null, seedHeight: 110, seatHours: 48, size: 1, drawnAt: now() - 600, drawnHeight: 111, status: 'open' },
+    people: [accountId],
     seats: [],
     meetings: [],
     ...over,

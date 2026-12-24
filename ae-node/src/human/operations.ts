@@ -43,8 +43,9 @@ export interface FlagWithdraw {
 /**
  * A flagged account asks to be checked again: for a flag on one account, a
  * review by drawn miners (a review request does the same and can carry files);
- * for a same-person flag, a pair check: each account meets a different drawn
- * miner at the same moment. Signed by either account the flag names.
+ * for a same-person flag, a pair check: drawn miners each meet both accounts,
+ * then say whether they are one person or two (PairVerdict). Signed by either
+ * account the flag names.
  */
 export interface RecheckRequest {
   type: 'recheck_request';
@@ -59,13 +60,25 @@ export interface MeetingAttest {
   type: 'meeting_attest';
   /** The miner's account. Signer; must hold a seat for `subject`. */
   accountId: string;
-  /** What the meeting was for: a review's id, or a pair check's `pair:<flag id>:<account id>`. */
+  /** What the meeting was for: a review's id, or a pair check's. */
   subject: string;
-  /** The person met. Signs the same bytes (personSignature). */
+  /** The person met (on a pair check, either account the flag names). Signs the same bytes (personSignature). */
   personId: string;
   timestamp: number;
   signature: string;
   personSignature: string;
+}
+
+/** A drawn miner who met both accounts of a pair check says whether they are one person or two. */
+export interface PairVerdict {
+  type: 'pair_verdict';
+  /** The miner's account. Signer; must hold a seat on the check and have met both accounts on it. */
+  accountId: string;
+  /** The pair check's id. */
+  subject: string;
+  verdict: 'one' | 'two';
+  timestamp: number;
+  signature: string;
 }
 
 /** A test-case maker puts a sealed test on chain before anyone is checked. */
@@ -113,7 +126,7 @@ export interface SameOwnerProof {
   newerSignature: string;
 }
 
-export type HumanOperation = FlagOpen | FlagWithdraw | RecheckRequest | MeetingAttest | CanaryCommit | CanaryReveal | SameOwnerProof;
+export type HumanOperation = FlagOpen | FlagWithdraw | RecheckRequest | MeetingAttest | PairVerdict | CanaryCommit | CanaryReveal | SameOwnerProof;
 export type HumanOperationType = HumanOperation['type'];
 
 /** The fields a signature covers: everything but the signatures. */
@@ -126,12 +139,12 @@ export const MAX_HUMAN_OPS_PER_BLOCK = 100;
 export const HUMAN_OP_MAX_AGE_SEC = 24 * 3600;
 export const HUMAN_OP_MAX_FUTURE_SEC = 300;
 /**
- * A meeting must land within this long of the time its miner signed. The pair
- * check compares signed times, so this bounds how far a friendly miner could
- * backdate one, or a person hold one back, to 10 minutes. Not less: a block
- * may be stamped up to 5 minutes ahead (network/block-validator.ts
- * DEFAULT_MAX_TIMESTAMP_DRIFT_SEC), and one stamped so must not be able to
- * refuse, or clear from every queue, the meetings signed just before it.
+ * A meeting must land within this long of the time its miner signed: the
+ * person countersigns while with the miner, so an old code (a photo of one)
+ * is worth nothing later. Not less: a block may be stamped up to 5 minutes
+ * ahead (network/block-validator.ts DEFAULT_MAX_TIMESTAMP_DRIFT_SEC), and one
+ * stamped so must not be able to refuse, or clear from every queue, the
+ * meetings signed just before it.
  */
 export const MEETING_MAX_AGE_SEC = 600;
 
@@ -145,6 +158,8 @@ export function humanCanonical(op: UnsignedHumanOperation | HumanOperation): str
       return JSON.stringify([op.type, op.accountId, op.flagId, op.timestamp]);
     case 'meeting_attest':
       return JSON.stringify([op.type, op.accountId, op.subject, op.personId, op.timestamp]);
+    case 'pair_verdict':
+      return JSON.stringify([op.type, op.accountId, op.subject, op.verdict, op.timestamp]);
     case 'canary_commit':
       return JSON.stringify([op.type, op.accountId, op.commitHash, op.timestamp]);
     case 'canary_reveal':
@@ -175,7 +190,6 @@ export function signHumanOperation<T extends UnsignedHumanOperation>(op: T, priv
 
 const ID = /^[0-9a-f]{40}$/;
 const HASH = /^[0-9a-f]{64}$/;
-const SUBJECT = /^(?:[0-9a-f]{40}|pair:[0-9a-f]{40}:[0-9a-f]{40})$/;
 const isId = (v: unknown): v is string => typeof v === 'string' && ID.test(v);
 const isHash = (v: unknown): v is string => typeof v === 'string' && HASH.test(v);
 const isSig = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 16_384;
@@ -185,6 +199,7 @@ const KEYS: Record<HumanOperationType, readonly string[]> = {
   flag_withdraw: ['type', 'accountId', 'flagId', 'timestamp', 'signature'],
   recheck_request: ['type', 'accountId', 'flagId', 'timestamp', 'signature'],
   meeting_attest: ['type', 'accountId', 'subject', 'personId', 'timestamp', 'signature', 'personSignature'],
+  pair_verdict: ['type', 'accountId', 'subject', 'verdict', 'timestamp', 'signature'],
   canary_commit: ['type', 'accountId', 'commitHash', 'timestamp', 'signature'],
   canary_reveal: [
     'type', 'accountId', 'canaryId', 'kind', 'subjectId', 'otherId', 'salt', 'timestamp', 'signature', 'subjectSignature', 'otherSignature',
@@ -215,10 +230,13 @@ export function humanOperationShapeProblem(raw: unknown): string | null {
     case 'recheck_request':
       return isId(op.flagId) ? null : 'flagId must name a flag';
     case 'meeting_attest':
-      if (typeof op.subject !== 'string' || !SUBJECT.test(op.subject)) return 'subject must name a review or a pair check';
+      if (!isId(op.subject)) return 'subject must name a review or a pair check';
       if (!isId(op.personId)) return 'personId must be a full account number';
       if (op.personId === op.accountId) return 'a miner cannot meet itself';
       return isSig(op.personSignature) ? null : 'personSignature must be a signature';
+    case 'pair_verdict':
+      if (!isId(op.subject)) return 'subject must name a pair check';
+      return op.verdict === 'one' || op.verdict === 'two' ? null : 'verdict must be one or two';
     case 'canary_commit':
       return isHash(op.commitHash) ? null : 'commitHash must be a sha256 hash';
     case 'canary_reveal':

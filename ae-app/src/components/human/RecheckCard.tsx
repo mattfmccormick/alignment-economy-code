@@ -56,7 +56,7 @@ export function RecheckCard({
   const tooLate = flag.status === 'open' && now > flag.respondBy;
   const canAsk = !running && !waiting && !mustWait && !tooLate;
   const ask = pair ? 'Ask for a pair check' : 'Ask for a re-check';
-  const seatHours = settings.recheckSeatHours;
+  const seatHours = pair ? settings.pairCheckHours : settings.recheckSeatHours;
 
   async function send() {
     if (!wallet) return;
@@ -89,18 +89,17 @@ export function RecheckCard({
       ) : (
         <p className="text-xs text-gray-300">
           Someone says this account and account <NameText id={partner} /> belong to one person.{' '}
-          {partnerPaused ? 'That account\'s daily points are paused, not yours. ' : ''}Either account can ask for a pair check. If one is
-          drawn and that account comes but yours does not, yours are paused.
+          {partnerPaused ? 'That account\'s daily points are paused, not yours. ' : ''}Either account can ask for a pair check. If you stay
+          away from its miners while the other account meets them, yours are paused.
         </p>
       )}
 
       {pair ? (
         <p className="text-xs text-gray-400">
-          In a pair check the network picks two different miners, one for each account, {DRAW_DELAY_TEXT} after you ask. Each
-          account&apos;s owner meets their miner in person within {seatHours} hours, and the two meetings must be signed within{' '}
-          {settings.sameMomentSeconds} seconds of each other, so two people have to be in two places at once. If they are not, the
-          account that came is free and one that did not come is paused; two that came, but not together, are both paused. When your
-          miner shows you a meeting code, open <Link to="/meeting" className="text-teal">Confirm a meeting</Link>.
+          In a pair check the network picks miners {DRAW_DELAY_TEXT} after you ask. Within {seatHours} hours each of them meets both
+          accounts in person, one at a time, then says whether they are one person or two. If most say two people, the pause lifts. If
+          most say one person, the newer account stays paused. An account that stays away from the miners while the other one meets
+          them is paused. When a miner shows you a meeting code, open <Link to="/meeting" className="text-teal">Confirm a meeting</Link>.
         </p>
       ) : (
         <p className="text-xs text-gray-400">

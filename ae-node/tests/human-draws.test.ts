@@ -17,7 +17,7 @@ import {
   switchToHumanRules,
   waitForDraw,
 } from './helpers/human-chain.js';
-import { getDraw, seatsOf } from '../src/human/seats.js';
+import { getDraw, SEAT_GRACE_SEC, seatsOf } from '../src/human/seats.js';
 import { humanRulesActive, humanRulesSince } from '../src/human/rules.js';
 import type { FlagOpen } from '../src/human/operations.js';
 import { getLatestBlock } from '../src/core/block.js';
@@ -89,9 +89,9 @@ describe('proof of human: drawn reviewers', () => {
     const panelId = panelIdOf(nodes[0], net.id('newcomer'));
     waitForDraw(nodes);
     const before = seatedNames(net, nodes[0], panelId);
-    // Two seated reviewers score; the third does nothing for over an hour.
+    // Two seated reviewers score; the third does nothing for over an hour (and the seat's grace after it).
     commitHuman(nodes, { panel: before.slice(0, 2).map((m) => net.score(nodes[0], m, panelId, 85)) });
-    advanceHuman(nodes, 1, 3700);
+    advanceHuman(nodes, 1, 3600 + SEAT_GRACE_SEC + 100);
     const seats = seatsOf(nodes[0], panelId);
     const missed = seats.filter((s) => s.status === 'missed');
     assert.equal(missed.length, 1);

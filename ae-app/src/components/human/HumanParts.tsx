@@ -10,7 +10,7 @@ import { flagKindText } from '../../lib/human';
 import {
   CHECK_KIND_TEXT,
   FLAG_STATUS_TEXT,
-  SEAT_STATUS_TEXT,
+  seatText,
   dayText,
   pausedIds,
   whenText,
@@ -64,9 +64,10 @@ function checkStateText(c: Check): string {
   return 'Finished';
 }
 
-/** One check of a flag (a re-check, or one side of a pair check), with every drawn miner by full account number. */
+/** One check of a flag (a re-check or a pair check), with every drawn miner by full account number. */
 export function CheckCard({ check }: { check: Check }) {
-  const seated = check.seats.filter((s) => s.status !== 'waiting' && s.status !== 'released');
+  // Every miner who sat; on a pair check also those released after meeting only one account, or nobody.
+  const seated = check.seats.filter((s) => s.seatedAt !== null && (s.status !== 'released' || check.draw.kind === 'pair'));
   const alternates = check.seats.filter((s) => s.status === 'waiting');
   return (
     <div className="bg-navy-dark/60 rounded-lg p-3 space-y-2">
@@ -75,8 +76,8 @@ export function CheckCard({ check }: { check: Check }) {
         <span className="text-[11px] text-gray-400">{checkStateText(check)}</span>
       </div>
       <div>
-        <p className="text-[11px] text-gray-500">{check.draw.kind === 'pair' ? 'This side is for' : 'Checks'}</p>
-        <AccountName id={check.draw.accountId} />
+        <p className="text-[11px] text-gray-500">{check.draw.kind === 'pair' ? 'Meets both accounts' : 'Checks'}</p>
+        {(check.draw.kind === 'pair' ? check.people : [check.draw.accountId]).map((id) => <AccountName key={id} id={id} />)}
       </div>
       {check.draw.drawnAt !== null && <p className="text-xs text-gray-400">Miners picked {whenText(check.draw.drawnAt)}</p>}
       {seated.length > 0 && (
@@ -87,7 +88,7 @@ export function CheckCard({ check }: { check: Check }) {
               <li key={`${s.subject}-${s.seat}`} className="border-l-2 border-navy-light pl-2">
                 <AccountName id={s.accountId} />
                 <p className="text-[11px] text-gray-400">
-                  {SEAT_STATUS_TEXT[s.status]}
+                  {seatText(check, s)}
                   {s.status === 'seated' && s.deadline !== null ? `, by ${whenText(s.deadline)}` : ''}
                 </p>
               </li>

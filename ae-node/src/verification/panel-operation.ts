@@ -557,7 +557,8 @@ function panelLaneRuleProblem(db: DatabaseSync, op: PanelOperation, atSec: numbe
   const miner = getMinerByAccount(db, op.accountId);
   if (!miner) return 'signer is not an active miner';
   // A review the chain draws reviewers for takes scores from its seated reviewers only.
-  if (getDraw(db, op.panelId) && !liveSeat(db, op.panelId, op.accountId, atSec)) {
+  // Signed by the seat's deadline, landing within its grace (human/seats.ts SEAT_GRACE_SEC).
+  if (getDraw(db, op.panelId) && !liveSeat(db, op.panelId, op.accountId, atSec, op.timestamp)) {
     return 'only a reviewer the chain drew, while their seat is open, can score this review';
   }
   // One score per miner per panel: a miner cannot inflate the review count

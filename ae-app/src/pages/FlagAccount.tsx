@@ -113,7 +113,7 @@ export function FlagAccount() {
             you get it back, and you may earn a finder&apos;s share on top.
           </p>
           {kind === 'pair' && (
-            <p className="text-xs text-gray-300">Both accounts need a passing score. The newer one is paused first. Either one can ask for a pair check: an account that comes is free, one that does not come is paused, and two that come but not at the same moment are both paused.</p>
+            <p className="text-xs text-gray-300">Both accounts need a passing score. The newer one is paused first. Either one can ask for a pair check: drawn miners meet both accounts and say whether they are one person or two, and an account that stays away from them while the other one comes is paused.</p>
           )}
           {earned !== null && <p className="text-xs text-gray-400">Your earned points now: {displayPoints(earned)}</p>}
           {short && <p className="text-xs text-red-400">You need at least {displayPoints(deposit!)} earned points to flag an account.</p>}

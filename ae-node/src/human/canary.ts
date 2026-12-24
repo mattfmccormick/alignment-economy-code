@@ -5,8 +5,8 @@
 // seal (canary_reveal), signed by the test accounts too, so a maker can only
 // use accounts it controls. The chain then grades every check given to the
 // test after the seal: a score below the pass mark on a fake applicant passes,
-// at or above it on a real one passes; on a same-person pair, a meeting passes
-// unless the pair check cleared them as two people. The test accounts close.
+// at or above it on a real one passes; on a same-person pair (two accounts of
+// one maker), an answer of "one person" passes. The test accounts close.
 //
 // A maker has one sealed test at a time, opened within CANARY_REVEAL_DAYS or
 // it expires (kept on chain, so a maker who seals and never opens shows). With
@@ -98,18 +98,18 @@ export function applyCanaryReveal(db: DatabaseSync, op: CanaryReveal, ts: number
   );
   if (op.kind === 'pair') {
     const [a, b] = op.subjectId < op.otherId! ? [op.subjectId, op.otherId!] : [op.otherId!, op.subjectId];
-    const clearance = db.prepare('SELECT cleared_at FROM pair_clearances WHERE a_id = ? AND b_id = ?').get(a, b) as { cleared_at: number } | undefined;
-    const cleared = clearance !== undefined && Number(clearance.cleared_at) >= since;
-    const meetings = db
+    // Every answer a drawn miner gave on a pair check of these two, asked
+    // for after the seal: "one person" is right.
+    const answers = db
       .prepare(
-        `SELECT mt.id, mt.miner_account_id FROM meetings mt JOIN review_draws d ON d.subject = mt.subject
+        `SELECT s.subject, s.account_id, s.verdict FROM review_seats s JOIN review_draws d ON d.subject = s.subject
            JOIN flags f ON f.id = d.flag_id
-          WHERE d.kind = 'pair' AND d.opened_at >= ?
+          WHERE d.kind = 'pair' AND d.opened_at >= ? AND s.verdict IS NOT NULL
             AND ((f.target_id = ? AND f.other_id = ?) OR (f.target_id = ? AND f.other_id = ?))
-          ORDER BY mt.id`,
+          ORDER BY s.subject, s.seat`,
       )
-      .all(since, a, b, b, a) as Array<{ id: string; miner_account_id: string }>;
-    for (const m of meetings) grade.run(op.canaryId, m.id, m.miner_account_id, cleared ? 0 : 1, ts, height);
+      .all(since, a, b, b, a) as Array<{ subject: string; account_id: string; verdict: string }>;
+    for (const r of answers) grade.run(op.canaryId, `${r.subject}:${r.account_id}`, r.account_id, r.verdict === 'one' ? 1 : 0, ts, height);
   } else {
     const mark = getNumberParam(db, 'flag.pass_mark');
     const reviews = db

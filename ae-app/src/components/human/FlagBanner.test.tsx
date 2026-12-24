@@ -62,7 +62,7 @@ describe('the flag notice on the home screen', () => {
     show();
     expect(await screen.findByRole('button', { name: 'Ask for a pair check' })).toBeTruthy();
     expect(screen.getByText(other.accountId)).toBeTruthy();
-    expect(screen.getByText(/within 60 seconds of each other/)).toBeTruthy();
+    expect(screen.getByText(/Within 72 hours each of them meets both\s+accounts in person/)).toBeTruthy();
   });
 
   it('after a failed re-check says when it can ask again, with no button until then', async () => {

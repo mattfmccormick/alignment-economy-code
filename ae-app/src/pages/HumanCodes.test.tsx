@@ -25,7 +25,9 @@ const miner = testParty(61);
 const person = testParty(62);
 const older = testParty(63);
 const stranger = testParty(64);
-const SUBJECT = `pair:${'c'.repeat(40)}:${person.accountId}`;
+const SUBJECT = 'c'.repeat(40);
+/** The pair check's newer account: this wallet holds the older one, which the check names second. */
+const NEWER = 'd'.repeat(40);
 const now = () => Math.floor(Date.now() / 1000);
 
 const wallet = vi.hoisted(() => ({ current: null as null | { accountId: string; publicKey: string; privateKey: string } }));
@@ -62,8 +64,9 @@ beforeEach(() => {
       : { success: false, data: {} as never, error: { code: 'NOT_FOUND', message: 'Account not found' } });
   mockApi.getCheck.mockResolvedValue({
     success: true,
-    data: testCheck(SUBJECT, 'pair', person.accountId, {
-      seats: [{ subject: SUBJECT, seat: 0, accountId: miner.accountId, minerId: 'm-1', status: 'seated', seatedAt: now() - 60, deadline: now() + 3600, closedAt: null }],
+    data: testCheck(SUBJECT, 'pair', NEWER, {
+      people: [NEWER, person.accountId],
+      seats: [{ subject: SUBJECT, seat: 0, accountId: miner.accountId, minerId: 'm-1', status: 'seated', seatedAt: now() - 60, deadline: now() + 3600, closedAt: null, verdict: null }],
     }),
   });
 });
@@ -84,7 +87,7 @@ describe('Confirm a meeting', () => {
     paste('Or paste the code', meetingCode());
     expect(await screen.findByText(miner.accountId)).toBeTruthy();
     expect(screen.getByText('Pair check of this account')).toBeTruthy();
-    expect(screen.getByText(/must sign within 60 seconds/)).toBeTruthy();
+    expect(screen.getByText(/Each miner drawn meets both accounts/)).toBeTruthy();
     expect(mockApi.sendHumanOperation).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Confirm we met' }));
     await waitFor(() => expect(mockApi.sendHumanOperation).toHaveBeenCalledTimes(1));
@@ -93,6 +96,21 @@ describe('Confirm a meeting', () => {
     expect(verifyHumanBytes(op, op.signature, miner.publicKey, TEST_DOMAIN)).toBe(true);
     expect(verifyHumanBytes(op, op.personSignature, person.publicKey, TEST_DOMAIN)).toBe(true);
     expect(await screen.findByText(/The meeting counts once the next block carries it/)).toBeTruthy();
+  });
+
+  it('refuses a second code from a miner who already met this account on the check', async () => {
+    mockApi.getCheck.mockResolvedValue({
+      success: true,
+      data: testCheck(SUBJECT, 'pair', NEWER, {
+        people: [NEWER, person.accountId],
+        seats: [{ subject: SUBJECT, seat: 0, accountId: miner.accountId, minerId: 'm-1', status: 'seated', seatedAt: now() - 60, deadline: now() + 3600, closedAt: null, verdict: null }],
+        meetings: [{ id: 'm'.repeat(40), subject: SUBJECT, minerAccountId: miner.accountId, personId: person.accountId, metAt: now() - 30, height: 120 }],
+      }),
+    });
+    render(<MemoryRouter><ConfirmMeeting /></MemoryRouter>);
+    paste('Or paste the code', meetingCode());
+    expect(await screen.findByText(/already has a meeting with you/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Confirm we met' })).toBeNull();
   });
 
   it('refuses a code for another account and sends nothing', async () => {

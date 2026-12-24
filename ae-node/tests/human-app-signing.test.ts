@@ -14,8 +14,8 @@ import { commitHuman, makeHumanNetwork, openHumanNode, seatedNames, switchToHuma
 import { humanCanonical, humanOpId, humanSignatureProblem, type HumanOperation, type UnsignedHumanOperation } from '../src/human/operations.js';
 import { admitHumanOperation } from '../src/human/queue.js';
 import { getFlag, listFlags, pausingFlag } from '../src/human/flags.js';
-import { pairDraws } from '../src/human/seats.js';
 import { leakReport } from '../src/human/same-owner.js';
+import { getDraw } from '../src/human/seats.js';
 import { chainDomain } from '../src/core/chain-domain.js';
 import { getLatestBlock } from '../src/core/block.js';
 import * as walletOps from '../../ae-app/src/lib/human-ops.js';
@@ -55,7 +55,8 @@ describe('proof-of-human operations signed by the apps', () => {
       { type: 'flag_open', accountId: a, targetId: b, otherId: c, evidenceHash: 'f'.repeat(64), timestamp: 1_790_000_001 },
       { type: 'flag_withdraw', accountId: a, flagId: c, timestamp: 1_790_000_002 },
       { type: 'recheck_request', accountId: b, flagId: c, timestamp: 1_790_000_003 },
-      { type: 'meeting_attest', accountId: a, subject: `pair:${c}:${b}`, personId: b, timestamp: 1_790_000_004 },
+      { type: 'meeting_attest', accountId: a, subject: c, personId: b, timestamp: 1_790_000_004 },
+      { type: 'pair_verdict', accountId: a, subject: c, verdict: 'two', timestamp: 1_790_000_006 },
       { type: 'same_owner_proof', accountId: a, olderId: a, newerId: b, timestamp: 1_790_000_005 },
     ];
     for (const op of samples) {
@@ -99,7 +100,7 @@ describe('proof-of-human operations signed by the apps', () => {
     assert.equal(draw.subject, walletOps.humanOpId(ask, domain, 'human.recheck.v1'));
   });
 
-  it('a pair check: each miner signs a meeting code, each person checks and countersigns it, and the pair clears as two people', () => {
+  it('a pair check: each drawn miner signs a meeting code with each account, each person checks and countersigns it, then the miners answer and the pair clears as two people', () => {
     const net = makeHumanNetwork({ miners: 6, people: { first: {}, second: {} } });
     const db = openHumanNode(net);
     db.prepare('UPDATE accounts SET created_at = created_at + 100 WHERE id = ?').run(net.id('second'));
@@ -113,31 +114,35 @@ describe('proof-of-human operations signed by the apps', () => {
     nodeTakes(db, ask);
     commitHuman([db], { human: [ask] });
     waitForDraw([db]);
-    const checkId = walletOps.humanOpId(ask, domain, 'human.paircheck.v1');
-    const draws = pairDraws(db, checkId);
-    assert.equal(draws.length, 2, 'the app can name the pair check from the request');
+    const subject = walletOps.humanOpId(ask, domain, 'human.paircheck.v1');
+    assert.ok(getDraw(db, subject), 'the app can name the pair check from the request');
 
-    const t = nextTs(db);
-    const meetings = draws.map((d, i) => {
-      const [miner] = seatedNames(net, db, d.subject);
-      const minerSide = minerOps.signMeeting({ accountId: net.id(miner), subject: d.subject, personId: d.accountId, timestamp: t - 20 + i * 30 }, net.person(miner).privateKey, domain);
-      const code = minerOps.encodeMeetingCode(minerSide, domain);
-      // The code crosses to the person's phone as QR parts, out of order.
-      const collector = new walletOps.CodePartCollector([walletOps.MEETING_CODE_PREFIX]);
-      const parts = minerOps.codeParts(code).reverse();
-      let got: walletOps.PartProgress = { kind: 'other', text: '' };
-      for (const p of parts) got = collector.add(p);
-      assert.equal(got.kind, 'code');
-      const read = walletOps.decodeMeetingCode(got.kind === 'code' ? got.code : '');
-      assert.ok(read.ok);
-      assert.ok(walletOps.sameDomain(read.code.domain, domain));
-      const person = [...net.people.values()].find((p) => p.accountId === d.accountId)!;
-      assert.ok(walletOps.verifyHumanBytes(read.code.op, read.code.op.signature, net.person(miner).publicKey, domain), 'the wallet checks the miner signed it');
-      const signed = walletOps.countersignMeeting(read.code.op, person.privateKey, domain);
-      nodeTakes(db, signed);
-      return signed;
+    const [m1, m2] = seatedNames(net, db, subject);
+    for (const miner of [m1, m2]) {
+      const meetings = ['second', 'first'].map((name, i) => {
+        const minerSide = minerOps.signMeeting({ accountId: net.id(miner), subject, personId: net.id(name), timestamp: nextTs(db) - 20 + i }, net.person(miner).privateKey, domain);
+        const code = minerOps.encodeMeetingCode(minerSide, domain);
+        // The code crosses to the person's phone as QR parts, out of order.
+        const collector = new walletOps.CodePartCollector([walletOps.MEETING_CODE_PREFIX]);
+        let got: walletOps.PartProgress = { kind: 'other', text: '' };
+        for (const p of minerOps.codeParts(code).reverse()) got = collector.add(p);
+        assert.equal(got.kind, 'code');
+        const read = walletOps.decodeMeetingCode(got.kind === 'code' ? got.code : '');
+        assert.ok(read.ok);
+        assert.ok(walletOps.sameDomain(read.code.domain, domain));
+        assert.ok(walletOps.verifyHumanBytes(read.code.op, read.code.op.signature, net.person(miner).publicKey, domain), 'the wallet checks the miner signed it');
+        const signed = walletOps.countersignMeeting(read.code.op, net.person(name).privateKey, domain);
+        nodeTakes(db, signed);
+        return signed;
+      });
+      commitHuman([db], { human: meetings });
+    }
+    const answers = [m1, m2].map((miner) => {
+      const op = minerOps.signHumanOp<minerOps.PairVerdictOp>({ type: 'pair_verdict', accountId: net.id(miner), subject, verdict: 'two', timestamp: nextTs(db) }, net.person(miner).privateKey, domain);
+      nodeTakes(db, op);
+      return op;
     });
-    commitHuman([db], { human: meetings });
+    commitHuman([db], { human: answers });
     assert.equal(getFlag(db, f.id)?.status, 'passed');
     assert.equal(pausingFlag(db, net.id('second')), null);
   });
@@ -153,17 +158,16 @@ describe('proof-of-human operations signed by the apps', () => {
     const ask = walletOps.signHumanOp<walletOps.RecheckRequestOp>({ type: 'recheck_request', accountId: net.id('second'), flagId: f.id, timestamp: nextTs(db) }, net.person('second').privateKey, domain);
     commitHuman([db], { human: [ask] });
     waitForDraw([db]);
-    const [d] = pairDraws(db, walletOps.humanOpId(ask, domain, 'human.paircheck.v1'));
-    const [miner] = seatedNames(net, db, d.subject);
-    const minerSide = minerOps.signMeeting({ accountId: net.id(miner), subject: d.subject, personId: d.accountId, timestamp: nextTs(db) }, net.person(miner).privateKey, domain);
+    const subject = walletOps.humanOpId(ask, domain, 'human.paircheck.v1');
+    const [miner] = seatedNames(net, db, subject);
+    const minerSide = minerOps.signMeeting({ accountId: net.id(miner), subject, personId: net.id('second'), timestamp: nextTs(db) }, net.person(miner).privateKey, domain);
 
-    const otherPerson = d.accountId === net.id('first') ? 'second' : 'first';
-    const changed = { ...minerSide, personId: net.id(otherPerson) };
+    const changed = { ...minerSide, personId: net.id('first') };
     assert.equal(walletOps.verifyHumanBytes(changed, changed.signature, net.person(miner).publicKey, domain), false, 'the wallet sees the change');
-    const changedSigned = walletOps.countersignMeeting(changed, net.person(otherPerson).privateKey, domain);
+    const changedSigned = walletOps.countersignMeeting(changed, net.person('first').privateKey, domain);
     assert.match(humanSignatureProblem(changedSigned, domain, keyOf(db)) ?? '', /does not verify/);
 
-    const wrongKey = walletOps.countersignMeeting(minerSide, net.person(otherPerson).privateKey, domain);
+    const wrongKey = walletOps.countersignMeeting(minerSide, net.person('first').privateKey, domain);
     assert.match(humanSignatureProblem(wrongKey, domain, keyOf(db)) ?? '', /does not verify/);
     const refused = admitHumanOperation(db, wrongKey, wrongKey.timestamp);
     assert.equal(refused.ok, false);

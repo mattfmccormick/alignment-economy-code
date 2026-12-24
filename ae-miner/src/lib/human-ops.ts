@@ -1,8 +1,8 @@
 // Proof-of-human operations, built and signed on this device (rules
 // 2026-12-23.1, docs/proof-of-human-plan.md, ae-node/src/human/).
 //
-// Flags, re-check requests, meetings and two-key proofs are each an operation
-// the person signs here with their own key. The node only checks and queues it
+// Flags, re-check requests, meetings, pair-check answers and two-key proofs are
+// each an operation the person signs here with their own key. The node only checks and queues it
 // (POST /human/operations, no login: the signatures are the authority), and it
 // counts once a block carries it. The bytes signed must match ae-node's
 // humanCanonical exactly (ae-node/src/human/operations.ts), behind the chain
@@ -68,12 +68,25 @@ export interface MeetingAttestOp {
   type: 'meeting_attest';
   /** The miner. */
   accountId: string;
-  /** A review's id, or a pair check's `pair:<check id>:<account>`. */
+  /** The review's or pair check's id. */
   subject: string;
+  /** The person met (on a pair check, either account the flag names). */
   personId: string;
   timestamp: number;
   signature: string;
   personSignature: string;
+}
+
+/** A drawn miner who met both accounts of a pair check says whether they are one person or two. */
+export interface PairVerdictOp {
+  type: 'pair_verdict';
+  /** The miner. */
+  accountId: string;
+  /** The pair check's id. */
+  subject: string;
+  verdict: 'one' | 'two';
+  timestamp: number;
+  signature: string;
 }
 
 /** Both accounts sign one message: they have one owner. The newer one closes for good. */
@@ -89,7 +102,7 @@ export interface SameOwnerProofOp {
   newerSignature: string;
 }
 
-export type HumanOp = FlagOpenOp | FlagWithdrawOp | RecheckRequestOp | MeetingAttestOp | SameOwnerProofOp;
+export type HumanOp = FlagOpenOp | FlagWithdrawOp | RecheckRequestOp | MeetingAttestOp | PairVerdictOp | SameOwnerProofOp;
 type Signatures = 'signature' | 'personSignature' | 'olderSignature' | 'newerSignature';
 export type UnsignedHumanOp = HumanOp extends infer O ? (O extends HumanOp ? Omit<O, Signatures & keyof O> : never) : never;
 
@@ -115,6 +128,8 @@ export function humanCanonical(op: UnsignedHumanOp | HumanOp): string {
       return JSON.stringify([op.type, op.accountId, op.flagId, op.timestamp]);
     case 'meeting_attest':
       return JSON.stringify([op.type, op.accountId, op.subject, op.personId, op.timestamp]);
+    case 'pair_verdict':
+      return JSON.stringify([op.type, op.accountId, op.subject, op.verdict, op.timestamp]);
     case 'same_owner_proof':
       return JSON.stringify([op.type, op.accountId, op.olderId, op.newerId, op.timestamp]);
   }
@@ -145,8 +160,8 @@ export function verifyHumanBytes(op: UnsignedHumanOp | HumanOp, signatureHex: st
   }
 }
 
-/** Sign an op that only its accountId signs (a flag, taking one back, asking for a re-check). */
-export function signHumanOp<T extends FlagOpenOp | FlagWithdrawOp | RecheckRequestOp>(op: Omit<T, 'signature'>, privateKeyHex: string, domain: ChainDomain): T {
+/** Sign an op that only its accountId signs (a flag, taking one back, asking for a re-check, a pair-check answer). */
+export function signHumanOp<T extends FlagOpenOp | FlagWithdrawOp | RecheckRequestOp | PairVerdictOp>(op: Omit<T, 'signature'>, privateKeyHex: string, domain: ChainDomain): T {
   return { ...op, signature: signHumanBytes(op as UnsignedHumanOp, privateKeyHex, domain) } as T;
 }
 
@@ -274,7 +289,7 @@ function decode(text: string, prefix: string, what: string): Decoded {
   }
 }
 
-const SUBJECT = /^(?:[0-9a-f]{40}|pair:[0-9a-f]{40}:[0-9a-f]{40})$/;
+const SUBJECT = /^[0-9a-f]{40}$/;
 const isTime = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
 const isNetwork = (f: Record<string, unknown>) => typeof f.networkId === 'string' && f.networkId.length > 0 && typeof f.genesisHash === 'string' && f.genesisHash.length > 0;
 
@@ -432,7 +447,8 @@ export interface HumanSettings {
   respondDays: number;
   retryWaitDays: number;
   passMark: number;
-  sameMomentSeconds: number;
+  /** Hours a drawn miner has on a pair check to meet both accounts and answer. */
+  pairCheckHours: number;
   pairClearDays: number;
   reviewSeatHours: number;
   recheckSeatHours: number;
@@ -466,8 +482,8 @@ export interface Flag {
   otherId: string | null;
   /**
    * Whom the flag pauses while open or failed. A pair flag starts with the
-   * newer; a pair check that does not pass frees whoever came and pauses an
-   * account that did not, or both if both came but not at the same moment.
+   * newer; a pair check that ends without an answer frees an account that
+   * came to the miners and pauses one that stayed away.
    */
   targetPaused: boolean;
   otherPaused: boolean;
@@ -513,6 +529,8 @@ export interface CheckSeat {
   seatedAt: number | null;
   deadline: number | null;
   closedAt: number | null;
+  /** A pair check's answer from this seat: one person or two. */
+  verdict: 'one' | 'two' | null;
 }
 
 export interface CheckMeeting {
@@ -526,6 +544,8 @@ export interface CheckMeeting {
 
 export interface Check {
   draw: CheckDraw;
+  /** The accounts the check meets: the person reviewed, or both accounts of a pair check (the newer first). */
+  people: string[];
   seats: CheckSeat[];
   meetings: CheckMeeting[];
 }
@@ -538,7 +558,10 @@ export interface FlagDetail {
 /** A seat this miner holds now, with what it is for. */
 export interface MySeat extends CheckSeat {
   kind: CheckKind;
+  /** The person to review or meet (on a pair check, the newer account). */
   personId: string;
+  /** On a pair check, the other (older) account, also to meet; else null. */
+  otherId: string | null;
   flagId: string | null;
 }
 
@@ -597,13 +620,15 @@ export function flagStatusMeaning(f: Pick<Flag, 'status' | 'kind'>): string {
   switch (f.status) {
     case 'open':
       return f.kind === 'pair'
-        ? 'The paused account stays paused until a pair check passes, or until it comes to one the other account misses.'
+        ? 'The paused account stays paused until a pair check finds two people, or until it comes to one the other account stays away from.'
         : 'Daily points are paused until a re-check passes.';
     case 'passed':
-      return f.kind === 'pair' ? 'A pair check found two people. The pause lifted and the deposit went to the flagged account.' : 'A re-check passed. The pause lifted and the deposit went to the flagged account.';
+      return f.kind === 'pair'
+        ? 'The miners who met both accounts found two people. The pause lifted and the deposit went to the flagged account.'
+        : 'A re-check passed. The pause lifted and the deposit went to the flagged account.';
     case 'failed':
       return f.kind === 'pair'
-        ? 'No pair check passed in time. The paused account stays paused until a later one passes, or until it comes to one the other misses. The flagger got the deposit back.'
+        ? 'The miners found one person, or no pair check found two in time. The paused account stays paused until a later check finds two people, or until it comes to one the other stays away from. The flagger got the deposit back.'
         : 'No re-check passed in time. Daily points stay paused until a later re-check passes. The flagger got the deposit back.';
     case 'cleared':
       return 'It failed at first, then a later re-check passed. The pause lifted.';
@@ -625,6 +650,19 @@ export const SEAT_STATUS_TEXT: Record<CheckSeat['status'], string> = {
   missed: 'Missed the deadline',
   released: 'Not needed',
 };
+
+/** What a drawn miner did on a check, in a few words: on a pair check, its answer or whom it met. */
+export function seatText(check: Pick<Check, 'draw' | 'meetings'>, s: CheckSeat): string {
+  if (check.draw.kind === 'pair') {
+    if (s.verdict) return s.verdict === 'two' ? 'Answered: two different people' : 'Answered: the same person';
+    if (s.status === 'released' && s.seatedAt !== null) {
+      const met = new Set(check.meetings.filter((m) => m.minerAccountId === s.accountId).map((m) => m.personId)).size;
+      if (met === 1) return 'Met only one of the two';
+      if (met === 0) return 'Nobody met';
+    }
+  }
+  return SEAT_STATUS_TEXT[s.status];
+}
 
 /** "Thu, Jan 7, 2027, 3:05 PM" */
 export function whenText(sec: number): string {

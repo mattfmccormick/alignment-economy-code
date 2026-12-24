@@ -26,7 +26,7 @@ import { TEST_DOMAIN, TEST_SETTINGS, testFlag, testParty } from './human-test-fi
 
 const miner = testParty(21);
 const person = testParty(22);
-const subject = `pair:${'c'.repeat(40)}:${person.accountId}`;
+const subject = 'c'.repeat(40);
 
 describe('meeting codes', () => {
   it('survive the trip as text and as QR parts in any order, and the countersignature verifies', () => {

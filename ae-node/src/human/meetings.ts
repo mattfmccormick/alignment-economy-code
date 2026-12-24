@@ -1,42 +1,48 @@
 // Meetings (rules 2026-12-23.1): a drawn miner and the person it met both sign.
 //
 // On a review it is evidence only (the "met in person" mark of package 4): the
-// score is what counts. On a pair check it is the check: each of the two
-// accounts meets a different drawn miner, and when the two miners signed their
-// meetings within flag.same_moment_seconds of each other (a minute), one person
-// could not have been at both, so the pair is two people.
+// score is what counts. On a pair check each drawn miner meets both accounts
+// the flag names, one meeting each, at any time in its seat; then it says
+// whether they are one person or two (human/pair-check.ts). Meeting both is
+// what lets it answer, so neither account can stop the check by picking a
+// moment: an account that stays away only shows that it stayed away.
 //
-// The time that counts is the one each miner signed (met_at), not the block a
-// meeting lands in: the person countersigns too and could hold one meeting back
-// to send both together. An honest miner signs the moment it meets; a signed
-// meeting must land within 10 minutes (operations.ts MEETING_MAX_AGE_SEC), so
-// neither a held-back meeting nor a backdated one stretches the minute far.
-//
-// One meeting per seat: on a pair check the meeting is the seat's work and
-// closes it (done); on a review the miner's score closes it, and a second
-// meeting by the same miner adds nothing. A pair check is over once neither
-// side has a seat left to act: both met at the same moment (it passes), or not
-// (flags.ts finishPairCheck says who came and moves the pause).
+// One meeting per seat and person: on a review the miner's score closes the
+// seat, and a second meeting adds nothing; on a pair check the answer does.
 
 import type { DatabaseSync } from 'node:sqlite';
-import { getNumberParam } from '../config/params.js';
 import { getAccount } from '../core/account.js';
 import { chainDomain } from '../core/chain-domain.js';
 import { humanRulesActive } from './rules.js';
 import { humanOpId, type MeetingAttest } from './operations.js';
-import { getDraw, liveSeat, pairCheckOf, pairDraws, seatDone } from './seats.js';
-import { finishPairCheck, pairCheckOver, pairCheckPassed } from './flags.js';
+import { getDraw, liveSeat } from './seats.js';
+
+/** The accounts a check meets: the person reviewed, or both accounts a same-person flag names (the newer first). */
+export function checkPeople(db: DatabaseSync, subject: string): string[] {
+  const draw = getDraw(db, subject);
+  if (!draw) return [];
+  if (draw.kind !== 'pair' || draw.flagId === null) return [draw.accountId];
+  const f = db.prepare('SELECT target_id, other_id FROM flags WHERE id = ?').get(draw.flagId) as { target_id: string; other_id: string | null } | undefined;
+  return f && f.other_id !== null ? [f.target_id, f.other_id] : [draw.accountId];
+}
+
+/** The people `minerAccountId` has met on `subject`. */
+export function metBy(db: DatabaseSync, subject: string, minerAccountId: string): Set<string> {
+  return new Set(
+    (db.prepare('SELECT person_id FROM meetings WHERE subject = ? AND miner_account_id = ?').all(subject, minerAccountId) as Array<{ person_id: string }>).map(
+      (r) => r.person_id,
+    ),
+  );
+}
 
 export function meetingProblem(db: DatabaseSync, op: MeetingAttest, atSec: number): string | null {
   if (!humanRulesActive(db)) return 'meetings start with the proof-of-human rules';
   const draw = getDraw(db, op.subject);
   if (!draw || draw.status !== 'open') return 'this check is not open';
-  if (draw.accountId !== op.personId) return 'the person met is not the one this check is for';
+  if (!checkPeople(db, op.subject).includes(op.personId)) return 'the person met is not one this check is for';
   if (!getAccount(db, op.personId)?.isActive) return 'the person met has no open account';
-  if (!liveSeat(db, op.subject, op.accountId, atSec)) return 'you do not hold a seat on this check right now';
-  if (db.prepare('SELECT 1 FROM meetings WHERE subject = ? AND miner_account_id = ? LIMIT 1').get(op.subject, op.accountId)) {
-    return 'you already recorded a meeting on this check';
-  }
+  if (!liveSeat(db, op.subject, op.accountId, atSec, op.timestamp)) return 'you do not hold a seat on this check right now';
+  if (metBy(db, op.subject, op.accountId).has(op.personId)) return 'you already recorded a meeting with this person on this check';
   return null;
 }
 
@@ -52,17 +58,5 @@ export function applyMeeting(db: DatabaseSync, op: MeetingAttest, ts: number, he
     op.timestamp,
     height,
   );
-  const draw = getDraw(db, op.subject)!;
-  if (draw.kind !== 'pair') return true;
-  seatDone(db, op.subject, op.accountId, ts, height);
-  const checkId = pairCheckOf(op.subject)!;
-  const other = pairDraws(db, checkId).find((d) => d.subject !== op.subject);
-  if (!other || other.status !== 'open') return true;
-  const window = Math.round(getNumberParam(db, 'flag.same_moment_seconds'));
-  const together = db
-    .prepare('SELECT 1 FROM meetings WHERE subject = ? AND met_at BETWEEN ? AND ? LIMIT 1')
-    .get(other.subject, op.timestamp - window, op.timestamp + window);
-  if (together) pairCheckPassed(db, checkId, ts, height);
-  else if (pairCheckOver(db, checkId)) finishPairCheck(db, checkId, ts);
   return true;
 }

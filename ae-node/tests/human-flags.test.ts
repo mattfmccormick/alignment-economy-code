@@ -1,5 +1,5 @@
-// Proof of human, part 2: flags, re-checks and pair checks replace the court
-// (human/flags.ts, human/meetings.ts, rules 2026-12-23.1).
+// Proof of human, part 2: flags and re-checks replace the court (human/flags.ts,
+// rules 2026-12-23.1). Pair checks: human-pair-check.test.ts.
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -18,8 +18,7 @@ import {
   type HumanNetwork,
 } from './helpers/human-chain.js';
 import { getFlag, listFlags, pausingFlag, type FlagRow } from '../src/human/flags.js';
-import { pairDraws } from '../src/human/seats.js';
-import type { FlagOpen, FlagWithdraw, MeetingAttest, RecheckRequest } from '../src/human/operations.js';
+import type { FlagOpen, FlagWithdraw, RecheckRequest } from '../src/human/operations.js';
 import { PRECISION } from '../src/core/constants.js';
 import { getLatestBlock } from '../src/core/block.js';
 import { chainDomain } from '../src/core/chain-domain.js';
@@ -214,71 +213,6 @@ describe('proof of human: a flag on one account', () => {
     ) as CourtOperation;
     commitHuman(nodes, { court: [file] });
     assert.equal((nodes[0].prepare('SELECT COUNT(*) AS c FROM court_cases').get() as { c: number }).c, 0);
-  });
-});
-
-describe('proof of human: a same-person flag and its pair check', () => {
-  function pairSetup() {
-    const net = makeHumanNetwork({ miners: 6, people: { first: {}, second: {} } });
-    const nodes = [openHumanNode(net), openHumanNode(net)];
-    // The second account is the newer one.
-    for (const db of nodes) db.prepare('UPDATE accounts SET created_at = created_at + 100 WHERE id = ?').run(net.id('second'));
-    switchToHumanRules(nodes);
-    commitHuman(nodes, { human: [flagOp(net, nodes[0], 'miner-1', 'first', 'second')] });
-    const f = onlyFlag(nodes[0]);
-    commitHuman(nodes, { human: [recheck(net, nodes[0], 'first', f.id)] });
-    waitForDraw(nodes);
-    const draws = pairDraws(nodes[0], nodes[0].prepare("SELECT substr(subject, 6, 40) AS c FROM review_draws WHERE kind = 'pair' LIMIT 1").get()!.c as string);
-    return { net, nodes, f, draws };
-  }
-
-  function meet(net: HumanNetwork, db: DatabaseSync, miner: string, subject: string, person: string, timestamp: number): MeetingAttest {
-    const op = net.sign<MeetingAttest>(db, miner, { type: 'meeting_attest', subject, personId: net.id(person), personSignature: '', timestamp } as never);
-    return { ...op, personSignature: net.cosign(db, person, op) };
-  }
-
-  it('pauses only the newer account; each account meets a different drawn miner; meetings signed a minute apart clear the pair as two people', () => {
-    const { net, nodes, f, draws } = pairSetup();
-    assert.equal(f.targetId, net.id('second'));
-    assert.equal(f.otherId, net.id('first'));
-    assert.ok(pausingFlag(nodes[0], net.id('second')));
-    assert.equal(pausingFlag(nodes[0], net.id('first')), null);
-    assert.equal(draws.length, 2);
-    const [a, b] = draws.map((d) => seatedNames(net, nodes[0], d.subject));
-    assert.equal(a.length, 1);
-    assert.equal(b.length, 1);
-    assert.notEqual(a[0], b[0], 'no miner sits on both sides');
-
-    const t = getLatestBlock(nodes[0])!.timestamp + 10;
-    commitHuman(nodes, { human: [meet(net, nodes[0], a[0], draws[0].subject, 'second', t - 30)] });
-    commitHuman(nodes, { human: [meet(net, nodes[0], b[0], draws[1].subject, 'first', t + 20)] });
-    assert.equal(getFlag(nodes[1], f.id)!.status, 'passed');
-    assert.equal(pausingFlag(nodes[0], net.id('second')), null);
-    const cleared = nodes[0].prepare('SELECT COUNT(*) AS c FROM pair_clearances').get() as { c: number };
-    assert.equal(cleared.c, 1);
-    commitHuman(nodes, { human: [flagOp(net, nodes[0], 'miner-2', 'first', 'second', 'again')] });
-    assert.equal(listFlags(nodes[0]).length, 1, 'a cleared pair cannot be flagged as one again for now');
-  });
-
-  it('meetings signed two minutes apart do not clear the pair, even when they land in the same block', () => {
-    const { net, nodes, f, draws } = pairSetup();
-    const [a, b] = draws.map((d) => seatedNames(net, nodes[0], d.subject));
-    const t = getLatestBlock(nodes[0])!.timestamp + 10;
-    commitHuman(nodes, { human: [meet(net, nodes[0], a[0], draws[0].subject, 'second', t - 120), meet(net, nodes[0], b[0], draws[1].subject, 'first', t)] });
-    assert.equal((nodes[0].prepare('SELECT COUNT(*) AS c FROM meetings').get() as { c: number }).c, 2, 'both meetings landed');
-    assert.equal(getFlag(nodes[0], f.id)!.status, 'open');
-    assert.ok(pausingFlag(nodes[0], net.id('second')));
-  });
-
-  it('refuses a meeting the person did not countersign, and one by a miner who holds no seat', () => {
-    const { net, nodes, draws } = pairSetup();
-    const [a] = draws.map((d) => seatedNames(net, nodes[0], d.subject));
-    const t = getLatestBlock(nodes[0])!.timestamp + 10;
-    const unsigned = net.sign<MeetingAttest>(nodes[0], a[0], { type: 'meeting_attest', subject: draws[0].subject, personId: net.id('second'), personSignature: 'ab', timestamp: t } as never);
-    assert.throws(() => commitHuman(nodes, { human: [unsigned] }), /signature/i);
-    const outsider = net.miners.find((m) => !seatedNames(net, nodes[0], draws[0].subject).includes(m) && !seatedNames(net, nodes[0], draws[1].subject).includes(m) && m !== 'miner-1')!;
-    commitHuman(nodes, { human: [meet(net, nodes[0], outsider, draws[0].subject, 'second', t)] });
-    assert.equal((nodes[0].prepare('SELECT COUNT(*) AS c FROM meetings').get() as { c: number }).c, 0);
   });
 });
 
