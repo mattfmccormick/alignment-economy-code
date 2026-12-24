@@ -11,6 +11,10 @@
 // commits sealed votes before the boundary and reveals after it: bob is human.
 // Alice appeals with a fresh stake; a new jury with no overlap finds bob not
 // human, and the case settles once.
+//
+// The chain runs rules 2026-12-21.2 while the case is filed, then switches to
+// proof of human (2026-12-23.1) before the trial, as the live network's open
+// cases do: a case filed before the switch finishes under the old court.
 
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -21,6 +25,7 @@ import http from 'node:http';
 import type { DatabaseSync } from 'node:sqlite';
 
 import { AENodeRunner } from '../src/node/runner.js';
+import { LATEST_RULES_UPGRADE, upgradeActive } from '../src/core/rules-upgrade.js';
 import { buildGenesisSet, writeGenesisSet } from '../src/node/genesis-init.js';
 import { getLatestBlock } from '../src/core/block.js';
 import { getCycleState, nextCycleAtUtc } from '../src/core/day-cycle.js';
@@ -173,8 +178,14 @@ describe('the on-chain court on three validators', () => {
         logLevel: 'error',
       } as AENodeConfig;
     };
+    // Held on the rules before proof of human until the case is filed.
+    const HELD_RULES = '2026-12-21.2';
+    let holdRules = true;
     for (let i = 0; i < 3; i++) {
       const r = new AENodeRunner(config(i, runners.map((x) => x.getP2PPort())));
+      const ownReadiness = r.rulesReadiness.bind(r);
+      r.rulesReadiness = () =>
+        holdRules ? { state: upgradeActive(r.getDb(), HELD_RULES) ? 'done' : 'open', rules: HELD_RULES, computers: 3, outdated: 0 } : ownReadiness();
       runners.push(r);
       r.start();
       await r.waitForReady();
@@ -282,6 +293,11 @@ describe('the on-chain court on three validators', () => {
     });
     const caseId = filed.caseId as string;
     await waitFor('the case on every node', () => everywhere(caseId, (r) => r.status === 'arbitration'));
+    assert.ok(dbs.every((db) => upgradeActive(db, HELD_RULES) && !upgradeActive(db, LATEST_RULES_UPGRADE)), 'filed before the switch');
+
+    // Now the computers switch to proof of human; the case goes on under the old court.
+    holdRules = false;
+    await waitFor('every node to switch to proof of human', () => dbs.every((db) => upgradeActive(db, LATEST_RULES_UPGRADE)));
     await court('bob', `/api/v1/court/cases/${caseId}/arguments`, {
       type: 'court_argue',
       caseId,
