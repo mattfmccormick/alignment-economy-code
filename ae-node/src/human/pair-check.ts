@@ -20,9 +20,9 @@
 // met anyone, if most met only the newer, the older is paused and the newer
 // is free; if most met only the older, the newer is paused and the older is
 // free; otherwise (nobody came, both came, or the seats split) nothing
-// changes. Each account's waits count only the checks it asked for, so one
-// that keeps asking to catch the other out waits longer each time, and one
-// caught out once asks for its own check at once. A seat that met both counts against moving the pause either way,
+// changes. Each account's waits count only the checks it asked for (7 days,
+// doubling, at most 28), so one that keeps asking to catch the other out waits
+// longer each time, and one caught out asks again within its own wait. A seat that met both counts against moving the pause either way,
 // so one miner who claims only one account came cannot move it alone. The
 // flag stays open until its deadline, which never pays a finder share on a
 // same-person flag: only a majority saying "one person" does.

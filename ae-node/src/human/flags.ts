@@ -86,6 +86,15 @@ export const QUIET_DAYS = 30;
 export const REVIEW_RETRY_WAIT_SEC = 7 * DAY_SEC;
 /** The longest wait between two checks of one flag: the wait doubles with each check up to this. */
 export const MAX_RETRY_WAIT_SEC = 112 * DAY_SEC;
+/**
+ * On a same-person flag the waits stop growing at 28 days. Whoever asks picks
+ * when the other must come, and an honest account caught out has its own
+ * count one check ahead of the other's (it had to ask first), so a longer cap
+ * would let a griefer keep it paused most of the time. The price: one person
+ * with two accounts who moves the pause back and forth gets about two draws
+ * every 28 days.
+ */
+export const PAIR_MAX_RETRY_WAIT_SEC = 28 * DAY_SEC;
 
 function toFlag(r: Record<string, unknown>): FlagRow {
   return {
@@ -406,11 +415,6 @@ export function nextReviewAt(db: DatabaseSync, accountId: string): number | null
 }
 
 /**
- * A flag's checks that count toward its waits: every one asked for, drawn or
- * taken back before its draw (or a re-roll would cost nothing), but none that
- * nobody could be drawn for.
- */
-/**
  * The checks a flag's waits count (one nobody could be drawn for does not):
  * its own, and on a same-person flag only those the account it pauses now
  * asked for itself. Only the paused account can ask, so the other cannot fish
@@ -434,10 +438,11 @@ function lastCheckAt(db: DatabaseSync, f: FlagRow): number | null {
   return countedChecks(db, f).last;
 }
 
-/** How long the next check of a flag waits after the last one was asked for: 7 days, doubling with each check, at most 112. */
+/** How long the next check of a flag waits after the last one was asked for: 7 days, doubling with each check, at most 112 (28 on a same-person flag). */
 export function flagRetryWaitSec(db: DatabaseSync, f: FlagRow): number {
   const { count } = countedChecks(db, f);
-  return Math.min(MAX_RETRY_WAIT_SEC, REVIEW_RETRY_WAIT_SEC * 2 ** Math.max(0, Math.min(10, count - 1)));
+  const cap = f.kind === 'pair' ? PAIR_MAX_RETRY_WAIT_SEC : MAX_RETRY_WAIT_SEC;
+  return Math.min(cap, REVIEW_RETRY_WAIT_SEC * 2 ** Math.max(0, Math.min(10, count - 1)));
 }
 
 /**
@@ -476,7 +481,7 @@ export function recheckProblem(db: DatabaseSync, f: FlagRow, accountId: string, 
   const last = lastCheckAt(db, f);
   const wait = flagRetryWaitSec(db, f);
   if (last !== null && atSec < last + wait) {
-    return `the last check ${f.kind === 'pair' ? 'of these accounts' : 'of this flag'} was asked for less than ${Math.round(wait / DAY_SEC)} days ago; you can ask again after that`;
+    return `the last check ${f.kind === 'pair' ? 'this account asked for' : 'of this flag'} was asked for less than ${Math.round(wait / DAY_SEC)} days ago; you can ask again after that`;
   }
   if (f.kind === 'pair') return null;
   const reviewed = lastReviewAt(db, f.targetId);
@@ -608,10 +613,12 @@ export function sweepFlags(db: DatabaseSync, ts: number, height: number): string
   for (const f of due) {
     if (runningChecks(db, f.id) > 0) continue;
     const settled = contained(db, `the deadline of flag ${f.id}`, () => {
-      // A check that ran counts as an answer. A same-person flag earns a finder
-      // share only from a majority of miners saying "one person", never here.
+      // A check that ran counts as an answer. No finder share here when one was
+      // asked for: it ended with no score (a score settles the flag at once),
+      // which says nothing against the account. A same-person flag earns one
+      // only from a majority of miners saying "one person", never here.
       const tried = db.prepare('SELECT 1 FROM review_draws WHERE flag_id = ? LIMIT 1').get(f.id) !== undefined;
-      closed.push(...settleFlag(db, f.id, 'failed', tried ? 'no re-check passed in time' : 'no answer in time', tried, ts, height, f.kind !== 'pair'));
+      closed.push(...settleFlag(db, f.id, 'failed', tried ? 'no re-check passed in time' : 'no answer in time', tried, ts, height, f.kind !== 'pair' && !tried));
     });
     // It threw, the same on every computer: try again in a day, behind the
     // others, so it never holds up the deadlines after it.

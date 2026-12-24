@@ -46,7 +46,7 @@ the decisions in "What changed from the spec". Where the two disagree, the chang
 
 ## What the reviews changed (December 24)
 
-Nine rounds of adversarial review (looking for ways to stall the chain or cheat)
+Ten rounds of adversarial review (looking for ways to stall the chain or cheat)
 changed these. Where they disagree with the spec below, they win.
 
 1. **Pair checks: drawn miners meet both accounts (Matt chose this, December 24).**
@@ -68,16 +68,20 @@ changed these. Where they disagree with the spec below, they win.
      away can't skip honest miners to reach friendlier ones. A seat whose miner
      closed its account passes to an alternate at once.
    - Waits count each flag's own checks, and on a pair only the checks the
-     paused account asked for itself: one that keeps asking to catch the other
-     out waits longer each time (7, 14, 28 days...), and one caught out once
-     asks for its own check at once. A stranger's flags can't lengthen an
-     account's waits.
+     paused account asked for itself (7, 14, then 28 days at most). One that
+     keeps asking to catch the other out waits longer each time. A stranger's
+     flags can't lengthen an account's waits.
    - A flag can't be taken back once a check of it has been asked for, so
      nobody sees who was drawn and starts over. It ends by the check, or at its
      deadline.
-   - Known limit: the paused account picks when its check happens, so the other
-     account must be ready to meet the drawn miners within 72 hours whenever
-     that is. One that misses is paused until it comes to its own check.
+   - Known limits, a trade-off the 28-day cap sets: the paused account picks
+     when its check happens, so the other must be ready to meet the drawn
+     miners within 72 hours whenever that is. An honest newer account caught
+     out by a griefer who owns the older one waits its own wait (up to 28
+     days) before its own check, since it had to ask first; the griefer pays
+     nothing but its own account's pauses. And one person with two accounts who
+     moves the pause back and forth gets about two draws every 28 days to
+     find friendly miners.
    - A flag that a check upheld can't be taken back, so a friend can't collect the
      finder share and then free one person's two accounts.
    - `flag.same_moment_seconds` is gone.
@@ -94,7 +98,8 @@ changed these. Where they disagree with the spec below, they win.
    are written down then, so nobody can join or leave to steer the draw.
 4. **Taking a review back** is refused once its draw has started, and starts the
    same 7-day wait as a finished review.
-5. **Waits between checks of one flag grow**: 7 days, then 14, 28, 56, at most 112.
+5. **Waits between checks of one flag grow**: 7 days, then 14, 28, 56, at most 112
+   (on a same-person flag at most 28, see 1).
    Checks nobody could be drawn for start no wait.
 6. **Lottery tickets** count checks finished two blocks back, so the block maker
    can't steer which miner wins.
@@ -129,7 +134,9 @@ changed these. Where they disagree with the spec below, they win.
     the switch and court cases only before it, so any flag still open was opened
     during the case and would be paid for the court's work. A share a check
     already earned keeps paying, on every way an account closes.
-16. **A failed flag can't be taken back.** Otherwise a friend could collect the
+16. **No finder share at a deadline after a check that gave no score** (every
+    drawn miner missed): it says nothing against the account.
+17. **A failed flag can't be taken back.** Otherwise a friend could collect the
     finder share on one person's two accounts and then free them. The paused
     account clears it by passing a later check. Known limit: a flagger who made
     an honest mistake can't undo it, and in a network too small to draw anyone

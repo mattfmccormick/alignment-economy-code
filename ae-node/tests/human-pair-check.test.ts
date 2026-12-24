@@ -548,3 +548,35 @@ describe('sixth review: who pays and who is protected', () => {
     assert.equal(runningChecks(db, f.id), 0, 'the flag can reach its deadline or be asked again');
   });
 });
+
+describe('ninth review: waits and deadlines', () => {
+  it('waits on a same-person flag stop growing at 28 days', () => {
+    const { net, nodes, f } = pairSetup();
+    const db = nodes[0];
+    const add = db.prepare(
+      `INSERT INTO review_draws (subject, kind, account_id, flag_id, seed_height, pool_height, opened_at, seat_hours, asked_by, size, drawn_at, drawn_height, status)
+       VALUES (?, 'pair', ?, ?, 0, 0, ?, 72, ?, 3, 0, 0, 'closed')`,
+    );
+    for (let i = 0; i < 4; i++) add.run(`extra-${i}`, net.id('newer'), f.id, now(db), net.id('newer'));
+    assert.equal(flagRetryWaitSec(db, getFlag(db, f.id)!), 28 * DAY, '5 checks would wait 112 days on a single flag');
+    add.run('by-the-older', net.id('newer'), f.id, now(db), net.id('older'));
+    assert.equal(flagRetryWaitSec(db, getFlag(db, f.id)!), 28 * DAY, "the other account's asks do not count");
+  });
+
+  it('a single flag whose re-check gave no score earns no finder share at its deadline', () => {
+    const net = makeHumanNetwork({ miners: 6, people: { a: {} } });
+    const db = openHumanNode(net);
+    switchToHumanRules([db]);
+    commitHuman([db], { human: [net.sign<FlagOpen>(db, 'miner-1', { type: 'flag_open', targetId: net.id('a'), otherId: null, evidenceHash: evidence('a') })] });
+    const f = onlyFlag(db);
+    commitHuman([db], { human: [recheck(net, db, 'a', f.id)] });
+    waitForDraw([db]);
+    endSeats([db]);
+    endSeats([db]);
+    assert.equal(runningChecks(db, f.id), 0, 'every drawn miner missed');
+    advanceHuman([db], 1, 30 * DAY);
+    assert.equal(getFlag(db, f.id)!.status, 'failed');
+    assert.equal(count(db, 'SELECT COUNT(*) AS c FROM findings WHERE id = ?', f.id), 0);
+    assert.equal(balances(db, net.id('miner-1')).locked, 0n, 'the deposit came back');
+  });
+});
