@@ -613,12 +613,10 @@ export function sweepFlags(db: DatabaseSync, ts: number, height: number): string
   for (const f of due) {
     if (runningChecks(db, f.id) > 0) continue;
     const settled = contained(db, `the deadline of flag ${f.id}`, () => {
-      // A check that ran counts as an answer. No finder share here when one was
-      // asked for: it ended with no score (a score settles the flag at once),
-      // which says nothing against the account. A same-person flag earns one
-      // only from a majority of miners saying "one person", never here.
+      // A check asked for counts as an answer. A same-person flag earns a finder
+      // share only from a majority of miners saying "one person", never here.
       const tried = db.prepare('SELECT 1 FROM review_draws WHERE flag_id = ? LIMIT 1').get(f.id) !== undefined;
-      closed.push(...settleFlag(db, f.id, 'failed', tried ? 'no re-check passed in time' : 'no answer in time', tried, ts, height, f.kind !== 'pair' && !tried));
+      closed.push(...settleFlag(db, f.id, 'failed', tried ? 'no re-check passed in time' : 'no answer in time', tried, ts, height, f.kind !== 'pair' && deadlineShare(db, f.id)));
     });
     // It threw, the same on every computer: try again in a day, behind the
     // others, so it never holds up the deadlines after it.
@@ -627,6 +625,24 @@ export function sweepFlags(db: DatabaseSync, ts: number, height: number): string
   // Clearances past their time are no longer needed.
   db.prepare('DELETE FROM pair_clearances WHERE cleared_at < ?').run(ts - days(db, 'flag.pair_clear_days'));
   return closed;
+}
+
+/**
+ * Whether a single flag failing at its deadline earns its finder share: when
+ * no check of it was drawn (taking one back before its draw changes nothing),
+ * or when a drawn check's scores already in are mostly below the pass mark (a
+ * majority of its seats). A drawn check that got too few scores says nothing
+ * against the account, and neither does one nobody could be drawn for.
+ */
+function deadlineShare(db: DatabaseSync, flagId: string): boolean {
+  const draws = db.prepare('SELECT subject, size FROM review_draws WHERE flag_id = ? AND size IS NOT NULL ORDER BY subject').all(flagId) as Array<{
+    subject: string;
+    size: number;
+  }>;
+  if (draws.length === 0) return true;
+  const mark = getNumberParam(db, 'flag.pass_mark');
+  const low = db.prepare('SELECT COUNT(*) AS c FROM panel_reviews WHERE panel_id = ? AND score < ?');
+  return draws.some((d) => Number(d.size) > 0 && Number((low.get(d.subject, mark) as { c: number }).c) >= Math.floor(Number(d.size) / 2) + 1);
 }
 
 /** Flag deposits sit in locked balances, which the rebase rescales: move the records by the same ratio. */

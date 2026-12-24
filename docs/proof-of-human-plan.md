@@ -46,7 +46,7 @@ the decisions in "What changed from the spec". Where the two disagree, the chang
 
 ## What the reviews changed (December 24)
 
-Ten rounds of adversarial review (looking for ways to stall the chain or cheat)
+Eleven rounds of adversarial review (looking for ways to stall the chain or cheat)
 changed these. Where they disagree with the spec below, they win.
 
 1. **Pair checks: drawn miners meet both accounts (Matt chose this, December 24).**
@@ -134,8 +134,11 @@ changed these. Where they disagree with the spec below, they win.
     the switch and court cases only before it, so any flag still open was opened
     during the case and would be paid for the court's work. A share a check
     already earned keeps paying, on every way an account closes.
-16. **No finder share at a deadline after a check that gave no score** (every
-    drawn miner missed): it says nothing against the account.
+16. **At a single flag's deadline the finder share depends on the checks:** paid
+    when no check was drawn (asking and taking it back before the draw changes
+    nothing), or when most of a drawn check's seats already scored below the
+    pass mark; not paid when the drawn checks got too few scores, or nobody
+    could be drawn. Those say nothing against the account.
 17. **A failed flag can't be taken back.** Otherwise a friend could collect the
     finder share on one person's two accounts and then free them. The paused
     account clears it by passing a later check. Known limit: a flagger who made

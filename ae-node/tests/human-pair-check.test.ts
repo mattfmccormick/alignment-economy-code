@@ -34,6 +34,8 @@ import {
   type RecheckRequest,
 } from '../src/human/operations.js';
 import { humanOperationProblem } from '../src/human/apply.js';
+import { signPanelWithdraw } from '../src/verification/panel-operation.js';
+import { chainDomain } from '../src/core/chain-domain.js';
 import { lotteryTickets } from '../src/human/rewards.js';
 import { PRECISION } from '../src/core/constants.js';
 import { getLatestBlock } from '../src/core/block.js';
@@ -578,5 +580,43 @@ describe('ninth review: waits and deadlines', () => {
     assert.equal(getFlag(db, f.id)!.status, 'failed');
     assert.equal(count(db, 'SELECT COUNT(*) AS c FROM findings WHERE id = ?', f.id), 0);
     assert.equal(balances(db, net.id('miner-1')).locked, 0n, 'the deposit came back');
+  });
+
+  const singleFlag = (net: HumanNetwork, db: DatabaseSync): FlagRow => {
+    commitHuman([db], { human: [net.sign<FlagOpen>(db, 'miner-1', { type: 'flag_open', targetId: net.id('a'), otherId: null, evidenceHash: evidence('a') })] });
+    return onlyFlag(db);
+  };
+  const recheckPanel = (db: DatabaseSync, flagId: string): string => (db.prepare('SELECT subject FROM review_draws WHERE flag_id = ?').get(flagId) as { subject: string }).subject;
+
+  it('asking for a re-check and taking it back before the draw does not cancel the finder share', () => {
+    const net = makeHumanNetwork({ miners: 6, people: { a: {} } });
+    const db = openHumanNode(net);
+    switchToHumanRules([db]);
+    const f = singleFlag(net, db);
+    commitHuman([db], { human: [recheck(net, db, 'a', f.id)] });
+    const panelId = recheckPanel(db, f.id);
+    const back = signPanelWithdraw({ accountId: net.id('a'), panelId, timestamp: now(db) + 10, accountPrivateKey: net.person('a').privateKey, domain: chainDomain(db) });
+    commitHuman([db], { panel: [back] });
+    assert.equal(getDraw(db, panelId)!.status, 'closed');
+    assert.equal(getDraw(db, panelId)!.size, null, 'taken back before its draw');
+    advanceHuman([db], 1, 30 * DAY);
+    assert.equal(getFlag(db, f.id)!.status, 'failed');
+    assert.equal(count(db, 'SELECT COUNT(*) AS c FROM findings WHERE id = ?', f.id), 1);
+  });
+
+  it('a drawn re-check whose scores so far are mostly below the pass mark earns the finder share at the deadline', () => {
+    const net = makeHumanNetwork({ miners: 6, people: { a: {} } });
+    const db = openHumanNode(net);
+    switchToHumanRules([db]);
+    const f = singleFlag(net, db);
+    commitHuman([db], { human: [recheck(net, db, 'a', f.id)] });
+    waitForDraw([db]);
+    const panelId = recheckPanel(db, f.id);
+    commitHuman([db], { panel: seatedNames(net, db, panelId).slice(0, 2).map((m) => net.score(db, m, panelId, 0)) });
+    for (let i = 0; i < 3; i++) endSeats([db]); // the third seat, then each alternate in turn
+    assert.equal(runningChecks(db, f.id), 0, 'the third seat and the alternates missed');
+    advanceHuman([db], 1, 30 * DAY);
+    assert.equal(getFlag(db, f.id)!.status, 'failed');
+    assert.equal(count(db, 'SELECT COUNT(*) AS c FROM findings WHERE id = ?', f.id), 1, 'two of three scored it 0');
   });
 });
