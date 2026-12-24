@@ -21,6 +21,9 @@ export function carryHumanIntoContinuation(db: DatabaseSync, previousHeight: num
   if (!exists('review_draws')) return;
   db.prepare("UPDATE review_draws SET seed_height = ? WHERE status = 'drawing'").run(JURY_SEED_BLOCKS);
   db.prepare("UPDATE review_draws SET seed_height = seed_height - ?, drawn_height = drawn_height - ? WHERE status <> 'drawing'").run(h, h);
+  db.prepare('UPDATE review_draws SET pool_height = pool_height - ?').run(h);
+  db.prepare('UPDATE draw_pool SET pool_height = pool_height - ?').run(h);
+  db.prepare('UPDATE review_seats SET done_height = done_height - ? WHERE done_height IS NOT NULL').run(h);
   db.prepare(
     `UPDATE review_seats SET seated_at = ?, deadline = ? + (SELECT d.seat_hours FROM review_draws d WHERE d.subject = review_seats.subject) * 3600
       WHERE status = 'seated'`,

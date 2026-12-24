@@ -1,7 +1,7 @@
 // Pair checks (rules 2026-12-23.1): are two accounts one person or two?
 //
 // A same-person flag names two accounts and pauses the newer to start with.
-// Either account may ask for a pair check (human/flags.ts). The chain draws
+// The paused account asks for a pair check (human/flags.ts). The chain draws
 // mining.panel_size miners and two alternates, as for a review (human/seats.ts),
 // each with flag.pair_check_hours. Each seated miner meets both accounts, one
 // meeting each, at any time in its seat (human/meetings.ts), and then signs
@@ -15,21 +15,25 @@
 //   one person  the flag fails: the newer stays paused, the older is free, and
 //               the flagger gets the deposit back with a finder share.
 //
-// With no such majority once no seat is left seated, the seats that met only
-// one account decide the pause, since a miner can only answer after meeting
-// both: more seats met only the newer, the older is paused and the newer is
-// free; more met only the older, the newer is paused and the older is free;
-// as many either way (nobody came, or both did) changes nothing. The flag
-// stays open until its deadline, which fails it with a finder share only if
-// the newer ends up paused and the older free.
+// With no such majority once no seat is left seated, who came decides the
+// pause, since a miner can only answer after meeting both. Of the seats that
+// met anyone, if most met only the newer, the older is paused and the newer
+// is free; if most met only the older, the newer is paused and the older is
+// free; otherwise (nobody came, both came, or the seats split) nothing
+// changes. A seat that met both counts against moving the pause either way,
+// so one miner who claims only one account came cannot move it alone. The
+// flag stays open until its deadline, which never pays a finder share on a
+// same-person flag: only a majority saying "one person" does.
 //
-// So neither account can spoil the check: an account that comes to every
-// drawn miner can only end free (two people) or paused for the right reason
-// (one person, said by a majority who met both), and one that stays away from
-// any miner only pauses itself. One person with two accounts keeps at most
-// one of them going, or proves both theirs and closes the newer
-// (human/same-owner.ts). Every value here comes from chain state and block
-// timestamps.
+// Only an account the flag pauses can ask for a pair check, so the free one
+// cannot pick the windows the paused one must come in. An account that comes
+// to every drawn miner can only end free or cleared, unless a majority of the
+// miners says it is one person with the other, or a miner claims it never came
+// and the seats split (then it stays paused and asks again after the wait).
+// An account that stays away from most of the miners only pauses itself. One
+// person with two accounts keeps at most one of them going, or proves both
+// theirs and closes the newer (human/same-owner.ts). Every value here comes
+// from chain state and block timestamps.
 
 import type { DatabaseSync } from 'node:sqlite';
 import { humanRulesActive } from './rules.js';
@@ -89,10 +93,12 @@ export function settlePairCheck(db: DatabaseSync, subject: string, ts: number, h
   }
   if (!over) return;
   closeDraw(db, subject, ts);
+  // Of the seats that met anyone, most met only one side: the other stayed away.
+  const bar = majority(met.filter((m) => m.size > 0).length);
   const onlyNewer = met.filter((m) => m.size === 1 && m.has(flag.targetId)).length;
   const onlyOlder = met.filter((m) => m.size === 1 && m.has(flag.otherId!)).length;
-  if (onlyNewer > onlyOlder) setPauses(db, flag.id, false, true);
-  else if (onlyOlder > onlyNewer) setPauses(db, flag.id, true, false);
+  if (onlyNewer >= bar) setPauses(db, flag.id, false, true);
+  else if (onlyOlder >= bar) setPauses(db, flag.id, true, false);
 }
 
 function setPauses(db: DatabaseSync, flagId: string, newer: boolean, older: boolean): void {

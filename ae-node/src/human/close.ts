@@ -19,7 +19,7 @@ import { deactivateAccount, getAccount } from '../core/account.js';
 import { getMinerByAccount, deactivateMiner } from '../mining/registration.js';
 import { withdrawVouch } from '../verification/vouching.js';
 import { burnEarned, burnLocked } from './ledger.js';
-import { closeDraw } from './seats.js';
+import { closeDraw, SEAT_GRACE_SEC } from './seats.js';
 import { listFlags, settleFlag, withdrawFlag } from './flags.js';
 
 /** Court case states that still hold stakes (court/stakes.ts rebaseCourtStakes). */
@@ -48,8 +48,14 @@ export function courtHoldProblem(db: DatabaseSync, accountId: string): string | 
   return busy ? `account ${accountId} is in a court case that has not ended; try again after it ends` : null;
 }
 
-/** Close `accountId` for good. Returns the review panels this closed (their evidence files can go). */
-export function closeForGood(db: DatabaseSync, accountId: string, reason: string, ref: string, ts: number, height: number): string[] {
+/**
+ * End what a closing account leaves open in proof of human: its flags (as
+ * flagger, flagged account or the other of a pair), its reviews and checks,
+ * its seats as a miner, and its finder shares. closeForGood calls it, and so
+ * does a court's guilty verdict (court/settlement.ts), which closes an account
+ * its own way. Returns the review panels this closed.
+ */
+export function endHumanDuties(db: DatabaseSync, accountId: string, reason: string, ts: number, height: number): string[] {
   const closed: string[] = [];
   for (const f of listFlags(db, { accountId }, 1000)) {
     if (f.status !== 'open' && f.status !== 'failed') continue;
@@ -73,13 +79,19 @@ export function closeForGood(db: DatabaseSync, accountId: string, reason: string
   }
   // Its seats as a miner: waiting ones go, seated ones pass to an alternate in this block's sweep.
   db.prepare("UPDATE review_seats SET status = 'released', closed_at = ? WHERE account_id = ? AND status = 'waiting'").run(ts, accountId);
-  db.prepare("UPDATE review_seats SET deadline = ? WHERE account_id = ? AND status = 'seated'").run(ts - 1, accountId);
+  db.prepare("UPDATE review_seats SET deadline = ? WHERE account_id = ? AND status = 'seated'").run(ts - 1 - SEAT_GRACE_SEC, accountId);
+  db.prepare('UPDATE findings SET cap = paid WHERE finder_id = ?').run(accountId);
+  return closed;
+}
+
+/** Close `accountId` for good. Returns the review panels this closed (their evidence files can go). */
+export function closeForGood(db: DatabaseSync, accountId: string, reason: string, ref: string, ts: number, height: number): string[] {
+  const closed = endHumanDuties(db, accountId, reason, ts, height);
   for (const v of db
     .prepare('SELECT id FROM vouches WHERE is_active = 1 AND (voucher_id = ? OR vouched_id = ?) ORDER BY id')
     .all(accountId, accountId) as Array<{ id: string }>) {
     withdrawVouch(db, v.id, ts);
   }
-  db.prepare('UPDATE findings SET cap = paid WHERE finder_id = ?').run(accountId);
   const a = getAccount(db, accountId);
   if (a) {
     burnEarned(db, accountId, a.earnedBalance, ref, ts);

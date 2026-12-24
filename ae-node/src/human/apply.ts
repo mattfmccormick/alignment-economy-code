@@ -21,7 +21,8 @@ import { applyMeeting, meetingProblem } from './meetings.js';
 import { applyCanaryCommit, applyCanaryReveal, canaryCommitProblem, canaryRevealProblem, expireCanaries } from './canary.js';
 import { applySameOwnerProof, sameOwnerProblem } from './same-owner.js';
 import { applyPairVerdict, pairVerdictProblem, settlePairCheck } from './pair-check.js';
-import { drawReadyChecks, expireSeats, type SeatEvents } from './seats.js';
+import { closeDraw, drawReadyChecks, expireSeats, type SeatEvents } from './seats.js';
+import { contained } from './contain.js';
 
 /** Why `op` cannot apply against this chain state at `atSec`, or null. Signatures are checked apart (block validation, admission). */
 export function humanOperationProblem(db: DatabaseSync, op: HumanOperation, atSec: number): string | null {
@@ -101,7 +102,12 @@ function onSeatEvents(db: DatabaseSync, events: SeatEvents, ts: number, height: 
       db.prepare("UPDATE verification_panels SET target_reviews = ? WHERE id = ? AND status IN ('pending', 'in_progress')").run(s.size, s.subject);
     }
   }
-  for (const subject of events.pairsOver) settlePairCheck(db, subject, ts, height, true);
+  for (const subject of events.pairsOver) {
+    // One that throws (the same on every computer) closes with no result, so it never comes back.
+    if (!contained(db, `settling pair check ${subject}`, () => settlePairCheck(db, subject, ts, height, true))) {
+      contained(db, `closing pair check ${subject}`, () => closeDraw(db, subject, ts));
+    }
+  }
   for (const d of events.exhausted) {
     // A pair check nobody could be drawn for, or with nobody left: over without a result.
     if (d.kind === 'pair') continue;

@@ -54,7 +54,7 @@ export interface FlagWithdrawOp {
   signature: string;
 }
 
-/** A flagged account (or either account of a same-person flag) asks to be checked again. */
+/** A flagged account asks to be checked again (on a same-person flag, the account it pauses). */
 export interface RecheckRequestOp {
   type: 'recheck_request';
   accountId: string;
@@ -244,6 +244,8 @@ export const CLOSE_CODE_PREFIX = 'AECLOSE1';
 export const MEETING_CODE_LIFETIME_SEC = 2 * 60;
 /** How far ahead of this device's clock a meeting code may be dated: a minute (the two devices are side by side). */
 export const MEETING_CLOCK_SKEW_SEC = 60;
+/** A drawn miner's act signed by its deadline still counts up to this long after it (ae-node human/seats.ts SEAT_GRACE_SEC). */
+export const SEAT_GRACE_SEC = 600;
 /** How long the newer account's wallet takes a closing code. The network itself takes a signed operation for a day. */
 export const CLOSE_CODE_LIFETIME_SEC = 60 * 60;
 /** How far ahead of this device's clock a code may be dated (the node allows 5 minutes). */

@@ -113,6 +113,20 @@ describe('Confirm a meeting', () => {
     expect(screen.queryByRole('button', { name: 'Confirm we met' })).toBeNull();
   });
 
+  it('refuses a code from a miner whose time on the check has run out', async () => {
+    mockApi.getCheck.mockResolvedValue({
+      success: true,
+      data: testCheck(SUBJECT, 'pair', NEWER, {
+        people: [NEWER, person.accountId],
+        seats: [{ subject: SUBJECT, seat: 0, accountId: miner.accountId, minerId: 'm-1', status: 'seated', seatedAt: now() - 72 * 3600, deadline: now() - 700, closedAt: null, verdict: null }],
+      }),
+    });
+    render(<MemoryRouter><ConfirmMeeting /></MemoryRouter>);
+    paste('Or paste the code', meetingCode());
+    expect(await screen.findByText(/time on this check has run out/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Confirm we met' })).toBeNull();
+  });
+
   it('refuses a code for another account and sends nothing', async () => {
     render(<MemoryRouter><ConfirmMeeting /></MemoryRouter>);
     paste('Or paste the code', meetingCode(stranger.accountId));

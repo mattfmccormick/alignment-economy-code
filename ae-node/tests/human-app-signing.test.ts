@@ -110,7 +110,7 @@ describe('proof-of-human operations signed by the apps', () => {
     commitHuman([db], { human: [flag] });
     const f = listFlags(db)[0];
     assert.equal(f.targetId, net.id('second'), 'the newer account is the one paused');
-    const ask = walletOps.signHumanOp<walletOps.RecheckRequestOp>({ type: 'recheck_request', accountId: net.id('first'), flagId: f.id, timestamp: nextTs(db) }, net.person('first').privateKey, domain);
+    const ask = walletOps.signHumanOp<walletOps.RecheckRequestOp>({ type: 'recheck_request', accountId: net.id('second'), flagId: f.id, timestamp: nextTs(db) }, net.person('second').privateKey, domain);
     nodeTakes(db, ask);
     commitHuman([db], { human: [ask] });
     waitForDraw([db]);

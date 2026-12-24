@@ -326,7 +326,7 @@ describe('proof of human: late settings and chain restarts', () => {
     assert.equal(db.prepare("SELECT 1 FROM protocol_params WHERE key = 'flag.deposit_points'").get(), undefined);
   });
 
-  it('a continuation gives a waiting draw a fresh seed and an open flag a week to answer, and drops queued operations', () => {
+  it('a continuation gives a waiting draw a fresh seed and an open flag a week to answer, moves every height, and drops queued operations', () => {
     const net = makeHumanNetwork({ miners: 3, people: { newcomer: { percentHuman: 0 }, flagged: {} } });
     const db = openHumanNode(net);
     switchToHumanRules([db]);
@@ -335,8 +335,13 @@ describe('proof of human: late settings and chain restarts', () => {
     advanceHuman([db], 2);
     admitHumanOperation(db, net.sign<FlagOpen>(db, 'miner-2', { type: 'flag_open', targetId: net.id('newcomer'), otherId: null, evidenceHash: evidence('d') }), now(db) + 10);
     const genesisTs = now(db) + 29 * DAY;
-    carryHumanIntoContinuation(db, getLatestBlock(db)!.number, genesisTs);
+    const head = getLatestBlock(db)!.number;
+    const poolBefore = getDraw(db, panelId)!.poolHeight;
+    db.prepare("INSERT INTO review_seats (subject, seat, account_id, miner_id, status, seated_at, deadline, closed_at, done_height, verdict) VALUES ('t', 0, 'a', 'm', 'done', 0, 0, 0, ?, NULL)").run(head - 1);
+    carryHumanIntoContinuation(db, head, genesisTs);
     assert.equal(getDraw(db, panelId)!.seedHeight, JURY_SEED_BLOCKS);
+    assert.equal(getDraw(db, panelId)!.poolHeight, poolBefore - head, 'the pool height moves with the others');
+    assert.equal(Number((db.prepare("SELECT done_height AS h FROM review_seats WHERE subject = 't'").get() as { h: number }).h), -1, 'so does a done seat (its lottery ticket)');
     assert.ok(listFlags(db)[0].respondBy >= genesisTs + 7 * DAY);
     assert.equal(pendingHumanOperations(db).length, 0);
   });

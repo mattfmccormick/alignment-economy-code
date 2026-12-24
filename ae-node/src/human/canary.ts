@@ -127,6 +127,8 @@ export function applyCanaryReveal(db: DatabaseSync, op: CanaryReveal, ts: number
   const closed: string[] = [];
   for (const id of [op.subjectId, ...(op.otherId ? [op.otherId] : [])]) {
     if (getAccount(db, id)?.isActive) closed.push(...closeForGood(db, id, 'a test account, now revealed', `canary:${op.canaryId}:close`, ts, height));
+    // Flagging a test account finds nothing real: a finder share stops paying.
+    db.prepare("UPDATE findings SET cap = paid WHERE kind = 'flag' AND id IN (SELECT id FROM flags WHERE target_id = ? OR other_id = ?)").run(id, id);
   }
   return closed;
 }

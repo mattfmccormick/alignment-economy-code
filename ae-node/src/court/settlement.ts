@@ -46,6 +46,8 @@ import {
   courtTakeable,
 } from './stakes.js';
 import { roundVotes, seatedJurors, tallyRound } from './votes.js';
+import { endHumanDuties } from '../human/close.js';
+import { humanRulesActive } from '../human/rules.js';
 
 // ─── Appeal ────────────────────────────────────────────────────────────────
 
@@ -336,6 +338,10 @@ export function settleCase(db: DatabaseSync, c: CourtCaseRow, final: 'guilty' | 
   db.prepare('UPDATE court_cases SET final_verdict = ? WHERE id = ?').run(final, c.id);
   closeCase(db, c.id, 'settled', final, reason, now, height);
   ledger.check(c.id);
+  // Under the proof-of-human rules a closed account's flags, checks and seats
+  // end as for any closing account, or a same-person flag naming it would hold
+  // the other account paused with no check it could ask for.
+  if (final === 'guilty' && humanRulesActive(db)) endHumanDuties(db, c.defendantId, 'found not human by a court', now, height);
 }
 
 /**

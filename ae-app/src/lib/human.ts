@@ -9,6 +9,7 @@ import {
   CLOSE_CODE_LIFETIME_SEC,
   MEETING_CLOCK_SKEW_SEC,
   MEETING_CODE_LIFETIME_SEC,
+  SEAT_GRACE_SEC,
   codeTimeProblem,
   decodeCloseCode,
   decodeMeetingCode,
@@ -179,8 +180,11 @@ export async function reviewMeetingCode(
   if (!check.people.includes(ctx.me)) return { ok: false, problem: 'This code names a check of another account.' };
   if (check.draw.status === 'drawing') return { ok: false, problem: 'This check has no miners yet. The network picks them a few minutes after it opens.' };
   if (check.draw.status !== 'open') return { ok: false, problem: 'This check is finished, so a meeting no longer counts for it.' };
-  if (!check.seats.some((s) => s.accountId === op.accountId && s.status === 'seated')) {
-    return { ok: false, problem: `Account ${op.accountId} is not a miner drawn for this check.` };
+  const seat = check.seats.find((s) => s.accountId === op.accountId && s.status === 'seated');
+  if (!seat) return { ok: false, problem: `Account ${op.accountId} is not a miner drawn for this check.` };
+  // The network takes a meeting up to 10 minutes past the miner's deadline (signed in time).
+  if (seat.deadline !== null && ctx.now > seat.deadline + SEAT_GRACE_SEC) {
+    return { ok: false, problem: "This miner's time on this check has run out, so the meeting would not count." };
   }
   if (check.meetings.some((m) => m.minerAccountId === op.accountId && m.personId === ctx.me)) {
     return { ok: false, problem: 'This miner already has a meeting with you on this check. Nothing more to confirm.' };

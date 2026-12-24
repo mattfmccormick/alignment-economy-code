@@ -86,6 +86,23 @@ BFT consensus.
   distribution + rewards), `src/verification/` (evidence, vouching, panels),
   `src/court/` (challenges, juries, verdicts), `src/tagging/` (supportive +
   ambient point flows).
+- **Proof of human** (`src/human/`, chain rules 2026-12-23.1, plan in
+  `docs/proof-of-human-plan.md`): replaces filing new court cases. Every
+  operation is a signed `HumanOperation` (`operations.ts`: shapes, canonical
+  bytes, signature checks), applied in `apply.ts` in signed-time order inside
+  each block. `seats.ts` draws reviewers from a pool frozen when a check is
+  asked for, seeded by 16 blocks' VRF outputs, with alternates and deadlines
+  (plus a 10-minute grace for acts signed in time). `flags.ts` (deposit, pause,
+  re-checks, deadlines, finder share), `pair-check.ts` (same-person flags: each
+  drawn miner meets both accounts, `meetings.ts`, then answers one person or
+  two), `pause.ts` (whether daily points are paused), `same-owner.ts` (two-key
+  proof and take-back), `close.ts`, `canary.ts` (test cases that grade miners),
+  `fade.ts` (scores fade after the hold), `rewards.ts` (lottery tickets per
+  finished check). `contain.ts` fences each draw and flag deadline in its own
+  savepoint so one failure can't stop a block. Tables are in `tables.ts`, all
+  in the state root. `src/insights/` builds the read-only life-fingerprint
+  reports and leads that miners use to spot likely pairs; they never change
+  state.
 
 ### Data model (SQLite, `src/db/schema.ts`)
 

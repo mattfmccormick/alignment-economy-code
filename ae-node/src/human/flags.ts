@@ -17,16 +17,19 @@
 // back to the flagger with a finder share (none if the account never answered
 // and spent no daily points in the 30 days before the flag, none unless it held
 // a passing score when flagged: flagging an account nobody counts as a person
-// finds nothing, and on a same-person flag none unless the newer ends up paused
-// and the older free), and the account stays paused until a later re-check
-// passes, which it may ask for flag.retry_wait_days after each failure. A pair
-// check that ends without an answer can move the pause to the account that
-// stayed away (human/pair-check.ts).
+// finds nothing, and on a same-person flag none unless a majority of the drawn
+// miners said "one person"), and the account stays paused until a later
+// re-check passes, which it may ask for flag.retry_wait_days after each
+// failure. A pair check that ends without an answer can move the pause to the
+// account that stayed away (human/pair-check.ts); only the account the flag
+// pauses can ask for one.
 //
 // A new re-check of the same flag waits REVIEW_RETRY_WAIT_SEC, twice that
 // after the second, and so on up to MAX_RETRY_WAIT_SEC; a re-check soon after
 // a review waits too: nobody re-rolls their reviewers until friendly ones come
-// up, or uses a friend's flag to skip the wait after a bad review.
+// up, or uses a friend's flag to skip the wait after a bad review. Pair checks
+// count across every same-person flag naming either account (one that cleared
+// the pair aside), so taking a flag back and flagging again restarts nothing.
 //
 // The flagger may take a flag back: the deposit goes to the account (for its
 // trouble) and the pause lifts. A flagger whose savings a court case froze
@@ -210,18 +213,21 @@ export function flagOpenProblem(db: DatabaseSync, op: FlagOpen, atSec: number): 
     // nothing to pause: a same-person flag names two the network counts.
     if (op.otherId && a.percentHuman < mark) return `account ${id} is below the pass mark; a same-person flag names two accounts that hold a passing score`;
   }
-  const { newer } = op.otherId ? newerOf(db, op.targetId, op.otherId) : { newer: op.targetId };
   for (const id of accounts) if (liveFlagOn(db, id)) return `account ${id} is already flagged`;
   if (op.otherId && pairCleared(db, op.targetId, op.otherId, atSec)) {
     return 'these two accounts were found to be two people recently; they cannot be flagged as one again yet';
   }
-  // The court's protection after an innocent verdict, and its refile wait.
-  const last = db
-    .prepare(
-      `SELECT flagger_id, status, COALESCE(cleared_at, settled_at) AS ended FROM flags
-        WHERE target_id = ? AND status IN ('passed', 'cleared', 'withdrawn') ORDER BY ended DESC LIMIT 20`,
-    )
-    .all(newer) as Array<{ flagger_id: string; status: string; ended: number }>;
+  // The court's protection after an innocent verdict, and its refile wait, for
+  // each account named (the older of a cleared pair is protected too).
+  const last = accounts.flatMap(
+    (id) =>
+      db
+        .prepare(
+          `SELECT flagger_id, status, COALESCE(cleared_at, settled_at) AS ended FROM flags
+            WHERE (target_id = ? OR other_id = ?) AND status IN ('passed', 'cleared', 'withdrawn') ORDER BY ended DESC LIMIT 20`,
+        )
+        .all(id, id) as Array<{ flagger_id: string; status: string; ended: number }>,
+  );
   for (const f of last) {
     const ended = Number(f.ended);
     if (f.status === 'withdrawn') {
@@ -367,18 +373,36 @@ export function nextReviewAt(db: DatabaseSync, accountId: string): number | null
  * taken back before its draw (or a re-roll would cost nothing), but none that
  * nobody could be drawn for.
  */
-const COUNTED_CHECKS = 'flag_id = ? AND (size IS NULL OR size > 0)';
+/**
+ * The checks a flag's waits count (one nobody could be drawn for does not):
+ * its own, or on a same-person flag every pair check of a same-person flag
+ * naming either account that did not clear the pair, so taking a flag back
+ * after seeing who was drawn and flagging again does not start a fresh count.
+ */
+function countedChecks(db: DatabaseSync, f: FlagRow): { last: number | null; count: number } {
+  const r = (
+    f.kind === 'pair' && f.otherId !== null
+      ? db
+          .prepare(
+            `SELECT MAX(d.opened_at) AS t, COUNT(*) AS c FROM review_draws d JOIN flags g ON g.id = d.flag_id
+              WHERE d.kind = 'pair' AND (d.size IS NULL OR d.size > 0) AND g.status NOT IN ('passed', 'cleared')
+                AND (g.target_id IN (?, ?) OR g.other_id IN (?, ?))`,
+          )
+          .get(f.targetId, f.otherId, f.targetId, f.otherId)
+      : db.prepare('SELECT MAX(opened_at) AS t, COUNT(*) AS c FROM review_draws WHERE flag_id = ? AND (size IS NULL OR size > 0)').get(f.id)
+  ) as { t: number | null; c: number };
+  return { last: r.t === null ? null : Number(r.t), count: Number(r.c) };
+}
 
 /** When the flag's last counted check was asked for, or null. */
-function lastCheckAt(db: DatabaseSync, flagId: string): number | null {
-  const r = db.prepare(`SELECT MAX(opened_at) AS t FROM review_draws WHERE ${COUNTED_CHECKS}`).get(flagId) as { t: number | null };
-  return r.t === null ? null : Number(r.t);
+function lastCheckAt(db: DatabaseSync, f: FlagRow): number | null {
+  return countedChecks(db, f).last;
 }
 
 /** How long the next check of a flag waits after the last one was asked for: 7 days, doubling with each check, at most 112. */
 export function flagRetryWaitSec(db: DatabaseSync, f: FlagRow): number {
-  const r = db.prepare(`SELECT COUNT(*) AS c FROM review_draws WHERE ${COUNTED_CHECKS}`).get(f.id) as { c: number };
-  return Math.min(MAX_RETRY_WAIT_SEC, REVIEW_RETRY_WAIT_SEC * 2 ** Math.max(0, Math.min(10, Number(r.c) - 1)));
+  const { count } = countedChecks(db, f);
+  return Math.min(MAX_RETRY_WAIT_SEC, REVIEW_RETRY_WAIT_SEC * 2 ** Math.max(0, Math.min(10, count - 1)));
 }
 
 /**
@@ -389,7 +413,7 @@ export function flagRetryWaitSec(db: DatabaseSync, f: FlagRow): number {
 export function nextCheckAt(db: DatabaseSync, f: FlagRow): number | null {
   let t = 0;
   if (f.status === 'failed' && f.settledAt !== null) t = f.settledAt + days(db, 'flag.retry_wait_days');
-  const last = lastCheckAt(db, f.id);
+  const last = lastCheckAt(db, f);
   if (last !== null) t = Math.max(t, last + flagRetryWaitSec(db, f));
   if (f.kind === 'single') {
     const reviewed = lastReviewAt(db, f.targetId);
@@ -398,21 +422,26 @@ export function nextCheckAt(db: DatabaseSync, f: FlagRow): number | null {
   return t > 0 ? t : null;
 }
 
-/** Why the flagged account (or for a pair, either account) cannot ask for a re-check of `f` at `atSec`, or null. */
+/** Why the flagged account (on a pair, the account the flag pauses) cannot ask for a re-check of `f` at `atSec`, or null. */
 export function recheckProblem(db: DatabaseSync, f: FlagRow, accountId: string, atSec: number): string | null {
   if (f.status !== 'open' && f.status !== 'failed') return 'this flag is settled';
   const allowed = f.kind === 'pair' ? [f.targetId, f.otherId] : [f.targetId];
   if (!allowed.includes(accountId)) return 'only the flagged account can ask for a re-check';
+  // The free account of a pair has nothing to clear, and asking would only pick
+  // the times the paused one has to come.
+  if (f.kind === 'pair' && !(accountId === f.targetId ? f.targetPaused : f.otherPaused)) {
+    return 'only the account this flag pauses can ask for a pair check';
+  }
   for (const id of allowed) if (!getAccount(db, id!)?.isActive) return `account ${id} is closed`;
   if (f.status === 'open' && atSec > f.respondBy) return 'the time to answer this flag has passed';
   if (f.status === 'failed' && f.settledAt !== null && atSec < f.settledAt + days(db, 'flag.retry_wait_days')) {
     return 'a re-check failed recently; you can ask again after the wait';
   }
   if (runningChecks(db, f.id) > 0) return 'a re-check of this flag is already under way';
-  const last = lastCheckAt(db, f.id);
+  const last = lastCheckAt(db, f);
   const wait = flagRetryWaitSec(db, f);
   if (last !== null && atSec < last + wait) {
-    return `the last check of this flag was asked for less than ${Math.round(wait / DAY_SEC)} days ago; you can ask again after that`;
+    return `the last check ${f.kind === 'pair' ? 'of these accounts' : 'of this flag'} was asked for less than ${Math.round(wait / DAY_SEC)} days ago; you can ask again after that`;
   }
   if (f.kind === 'pair') return null;
   const reviewed = lastReviewAt(db, f.targetId);
@@ -539,9 +568,10 @@ export function sweepFlags(db: DatabaseSync, ts: number, height: number): string
   for (const f of due) {
     if (runningChecks(db, f.id) > 0) continue;
     const settled = contained(db, `the deadline of flag ${f.id}`, () => {
-      // A check that ran (on a same-person flag, one that ended without an answer) counts as an answer.
+      // A check that ran counts as an answer. A same-person flag earns a finder
+      // share only from a majority of miners saying "one person", never here.
       const tried = db.prepare('SELECT 1 FROM review_draws WHERE flag_id = ? LIMIT 1').get(f.id) !== undefined;
-      closed.push(...settleFlag(db, f.id, 'failed', tried ? 'no re-check passed in time' : 'no answer in time', tried, ts, height));
+      closed.push(...settleFlag(db, f.id, 'failed', tried ? 'no re-check passed in time' : 'no answer in time', tried, ts, height, f.kind !== 'pair'));
     });
     // It threw, the same on every computer: try again in a day, behind the
     // others, so it never holds up the deadlines after it.

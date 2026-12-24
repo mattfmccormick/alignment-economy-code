@@ -54,7 +54,8 @@ export function RecheckCard({
   const retry = retryAt(flag, settings);
   const mustWait = retry !== null && retry > now;
   const tooLate = flag.status === 'open' && now > flag.respondBy;
-  const canAsk = !running && !waiting && !mustWait && !tooLate;
+  // On a pair flag only the paused account asks: the free one has nothing to clear.
+  const canAsk = !running && !waiting && !mustWait && !tooLate && (!pair || paused);
   const ask = pair ? 'Ask for a pair check' : 'Ask for a re-check';
   const seatHours = pair ? settings.pairCheckHours : settings.recheckSeatHours;
 
@@ -89,8 +90,8 @@ export function RecheckCard({
       ) : (
         <p className="text-xs text-gray-300">
           Someone says this account and account <NameText id={partner} /> belong to one person.{' '}
-          {partnerPaused ? 'That account\'s daily points are paused, not yours. ' : ''}Either account can ask for a pair check. If you stay
-          away from its miners while the other account meets them, yours are paused.
+          {partnerPaused ? 'That account\'s daily points are paused, not yours. ' : ''}The paused account can ask for a pair check. If it does,
+          meet the miners it draws: if you stay away from them while the other account meets them, yours are paused.
         </p>
       )}
 
@@ -98,8 +99,8 @@ export function RecheckCard({
         <p className="text-xs text-gray-400">
           In a pair check the network picks miners {DRAW_DELAY_TEXT} after you ask. Within {seatHours} hours each of them meets both
           accounts in person, one at a time, then says whether they are one person or two. If most say two people, the pause lifts. If
-          most say one person, the newer account stays paused. An account that stays away from the miners while the other one meets
-          them is paused. When a miner shows you a meeting code, open <Link to="/meeting" className="text-teal">Confirm a meeting</Link>.
+          most say one person, the newer account stays paused. An account that stays away from most of the miners while the other one
+          meets them is paused. When a miner shows you a meeting code, open <Link to="/meeting" className="text-teal">Confirm a meeting</Link>.
         </p>
       ) : (
         <p className="text-xs text-gray-400">

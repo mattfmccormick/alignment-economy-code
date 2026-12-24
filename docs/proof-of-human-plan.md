@@ -40,8 +40,69 @@ the decisions in "What changed from the spec". Where the two disagree, the chang
    With no makers there are no test cases, and every miner counts as passing.
 5. Pass mark: 50.
 6. The three court cases due December 28 finish under the old rules.
-7. A same-person flag pauses only the newer account.
+7. A same-person flag pauses the newer account first. (Changed December 24: the
+   pause can move to whichever account stays away from the drawn miners. See below.)
 8. Finder share: yes, with changes 1 and 5.
+
+## What the reviews changed (December 24)
+
+Five rounds of adversarial review (looking for ways to stall the chain or cheat)
+changed these. Where they disagree with the spec below, they win.
+
+1. **Pair checks: drawn miners meet both accounts (Matt chose this, December 24).**
+   The spec's same-moment meetings could always be spoiled by whoever held one of
+   the two accounts. Now a pair check (asked for by either account) draws
+   `mining.panel_size` miners plus two alternates, never the flagger or either
+   account. Each drawn miner meets both accounts, one at a time, any time within
+   `flag.pair_check_hours` (72), then signs `pair_verdict`: one person or two.
+   - A majority saying "two" clears the pair (for `flag.pair_clear_days`).
+   - A majority saying "one" fails the flag: the newer account stays paused, the
+     older is free, the flagger gets the finder share. This is the only way a
+     same-person flag pays a finder share; its deadline never does.
+   - No majority: of the miners who met anyone, if most met only one of the two,
+     the account that stayed away is paused and the one that came is free.
+     Otherwise nothing changes. The flag runs to its deadline.
+   - Only the account the flag pauses can ask for a pair check, so the free one
+     can't pick the 72-hour windows the paused one must come in.
+   - A seat that met one account or neither ends with no alternate, so staying
+     away can't skip honest miners to reach friendlier ones. A seat whose miner
+     closed its account passes to an alternate at once.
+   - Waits between pair checks count every pair check of either account across
+     flags, so taking a flag back after seeing who was drawn and flagging again
+     restarts nothing.
+   - `flag.same_moment_seconds` is gone.
+   - **Known limit:** the chain can't tell a miner who refused to meet someone
+     from a person who stayed away. So an attacker who owns an older account with
+     a passing score, plus one friendly drawn miner out of three, can split a
+     check and keep an honest newer account paused until its next check (7 days,
+     then 14, 28...). The attacker gains nothing (no finder share) and, without
+     the friendly miner, pauses their own account or pays the deposit to the
+     person they flagged. The reverse rule (a split frees both) would let one
+     person with two accounts and one friendly miner get both accounts back.
+2. **Reviewers need 50% human**, a fixed bar, not the votable pass mark.
+3. **The pool is frozen when a check is asked for**: the miners who can be drawn
+   are written down then, so nobody can join or leave to steer the draw.
+4. **Taking a review back** is refused once its draw has started, and starts the
+   same 7-day wait as a finished review.
+5. **Waits between checks of one flag grow**: 7 days, then 14, 28, 56, at most 112.
+   Checks nobody could be drawn for start no wait.
+6. **Lottery tickets** count checks finished two blocks back, so the block maker
+   can't steer which miner wins.
+7. **Grace**: a score, meeting or answer signed by its deadline may land up to 10
+   minutes after it, so a block stamped a few minutes ahead can't shut it out.
+   The signer picks the signed time, so in effect every seat lasts 10 minutes
+   longer than its deadline.
+8. **Test cases** grade only checks opened after the test was sealed.
+9. **The fade floor** (a miner's score holds at 50) applies only to miners whose
+   computer was on duty lately.
+10. **Each draw, seat, pair check and flag deadline is fenced off**: if one fails,
+    only that one is undone (the draw or check closes, the deadline moves a
+    day), never the whole block.
+11. **Any closed account's flags end**, however it closed (also by a court's
+    guilty verdict on a case filed before the switch), so a same-person flag
+    can't hold the other account paused with no check left to ask for.
+12. **Flagging a test case pays nothing** once the test is revealed, and the older
+    account of a cleared pair is protected from new flags like the newer.
 
 ---
 
@@ -138,7 +199,7 @@ Packages 1 and 2 need no chain-rule change. Packages 4 to 8 change how blocks ap
 | flag.respond_days | 30 | 14 to 30 |
 | flag.retry_wait_days | 14 | 7 to 30 |
 | flag.pass_mark | 50 | 50 to 90 |
-| flag.same_moment_seconds | 60 | 30 to 120 |
+| flag.pair_check_hours | 72 | 24 to 168 (replaces flag.same_moment_seconds) |
 | flag.pair_clear_days | 180 | 90 to 365 |
 | mining.recheck_deadline_hours | 24 | 12 to 72 |
 | decay.hold_days | 180 | 180 to 365 |

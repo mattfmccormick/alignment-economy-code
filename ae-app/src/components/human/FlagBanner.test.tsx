@@ -65,6 +65,17 @@ describe('the flag notice on the home screen', () => {
     expect(screen.getByText(/Within 72 hours each of them meets both\s+accounts in person/)).toBeTruthy();
   });
 
+  it('on a same-person flag, the free account is told and gets no button: only the paused one asks', async () => {
+    const flag = testFlag({ kind: 'pair', targetId: other.accountId, otherId: me.accountId });
+    mockApi.getHumanStatus.mockResolvedValue({ success: true, data: activeStatus() });
+    mockApi.getHumanAccount.mockResolvedValue({ success: true, data: testHumanAccount(me.accountId, { paused: null, flags: [flag] }) });
+    mockApi.getFlag.mockResolvedValue({ success: true, data: { flag, checks: [] } });
+    show();
+    expect(await screen.findByText('Your account is named in a same-person flag')).toBeTruthy();
+    expect(screen.getByText(/The paused account can ask for a pair check/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Ask for a pair check' })).toBeNull();
+  });
+
   it('after a failed re-check says when it can ask again, with no button until then', async () => {
     const settledAt = Math.floor(Date.now() / 1000) - 86_400;
     serve(testFlag({ targetId: me.accountId, status: 'failed', settledAt }));

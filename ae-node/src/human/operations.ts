@@ -44,8 +44,8 @@ export interface FlagWithdraw {
  * A flagged account asks to be checked again: for a flag on one account, a
  * review by drawn miners (a review request does the same and can carry files);
  * for a same-person flag, a pair check: drawn miners each meet both accounts,
- * then say whether they are one person or two (PairVerdict). Signed by either
- * account the flag names.
+ * then say whether they are one person or two (PairVerdict). Signed by the
+ * flagged account, or on a same-person flag by the account it pauses.
  */
 export interface RecheckRequest {
   type: 'recheck_request';

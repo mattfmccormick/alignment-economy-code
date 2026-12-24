@@ -716,12 +716,12 @@ describe('third review: checks nobody could be drawn for', () => {
     switchToHumanRules([db]);
     commitHuman([db], { human: [flagOp(net, db, 'miner-1', 'second', 'first')] });
     const f = onlyFlag(db);
-    commitHuman([db], { human: [recheck(net, db, 'first', f.id)] });
+    commitHuman([db], { human: [recheck(net, db, 'second', f.id)] });
     waitForDraw([db]);
     const sizes = (db.prepare('SELECT size, status FROM review_draws WHERE flag_id = ?').all(f.id) as Array<{ size: number; status: string }>);
     assert.deepEqual(sizes.map((x) => [x.size, x.status]), [[0, 'closed']], 'the only miner flagged them, so may not sit');
     assert.equal(flagRetryWaitSec(db, getFlag(db, f.id)!), 7 * DAY, 'no check counted');
-    commitHuman([db], { human: [recheck(net, db, 'first', f.id)] });
+    commitHuman([db], { human: [recheck(net, db, 'second', f.id)] });
     assert.equal(drawCount(db, f.id), 2, 'asked again at once');
   });
 });

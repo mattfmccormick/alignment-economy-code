@@ -14,12 +14,13 @@
 //
 // A pair check draws like a review; each seated miner meets both accounts and
 // answers (human/pair-check.ts). A pair seat that runs out: met both but did
-// not answer, missed (the miner's fault), and an alternate sits; met neither,
-// released (nobody came, or the miner did not), and an alternate sits; met
-// only one, released with no alternate: it stands as a record that the other
-// account did not come, and an account that will not meet the miners it does
-// not like cannot skip them until friendly ones sit. The check is over once no
-// seat is left seated.
+// not answer, missed (the miner's fault), and an alternate sits; met one
+// account or neither, released with no alternate: the accounts choose whom
+// they meet, so an alternate would let them skip the miners they do not like
+// until friendly ones sit (one that met only one account also stands as a
+// record that the other did not come). A seat whose miner's account closed is
+// released and an alternate sits, whatever it had done. The check is over once
+// no seat is left seated.
 //
 // Who may be drawn is fixed when the check is asked for, before anyone can
 // know the seed: the block's pool (draw_pool, one for every check that block
@@ -59,6 +60,7 @@
 
 import type { DatabaseSync } from 'node:sqlite';
 import { getNumberParam } from '../config/params.js';
+import { getAccount } from '../core/account.js';
 import { sha256 } from '../core/crypto.js';
 import { blockStore } from '../core/block.js';
 import { blockSeed } from '../core/consensus/block-vrf.js';
@@ -487,26 +489,34 @@ export function expireSeats(db: DatabaseSync, now: number): SeatEvents {
   const touched = new Set<string>();
   const metCount = db.prepare('SELECT COUNT(DISTINCT person_id) AS c FROM meetings WHERE subject = ? AND miner_account_id = ?');
   for (const s of overdue) {
-    const draw = getDraw(db, s.subject);
-    const met = draw?.kind === 'pair' ? Number((metCount.get(s.subject, s.accountId) as { c: number }).c) : 0;
-    // A pair seat that met both and did not answer is the miner's fault.
-    const status = draw?.kind === 'pair' && met < 2 ? 'released' : 'missed';
-    db.prepare('UPDATE review_seats SET status = ?, closed_at = ? WHERE subject = ? AND seat = ?').run(status, now, s.subject, s.seat);
-    touched.add(s.subject);
-    if (!draw || draw.status !== 'open') continue;
-    // Met only one: no alternate (it stands as a record of who did not come).
-    if (draw.kind === 'pair' && met === 1) continue;
-    const next = db.prepare("SELECT seat FROM review_seats WHERE subject = ? AND status = 'waiting' ORDER BY seat LIMIT 1").get(s.subject) as
-      | { seat: number }
-      | undefined;
-    if (next) {
-      db.prepare("UPDATE review_seats SET status = 'seated', seated_at = ?, deadline = ? WHERE subject = ? AND seat = ?").run(
-        now,
-        now + draw.seatHours * 3600,
-        s.subject,
-        next.seat,
-      );
-    }
+    contained(db, `the seat ${s.seat} of check ${s.subject}`, () => {
+      const draw = getDraw(db, s.subject);
+      const pair = draw?.kind === 'pair';
+      const met = pair ? Number((metCount.get(s.subject, s.accountId) as { c: number }).c) : 0;
+      // A miner whose account closed gave its seat up, whatever it had done.
+      const gone = !getAccount(db, s.accountId)?.isActive;
+      // A pair seat that met both and did not answer is the miner's fault.
+      const status = gone || (pair && met < 2) ? 'released' : 'missed';
+      db.prepare('UPDATE review_seats SET status = ?, closed_at = ? WHERE subject = ? AND seat = ?').run(status, now, s.subject, s.seat);
+      touched.add(s.subject);
+      if (!draw || draw.status !== 'open') return;
+      // A pair seat that met one account or neither ends with no alternate: the
+      // accounts choose whom they meet, so another miner here would let them
+      // skip the drawn ones they do not want. One that met only one account
+      // stands as a record of who did not come.
+      if (pair && met < 2 && !gone) return;
+      const next = db.prepare("SELECT seat FROM review_seats WHERE subject = ? AND status = 'waiting' ORDER BY seat LIMIT 1").get(s.subject) as
+        | { seat: number }
+        | undefined;
+      if (next) {
+        db.prepare("UPDATE review_seats SET status = 'seated', seated_at = ?, deadline = ? WHERE subject = ? AND seat = ?").run(
+          now,
+          now + draw.seatHours * 3600,
+          s.subject,
+          next.seat,
+        );
+      }
+    });
   }
   const count = (subject: string, statuses: string): number =>
     Number((db.prepare(`SELECT COUNT(*) AS c FROM review_seats WHERE subject = ? AND status IN (${statuses})`).get(subject) as { c: number }).c);
