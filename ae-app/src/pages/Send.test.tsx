@@ -309,7 +309,7 @@ describe('Send flow', () => {
     };
     render(<MemoryRouter><Send /></MemoryRouter>);
     selectRecipientAndEnterAmount(RECIPIENT, '10');
-    expect(screen.getByRole('button', { name: 'Earned' })).toBeTruthy();
+    expect(screen.getByText('From your earned points')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Daily' })).toBeNull();
     // At full value whatever its percent human: 10 arrives for 10.05.
     expect(screen.getByText('10.05 pts')).toBeTruthy();

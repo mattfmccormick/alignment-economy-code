@@ -329,10 +329,13 @@ export function Send() {
           <button onClick={() => setRecipient(null)} className="text-xs text-gray-500 hover:text-gray-300">Change</button>
         </div>
 
-        {/* Which points */}
+        {/* Which points. A business or group has no daily points, so it
+            only ever sends earned points: say so instead of a one-button toggle. */}
+        {senderType !== 'individual' ? (
+          <p className="text-sm text-gray-300">From your earned points</p>
+        ) : (
         <div role="group" aria-label="Which points" className="flex bg-navy rounded-lg p-1 border border-navy-light">
-          {/* A business or group has no daily points to send. */}
-          {(senderType === 'individual' ? (['earned', 'active'] as const) : (['earned'] as const)).map((t) => (
+          {(['earned', 'active'] as const).map((t) => (
             <button
               key={t}
               onClick={() => setPointType(t)}
@@ -345,6 +348,7 @@ export function Send() {
             </button>
           ))}
         </div>
+        )}
 
         <div className="text-xs text-gray-500 text-right">
           Available: {displayBalance}
