@@ -188,7 +188,7 @@ wrong old database; get a fresh copy and check the hash again.
 - New blocks appear within a minute of the validators finding each other.
 - `curl http://127.0.0.1:3000/api/v1/network/state-root?height=5` gives the same
   answer on every node once they pass block 5.
-- Wallets and the miner dashboard point at the new network the same way they
+- Wallets (Mining included) point at the new network the same way they
   joined the old one: give them the new `genesis.json`.
 
 ## What carries over
@@ -228,17 +228,16 @@ does when it comes back after being offline.
 
 ## Why the network id has to change
 
-Everything a person signs (payments, signed requests from the wallet and the
-miner app, vouches, miner sign-ups, panel scores, tags, account sign-ups and
-validator sign-ups) names one chain: its network id and its genesis block. The
+Everything a person signs (payments, signed requests from the wallet, vouches,
+miner sign-ups, panel scores, tags, account sign-ups and validator sign-ups)
+names one chain: its network id and its genesis block. The
 new chain has a new genesis, so nothing signed for the old chain is accepted on
 the new one, and anything still waiting on the old chain has to be signed
 again. A new network id on top of that keeps the two chains apart for people
 and tools that only show the id; the tool refuses to reuse the old id, and
 nodes refuse a file that tries.
 
-The wallet and the miner app read both values from the node, so reopen them
-after the switch.
+The wallet reads both values from the node, so reopen it after the switch.
 
 ## Not needing this again
 

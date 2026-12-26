@@ -90,9 +90,8 @@ describe('ae-request-v3: what a signature is bound to', () => {
   beforeEach(() => resetRateLimits());
 
   it('the signing string matches the vector pinned in the apps and the SDK', () => {
-    // Same vector as ae-app/src/lib/request-signing.test.ts,
-    // ae-miner/src/lib/request-signing.test.ts and sdk/tests/sdk.test.ts.
-    // Change one and the others must change with it.
+    // Same vector as ae-app/src/lib/request-signing.test.ts and
+    // sdk/tests/sdk.test.ts. Change one and the others must change with it.
     const payload = { b: 1, a: { d: [1, 'x', null], c: 'é' }, skip: undefined };
     assert.equal(canonicalJson(payload), '{"a":{"c":"é","d":[1,"x",null]},"b":1}');
     assert.equal(

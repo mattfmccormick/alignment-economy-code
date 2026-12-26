@@ -1,4 +1,5 @@
-# CI for the three core apps: ae-node (protocol), ae-app (wallet), ae-miner (dashboard).
+# CI for the two core apps: ae-node (protocol) and ae-app (the wallet, which
+# also holds the Mining pages; the separate miner app is gone).
 #
 # One job per app. Every push to main and every pull request runs them, so a
 # broken change can't merge silently. platform-server has its own workflow
@@ -69,21 +70,3 @@ jobs:
           npm run lint
           npm test
           npm run build
-
-  ae-miner:
-    name: ae-miner (lint + test + build)
-    runs-on: ubuntu-24.04
-    defaults:
-      run:
-        working-directory: ae-miner
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: 'npm'
-          cache-dependency-path: ae-miner/package-lock.json
-      - run: npm ci
-      - run: npm run lint
-      - run: npm test
-      - run: npm run build

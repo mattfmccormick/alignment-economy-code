@@ -14,7 +14,7 @@
 // desktop app's main process makes a random token at every launch, hands it to
 // the node it spawns (env AE_DESKTOP_ORIGIN_TOKEN), and adds it as the
 // X-AE-Desktop-Token header to every request its own window makes to that node
-// (ae-app/electron/main.cjs, ae-miner/electron/main.cjs). A "null" or "file://"
+// (ae-app/electron/main.cjs). A "null" or "file://"
 // request is accepted only when that header matches. A web page never sees the
 // token: it lives in the app's main process and the node's environment.
 //

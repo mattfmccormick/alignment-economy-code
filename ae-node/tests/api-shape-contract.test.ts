@@ -1,16 +1,16 @@
-// API shape contract — the exact JSON shapes the frontends (ae-app, ae-miner,
-// explorer) hand-declare in their local type files. The frontends do NOT share
+// API shape contract: the exact JSON shapes the frontends (ae-app, explorer)
+// hand-declare in their local type files. The frontends do NOT share
 // types with this package, so nothing stops their declared shapes drifting
 // from what these routes actually send. That drift is not hypothetical: the
 // miner Dashboard/Income/Audit pages once declared `account.balances.{active}`
 // (nested) while GET /accounts/:id sends flat `activeBalance` fields, and
 // `evidenceScore.score` as a number while the route sends a breakdown object.
-// Both mismatches blanked every authenticated miner screen while all unit
-// tests stayed green.
+// Both mismatches blanked every authenticated miner screen (in the old miner
+// app, now the wallet's Mining pages) while all unit tests stayed green.
 //
 // This suite pins the wire shapes. If a route's response shape changes, a
-// failure here is the reminder to update ae-app/src/lib/types.ts and
-// ae-miner/src/lib/api.ts in the same commit.
+// failure here is the reminder to update the wallet's types (ae-app/src/lib,
+// the Mining pages' too) in the same commit.
 
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -153,8 +153,8 @@ describe('API shape contract (frontend type drift guard)', () => {
     assert.match(body.data.points[0].date, /^\d{4}-\d{2}-\d{2}$/, 'date is YYYY-MM-DD');
   });
 
-  // The miner Report, Compare and Leads pages (ae-miner/src/lib/api.ts
-  // AccountInsights, InsightLeads). Points are base-unit strings; shares are
+  // The Mining pages' account report, compare and leads (the wallet's
+  // AccountInsights, InsightLeads types). Points are base-unit strings; shares are
   // numbers or null when there is nothing to divide.
   it('GET /insights/accounts/:id and /insights/leads: the fields the miner report pages read', async () => {
     const report = await getJson(`/insights/accounts/${account.account.id}`);

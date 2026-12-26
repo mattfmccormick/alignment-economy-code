@@ -1,6 +1,7 @@
 // GET /status and /network/status say whether the chain is moving
-// (api/chain-progress.ts). Both apps show it: before, a frozen network had a
-// green "Node running" in the miner app and nothing at all in the wallet.
+// (api/chain-progress.ts). The wallet shows it: before, a frozen network had a
+// green "Node running" in the miner app (now part of the wallet) and nothing at
+// all in the wallet.
 
 import { describe, it, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';

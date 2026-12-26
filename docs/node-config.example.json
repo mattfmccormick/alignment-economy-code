@@ -8,7 +8,7 @@
   "_apiHost": "0.0.0.0 lets other machines call this node's API (snapshot checks, for example). Use 127.0.0.1 to keep it private to this computer, which is the node's default when apiHost is left out. See docs/running-a-node.md, 'Who can reach the API'.",
   "apiHost": "0.0.0.0",
   "p2pHost": "0.0.0.0",
-  "_corsOrigins": "Browser pages allowed to call the API. These are the wallet, miner and explorer dev servers (the default). Add the address you serve the wallet from.",
+  "_corsOrigins": "Browser pages allowed to call the API. These are the wallet and explorer dev servers, plus 5174, where the separate miner app ran before it became part of the wallet (the default). Add the address you serve the wallet from.",
   "corsOrigins": [
     "http://localhost:5173",
     "http://127.0.0.1:5173",

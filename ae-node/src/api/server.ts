@@ -65,9 +65,9 @@ const CORS_ALLOWED_HEADERS = [
  * A list containing '*' allows every origin (operator opt-in).
  *
  * Open paths: GET (and its preflight) under a prefix in `openPathPrefixes` is
- * answered for any Origin. Used for evidence files, which a miner app attached
- * to ANOTHER node fetches from the node that holds them. Safe because those
- * routes return nothing without a valid signature from an account the chain
+ * answered for any Origin. Used for evidence files, which a miner's wallet
+ * attached to ANOTHER node fetches from the node that holds them. Safe because
+ * those routes return nothing without a valid signature from an account the chain
  * allows to see the panel, and no cookie or ambient credential exists for a
  * hostile page to borrow.
  */
@@ -275,7 +275,7 @@ function seatConsentLocalOnly(allowedOrigins: readonly string[], desktopToken?: 
       error: {
         code: 'SEAT_LOCAL_ONLY',
         message: mayAsk
-          ? 'Open the miner app on the computer that runs the node to register that computer.'
+          ? 'Open Mining in the wallet on the computer that runs the node to register that computer.'
           : `Pages from ${origin} may not register this computer. The node operator can list that address by name in corsOrigins.`,
       },
     });

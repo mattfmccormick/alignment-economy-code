@@ -46,7 +46,7 @@
 // or their own tag), so a signature made for any of them can never verify here,
 // and a request signature can never verify as one of them.
 //
-// Every client (ae-app, ae-miner, the sdk, scripts) must build these bytes
+// Every client (ae-app, the sdk, scripts) must build these bytes
 // identically. Each keeps its own copy of this logic; tests pin the format.
 
 import { sign, verify, sha256 } from './crypto.js';

@@ -16,9 +16,9 @@ services:
       # Inside a container the API must listen on every interface or the
       # published port below cannot reach it. The node defaults to 127.0.0.1.
       AE_API_HOST: "0.0.0.0"
-      # Browser pages allowed to call this node. Defaults cover the wallet and
-      # miner on localhost:5173 / 5174; add your real hostnames here.
-      # AE_CORS_ORIGINS: "https://wallet.example.org,https://miner.example.org"
+      # Browser pages allowed to call this node. Defaults cover the wallet on
+      # localhost:5173; add your real hostnames here.
+      # AE_CORS_ORIGINS: "https://wallet.example.org"
       AE_P2P_PORT: "9000"
       AE_DB_PATH: /data/ae-node.db
       AE_LOG_LEVEL: info
@@ -32,22 +32,12 @@ services:
     # The node hands over to the other computers before it stops: up to 30 s.
     stop_grace_period: 40s
 
-  # Wallet app
+  # The wallet (Mining is part of it: Become a miner, then Mining)
   ae-app:
     build: ./ae-app
     container_name: ae-app
     ports:
       - "5173:80"
-    depends_on:
-      - ae-node
-    restart: unless-stopped
-
-  # Miner dashboard
-  ae-miner:
-    build: ./ae-miner
-    container_name: ae-miner
-    ports:
-      - "5174:80"
     depends_on:
       - ae-node
     restart: unless-stopped

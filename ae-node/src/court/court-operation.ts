@@ -183,8 +183,8 @@ function fieldsFor(op: CourtOperation): unknown[] {
 }
 
 /**
- * The exact string a court operation's signature covers. The miner and wallet
- * apps build the same string (ae-miner/src/lib/court.ts, ae-app/src/lib/court.ts).
+ * The exact string a court operation's signature covers. The wallet builds the
+ * same string (ae-app/src/lib/court-ops.ts; tests/court-app-signing.test.ts checks).
  */
 export function courtCanonicalBytes(op: CourtOperation, binding: ChainBinding): string {
   return chainOpSigningString(binding, `ae.court.op.v1|${JSON.stringify(fieldsFor(op))}`);

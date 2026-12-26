@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
- * Put this computer to work without the miner app (a server with no screen, say).
- * It does what the apps do, skipping what is done already:
+ * Put this computer to work without the wallet (a server with no screen, say).
+ * It does what the wallet's Become a miner and Mining pages do, skipping what is
+ * done already:
  *
  *   1. registers the account on the network, if the network does not know it
  *   2. registers it as a miner

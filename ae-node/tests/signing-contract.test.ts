@@ -1,4 +1,4 @@
-// Signing-payload contract between ae-node and its clients (ae-app, ae-miner, sdk).
+// Signing-payload contract between ae-node and its clients (ae-app, sdk).
 //
 // Why this file exists
 // --------------------

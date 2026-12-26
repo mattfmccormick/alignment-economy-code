@@ -11,7 +11,7 @@
  * What this CLI does NOT do:
  *   - Fetch the genesis spec from a seed node automatically. Get genesis.json
  *     from an existing operator.
- *   - Enroll the computer on the chain. The miner app does that, or
+ *   - Enroll the computer on the chain. Mining in the wallet does that, or
  *     `npm run validator:register` on a server without a screen, once the node
  *     runs and the account exists on the chain.
  *

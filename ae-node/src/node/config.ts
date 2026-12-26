@@ -110,7 +110,8 @@ export interface AENodeConfig {
    * The account this computer is expected to keep the record for. Optional, and
    * only checked: the node warns when the chain has another computer enrolled
    * for it. Which computers vote, and for whom, is on the chain
-   * (core/consensus/seats.ts); a computer is enrolled in the miner app.
+   * (core/consensus/seats.ts); a computer is enrolled from Mining in the
+   * wallet on it (or by `npm run validator:register` on a computer with no screen).
    */
   bftLocalAccountId?: string;
 
@@ -171,8 +172,9 @@ export interface AENodeConfig {
 
 /**
  * Browser origins the API answers by default: the Vite dev servers for the
- * wallet (5173), the miner (5174) and the block explorer (5175), under both
- * spellings of this computer's address.
+ * wallet (5173) and the block explorer (5175), plus 5174, where the separate
+ * miner app ran before it became part of the wallet, under both spellings of
+ * this computer's address.
  *
  * The packaged desktop apps load their pages from file://, which browsers
  * report as the origin "null". That is deliberately NOT a default, because a

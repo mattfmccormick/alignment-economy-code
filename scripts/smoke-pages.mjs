@@ -1,17 +1,17 @@
-// Page smoke test — loads every wallet (ae-app) and miner (ae-miner) route in
-// a real headless browser against a running dev stack and fails on the failure
-// mode unit tests can't see: a page that crashes on render.
+// Page smoke test: loads every wallet (ae-app) route, the Mining pages
+// included, in a real headless browser against a running dev stack and fails on
+// the failure mode unit tests can't see: a page that crashes on render.
 //
 // Why this exists: three shape-drift bugs (nested-vs-flat balances, evidence
-// score object, snake_case miner row) blanked every authenticated miner screen
-// while all unit tests stayed green. `tests/api-shape-contract.test.ts` in
-// ae-node pins the wire shapes; this script pins the other end — every page
-// actually renders content with a live node behind it.
+// score object, snake_case miner row) once blanked every signed-in screen of the
+// old miner app (now the wallet's Mining pages) while all unit tests stayed
+// green. `tests/api-shape-contract.test.ts` in ae-node pins the wire shapes;
+// this script pins the other end: every page actually renders content with a
+// live node behind it.
 //
 // Prereqs (run each in its own terminal, or use your normal dev setup):
 //   ae-node:  npm run dev            (API on :3000)
 //   ae-app:   npm run dev            (wallet on :5173)
-//   ae-miner: npm run dev            (miner on :5174)
 //   ae-app:   npm install            (this script borrows its puppeteer-core)
 //
 // Run from the repo root:
@@ -31,11 +31,13 @@ const require = createRequire(path.join(ROOT, 'ae-app', 'package.json'));
 
 const API = process.env.SMOKE_API_URL || 'http://localhost:3000/api/v1';
 const WALLET_ORIGIN = process.env.SMOKE_WALLET_URL || 'http://localhost:5173';
-const MINER_ORIGIN = process.env.SMOKE_MINER_URL || 'http://localhost:5174';
 
-// Routes under test. Keep in sync with each app's App.tsx route table.
-const WALLET_ROUTES = ['/', '/share', '/send', '/receive', '/tag', '/verify', '/more', '/history', '/network', '/court', '/contacts', '/recurring'];
-const MINER_ROUTES = ['/', '/verify', '/court', '/vouch', '/income', '/audit', '/network'];
+// Routes under test. Keep in sync with ae-app/src/App.tsx's route table.
+const WALLET_ROUTES = ['/', '/share', '/balance', '/send', '/receive', '/tag', '/verify', '/more', '/history', '/network', '/court', '/flags', '/contacts', '/recurring'];
+// The Mining pages. The throwaway account below is not a miner, so every one of
+// these but /mining/join sends it on to /mining/join: they must still render.
+const MINING_ROUTES = ['/mining', '/mining/join', '/mining/reviews', '/mining/checks', '/mining/accounts', '/mining/leads', '/mining/income', '/mining/court'];
+const ROUTES = [...WALLET_ROUTES, ...MINING_ROUTES];
 
 // Console noise that is not a page crash. WS churn is expected in dev.
 const IGNORED_ERRORS = [/WebSocket/i, /Failed to load resource.*40[34]/i, /favicon/i];
@@ -153,14 +155,12 @@ try {
   const wallet = await makeAccount();
   console.log('Account:', wallet.accountId, '\n');
 
-  console.log('Wallet routes:');
-  const walletFails = await crawl(browser, WALLET_ORIGIN, 'ae_wallet', wallet, WALLET_ROUTES, 'wallet');
+  // The wallet keeps its signed-in account in localStorage under ae_wallet.
+  console.log('Wallet routes (Mining included):');
+  const fails = await crawl(browser, WALLET_ORIGIN, 'ae_wallet', wallet, ROUTES, 'wallet');
 
-  console.log('\nMiner routes:');
-  const minerFails = await crawl(browser, MINER_ORIGIN, 'ae_miner_wallet', wallet, MINER_ROUTES, 'miner');
-
-  const total = walletFails.length + minerFails.length;
-  console.log(`\n${total === 0 ? 'SMOKE PASS' : 'SMOKE FAIL'}: ${WALLET_ROUTES.length + MINER_ROUTES.length - total}/${WALLET_ROUTES.length + MINER_ROUTES.length} routes rendered`);
+  const total = fails.length;
+  console.log(`\n${total === 0 ? 'SMOKE PASS' : 'SMOKE FAIL'}: ${ROUTES.length - total}/${ROUTES.length} routes rendered`);
   process.exitCode = total === 0 ? 0 : 1;
 } finally {
   await browser.close().catch(() => {});

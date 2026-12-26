@@ -1,6 +1,7 @@
-// The wallet's or the miner app's window in plain English: serves the app like
-// `npm run dev`, and says every ten seconds that it runs and where the network
-// is. Started by home-network.ps1, in the app's own folder:
+// An app's window in plain English (the wallet's, started by home-network.ps1):
+// serves the app like `npm run dev`, and says every ten seconds that it runs and
+// where the network is. Run in the app's own folder, with the name to show and
+// the port:
 //
 //   node ../scripts/app-window.mjs "Wallet" 5173
 import { spawn } from 'node:child_process';

@@ -2,9 +2,9 @@
 //
 // A node whose network has stopped still answers every request, so "the node
 // is up" says nothing about whether payments settle. In the December 2026 dry
-// run the chain was frozen while the miner app showed a green "Node running"
-// and the wallet took payments as if nothing was wrong. Both apps now read
-// this from GET /status and GET /network/status (`chain`).
+// run the chain was frozen while the miner app (now part of the wallet) showed
+// a green "Node running" and the wallet took payments as if nothing was wrong.
+// The wallet now reads this from GET /status and GET /network/status (`chain`).
 //
 // Display only: nothing here decides anything about the chain.
 

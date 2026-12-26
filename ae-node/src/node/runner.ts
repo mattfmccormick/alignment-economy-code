@@ -942,7 +942,7 @@ export class AENodeRunner {
       'duty',
       `The settings say this computer keeps the record for account ${named}, but the chain has another computer ` +
         `for it (node key ${seat.nodePublicKey.slice(0, 16)}…, this one is ${this.nodeIdentity.publicKey.slice(0, 16)}…). ` +
-        `Check nodeKeyPath (${this.nodeKeyPath}), or register this computer in the miner app.`,
+        `Check nodeKeyPath (${this.nodeKeyPath}), or register this computer: open Mining in the wallet on this computer.`,
     );
   }
 

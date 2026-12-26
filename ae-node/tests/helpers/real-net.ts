@@ -115,7 +115,7 @@ export class Computer {
     return (await this.api('GET', '/node/seat')).data.data as SeatStatus;
   }
 
-  /** What the miner app does when someone registers as a miner on this computer. */
+  /** What the wallet does when someone on this computer chooses Become a miner, then opens Mining. */
   async registerAsMiner(): Promise<void> {
     const db = this.runner!.getDb();
     const domain = chainDomain(db);
@@ -123,7 +123,7 @@ export class Computer {
     const op = signMinerRegister({ accountId, timestamp: Math.floor(Date.now() / 1000), accountPrivateKey: privateKey, domain });
     const miner = await this.api('POST', '/miners/register', signedBody('POST', '/api/v1/miners/register', accountId, privateKey, { op }, { db }));
     assert.equal(miner.status, 200, JSON.stringify(miner.data));
-    // The miner app signs the computer up once the chain knows the miner, and so here.
+    // The Mining dashboard signs the computer up once the chain knows the miner, and so here.
     const until = Date.now() + 60_000;
     while (!((await this.api('GET', `/miners/status/${accountId}`)).data as { isMiner?: boolean }).isMiner) {
       assert.ok(Date.now() < until, `${this.name} is in no block as a miner after a minute`);

@@ -1,13 +1,13 @@
-// The wallet and miner apps build and sign proof-of-human operations
-// themselves (ae-app/src/lib/human-ops.ts, ae-miner/src/lib/human-ops.ts).
-// Their bytes and ids must match the node's exactly, or every flag, re-check,
+// The wallet builds and signs proof-of-human operations itself
+// (ae-app/src/lib/human-ops.ts), for everyone and, on its Mining pages, for
+// miners (the miner app that once had its own copy is now part of the wallet).
+// Its bytes and ids must match the node's exactly, or every flag, re-check,
 // meeting and two-key proof from a real app would be refused. This signs with
 // the app code, passes the two-device codes through their text form, and
 // checks with the node code: the node takes each op, and a block applies it.
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { commitHuman, makeHumanNetwork, openHumanNode, seatedNames, switchToHumanRules, waitForDraw, type HumanNetwork } from './helpers/human-chain.js';
@@ -19,7 +19,6 @@ import { getDraw } from '../src/human/seats.js';
 import { chainDomain } from '../src/core/chain-domain.js';
 import { getLatestBlock } from '../src/core/block.js';
 import * as walletOps from '../../ae-app/src/lib/human-ops.js';
-import * as minerOps from '../../ae-miner/src/lib/human-ops.js';
 
 const keyOf = (db: DatabaseSync) => (id: string) =>
   (db.prepare('SELECT public_key FROM accounts WHERE id = ?').get(id) as { public_key: string } | undefined)?.public_key ?? null;
@@ -40,14 +39,8 @@ function appFlag(net: HumanNetwork, db: DatabaseSync, by: string, target: string
   );
 }
 
-describe('proof-of-human operations signed by the apps', () => {
-  it('the wallet and miner copies are the same file', () => {
-    const a = readFileSync(new URL('../../ae-app/src/lib/human-ops.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
-    const b = readFileSync(new URL('../../ae-miner/src/lib/human-ops.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
-    assert.equal(a, b);
-  });
-
-  it('builds the same bytes and ids as the node for every operation the apps sign', () => {
+describe('proof-of-human operations signed by the wallet', () => {
+  it('builds the same bytes and ids as the node for every operation the wallet signs', () => {
     const domain = { networkId: 'ae-test-human-app', genesisHash: 'cd'.repeat(32) };
     const [a, b, c] = ['a', 'b', 'c'].map((x) => x.repeat(40));
     const samples: UnsignedHumanOperation[] = [
@@ -61,7 +54,6 @@ describe('proof-of-human operations signed by the apps', () => {
     ];
     for (const op of samples) {
       assert.equal(walletOps.humanCanonical(op as walletOps.UnsignedHumanOp), humanCanonical(op), op.type);
-      assert.equal(minerOps.humanCanonical(op as minerOps.UnsignedHumanOp), humanCanonical(op), op.type);
       for (const tag of ['human.flag.v1', 'human.sameowner.v1']) assert.equal(walletOps.humanOpId(op as walletOps.UnsignedHumanOp, domain, tag), humanOpId(op, domain, tag));
     }
     // A flag's evidence hash is sha256 of the note's exact text, so anyone given the note can check it.
@@ -75,14 +67,14 @@ describe('proof-of-human operations signed by the apps', () => {
     switchToHumanRules([db]);
     const domain = chainDomain(db);
 
-    // A flag from the miner app, then taken back from the miner app.
+    // A flag from a miner, then taken back by that miner.
     const flag = appFlag(net, db, 'miner-1', 'flagged', null, 'Never answers a call; the photo is a stock picture.');
     nodeTakes(db, flag);
     commitHuman([db], { human: [flag] });
-    const id = minerOps.flagIdOf(flag, domain);
+    const id = walletOps.flagIdOf(flag, domain);
     assert.equal(getFlag(db, id)?.status, 'open', 'the app knows the flag id before the block');
     assert.equal(getFlag(db, id)?.evidenceHash, walletOps.noteFingerprint('Never answers a call; the photo is a stock picture.'));
-    const back = minerOps.signHumanOp<minerOps.FlagWithdrawOp>({ type: 'flag_withdraw', accountId: net.id('miner-1'), flagId: id, timestamp: nextTs(db) }, net.person('miner-1').privateKey, domain);
+    const back = walletOps.signHumanOp<walletOps.FlagWithdrawOp>({ type: 'flag_withdraw', accountId: net.id('miner-1'), flagId: id, timestamp: nextTs(db) }, net.person('miner-1').privateKey, domain);
     nodeTakes(db, back);
     commitHuman([db], { human: [back] });
     assert.equal(getFlag(db, id)?.status, 'withdrawn');
@@ -120,12 +112,12 @@ describe('proof-of-human operations signed by the apps', () => {
     const [m1, m2] = seatedNames(net, db, subject);
     for (const miner of [m1, m2]) {
       const meetings = ['second', 'first'].map((name, i) => {
-        const minerSide = minerOps.signMeeting({ accountId: net.id(miner), subject, personId: net.id(name), timestamp: nextTs(db) - 20 + i }, net.person(miner).privateKey, domain);
-        const code = minerOps.encodeMeetingCode(minerSide, domain);
+        const minerSide = walletOps.signMeeting({ accountId: net.id(miner), subject, personId: net.id(name), timestamp: nextTs(db) - 20 + i }, net.person(miner).privateKey, domain);
+        const code = walletOps.encodeMeetingCode(minerSide, domain);
         // The code crosses to the person's phone as QR parts, out of order.
         const collector = new walletOps.CodePartCollector([walletOps.MEETING_CODE_PREFIX]);
         let got: walletOps.PartProgress = { kind: 'other', text: '' };
-        for (const p of minerOps.codeParts(code).reverse()) got = collector.add(p);
+        for (const p of walletOps.codeParts(code).reverse()) got = collector.add(p);
         assert.equal(got.kind, 'code');
         const read = walletOps.decodeMeetingCode(got.kind === 'code' ? got.code : '');
         assert.ok(read.ok);
@@ -138,7 +130,7 @@ describe('proof-of-human operations signed by the apps', () => {
       commitHuman([db], { human: meetings });
     }
     const answers = [m1, m2].map((miner) => {
-      const op = minerOps.signHumanOp<minerOps.PairVerdictOp>({ type: 'pair_verdict', accountId: net.id(miner), subject, verdict: 'two', timestamp: nextTs(db) }, net.person(miner).privateKey, domain);
+      const op = walletOps.signHumanOp<walletOps.PairVerdictOp>({ type: 'pair_verdict', accountId: net.id(miner), subject, verdict: 'two', timestamp: nextTs(db) }, net.person(miner).privateKey, domain);
       nodeTakes(db, op);
       return op;
     });
@@ -160,7 +152,7 @@ describe('proof-of-human operations signed by the apps', () => {
     waitForDraw([db]);
     const subject = walletOps.humanOpId(ask, domain, 'human.paircheck.v1');
     const [miner] = seatedNames(net, db, subject);
-    const minerSide = minerOps.signMeeting({ accountId: net.id(miner), subject, personId: net.id('second'), timestamp: nextTs(db) }, net.person(miner).privateKey, domain);
+    const minerSide = walletOps.signMeeting({ accountId: net.id(miner), subject, personId: net.id('second'), timestamp: nextTs(db) }, net.person(miner).privateKey, domain);
 
     const changed = { ...minerSide, personId: net.id('first') };
     assert.equal(walletOps.verifyHumanBytes(changed, changed.signature, net.person(miner).publicKey, domain), false, 'the wallet sees the change');
@@ -171,7 +163,7 @@ describe('proof-of-human operations signed by the apps', () => {
     assert.match(humanSignatureProblem(wrongKey, domain, keyOf(db)) ?? '', /does not verify/);
     const refused = admitHumanOperation(db, wrongKey, wrongKey.timestamp);
     assert.equal(refused.ok, false);
-    assert.equal(walletOps.decodeMeetingCode(minerOps.encodeMeetingCode(minerSide, domain).slice(0, -12)).ok, false, 'a cut-off code is refused');
+    assert.equal(walletOps.decodeMeetingCode(walletOps.encodeMeetingCode(minerSide, domain).slice(0, -12)).ok, false, 'a cut-off code is refused');
   });
 
   it('a two-key proof: the older wallet makes a code, the newer wallet countersigns it, and the newer account closes', () => {

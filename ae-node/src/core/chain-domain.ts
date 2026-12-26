@@ -19,7 +19,7 @@
 // tag-row ids) also fold in both values, so the same signed bytes can never name
 // the same row on two chains.
 //
-// The wallet, the miner app and the SDK build the same prefix from /status.
+// The wallet and the SDK build the same prefix from /status.
 
 import type { DatabaseSync } from 'node:sqlite';
 import { DEFAULT_NETWORK_ID, getNetworkId } from './network-id.js';

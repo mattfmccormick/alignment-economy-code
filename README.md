@@ -3,9 +3,9 @@
 A new economic system designed to replace the broken incentive structures
 of fiat money and cryptocurrency. Developed as a 501(c)(3) nonprofit.
 
-This repo (`alignment-economy-code`) holds the protocol node and the two
-apps that talk to it. The marketing site is in a separate repo,
-`alignment-economy-website`.
+This repo (`alignment-economy-code`) holds the protocol node and the apps
+that talk to it: the wallet (mining is part of it) and a block explorer. The
+marketing site is in a separate repo, `alignment-economy-website`.
 
 ## Structure
 
@@ -13,11 +13,10 @@ apps that talk to it. The marketing site is in a separate repo,
 ae-node/      Backend protocol engine (TypeScript, Express, WebSocket P2P,
               SQLite, Tendermint-style BFT consensus). Listens on :3000.
 
-ae-app/       Participant wallet (React + Vite + Tailwind, Electron desktop
-              build). Connects to ae-node. Listens on :5173 in dev.
-
-ae-miner/     Verifier / juror dashboard (React + Vite + Tailwind, Electron
-              desktop build). Connects to ae-node. Listens on :5174 in dev.
+ae-app/       The wallet (React + Vite + Tailwind, Electron desktop build),
+              for everyone. Anyone can Become a miner in it; miners then get
+              the Mining pages (reviews, checks, jury duty, income). Connects
+              to ae-node. Listens on :5173 in dev.
 
 platform-server/  Optional custodial backend (email/password signup,
               encrypted vault, recovery, 2FA). Separate service from ae-node.
@@ -79,19 +78,18 @@ Full procedure, including adding a third validator, in
 
 Run each project from its own directory:
 
-**Build the SDK first.** `ae-app` and `ae-miner` both depend on
+**Build the SDK first.** `ae-app` (and the explorer) depend on
 `@alignmenteconomy/sdk` via `file:../sdk`, and its `package.json` points
 `main` at `dist/index.js`. `dist/` is gitignored, so a fresh clone does not
-have it. Skip this step and both apps serve a blank page: vite fails with
+have it. Skip this step and the wallet serves a blank page: vite fails with
 `Failed to resolve import "@alignmenteconomy/sdk"` and returns 500 for every
 module. The error appears only in the terminal running vite, never in the
 browser, which makes it very easy to misdiagnose.
 
 ```bash
-cd sdk && npm install && npm run build        # REQUIRED before ae-app / ae-miner
+cd sdk && npm install && npm run build        # REQUIRED before ae-app
 cd ae-node && npm install && npm run dev:solo # protocol on :3000 (one-validator chain)
-cd ae-app && npm install && npm run dev       # wallet on :5173
-cd ae-miner && npm install && npm run dev     # miner dashboard on :5174
+cd ae-app && npm install && npm run dev       # wallet on :5173 (Mining at /#/mining)
 ```
 
 `npm run dev:solo` creates (first run) and starts a one-validator BFT chain:
@@ -133,7 +131,7 @@ install, not a broken build.
 cd explorer && npm install && npm run dev          # optional, :5175
 ```
 
-So of the six packages, the quick start covers four. `platform-server` and
+So of the five packages, the quick start covers three. `platform-server` and
 `explorer` are opt-in.
 
 For a real network across several computers see `docs/running-a-node.md`, and `CLAUDE.md` ("Right now" and "Updating the network") for the one running today.
@@ -194,9 +192,9 @@ curl http://<node>:3000/api/v1/network/state-root?height=5000
 The state root is computed by the node's own `computeStateRoot`, not a copy, so
 a match is meaningful rather than cosmetic.
 
-The miner dashboard picks up the change within 30 seconds (it polls). The
-wallet does not poll and a raw SQL write emits no `balance:updated` event, so
-switch tabs or reload to see new numbers there.
+The Mining dashboard in the wallet picks up the change within 30 seconds (it
+polls). The other wallet pages do not poll and a raw SQL write emits no
+`balance:updated` event, so switch tabs or reload to see new numbers there.
 
 ### LAN multi-validator test
 
@@ -225,7 +223,7 @@ The most common ones:
 | Variable | Where | Required? | Effect |
 |---|---|---|---|
 | `AE_ADMIN_SECRET` | `ae-node` | Optional | If set, exposes `POST /admin/*` endpoints (e.g. `advance-day` for testing) gated behind an `X-Admin-Secret` header that must match this value. If unset, all admin endpoints return `403 ADMIN_DISABLED`. `advance-day` works only on a private chain where this node is the one validator and nobody is connected. Use a long random value (`openssl rand -hex 32`). |
-| `VITE_WS_URL` | `ae-app`, `ae-miner` | Optional | Override the WebSocket URL the client connects to. Defaults to `ws://localhost:3000/ws` for Electron / `file://` builds, otherwise the same host as the page. |
+| `VITE_WS_URL` | `ae-app` | Optional | Override the WebSocket URL the client connects to. Defaults to `ws://localhost:3000/ws` for Electron / `file://` builds, otherwise the same host as the page. |
 | `AE_GENESIS_CONFIG_PATH` | `ae-node` | Optional | The network's `genesis.json`. Unset: the node creates (first start) and runs its own private one-validator chain next to its database. |
 
 ### Execution mode
@@ -265,6 +263,6 @@ blocking `ae-node` gate is `npm test`: the unit suite (1,425 tests on
 December 10) plus two real multi-node chains (`smoke-multiblock` and
 `day-boundary`). `npm run test:e2e` (every `*.e2e.ts`, one at a time) runs
 non-blocking, because several multi-runner tests are timing-flaky on shared
-runners. The wallet and miner jobs run lint, tests and a build. Locally:
+runners. The wallet job runs lint, tests and a build. Locally:
 `npm run test:unit`, `npm run test:smoke`, `npm run test:e2e`,
 `npm run test:all`. Never add `--test-force-exit` on Windows.

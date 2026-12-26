@@ -100,7 +100,7 @@ console.log('committed', submitted.transaction.id);
   and appeals are signed court operations posted to `POST /court/operations`
   (or the matching per-case route).
   The SDK reads cases but has no helper that builds those operations; the
-  wallet and miner app build them in `src/lib/court-ops.ts`, and
+  wallet builds them in `ae-app/src/lib/court-ops.ts`, and
   `signedRequest` plus `chainOpSigningString` cover the rest.
 - Helpers for miner sign-up, verification reviews (requests, evidence uploads,
   scores), vouch withdrawal, tag submissions, validator registration and

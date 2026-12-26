@@ -13,11 +13,12 @@ syntax, it embeds the keystore filename and a peer's IP address, and both of
 those differ per machine and change over time. Every setting, its environment
 variable and its default is in [Every setting](#every-setting) below.
 
-> **Every miner's computer helps keep the record.** Someone who registers as a
-> miner in the miner app signs up the computer it runs on, and from then on that
-> computer checks and signs blocks whenever it is on, and hands over when it is
-> shut down. No points are staked and no command is typed. With three or more
-> computers on, any one of them can be switched off, the first one included. See
+> **Every miner's computer helps keep the record.** Someone who chooses Become a
+> miner in the wallet (in More, or the sidebar) and then opens Mining signs up the
+> computer the wallet runs on, and from then on that computer checks and signs
+> blocks whenever it is on, and hands over when it is shut down. No points are
+> staked and no command is typed. With three or more computers on, any one of
+> them can be switched off, the first one included. See
 > [Who keeps the record](#who-keeps-the-record).
 
 > **Every chain needs a fresh database and a new genesis after a chain-rules
@@ -99,11 +100,10 @@ npm run dev -- --config=./node-config.json
 
 That is the whole thing, on every machine, forever.
 
-Wallet and miner, each in their own window:
+The wallet, in its own window (mining is part of it: Become a miner, then Mining):
 
 ```powershell
 cd $HOME\alignment-economy-code\ae-app;   npm run dev   # localhost:5173
-cd $HOME\alignment-economy-code\ae-miner; npm run dev   # localhost:5174
 ```
 
 ### When a new version comes out
@@ -244,13 +244,14 @@ owner's signature, but the public ledger, court records and network state are
 readable by anyone who can reach the port.
 
 **Browser pages.** The node only answers browser pages on its allow-list. The
-default list is the wallet and miner dev servers (`http://localhost:5173`,
-`5174`, `5175` and the same on `127.0.0.1`). The desktop apps add their own
-entries for the node they start. If you serve the wallet from anywhere else,
-add its origin:
+default list is the wallet's and the explorer's dev servers
+(`http://localhost:5173` and `5175`, and the same on `127.0.0.1`), plus `5174`,
+where the separate miner app ran before it became part of the wallet. The
+desktop app adds its own entry for the node it starts. If you serve the wallet
+from anywhere else, add its origin:
 
 ```
-AE_CORS_ORIGINS=https://wallet.example.org,https://miner.example.org
+AE_CORS_ORIGINS=https://wallet.example.org
 ```
 
 (or `"corsOrigins": [...]` in `node-config.json`). A page from any other origin
@@ -275,8 +276,8 @@ AE_API_PUBLIC_PATH_PREFIX=/ae
 ```
 
 (or `"apiPublicPathPrefix": "/ae"` in `node-config.json`). A signature may then
-cover either the public path or the path the node sees, so the wallet and miner
-(which always sign from `/api/v1` on) keep working too. Leave it unset when the
+cover either the public path or the path the node sees, so the wallet (which
+always signs from `/api/v1` on) keeps working too. Leave it unset when the
 proxy forwards paths unchanged. The value must start with `/`, may not start
 with `/api/v1`, and is checked at startup; a bad one stops the node with a
 message saying why.
@@ -453,7 +454,7 @@ caused by check 1 above.
 
 **Block height not moving**: a block takes the votes of most of the computers
 keeping the record (the table under [Who keeps the record](#who-keeps-the-record)).
-With fewer, the network is paused: the miner app's light turns amber, the wallet shows a banner, the log
+With fewer, the network is paused: the wallet shows a banner (and, for miners, the light at the top of its sidebar and on the Mining dashboard turns amber), the log
 says `PAUSED ... 2 of 4 validators are taking part and 3 are needed` once a
 minute, and `GET /api/v1/status` gives the reason in `chain.state`:
 
@@ -564,8 +565,8 @@ some nodes and not others) stops itself at the next block and says so.
 
 **On Windows, without typing commands:** clone the project, put the network's
 `genesis.json` in Downloads, and double-click `start-home-network.cmd`. It asks for the
-address of a computer that is already on, installs, builds, and opens the node, the
-wallet and the miner app. Use it every time you start. After a `git pull` it builds
+address of a computer that is already on, installs, builds, and opens the node and the
+wallet. Use it every time you start. After a `git pull` it builds
 again by itself, and when Downloads holds the genesis file of a newer network it offers
 to change to that one (`scripts/home-network.ps1`). Its windows say in plain English
 what happens; `start-home-network.cmd -Technical` shows the technical log. The rest of this section is the same
@@ -576,15 +577,16 @@ by hand.
 first time), and point `seedNodes` at an existing node. Use snapshot sync above
 rather than waiting out a full replay. Every node starts like this.
 
-**To have it help keep the record**, open the miner app on that same computer and
-press **Register as Miner**. Sign in there with the account you have in the wallet (its
-Account ID and 12 words): one person has one account, and the computer counts only once
-that account is verified. That is all. The app signs the computer up, the
-dashboard says what it is doing, and it goes on duty by itself once its owner's
+**To have it help keep the record**, open the wallet on that same computer, signed in
+with the account you already have (its 12 words): one person has one account, and the
+computer counts only once that account is verified. Choose **Become a miner** (in More,
+or in the sidebar on a computer), and once a block carries it (about 10 seconds) open
+**Mining**. That is all. The Mining dashboard signs the computer up, says what it is
+doing, and the computer goes on duty by itself once its owner's
 percent-human score is 90 or more (`consensus.validator_min_percent_human`). After
 that it takes 50: somebody taking back a vouch does not put your computer off duty.
 
-Without the miner app, on a computer with no screen (the second command with the node
+Without the wallet, on a computer with no screen (the second command with the node
 running, in another window):
 
 ```powershell
@@ -639,14 +641,14 @@ reached, and both would go on with a record of their own. So:
 
 - If the one keeping the record loses power, goes to sleep or is turned off by
   Windows itself (which gives programs no warning), the network pauses until it is
-  back. The dashboard shows which one it is.
+  back. The Mining dashboard shows which one it is.
 - If everything is off, the last one that was on has to come back first.
 - Three computers have neither problem, short of two of them vanishing at once.
 
 **The network is only as safe as its quietest hour.** When everyone shuts down for the
 night and one computer is left, that one alone writes the record until the others are
 back, and nothing but its owner's honesty makes it let them back in. A computer that has
-asked for 30 blocks and is not let in says so in the miner app. If that ever happens on
+asked for 30 blocks and is not let in says so on the Mining dashboard in the wallet. If that ever happens on
 purpose, the others can carry on without it from the last block they agree on: see
 [Recover a stopped chain](recover-a-stopped-chain.md). The more computers stay on, the
 better; from four on at all times, no single owner can do this.
@@ -659,7 +661,7 @@ nothing.
 a place.
 
 **Nobody has to be removed by hand.** A machine that dies for good is simply off. Its
-owner signs up another one in the miner app.
+owner signs up another one: open Mining in the wallet on the new computer.
 
 **Giving your computer to somebody else?** Sign up your new one first. Below 90% human you
 can come back on duty for 30 days after you were last on, and the computer takes that
@@ -695,7 +697,7 @@ with `--config=<path>` or `AE_CONFIG_FILE`. The source of truth is
 | `seedNodes` | `AE_SEED_NODES` (`host:port,host:port`) | none | Peers to dial at start. |
 | `soloNetwork` | none (config file only) | `true` on the node's own chain and `dev:solo`, else off | This chain runs on this one computer and never will anywhere else. Only changes what the node says and does about a signing record ahead of a reset database (see [The signing record](#the-signing-record)). Counts only with no `seedNodes` and on a network id only a private chain gets (`ae-solo-...`, `ae-devnet-solo`); anywhere else the node logs that it ignores it. Never set it for a chain other computers hold. |
 | `maxPeers` | `AE_MAX_PEERS` | `20` | Most peer connections. |
-| `corsOrigins` | `AE_CORS_ORIGINS` (comma-separated; replaces the default) | the wallet, miner and explorer dev servers on ports 5173, 5174, 5175 | Browser pages allowed to call the API. `*` allows every origin. |
+| `corsOrigins` | `AE_CORS_ORIGINS` (comma-separated; replaces the default) | the wallet and explorer dev servers on ports 5173 and 5175, plus 5174 (where the separate miner app ran) | Browser pages allowed to call the API. `*` allows every origin. |
 | `apiPublicUrl` | `AE_API_PUBLIC_URL` | none | The address other computers reach this API at, in front of `/api/v1`. Required on a multi-validator network before the node takes verification files. Checked at startup. |
 | `apiPublicPathPrefix` | `AE_API_PUBLIC_PATH_PREFIX` | none | The path a reverse proxy serves the API under, for example `/ae`. Checked at startup. |
 | `trustProxy` | `AE_TRUST_PROXY` | none (trust no forwarding header) | Behind a reverse proxy: `true`, a hop count, `loopback`, or proxy addresses. Without it every client shares the proxy's address for rate limits and evidence quotas. |
@@ -715,7 +717,7 @@ with `--config=<path>` or `AE_CONFIG_FILE`. The source of truth is
 | `AE_ADMIN_SECRET` | unset (admin routes answer `403 ADMIN_DISABLED`) | Turns on `POST /api/v1/admin/*` behind an `X-Admin-Secret` header. `advance-day` works only on a private chain where this node is the one validator and nobody is connected. Use a long random value. |
 | `AE_FOUNDER_ROUTES_REMOTE` | unset | Set to `1` to let other machines call the founder routes (`/founder/validator-keys`, `/founder/generate-genesis`). Unset, only this computer can, with no proxy in between. |
 | `AE_VALIDATOR_KEY_DIR` | `validator-keys` next to the database | Where `POST /founder/validator-keys` writes the key files it makes. It returns only public keys. |
-| `AE_DESKTOP_ORIGIN_TOKEN` | set by the desktop apps | A per-launch token the desktop wallet and miner hand the node they start, so their own window (origin `null` / `file://`) is let in and no web page is. Do not set it yourself. |
+| `AE_DESKTOP_ORIGIN_TOKEN` | set by the desktop app | A per-launch token the desktop wallet hands the node it starts, so its own window (origin `null` / `file://`) is let in and no web page is. Do not set it yourself. |
 | `AE_SEED_DATA_DIR` | `./data` | Only for `npm run seed:test`: the folder it seeds. |
 | `AE_CONSENSUS_MODE`, `AE_EXECUTION_MODE` | unset | Retired. Any value other than `bft` / `commit` stops the node with a message; the single-authority and receipt modes were removed in December 2026. |
 

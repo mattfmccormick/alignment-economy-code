@@ -33,8 +33,9 @@
 // node refuses to sign anything below that, so a one-validator chain restarted
 // from block 0 with the record still there would never make a block (the node
 // refuses to start and says so).
-// To sign into the miner app as the genesis validator (which starts funded and
-// 100% human), use the keystore file under testnet/solo-dev/keys/.
+// The genesis validator (which starts funded, 100% human and a miner) has its
+// keystore file under testnet/solo-dev/keys/. The old miner app could sign in
+// with that file; the wallet signs in with 12 words, and the file holds none.
 
 import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';

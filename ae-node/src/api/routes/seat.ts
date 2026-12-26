@@ -1,5 +1,5 @@
 // This computer's own part in keeping the record (node/seat-duty.ts), for the
-// miner app running on it.
+// wallet running on it (its Mining pages).
 //
 //   GET  /api/v1/node/seat          what the computer is doing, and why
 //                                   (thisComputer: is whoever asks on it?)

@@ -118,7 +118,7 @@ console.log(`Keys saved to: ${join(dir, 'test-keys.json')}`);
 console.log('');
 console.log('Start the node:  npm run dev');
 console.log('Then open:       http://localhost:5173 (wallet)');
-console.log('                 http://localhost:5174 (miner dashboard)');
+console.log('                 http://localhost:5173/#/mining (Mining, signed in as either account)');
 console.log('');
 
 db.close();
