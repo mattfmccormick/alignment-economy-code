@@ -323,13 +323,15 @@ export function More() {
 
       {/* Account info */}
       <div className="bg-navy rounded-xl p-4 border border-navy-light">
-        <p className="text-xs text-gray-400 mb-1">Account ID</p>
-        <div className="flex items-center gap-2">
-          <p className="text-sm text-white font-mono flex-1 break-all">{wallet ? wallet.accountId : 'Not connected'}</p>
+        {/* Copy sits beside the label so the full number has the card's whole
+            width and stays on one line, even on a phone. */}
+        <div className="flex items-center justify-between mb-1">
+          <p className="text-xs text-gray-400">Account ID</p>
           <button onClick={copyAccountId} className="text-xs text-teal hover:text-teal-dark shrink-0">
             {copied ? 'Copied!' : 'Copy'}
           </button>
         </div>
+        <p data-testid="more-account" className="text-xs sm:text-sm text-white font-mono whitespace-nowrap overflow-x-auto">{wallet ? wallet.accountId : 'Not connected'}</p>
       </div>
 
       {/* Track-specific recovery card.

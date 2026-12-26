@@ -59,7 +59,8 @@ export function Sidebar({ personal }: { personal: boolean | null }) {
             ))}
           </div>
         ) : (
-          mining.loaded && (
+          // Only a person can mine: a business or group never sees Become a miner.
+          mining.loaded && personal !== false && (
             <div className="space-y-0.5">
               <p className="px-3 pb-1 text-[11px] uppercase tracking-wider text-gray-500">Mining</p>
               <Item item={{ to: JOIN_PATH, label: 'Become a miner' }} />

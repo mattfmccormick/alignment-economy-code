@@ -191,6 +191,8 @@ describe('Tag and Prove Human', () => {
     expect(tabs().queryByRole('link', { name: /Tag/ })).toBeNull();
     expect(tabs().queryByRole('link', { name: /Prove Human/ })).toBeNull();
     expect(tabs().getByRole('link', { name: /Send/ })).toBeTruthy();
+    // Only a person can mine.
+    expect(sidebar().queryByRole('link', { name: 'Become a miner' })).toBeNull();
   });
 
   it('are there for a person, and while the account loads', async () => {

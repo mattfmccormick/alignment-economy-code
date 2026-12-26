@@ -32,6 +32,7 @@ Real since December 14, 2026. Every miner's computer keeps the record; no one co
 
 - **5 computers vote, 4 are needed.** A block every ~10 seconds, about block 47,900 on December 26 (that day laptop ...84e97ba1 was off: 4 on duty, 3 needed). Losing any one is fine. If two vanish at once the network pauses (nothing is lost) and goes on by itself when enough are back. A computer shut down with Ctrl+C signs off and does not count as vanished.
 - **Versions:** chain rules `2026-12-23.1` (proof of human; `ae-node/src/core/network-id.ts`), switched on at about block 33,300 (December 24, 1:47 PM ET), database schema 38 (`ae-node/src/db/schema.ts`). Matt's main computer, both servers and laptop ...e4f0f753 run `5661c89`. Laptop ...84e97ba1 was off from before the switch to at least December 26 and most likely still runs older code: it stops at the switch block until its owner updates it (laptop steps under "Updating the network", step 6), then catches up.
+- **Apps:** since December 26 (`e3ccc93`) the miner app is part of the wallet (Mining, for miners). A computer shows it after `git pull` in its live copy; until then it keeps the old wallet and miner windows. Only the wallet and notes changed, so the servers (node only) need nothing.
 - **Proof of human is on** since December 24, 1:47 PM ET (`GET /api/v1/human/status` → `active: true`; `GET /api/v1/status` → `rules.upgrade.state: done`). The court takes no new cases; flag an account instead.
 - **Accounts:** 10 individual accounts. Six are 100% human, all miners; one of them, 754aa9b7..., is the Amazon server's old account with no person behind it (out of juries since it did nothing in 30 days). Four are 0% leftovers from testing, two of them miners.
 - **Recurring transfers (standing orders):** eight, all daily points, all paid on December 22. The three home accounts (...e01e0f82, ...e4f0f753, ...84e97ba1) each send 720 to each of the other two. The two server accounts (...ba5d4166, ...e5a1ae06) each send all of theirs to the other. They pay when the day starts (4:00 AM EST).
@@ -49,7 +50,7 @@ Real since December 14, 2026. Every miner's computer keeps the record; no one co
 ### Never, while the network runs
 
 - Touch `ae-node/data/ae-family-2.db`, `node-config.family.json`, `ae-node/testnet/family/` or the `keys` folder (reading and copying the database is fine; use SQLite's backup, it is safe while the node runs).
-- Run anything on ports 3000, 9000, 5173 or 5174 (the live node, P2P, wallet, miner app), including `npm run dev` or `npm run dev:solo`. Practice nodes go on other ports (3300/9300) with their own config.
+- Run anything on ports 3000, 9000, 5173 or 5174 (the live node, P2P, wallet, and the old miner app's window on computers not yet updated), including `npm run dev` or `npm run dev:solo`. Practice nodes go on other ports (3300/9300) with their own config.
 - Rebuild `dist` in the live copy. `start-home-network.cmd` builds it when the code is newer.
 - Copy or print private keys or the 12 words. New accounts' words are shown only in a window on the owner's screen.
 
@@ -57,12 +58,12 @@ Real since December 14, 2026. Every miner's computer keeps the record; no one co
 
 One computer at a time, checking before each that all computers on duty are signing (`GET /api/v1/node/seat`: `onDuty.voting` minus one must still be at least `onDuty.needed`).
 
-1. **Change and test in the work copy.** `npm test` in `ae-node`; `npm run test:e2e` for consensus or sync changes; `npx vitest run` in `ae-app` and `ae-miner`. Consensus changes get an adversarial review, and so does each fix pass.
+1. **Change and test in the work copy.** `npm test` in `ae-node`; `npm run test:e2e` for consensus or sync changes; `npx vitest run` in `ae-app`. Consensus changes get an adversarial review, and so does each fix pass.
 2. **Push to `main`** on GitHub (no branches or PRs for this project).
 3. **Servers:** `scripts/ops/update-server-node.sh` (database copy, stop, build, start, wait until on duty). The header has the push and ssh commands.
 4. **Matt's computer:** `scripts/ops/update-this-computer.ps1` (Ctrl+C sign-off, database copy, git pull, restart from the desktop, wait until voting).
-5. **A change to the wallet or miner app only** (nothing in `ae-node` or `sdk`): `git pull` in the live copy is enough. Both apps run from source and pick it up in the browser; the node keeps running.
-6. **Laptops:** their owner presses Ctrl+C in the node window, closes the wallet and miner windows, runs `git pull` in `alignment-economy-code`, and double-clicks `start-home-network.cmd`.
+5. **A change to the wallet only** (nothing in `ae-node` or `sdk`, no new packages): `git pull` in the live copy is enough. The wallet runs from source and picks it up in the browser; the node keeps running.
+6. **Laptops:** their owner presses Ctrl+C in the node window, closes the wallet window (and the old miner app window, if one is still open), runs `git pull` in `alignment-economy-code`, and double-clicks `start-home-network.cmd`.
 
 **A change to how blocks apply (chain rules) needs no reset.** Old blocks must still replay exactly as before.
 - Add the new version to `RULES_UPGRADES` (`core/rules-upgrade.ts`).
@@ -77,7 +78,7 @@ How the switch happens:
 
 A change that cannot replay old blocks unchanged needs a new genesis (a new network): warn Matt first.
 
-## Recent changes (December 14 to 24, 2026)
+## Recent changes (December 14 to 26, 2026)
 
 - `d35c692` Every miner's computer keeps the record (no stake, no commands; on duty at 90% human, stays down to 50%).
 - `81b8389` The network recovers by itself after an outage and the apps say when it is paused.
@@ -99,6 +100,13 @@ A change that cannot replay old blocks unchanged needs a new genesis (a new netw
   - **Test cases** (`canary.makers`, empty at launch) grade miners; Tier 2 rests on their pass rate. A lottery ticket per finished check. Scores hold 180 days, then fade 10% a month unless checked again.
   - **Miner app:** My checks, Flags, life-fingerprint reports (Accounts → Report, Compare, Leads), lottery tickets and test cases on Income. **Wallet:** a notice when paused, Flags, Confirm a meeting, Close a second account. Both: Old court cases in place of Court. The shared code is `lib/human-ops.ts`, the same file in both apps (`ae-node/tests/human-app-signing.test.ts` checks it). The miner app now needs `qrcode` (`npm ci` in `ae-miner` after pulling).
   - Court cases filed before the switch finish under the old rules (the three due December 28 included; `court-chain.e2e.ts` files a case on the old rules, switches, then runs its trial and appeal on three computers). Twelve adversarial reviews before the push.
+- December 26, **one app** (`e3ccc93`): the miner app is part of the wallet. Mining pages live under `/mining` (Dashboard, My checks, Reviews, All accounts, Leads, Income, Old court cases) and show only for a miner; any other person gets Become a miner, a business nothing. On a computer screen a sidebar lists everything and shows the full account number on one line; phones keep the bottom tabs, with Mining in More. One sign-in: the wallet's (a validator's key file can sign in at `/sign-in/key-file`). Flags is one page (miners also see every flag on the network). The jurors' court stays its own page under Mining. `ae-miner/`, its window (port 5174) and its scripts are gone; `update-this-computer.ps1` closes an old miner window if one is open. The miner app's saved notes, theme and court tab lived under its own address and don't carry over.
+- December 26, wallet (no node change, no switch):
+  - **The amount typed is what arrives.** Send and recurring transfers add the 0.5% fee on top, and for daily points from an account not fully proven human also the part that burns (`lib/fees.ts` mirrors the node's `deriveSpendValue`; the chain still deducts both from what is sent). Send shows They get, Fee, You pay. Existing standing orders keep the amount they were set with, so a 720 order now shows 716.40 arriving.
+  - **Send asks only who, how much and which points** (Earned first). The in-person payment screens are gone (the node still accepts one). "This account is a human" has an i that explains it.
+  - **Tagging:** a product is a name and its maker's account number; the wallet sends the chain's required category as `product`.
+  - **Confirm a meeting** shows on Prove Human while a drawn miner has to review you; **Close a second account** shows on a same-person flag. Neither is in More any more.
+  - **Business accounts:** Create Account asks who the account is for. "A business or group" opens a `company` account: it gets and sends earned points, gets no daily, supportive or ambient points and has nothing to prove (white paper section 2).
 - December 22, both apps: the white view reads properly on every page. `index.css` (`html.light`) now gives every color name its own white-view value instead of overriding single classes, which missed see-through ones (white text on white, dark grey boxes). `whiteView.test.ts` in each app fails when a page uses a color the white view does not cover or that is too faint. Also: the wallet keeps to a centered column on a big screen, the miner app's menu stays in view, and pages open at their top.
 
 ## Open items
@@ -127,7 +135,7 @@ Things to fix or watch, roughly in order:
 
 *White paper departures*
 1. **Jurors:** the paper draws them from Tier 2 miners (90% node uptime over 30 days, every jury attended, 80% accuracy). The code takes any miner at least 90% human who, in the 30 days before the filing or since, kept a computer on duty, scored a review or voted on a jury. Full Tier 2 would leave no jury on a small network.
-2. **Payments by people under 100% human:** the code discounts down (the seller receives `amount × percentHuman`, the rest burns); the paper's bread example grosses up. Matt decided the code is right; the paper needs editing. Earned points are never discounted.
+2. **Payments by people under 100% human:** the code discounts down (the seller receives `amount × percentHuman`, the rest burns); the paper's bread example grosses up. Matt decided the code is right; the paper needs editing. Earned points are never discounted. Since December 26 the wallet sends enough to cover the burn and the fee, so the amount typed is what arrives (the chain rule is unchanged).
 3. **Settings change** by more than two thirds, by head, of the people whose computers kept the record in the last 30 days, in place of the paper's citizen referendum.
 4. **Miner pay and uptime:** the paper asks for 90% node uptime. From rules 2026-12-21.2 the code pays a miner for each block their computer is on duty, so a miner who is on half the time earns about half. Tier 2 still has no uptime test.
 
@@ -149,9 +157,11 @@ Things to fix or watch, roughly in order:
 
 *Proof of human (rules 2026-12-23.1)*
 17. **The court is replaced** for new cases by flags, drawn re-checks and pair checks. The paper's court sections need rewriting.
-18. **Score fade:** scores hold 180 days, then fade 10% a month; a fresh check renews them. The paper says five in-person payments a month slow the fade: not built.
+18. **Score fade:** scores hold 180 days, then fade 10% a month; a fresh check renews them. The paper says five in-person payments a month slow the fade: not built (and since December 26 the wallet no longer offers in-person payments; the node still accepts them).
 19. **Miner pay and tiers:** a lottery ticket per finished check; Tier 2 rests on the test-case pass rate (85% of the last 20 graded), not jury attendance and accuracy.
 20. **Same-person accounts:** a flag pauses the newer account; a pair check (3 drawn miners each meet both) decides, and the pause can move to whichever account stays away. A split check leaves the pause where it is (Open items); the other choice, freeing both, would let one person with two accounts and one friendly miner keep both.
+21. **Miners per new account:** the paper (and `docs/proof-of-human-plan.md`) has three miners review each new account. `ae-family-2` was started with `mining.panel_size` = 1, which also sizes re-checks and pair checks, so today one miner decides each. Raising it is a settings change (Open decisions 3): 4 of the 5 people must sign it (`POST /api/v1/governance/param-changes`); neither app has a screen for that yet.
+22. **Tags last one day:** supportive tags count for the day they are made, so a person re-tags every day or those points lapse. The paper (3.2) has them flow daily to goods in active use until changed. Carrying tags over would be a chain-rule switch.
 
 **Known engineering limits:** no privacy layer (payments, balances, vouches and ambient tags, which are places and times, are stored in plain text); rate limits live in memory and reset when a node restarts; sync cannot serve an 8 MiB block once the validator set passes about 5,000; inheritance (`core/inheritance.ts`) is signed and checked but nothing calls it; an outside advisor recommended moving consensus to CometBFT (not started, awaiting Matt). Full detail: `docs/STATE-OF-THE-CODE-2026-10.md` (December update).
 
@@ -175,7 +185,7 @@ Human economies have gone through three eras: **Capture** (take by force), **Con
 
 ## How the code is built
 
-- **Packages:** `ae-node` (backend and chain), `ae-app` (wallet), `ae-miner` (miner app), `sdk`, `explorer`, `platform-server` (custody server). Handoff map: `docs/ARCHITECTURE.md`. Operators: `docs/running-a-node.md` (including "Who keeps the record" and "Every setting").
+- **Packages:** `ae-node` (backend and chain), `ae-app` (the app: wallet, and Mining for miners), `sdk`, `explorer`, `platform-server` (custody server). Handoff map: `docs/ARCHITECTURE.md`. Operators: `docs/running-a-node.md` (including "Who keeps the record" and "Every setting").
 - **Stack:** TypeScript, Express 5, WebSocket (`ws`); Vite + React + Tailwind; SQLite (`node:sqlite`, WAL) behind store interfaces (`ae-node/src/core/stores/`) so Postgres can replace it.
 - **Crypto:** ML-DSA-65 (post-quantum) for accounts; Ed25519 for node identity, consensus votes and VRF keys (`@noble/*`). Consensus votes are not post-quantum.
 - **Consensus:** custom Tendermint-style BFT (`BftDriver`, `BftRuntime`, `BftBlockProducer`, `RoundController`). Quorum `floor((n + floor((n-1)/3))/2) + 1` by count: 2 of 3, 3 of 4, 4 of 5, 4 of 6, 5 of 7; with exactly two on, one votes and one stands by. Who is on duty: `core/consensus/seats.ts`; silent computers go off after `max(30, 10 × voters)` blocks. Double signing keeps a computer off duty about 30 days, costing no points.
