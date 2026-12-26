@@ -13,9 +13,11 @@ vi.mock('../lib/keys', () => ({
   loadWallet: () => ({ accountId: 'me', privateKey: 'priv', publicKey: 'pub' }),
   clearWallet: vi.fn(),
 }));
+const accountType = vi.hoisted(() => ({ current: 'individual' }));
 vi.mock('../hooks/useAccount', () => ({
   useAccount: () => ({
     account: {
+      type: accountType.current,
       percentHuman: 100, percentOfEconomy: 1, isEscrowed: false,
       activeBalance: '0', supportiveBalance: '0', ambientBalance: '0', earnedBalance: '0', lockedBalance: '0',
     },
@@ -110,5 +112,33 @@ describe('recurring transfers on the wallet home screen', () => {
     unmount();
     await vi.advanceTimersByTimeAsync(30 * 60_000);
     expect(run).toHaveBeenCalledTimes(2);
+  });
+});
+
+// A business or group gets no daily points (white paper section 2), so its
+// home screen leaves out the daily allowances and proving human.
+describe('the wallet home screen for a business', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockApi.getNetworkStatus.mockResolvedValue({ success: false, data: {} } as never);
+    serve();
+  });
+  afterEach(() => {
+    cleanup();
+    accountType.current = 'individual';
+  });
+
+  it('says it is a business account and shows no daily allowances', async () => {
+    accountType.current = 'company';
+    show();
+    expect(await screen.findByText('Business account')).toBeTruthy();
+    expect(screen.getByText(/gets no daily points/)).toBeTruthy();
+    expect(screen.queryByText('Allocations')).toBeNull();
+  });
+
+  it("a person's account still shows them", async () => {
+    show();
+    expect(await screen.findByText('Allocations')).toBeTruthy();
+    expect(screen.queryByText('Business account')).toBeNull();
   });
 });

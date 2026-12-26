@@ -3,6 +3,7 @@
 // review.
 
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { api } from '../../lib/api';
 import { AccountName } from '../AccountName';
 import { DRAW_DELAY_TEXT, dayText, whenText, type Check, type HumanAccount, type HumanSettings } from '../../lib/human-ops';
@@ -82,6 +83,12 @@ export function DrawnReviewers({ panelId }: { panelId: string }) {
           </li>
         ))}
       </ul>
+      {seated.some((s) => s.status === 'seated') && (
+        <p className="text-xs text-gray-400">
+          If you meet one of them in person and they show you a meeting code, open{' '}
+          <Link to="/meeting" className="text-teal">Confirm a meeting</Link>.
+        </p>
+      )}
     </div>
   );
 }

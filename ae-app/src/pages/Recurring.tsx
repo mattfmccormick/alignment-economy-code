@@ -4,8 +4,9 @@ import { loadWallet } from '../lib/keys';
 import { api, type ApiResponse } from '../lib/api';
 import { baseUnitsToExactDisplay, displayPoints, pointTypeLabel, tidyAmount, toBaseUnits } from '../lib/formatting';
 import { AmountInput } from '../components/AmountInput';
+import { amountToSend, spendValue } from '../lib/fees';
 import { chainDay, type ChainDay } from '../lib/recurring';
-import { clearHandedOver, describeTerms, handOver, lastTime, networkHas, nextTime, setUpStandingOrder, stopStandingOrder, type Terms } from '../lib/standing';
+import { clearHandedOver, describeTerms, handOver, lastTime, networkHas, nextTime, setUpStandingOrder, stopStandingOrder, type Sender, type Terms } from '../lib/standing';
 import { describeRule, formatDay, formatSchedule, nextPayment, parseSchedule, type Rule } from '../lib/schedule';
 import { HowOften } from '../components/wallet/HowOften';
 import type { RecurringTransferData, StandingOrder, StandingOrders } from '../lib/types';
@@ -40,12 +41,13 @@ function BurnNotice({ percentHuman }: { percentHuman: number }) {
 }
 
 /** What to send, how often, and (for a new one) to whom. */
-function TransferForm({ start, contacts, day, percentHuman, submitLabel, onSubmit, onCancel }: {
+function TransferForm({ start, contacts, day, sender, submitLabel, onSubmit, onCancel }: {
   /** The order being changed, or null for a new one. */
   start: StandingOrder | null;
   contacts: Contact[];
   day: ChainDay | null;
-  percentHuman: number;
+  /** This account: what it pays for a set amount depends on its type and percent human. */
+  sender: Sender;
   submitLabel: string;
   onSubmit: (terms: Terms) => Promise<string | null>;
   onCancel?: () => void;
@@ -58,7 +60,11 @@ function TransferForm({ start, contacts, day, percentHuman, submitLabel, onSubmi
   const toProblem = !start && typing && to.trim() ? accountIdProblem(to) : null;
   const picked = !typing ? contacts.find((c) => c.contactAccountId === to) : undefined;
   const [kind, setKind] = useState<StandingOrder['kind']>(start?.kind ?? 'all');
-  const [amount, setAmount] = useState(start?.amount ? tidyAmount(baseUnitsToExactDisplay(start.amount)) : '');
+  // A set amount is stored as what is sent, the fee included (lib/fees.ts);
+  // the box shows, and takes, what arrives.
+  const [amount, setAmount] = useState(start?.amount
+    ? tidyAmount(baseUnitsToExactDisplay(spendValue(BigInt(start.amount), start.pointType, sender.type, sender.percentHuman).net))
+    : '');
   const [from, setFrom] = useState<StandingOrder['pointType']>(start?.pointType ?? 'active');
   const [rule, setRule] = useState<Rule>((start && parseSchedule(start.schedule, start.createdAt)) ?? { every: 'day' });
   const [busy, setBusy] = useState(false);
@@ -66,14 +72,17 @@ function TransferForm({ start, contacts, day, percentHuman, submitLabel, onSubmi
 
   const pointType = kind === 'amount' ? from : 'active';
   const points = Number(amount);
-  const tooMuch = kind === 'amount' && pointType === 'active' && points > DAILY_POINTS;
-  const ready = to.trim() !== '' && !toProblem && (kind !== 'amount' || (points > 0 && !tooMuch));
+  // What is sent so that the amount typed arrives: the fee on top.
+  const toSend = kind === 'amount' && points > 0 ? amountToSend(BigInt(toBaseUnits(amount)), pointType, sender.type, sender.percentHuman) : null;
+  const tooMuch = kind === 'amount' && pointType === 'active' && toSend !== null && toSend > BigInt(DAILY_POINTS) * 100_000_000n;
+  const ready = to.trim() !== '' && !toProblem && (kind !== 'amount' || (toSend !== null && !tooMuch));
   const schedule = formatSchedule(rule);
 
   async function submit() {
+    if (kind === 'amount' && toSend === null) return;
     setBusy(true);
     setError(null);
-    setError(await onSubmit({ to: to.trim().toLowerCase(), kind, pointType, amount: kind === 'amount' ? toBaseUnits(amount) : null, schedule }));
+    setError(await onSubmit({ to: to.trim().toLowerCase(), kind, pointType, amount: kind === 'amount' && toSend !== null ? toSend.toString() : null, schedule }));
     setBusy(false);
   }
 
@@ -124,7 +133,7 @@ function TransferForm({ start, contacts, day, percentHuman, submitLabel, onSubmi
       {kind === 'amount' && (
         <div className="flex gap-3">
           <label className="text-xs text-gray-400 block flex-1">
-            Amount
+            Amount they get
             <AmountInput value={amount} onChange={setAmount} className={FIELD} />
           </label>
           <label className="text-xs text-gray-400 block flex-1">
@@ -136,12 +145,20 @@ function TransferForm({ start, contacts, day, percentHuman, submitLabel, onSubmi
           </label>
         </div>
       )}
-      {tooMuch && <p className="text-xs text-red-400">You get {DAILY_POINTS.toLocaleString('en-US')} daily points a day, so that is the most you can send.</p>}
+      {toSend !== null && !tooMuch && (
+        <p className="text-xs text-gray-400">You pay {displayPoints(toSend)} each time, the 0.5% fee included.</p>
+      )}
+      {tooMuch && (
+        <p className="text-xs text-red-400">
+          You get {DAILY_POINTS.toLocaleString('en-US')} daily points a day, and the fee comes on top, so the most that can arrive
+          is {displayPoints(spendValue(BigInt(DAILY_POINTS) * 100_000_000n, 'active', sender.type, sender.percentHuman).net)}.
+        </p>
+      )}
       {kind === 'all' && <p className="text-xs text-gray-400">Set amounts you send on the same day go out first. This sends the rest.</p>}
 
       <HowOften rule={rule} onChange={setRule} next={day && nextTime(kind, schedule, day.today)} />
 
-      {pointType === 'active' && <BurnNotice percentHuman={percentHuman} />}
+      {pointType === 'active' && <BurnNotice percentHuman={sender.type === 'individual' ? sender.percentHuman : 100} />}
       {error && <p role="alert" className="text-xs text-red-400">{error}</p>}
 
       <div className="flex gap-2">
@@ -193,6 +210,8 @@ export function Recurring() {
   const [standingStill, setStandingStill] = useState(false);
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [percentHuman, setPercentHuman] = useState(100);
+  const [accountType, setAccountType] = useState('individual');
+  const sender: Sender = { type: accountType, percentHuman };
   const [loading, setLoading] = useState(true);
   const [showCreate, setShowCreate] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -218,7 +237,10 @@ export function Recurring() {
     if (people.success) {
       setContacts((people.data.contacts ?? []).map((c) => ({ id: c.id, contactAccountId: c.contact_account_id, nickname: c.nickname })));
     }
-    if (me.success) setPercentHuman(me.data.percentHuman);
+    if (me.success) {
+      setPercentHuman(me.data.percentHuman);
+      setAccountType(me.data.type ?? 'individual');
+    }
     setDay(chainDay(status));
     setStandingStill(status.success && status.data.chain !== undefined && status.data.chain.state !== 'running');
     setLoading(false);
@@ -309,7 +331,7 @@ export function Recurring() {
         </p>
       )}
       {standing && <UpdateNotice network={standing.network} />}
-      {!showCreate && orders.some((o) => o.pointType === 'active') && <BurnNotice percentHuman={percentHuman} />}
+      {!showCreate && orders.some((o) => o.pointType === 'active') && <BurnNotice percentHuman={sender.type === 'individual' ? sender.percentHuman : 100} />}
       {error && <p role="alert" className="text-xs text-red-400">{error}</p>}
 
       {showCreate && !blocked && (
@@ -318,7 +340,7 @@ export function Recurring() {
             start={null}
             contacts={contacts}
             day={day}
-            percentHuman={percentHuman}
+            sender={sender}
             submitLabel="Create Recurring Transfer"
             onSubmit={async (terms) => {
               const problem = await send(() => setUpStandingOrder(wallet, terms));
@@ -349,14 +371,14 @@ export function Recurring() {
               <div key={o.id} className="bg-navy rounded-xl p-4 border border-navy-light">
                 <div className="flex items-start justify-between gap-3 mb-2">
                   <Recipient id={o.to} name={nameOf(o.to)} />
-                  <p className="text-sm text-white tabular-nums text-right shrink-0 max-w-[45%]">{describeTerms(o)}</p>
+                  <p className="text-sm text-white tabular-nums text-right shrink-0 max-w-[45%]">{describeTerms(o, sender)}</p>
                 </div>
                 {editingId === o.id && !change ? (
                   <TransferForm
                     start={o}
                     contacts={contacts}
                     day={day}
-                    percentHuman={percentHuman}
+                    sender={sender}
                     submitLabel="Save"
                     onCancel={() => setEditingId(null)}
                     onSubmit={async (terms) => {
@@ -390,7 +412,7 @@ export function Recurring() {
             <div key={`new-${p.timestamp}`} className="bg-navy rounded-xl p-4 border border-gold/40">
               <div className="flex items-start justify-between gap-3">
                 <Recipient id={p.to} name={nameOf(p.to)} />
-                <p className="text-sm text-white tabular-nums text-right shrink-0 max-w-[45%]">{describeTerms(p)}</p>
+                <p className="text-sm text-white tabular-nums text-right shrink-0 max-w-[45%]">{describeTerms(p, sender)}</p>
               </div>
               <div className="flex items-center gap-2 mt-2">
                 {p.newId && pending.some((c) => c.type === 'standing_order_cancel' && c.orderId === p.newId)
@@ -414,7 +436,7 @@ export function Recurring() {
                 <div className="flex items-start justify-between gap-3 mb-2">
                   <Recipient id={t.to_id} name={nameOf(t.to_id)} />
                   <p className="text-sm text-white tabular-nums text-right shrink-0 max-w-[45%]">
-                    {displayPoints(String(t.amount))} {pointTypeLabel(t.point_type).toLowerCase()} points
+                    {displayPoints(spendValue(BigInt(t.amount), t.point_type, sender.type, sender.percentHuman).net)} {pointTypeLabel(t.point_type).toLowerCase()} points
                   </p>
                 </div>
                 <p className="text-xs text-gray-300">

@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { Recurring } from './Recurring';
+import { amountToSend } from '../lib/fees';
 import { api } from '../lib/api';
 
 const me = { accountId: 'me', privateKey: 'priv', publicKey: 'pub' };
@@ -86,16 +87,20 @@ describe('the recurring transfers page', () => {
     choose('What to send', 'amount');
     const create = screen.getByText('Create Recurring Transfer') as HTMLButtonElement;
     expect(create.disabled).toBe(true);
-    choose('Amount', '2000');
-    expect(screen.getByText(/the most you can send/)).toBeTruthy();
+    // 1,440 daily points a day, and the fee comes on top: at most 1,432.80 arrives.
+    choose('Amount they get', '1440');
+    expect(screen.getByText(/the most that can arrive\s+is 1,432\.80/)).toBeTruthy();
     expect(create.disabled).toBe(true);
+    choose('Amount they get', '2000');
     choose('Pay from', 'earned');
+    // The fee goes on top: 2,000 arrives, 2,010.05 is paid.
+    expect(screen.getByText('You pay 2,010.05 each time, the 0.5% fee included.')).toBeTruthy();
     choose('How often', 'month-weekday');
     choose('Weekday', '2');
     expect(screen.getByText('1st Tuesday of every month. Next: Tue, Jan 5 at 4:00 AM EST')).toBeTruthy();
     fireEvent.click(create);
     await waitFor(() => expect(mockApi.sendStandingOperation).toHaveBeenCalledWith(
-      expect.objectContaining({ kind: 'amount', pointType: 'earned', amount: '200000000000', schedule: 'monthly-weekday:1:2' })));
+      expect.objectContaining({ kind: 'amount', pointType: 'earned', amount: amountToSend(200000000000n, 'earned', 'individual', 100)!.toString(), schedule: 'monthly-weekday:1:2' })));
   });
 
   it('shows how the last one went, changes it, and stops it', async () => {
@@ -161,7 +166,8 @@ describe('the recurring transfers page', () => {
     standing({ orders: [sameOnChain] });
     show();
     await waitFor(() => expect(mockApi.deleteRecurring).toHaveBeenCalledWith('r1', me));
-    expect(await screen.findByText('700.00 daily points')).toBeTruthy();
+    // 700.00 is sent each day; with the fee taken out, 696.50 arrives.
+    expect(await screen.findByText('696.50 daily points')).toBeTruthy();
     expect(screen.queryByText('Let the network send it')).toBeNull();
   });
 

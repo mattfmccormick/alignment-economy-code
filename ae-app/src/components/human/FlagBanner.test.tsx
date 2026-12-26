@@ -63,6 +63,16 @@ describe('the flag notice on the home screen', () => {
     expect(await screen.findByRole('button', { name: 'Ask for a pair check' })).toBeTruthy();
     expect(screen.getByText(other.accountId)).toBeTruthy();
     expect(screen.getByText(/Within 72 hours each of them meets both\s+accounts in person/)).toBeTruthy();
+    // The meeting and second-account screens are offered here, where they apply.
+    expect(screen.getByRole('link', { name: 'Confirm a meeting' }).getAttribute('href')).toBe('/meeting');
+    expect(screen.getByRole('link', { name: 'close the newer one' }).getAttribute('href')).toBe('/close-account');
+  });
+
+  it('a re-check (not a pair) offers no second-account closing', async () => {
+    serve(testFlag({ kind: 'single', targetId: me.accountId }));
+    show();
+    expect(await screen.findByRole('button', { name: /Ask for a re-check/ })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'close the newer one' })).toBeNull();
   });
 
   it('on a same-person flag, the free account is told and gets no button: only the paused one asks', async () => {

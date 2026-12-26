@@ -220,10 +220,12 @@ describe('Onboarding: a new account waits for the network', () => {
     });
     renderSetup();
     fireEvent.click(screen.getByText('Solo'));
+    fireEvent.click(await screen.findByText('Me, a person'));
 
     await screen.findByText(/Setting up your account \(50% done\)/);
     const args = vi.mocked(api.registerAccount).mock.calls[0][0];
     expect(args.publicKey).toMatch(/^[0-9a-f]{3904}$/);
+    expect(args.type).toBe('individual');
     finish({ success: true, accountId: deriveAccountId(args.publicKey), account: {} as never });
 
     await screen.findByText('Before you see your phrase');
@@ -239,12 +241,42 @@ describe('Onboarding: a new account waits for the network', () => {
     });
     renderSetup();
     fireEvent.click(screen.getByText('Solo'));
+    fireEvent.click(await screen.findByText('Me, a person'));
     await screen.findByText('The Alignment Economy network has not added your account yet.');
 
-    fireEvent.click(screen.getByText('Solo'));
+    fireEvent.click(screen.getByText('Me, a person'));
     await vi.waitFor(() => expect(api.registerAccount).toHaveBeenCalledTimes(2));
     const [first, second] = vi.mocked(api.registerAccount).mock.calls.map((c) => c[0]);
     expect(second.publicKey).toBe(first.publicKey);
     expect(second.privateKey).toBe(first.privateKey);
+  });
+
+  it('opens a business or group account, which gets no daily points', async () => {
+    vi.mocked(api.registerAccount).mockImplementation(async (args) => ({ success: true, accountId: deriveAccountId(args.publicKey), account: {} as never }));
+    renderSetup();
+    fireEvent.click(screen.getByText('Solo'));
+    expect(await screen.findByText('Who is this account for?')).toBeTruthy();
+    expect(screen.getByText(/gets no daily points/)).toBeTruthy();
+    fireEvent.click(screen.getByText('A business or group'));
+    await screen.findByText('Before you see your phrase');
+    expect(vi.mocked(api.registerAccount).mock.calls[0][0].type).toBe('company');
+  });
+
+  it('after a failed try as a person, choosing a business makes new keys', async () => {
+    vi.mocked(api.registerAccount).mockResolvedValue({
+      success: false,
+      accountId: 'x',
+      code: 'REGISTRATION_TIMEOUT',
+      message: 'The Alignment Economy network has not added your account yet.',
+    });
+    renderSetup();
+    fireEvent.click(screen.getByText('Solo'));
+    fireEvent.click(await screen.findByText('Me, a person'));
+    await screen.findByText('The Alignment Economy network has not added your account yet.');
+    fireEvent.click(screen.getByText('A business or group'));
+    await vi.waitFor(() => expect(api.registerAccount).toHaveBeenCalledTimes(2));
+    const [first, second] = vi.mocked(api.registerAccount).mock.calls.map((c) => c[0]);
+    expect(second.type).toBe('company');
+    expect(second.publicKey).not.toBe(first.publicKey);
   });
 });

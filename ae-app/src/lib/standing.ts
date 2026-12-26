@@ -7,6 +7,7 @@
 import { api, getChainDomain, type ApiResponse, type Signer } from './api';
 import { signStandingOperation } from './crypto';
 import { displayPoints, pointTypeLabel } from './formatting';
+import { spendValue } from './fees';
 import { chainDay, runDueRecurringTransfers } from './recurring';
 import { formatDay, formatSchedule, isDue, nextDay, parseSchedule, secondsIntoDay } from './schedule';
 import type { ChainDay } from './recurring';
@@ -15,11 +16,22 @@ import type { RecurringTransferData, StandingOrder, StandingOrderCancel, Standin
 /** What an order says, without who and when. */
 export type Terms = Pick<StandingOrder, 'to' | 'kind' | 'pointType' | 'amount' | 'schedule'>;
 
-/** "All my daily points", "700.00 earned points". */
-export function describeTerms(t: Pick<Terms, 'kind' | 'pointType' | 'amount'>): string {
+/** Who pays, for working out what a set amount delivers (lib/fees.ts). */
+export interface Sender {
+  type: string;
+  percentHuman: number;
+}
+
+/**
+ * "All my daily points", "700.00 earned points". A set amount is stored as
+ * what is sent, the fee included; given the sender, this shows what arrives.
+ */
+export function describeTerms(t: Pick<Terms, 'kind' | 'pointType' | 'amount'>, sender?: Sender): string {
   if (t.kind === 'all') return 'All daily points';
   if (t.kind === 'rest') return 'Daily points left over';
-  return `${displayPoints(t.amount ?? '0')} ${pointTypeLabel(t.pointType).toLowerCase()} points`;
+  const sent = BigInt(t.amount ?? '0');
+  const shown = sender ? spendValue(sent, t.pointType, sender.type, sender.percentHuman).net : sent;
+  return `${displayPoints(shown)} ${pointTypeLabel(t.pointType).toLowerCase()} points`;
 }
 
 /**

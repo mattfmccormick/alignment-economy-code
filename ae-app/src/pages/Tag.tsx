@@ -21,10 +21,10 @@ const AMBIENT_POINTS = 14.4;
 // How long after the last edit we auto-save (no Save button anymore).
 const AUTOSAVE_MS = 800;
 
-const PRODUCT_CATEGORIES = [
-  'furniture', 'electronics', 'clothing', 'footwear', 'kitchen',
-  'tools', 'vehicle', 'appliance', 'instrument', 'other',
-];
+// The chain stores a category with every product and needs one (ae-node
+// tagging/tagging-operation.ts), but nothing uses it: the points go to the
+// maker whatever the category. So the wallet doesn't ask, and sends this.
+const PRODUCT_CATEGORY = 'product';
 
 const SPACE_TYPES = [
   'room', 'building', 'park', 'road', 'transit', 'city', 'state', 'nation', 'custom',
@@ -243,7 +243,7 @@ function ProductsTab({ accountId, day }: { accountId: string; day: number | null
                     <p className="text-xs text-gold">No maker linked. This tag won&apos;t be saved.</p>
                   ) : (
                     <p className="text-xs text-gray-500">
-                      {product?.category} · {displayPoints(allocated)} pts
+                      {displayPoints(allocated)} pts today
                     </p>
                   )}
                 </div>
@@ -309,9 +309,11 @@ function ProductsTab({ accountId, day }: { accountId: string; day: number | null
                 <div key={p.id} className="p-3 flex items-center gap-3">
                   <div className="flex-1 min-w-0">
                     <p className="text-sm text-white truncate">{p.name}</p>
-                    <p className="text-xs text-gray-500">
-                      {p.category}{p.manufacturerId ? ' · linked manufacturer' : ' · no manufacturer'}
-                    </p>
+                    {p.manufacturerId ? (
+                      <p className="text-[10px] text-gray-500 font-mono break-all">Maker {p.manufacturerId}</p>
+                    ) : (
+                      <p className="text-xs text-gray-500">No maker linked</p>
+                    )}
                   </div>
                   {tagged ? (
                     <span className="text-xs text-teal">tagged · {tagged.minutesUsed}m</span>
@@ -337,7 +339,6 @@ function ProductsTab({ accountId, day }: { accountId: string; day: number | null
 
 function AddProductForm({ accountId, onCreated }: { accountId: string; onCreated: () => void }) {
   const [name, setName] = useState('');
-  const [category, setCategory] = useState(PRODUCT_CATEGORIES[0]);
   const [manufacturerId, setManufacturerId] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -353,7 +354,7 @@ function AddProductForm({ accountId, onCreated }: { accountId: string; onCreated
     const op = signTagProductRegister(
       accountId,
       name.trim(),
-      category,
+      PRODUCT_CATEGORY,
       manufacturerId.trim().toLowerCase(),
       ts,
       w.privateKey,
@@ -371,31 +372,27 @@ function AddProductForm({ accountId, onCreated }: { accountId: string; onCreated
 
   return (
     <div className="bg-navy rounded-xl p-3 border border-navy-light space-y-2 mb-3">
-      <input
-        value={name}
-        onChange={(e) => setName(e.target.value)}
-        placeholder="Product name (e.g., Standing desk)"
-        className="w-full bg-navy-dark border border-navy-light rounded px-3 py-2 text-sm text-white placeholder-gray-600"
-      />
-      <div className="flex gap-2">
-        <select
-          value={category}
-          onChange={(e) => setCategory(e.target.value)}
-          className="flex-1 bg-navy-dark border border-navy-light rounded px-3 py-2 text-sm text-white"
-        >
-          {PRODUCT_CATEGORIES.map((c) => (
-            <option key={c} value={c} className="capitalize">{c}</option>
-          ))}
-        </select>
-      </div>
-      <input
-        value={manufacturerId}
-        onChange={(e) => setManufacturerId(e.target.value)}
-        placeholder="Manufacturer account ID"
-        className="w-full bg-navy-dark border border-navy-light rounded px-3 py-2 text-xs text-white placeholder-gray-600 font-mono"
-      />
+      <label className="block text-xs text-gray-400">
+        What is it?
+        <input
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          placeholder="e.g. Standing desk"
+          className="w-full mt-1 bg-navy-dark border border-navy-light rounded px-3 py-2 text-sm text-white placeholder-gray-600"
+        />
+      </label>
+      <label className="block text-xs text-gray-400">
+        Who made it? Their account number
+        <input
+          value={manufacturerId}
+          onChange={(e) => setManufacturerId(e.target.value)}
+          placeholder="Paste the maker's account number"
+          spellCheck={false}
+          className="w-full mt-1 bg-navy-dark border border-navy-light rounded px-3 py-2 text-xs text-white placeholder-gray-600 font-mono"
+        />
+      </label>
       <p className="text-[11px] text-gray-500">
-        Required. The points you tag go to whoever made it.
+        The points you tag to it go to whoever made it.
       </p>
       {manufacturerId.trim() !== '' && !isAccountId(manufacturerId) && (
         <p className="text-xs text-gold">An account ID is 40 characters, letters a to f and numbers.</p>
@@ -739,9 +736,9 @@ function SaveStatus({
   const [justSaved, setJustSaved] = useState(false);
   useEffect(() => {
     if (savedAt === null) return;
-    setJustSaved(true);
-    const timer = setTimeout(() => setJustSaved(false), 3000);
-    return () => clearTimeout(timer);
+    const show = setTimeout(() => setJustSaved(true), 0);
+    const hide = setTimeout(() => setJustSaved(false), 3000);
+    return () => { clearTimeout(show); clearTimeout(hide); };
   }, [savedAt]);
   if (error) return <p className="text-xs text-red-400">{error}</p>;
   if (saving) return <p className="text-xs text-gray-500">Saving…</p>;

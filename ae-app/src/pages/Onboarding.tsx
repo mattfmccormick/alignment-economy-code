@@ -3,7 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { api } from '../lib/api';
 import { saveWalletFromMnemonic, saveJoinerWallet, saveJoinedNetwork, loadWallet, hasWallet } from '../lib/keys';
 import { newMnemonic, mnemonicToKeypair, isValidMnemonic, deriveAccountId } from '../lib/crypto';
-import { registrationStageText } from '../lib/registration';
+import { registrationStageText, type AccountType } from '../lib/registration';
 import { truncateId } from '../lib/formatting';
 import { encodeInviteLink, decodeInviteLink } from '../lib/invite';
 import {
@@ -20,6 +20,7 @@ import { PlatformError } from '@alignmenteconomy/sdk';
 
 type Flow =
   | 'welcome'
+  | 'account-kind'           // Who the new account is for: a person, or a business or group
   | 'platform-signup'        // Platform track: email + password form
   | 'platform-busy'          // Platform track: in-flight network call
   | 'platform-totp'          // Platform track: 2FA prompt after email + password OK
@@ -120,6 +121,9 @@ export function Onboarding() {
     new URLSearchParams(location.search).get('setup') === 'network' ? 'network-mode' : 'welcome',
   );
   const [wallet, setWallet] = useState<NewWalletState | null>(null);
+  // A person's account, or a business or group's (no daily points, nothing to
+  // prove; white paper section 2).
+  const [accountKind, setAccountKind] = useState<AccountType>('individual');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Plain progress text while a new account is set up and the network adds it.
@@ -128,6 +132,8 @@ export function Onboarding() {
   // yet. Trying again reuses them, so the 12 words shown afterwards are always
   // the ones the network holds, and a slow network never strands a key.
   const pendingKeys = useRef<{ mnemonic: string; publicKey: string; privateKey: string } | null>(null);
+  /** The kind of account pendingKeys were first registered as. */
+  const pendingKind = useRef<AccountType | null>(null);
   const [confirmInputs, setConfirmInputs] = useState<{ [k: number]: string }>({});
   const [confirmError, setConfirmError] = useState(false);
 
@@ -812,10 +818,14 @@ export function Onboarding() {
     return pendingKeys.current;
   }
 
-  async function createAccount() {
+  async function createAccount(type: AccountType) {
     setLoading(true);
     setError(null);
     try {
+      // The registration names the kind of account, so keys made for one kind
+      // are not reused for the other after a failed try.
+      if (pendingKind.current !== type) pendingKeys.current = null;
+      pendingKind.current = type;
       // 1) Client-side: generate a 12-word BIP39 mnemonic and derive the keypair.
       //    The private key never leaves this browser.
       const keys = keysForNewAccount();
@@ -826,6 +836,7 @@ export function Onboarding() {
       const res = await api.registerAccount({
         publicKey: keys.publicKey,
         privateKey: keys.privateKey,
+        type,
         onStage: (stage) => setProgress(registrationStageText(stage)),
       });
       if (res.success) {
@@ -871,6 +882,9 @@ export function Onboarding() {
           vrfPublicKey: localValidator.vrfPublicKey,
         });
         setFlow('validator-card');
+      } else if (accountKind !== 'individual') {
+        // A business or group has nothing to prove: straight to its wallet.
+        navigate('/');
       } else {
         setFlow('get-verified');
       }
@@ -984,8 +998,8 @@ export function Onboarding() {
               setPlatformError(null);
               setFlow('platform-signup');
             } else {
-              persistNetworkMode('solo');
-              createAccount();
+              setError(null);
+              setFlow('account-kind');
             }
           }}
           disabled={loading}
@@ -1007,6 +1021,48 @@ export function Onboarding() {
     );
   }
 
+  // Who the new account is for. A person gets daily points once proven human;
+  // a business or group gets and sends points but gets no daily points.
+  if (flow === 'account-kind') {
+    const choices: Array<{ kind: AccountType; title: string; text: string }> = [
+      { kind: 'individual', title: 'Me, a person', text: 'You get 1,440 daily points to spend, once you prove you are human.' },
+      { kind: 'company', title: 'A business or group', text: 'A shop, company or club. It gets and sends points, but gets no daily points.' },
+    ];
+    return (
+      <div className="flex flex-col items-center justify-center min-h-dvh px-6 bg-navy-dark">
+        <div className="w-full max-w-sm">
+          <button
+            onClick={() => { setError(null); setFlow('welcome'); }}
+            disabled={loading}
+            className="text-sm text-teal hover:text-teal-dark mb-4 disabled:opacity-50"
+          >
+            ← Back
+          </button>
+          <h2 className="text-2xl font-serif text-white mb-6">Who is this account for?</h2>
+          <div className="space-y-3">
+            {choices.map((c) => (
+              <button
+                key={c.kind}
+                onClick={() => {
+                  setAccountKind(c.kind);
+                  persistNetworkMode('solo');
+                  void createAccount(c.kind);
+                }}
+                disabled={loading}
+                className="w-full text-left bg-navy border border-navy-light rounded-xl p-4 hover:border-teal/60 transition-colors disabled:opacity-50"
+              >
+                <span className="block text-base text-white font-medium">{c.title}</span>
+                <span className="block text-xs text-gray-400 mt-1">{c.text}</span>
+              </button>
+            ))}
+          </div>
+          {progress && <p className="text-sm text-gray-300 mt-4 text-center" role="status">{progress}</p>}
+          {error && <p className="text-sm text-red-400 mt-4 text-center">{error}</p>}
+        </div>
+      </div>
+    );
+  }
+
   // Network mode picker. Comes between Welcome and account creation so
   // every new wallet is born into a known protocol mode (solo / new
   // network / joining a network). Today only "solo" is fully wired
@@ -1022,7 +1078,7 @@ export function Onboarding() {
 
         <div className="w-full max-w-sm space-y-3 mb-6">
           <button
-            onClick={() => { persistNetworkMode('solo'); createAccount(); }}
+            onClick={() => { setError(null); setFlow('account-kind'); }}
             disabled={loading}
             className="w-full text-left bg-navy border border-teal/40 hover:border-teal rounded-xl p-4 transition-colors disabled:opacity-50"
           >
@@ -1624,7 +1680,7 @@ export function Onboarding() {
         <h2 className="text-2xl font-serif text-white mb-6 text-center">Sign Up</h2>
 
         <button
-          onClick={() => { persistNetworkMode('solo'); createAccount(); }}
+          onClick={() => { setError(null); setFlow('account-kind'); }}
           disabled={loading}
           className="text-xs text-gray-400 hover:text-white border border-navy-light hover:border-teal rounded-full px-4 py-1.5 mb-6 transition-colors disabled:opacity-50"
         >

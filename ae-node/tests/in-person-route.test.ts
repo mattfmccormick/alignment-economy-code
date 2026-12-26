@@ -1,8 +1,9 @@
 // An in-person payment handed to the node by the RECEIVER.
 //
-// The wallet's "Pay in person" (ae-app/src/lib/inPerson.ts): the payer signs
-// and shows a code, the receiver's wallet countersigns and submits the whole
-// payment to the receiver's own node. That works because POST /transactions
+// The wallet offered "Pay in person" until December 26, 2026 (taken out to
+// keep Send simple; git history has ae-app/src/lib/inPerson.ts): the payer
+// signs and shows a code, the receiver's wallet countersigns and submits the
+// whole payment to the receiver's own node. The node still takes one. That works because POST /transactions
 // has no login: the payer's signature, checked against the payer's key, is the
 // authority, whoever hands it over. These tests pin that the existing route
 // takes such a payment (and lands it in the payer's history), and refuses one

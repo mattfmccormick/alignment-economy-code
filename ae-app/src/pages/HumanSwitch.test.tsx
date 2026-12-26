@@ -63,13 +63,15 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe('the More menu', () => {
-  it('lists Flags, Confirm a meeting, Close a second account and Old court cases after the switch', async () => {
+  it('lists Flags and Old court cases after the switch, but not the meeting and second-account screens', async () => {
     mockApi.getHumanStatus.mockResolvedValue({ success: true, data: activeStatus() });
     at(<More />);
     expect(await screen.findByText('Flags')).toBeTruthy();
-    expect(screen.getByText('Confirm a meeting')).toBeTruthy();
-    expect(screen.getByText('Close a second account')).toBeTruthy();
     expect(screen.getByText('Old court cases')).toBeTruthy();
+    // Those two show only where they are needed: a review or check with
+    // miners to meet, and a same-person flag.
+    expect(screen.queryByText('Confirm a meeting')).toBeNull();
+    expect(screen.queryByText('Close a second account')).toBeNull();
     expect(screen.queryByText('Court Cases')).toBeNull();
   });
 
@@ -110,7 +112,7 @@ describe('Prove Human on the Verify page', () => {
     mockApi.getCheck.mockResolvedValue({
       success: true,
       data: testCheck('p-open', 'review', me.accountId, {
-        seats: [{ subject: 'p-open', seat: 0, accountId: miner.accountId, minerId: 'm-1', status: 'seated', seatedAt: now() - 60, deadline: now() + 3600, closedAt: null }],
+        seats: [{ subject: 'p-open', seat: 0, accountId: miner.accountId, minerId: 'm-1', status: 'seated', seatedAt: now() - 60, deadline: now() + 3600, closedAt: null, verdict: null }],
       }),
     });
     at(<Verify />);

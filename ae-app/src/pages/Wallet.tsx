@@ -9,7 +9,7 @@ import { chainDay, runDueRecurringTransfers, type RecurringRunResult } from '../
 import { ShareDisplay } from '../components/wallet/ShareDisplay';
 import { BalanceCard } from '../components/wallet/BalanceCard';
 import { AllocationBar } from '../components/wallet/AllocationBar';
-import { displayPoints, timeAgo, countdown, secondsUntilDailyExpiry } from '../lib/formatting';
+import { displayPoints, timeAgo, countdown, secondsUntilDailyExpiry, accountKindText } from '../lib/formatting';
 import type { TransactionData, NetworkStatus } from '../lib/types';
 import { useContacts } from '../lib/contacts';
 import { FlagBanner } from '../components/human/FlagBanner';
@@ -186,6 +186,17 @@ export function Wallet() {
         </div>
       )}
 
+      {/* A business or group gets no daily points and has nothing to prove
+          (white paper section 2: only people get a daily allocation). */}
+      {account.type && account.type !== 'individual' ? (
+        <div className="bg-navy rounded-xl p-4 mx-4 border border-navy-light">
+          <p className="text-sm font-medium text-white">{accountKindText(account.type)}</p>
+          <p className="text-xs text-gray-400 mt-1">
+            It gets and sends points like anyone, but gets no daily points, and it doesn&apos;t need to prove it is human.
+          </p>
+        </div>
+      ) : (
+      <>
       <VerificationStatus percentHuman={account.percentHuman ?? 0} />
 
       <div className="bg-navy rounded-xl p-4 mx-4 border border-navy-light space-y-3">
@@ -205,6 +216,8 @@ export function Wallet() {
         <AllocationBar label="Supportive" total={String(14_400_000_000)} remaining={account.supportiveBalance} />
         <AllocationBar label="Ambient" total={String(1_440_000_000)} remaining={account.ambientBalance} />
       </div>
+      </>
+      )}
 
       <div className="mx-4">
         <div className="flex items-center justify-between mb-2">

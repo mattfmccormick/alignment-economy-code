@@ -6,18 +6,14 @@ import { api, getChainDomain, resetNetworkId } from '../lib/api';
 import { getChain, pendingPaymentText } from '../lib/chain';
 import { signTransaction } from '../lib/crypto';
 import { displayAmount, displayPoints, toBaseUnits, pointTypeLabel } from '../lib/formatting';
+import { amountToSend, spendValue } from '../lib/fees';
 import type { AccountSearchResult } from '../lib/types';
 import { accountIdProblem, addContact, nameProblem, NAME_MAX, useContacts, type Contact } from '../lib/contacts';
 import { AddContactForm } from '../components/AddContactForm';
 import { AmountInput } from '../components/AmountInput';
-import { InPersonCode } from '../components/InPersonCode';
 import { QrScanner } from '../components/QrScanner';
-import { encodeInPersonCode, IN_PERSON_MEMO_MAX, makeInPersonPayment, type InPersonPayment } from '../lib/inPerson';
 
 type Tab = 'contacts' | 'search' | 'recent';
-
-/** Send now (this wallet sends it) or in person (they countersign on their wallet; lib/inPerson.ts). */
-type Mode = 'now' | 'inPerson';
 
 interface Recipient {
   accountId: string;
@@ -30,7 +26,8 @@ export function Send() {
   const [tab, setTab] = useState<Tab>('recent');
   const [addingContact, setAddingContact] = useState(false);
   const [contactNotice, setContactNotice] = useState('');
-  const [pointType, setPointType] = useState<'active' | 'earned'>('active');
+  // Earned points first: they are what people save and pay each other with.
+  const [pointType, setPointType] = useState<'active' | 'earned'>('earned');
   const [recipient, setRecipient] = useState<Recipient | null>(null);
   const [amount, setAmount] = useState('');
   const [memo, setMemo] = useState('');
@@ -39,9 +36,7 @@ export function Send() {
   // percentHuman decay for the recipient. Defaults to false — an attestation
   // nobody consciously made is worth nothing.
   const [recipientIsHuman, setRecipientIsHuman] = useState(false);
-  const [mode, setMode] = useState<Mode>('now');
-  // The signed in-person payment on screen, waiting for them to confirm it.
-  const [inPerson, setInPerson] = useState<{ payment: InPersonPayment; code: string } | null>(null);
+  const [humanInfo, setHumanInfo] = useState(false);
   // The camera, reading the account number off their Receive screen.
   const [scanning, setScanning] = useState(false);
   const [sending, setSending] = useState(false);
@@ -137,22 +132,19 @@ export function Send() {
   const displayBalance = displayPoints(balance);
   const amountNum = Number(amount) || 0;
 
-  // percentHuman discount (WP §7): daily-point (active) spends by an individual
-  // are multiplied by percentHuman/100; the remainder burns to verification.
-  // The sender is always debited the full amount they type. Earned spends and
-  // non-individual accounts pass through at full value.
+  // The amount typed is what arrives; the fee goes on top (lib/fees.ts). For
+  // daily points from an account not yet fully proven human, the part that
+  // burns (white paper section 7) is added on top as well. Earned points and
+  // business accounts pay at full value.
   const percentHuman = account?.percentHuman ?? 100;
-  const isDiscounted = pointType === 'active' && account?.type === 'individual' && percentHuman < 100;
-  const effective = isDiscounted ? amountNum * (percentHuman / 100) : amountNum;
-  const verificationBurn = amountNum - effective;
-  const fee = effective * 0.005;
-  const net = effective - fee;
-  // Gross-up target: the amount to type so the recipient receives what the user
-  // originally intended (before fee), i.e. amount ÷ (percentHuman/100).
-  const grossedUp = isDiscounted && percentHuman > 0 ? amountNum / (percentHuman / 100) : amountNum;
+  const senderType = account?.type ?? 'individual';
+  const arrive = amountNum > 0 ? BigInt(toBaseUnits(amount)) : 0n;
+  const toSend = arrive > 0n ? amountToSend(arrive, pointType, senderType, percentHuman) : null;
+  const cost = toSend !== null ? spendValue(toSend, pointType, senderType, percentHuman) : null;
+  const tooMuch = account !== null && toSend !== null && toSend > BigInt(balance || '0');
 
   async function handleSend() {
-    if (!wallet || !recipient || !amount || amountNum <= 0) return;
+    if (!wallet || !recipient || toSend === null || tooMuch) return;
     setSending(true);
     setResult(null);
 
@@ -160,7 +152,8 @@ export function Send() {
       const from = wallet.accountId;
       const to = recipient.accountId;
       // Canonical base-unit string: the one value we sign AND send on the wire.
-      const storageAmount = toBaseUnits(amountNum);
+      // It is the amount typed plus the fee (lib/fees.ts).
+      const storageAmount = toSend.toString();
       const timestamp = Math.floor(Date.now() / 1000);
 
       // Build payload for signing (must match backend verification format).
@@ -245,46 +238,6 @@ export function Send() {
     }
   }
 
-  // In person: sign the payment and show it as a code. Nothing goes to the node
-  // from here; the receiver's wallet countersigns it and sends it to theirs
-  // (lib/inPerson.ts explains why). Their node is the first to judge it, so the
-  // balance is checked here, where the payer can still fix the amount.
-  async function handleMakeCode() {
-    if (!wallet || !recipient || !amount || amountNum <= 0) return;
-    setSending(true);
-    setResult(null);
-    try {
-      if (recipient.accountId === wallet.accountId) {
-        setResult({ success: false, message: "That's your own account. Choose the person you are paying." });
-        return;
-      }
-      const storageAmount = toBaseUnits(amountNum);
-      if (account && BigInt(storageAmount) > BigInt(balance)) {
-        setResult({ success: false, message: `You have ${displayBalance} ${pointTypeLabel(pointType)} points. Lower the amount.` });
-        return;
-      }
-      const domain = await getChainDomain();
-      const payment = makeInPersonPayment(
-        {
-          from: wallet.accountId,
-          to: recipient.accountId,
-          amount: storageAmount,
-          pointType,
-          recipientIsHuman,
-          memo: memo || '',
-          timestamp: Math.floor(Date.now() / 1000),
-        },
-        wallet.privateKey,
-        domain,
-      );
-      setInPerson({ payment, code: encodeInPersonCode(payment) });
-    } catch (e) {
-      setResult({ success: false, message: e instanceof Error ? e.message : 'Could not make the code' });
-    } finally {
-      setSending(false);
-    }
-  }
-
   // An account number read off their Receive screen picks them.
   function onScanAccount(text: string) {
     const id = text.trim().toLowerCase();
@@ -292,8 +245,6 @@ export function Send() {
       setScanning(false);
       setDirectError('');
       selectRecipient({ accountId: id });
-    } else if (/^AEPA(Y1|RT)/.test(text.trim())) {
-      setDirectError("That's a payment code. To accept a payment, open Receive, then Confirm a payment in person.");
     } else {
       setDirectError("That code isn't an account number. Scan the code on their Receive screen.");
     }
@@ -356,34 +307,14 @@ export function Send() {
     setResult(null);
   }
 
-  // An in-person payment code on screen, waiting for them to confirm it.
-  if (inPerson) {
-    return (
-      <InPersonCode
-        payment={inPerson.payment}
-        code={inPerson.code}
-        receiverName={nameOf(inPerson.payment.to)}
-        onBack={() => setInPerson(null)}
-        onDone={() => {
-          setInPerson(null);
-          setAmount('');
-          setMemo('');
-          setRecipientIsHuman(false);
-          setMode('now');
-          setRecipient(null);
-        }}
-      />
-    );
-  }
-
-  // If a recipient is selected, show the send form
+  // If a recipient is selected, show the send form: who, how much, which points.
   if (recipient) {
-    const inPersonMode = mode === 'inPerson';
+    const nothingArrives = pointType === 'active' && senderType === 'individual' && percentHuman === 0 && amountNum > 0;
     return (
       <div className="p-4 space-y-4">
         <div className="flex items-center gap-3 mb-2">
           <button onClick={() => setRecipient(null)} aria-label="Back to choosing who to pay" className="text-gray-400 hover:text-white text-lg">&larr;</button>
-          <h2 className="text-xl font-serif text-white">{inPersonMode ? 'Pay in person' : 'Send Points'}</h2>
+          <h2 className="text-xl font-serif text-white">Send Points</h2>
         </div>
 
         {/* Recipient display */}
@@ -398,44 +329,15 @@ export function Send() {
           <button onClick={() => setRecipient(null)} className="text-xs text-gray-500 hover:text-gray-300">Change</button>
         </div>
 
-        {/* How: this wallet sends it now, or the two of you are together and
-            they confirm it on their wallet (lib/inPerson.ts). An in-person
-            payment records that you met, which counts toward proof of human. */}
-        <div className="space-y-2">
-          <p className="text-xs text-gray-400">How are you paying?</p>
-          <div role="group" aria-label="How are you paying?" className="grid grid-cols-2 gap-2">
-            {([
-              { key: 'now' as Mode, label: 'Send now', hint: 'From anywhere' },
-              { key: 'inPerson' as Mode, label: 'In person', hint: 'You are together' },
-            ]).map((m) => (
-              <button
-                key={m.key}
-                onClick={() => { setMode(m.key); setResult(null); }}
-                aria-pressed={mode === m.key}
-                className={`rounded-xl border px-3 py-2 text-left transition-colors ${
-                  mode === m.key ? 'border-teal bg-teal/10' : 'border-navy-light bg-navy hover:border-teal/50'
-                }`}
-              >
-                <span className={`block text-sm font-medium ${mode === m.key ? 'text-teal' : 'text-white'}`}>{m.label}</span>
-                <span className="block text-[11px] text-gray-400">{m.hint}</span>
-              </button>
-            ))}
-          </div>
-          {inPersonMode && (
-            <p className="text-xs text-gray-400">
-              Your wallet makes a payment code. They scan it on their wallet and confirm, and the payment goes through.
-              It records that you met in person, which helps show you are both real people.
-            </p>
-          )}
-        </div>
-
-        {/* Point type tabs */}
-        <div className="flex bg-navy rounded-lg p-1 border border-navy-light">
-          {(['active', 'earned'] as const).map((t) => (
+        {/* Which points */}
+        <div role="group" aria-label="Which points" className="flex bg-navy rounded-lg p-1 border border-navy-light">
+          {/* A business or group has no daily points to send. */}
+          {(senderType === 'individual' ? (['earned', 'active'] as const) : (['earned'] as const)).map((t) => (
             <button
               key={t}
               onClick={() => setPointType(t)}
-              className={`flex-1 py-2 text-sm rounded-md transition-colors capitalize ${
+              aria-pressed={pointType === t}
+              className={`flex-1 py-2 text-sm rounded-md transition-colors ${
                 pointType === t ? 'bg-teal text-white' : 'text-gray-400 hover:text-gray-200'
               }`}
             >
@@ -454,14 +356,13 @@ export function Send() {
           </div>
         )}
 
-        {/* Amount */}
+        {/* Amount: what they get. The fee is added on top. */}
         <div>
-          <label className="text-xs text-gray-400 block mb-1">Amount</label>
+          <label htmlFor="send-amount" className="text-xs text-gray-400 block mb-1">Amount they get</label>
           {/* No MAX button. Emptying an account in one tap is the wrong thing
-              to make effortless, and what it filled in had to be exact and
-              truncated: the number shown to people is rounded, which could go
-              UP past the balance and get the send rejected. */}
+              to make effortless. */}
           <AmountInput
+            id="send-amount"
             value={amount}
             onChange={setAmount}
             className="w-full bg-navy border border-navy-light rounded-xl px-4 py-3 text-white text-lg tabular-nums placeholder-gray-600 focus:border-teal focus:outline-none"
@@ -470,102 +371,99 @@ export function Send() {
 
         {/* Memo */}
         <div>
-          <label className="text-xs text-gray-400 block mb-1">Memo (optional)</label>
+          <label htmlFor="send-memo" className="text-xs text-gray-400 block mb-1">Memo (optional)</label>
           <input
+            id="send-memo"
             value={memo}
-            onChange={(e) => setMemo(inPersonMode ? e.target.value.slice(0, IN_PERSON_MEMO_MAX) : e.target.value)}
-            maxLength={inPersonMode ? IN_PERSON_MEMO_MAX : undefined}
+            onChange={(e) => setMemo(e.target.value)}
             placeholder="What's this for?"
             className="w-full bg-navy border border-navy-light rounded-xl px-4 py-3 text-white text-sm placeholder-gray-600 focus:border-teal focus:outline-none"
           />
         </div>
 
-        {/* Human attestation. Optional and off by default — the value of the
-            signal is that someone chose to make it. Folded into the signed
-            payload, so it is an attestation the sender cannot later deny, and
-            it credits the recipient against percentHuman decay.
-
-            A checkbox rather than a type dropdown on purpose: the protocol
-            field is boolean, and asking a sender to classify someone as
-            human/business/bot is more work and invites a wrong answer on a
-            screen whose job is sending money. */}
-        <div>
-          <label className="flex items-center gap-3 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={recipientIsHuman}
-              onChange={(e) => setRecipientIsHuman(e.target.checked)}
-              className="w-4 h-4 rounded border-navy-light bg-navy text-teal focus:ring-teal focus:ring-offset-0"
-            />
-            <span className="text-xs text-gray-400">
-              {inPersonMode ? 'This person is human (optional)' : 'This account is a human (optional)'}
-            </span>
-          </label>
+        {/* Human attestation. Optional and off by default: the value of the
+            signal is that someone chose to make it. It rides in the signed
+            payment, so the sender can't later deny it, and it counts for the
+            recipient as a sign they are a real person. */}
+        <div className="relative">
+          <div className="flex items-center gap-2">
+            <label className="flex items-center gap-3 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={recipientIsHuman}
+                onChange={(e) => setRecipientIsHuman(e.target.checked)}
+                className="w-4 h-4 rounded border-navy-light bg-navy text-teal focus:ring-teal focus:ring-offset-0"
+              />
+              <span className="text-xs text-gray-400">This account is a human (optional)</span>
+            </label>
+            <button
+              type="button"
+              onClick={() => setHumanInfo((v) => !v)}
+              onMouseEnter={() => setHumanInfo(true)}
+              onMouseLeave={() => setHumanInfo(false)}
+              aria-label="What does this account is a human mean?"
+              aria-expanded={humanInfo}
+              className="w-4 h-4 rounded-full border border-gray-500 text-[10px] leading-none text-gray-400 hover:border-teal hover:text-teal flex items-center justify-center"
+            >
+              i
+            </button>
+          </div>
+          {humanInfo && (
+            <p role="note" className="mt-2 text-xs text-gray-300 bg-navy border border-navy-light rounded-lg p-2 max-w-sm">
+              Tick this if you know a real person owns this account. It helps everyone see which accounts are human. Leave it off for a business, or if you aren&apos;t sure.
+            </p>
+          )}
         </div>
 
-        {/* Fee preview */}
-        {amountNum > 0 && (
+        {/* What it costs */}
+        {cost && toSend !== null && (
           <div className="bg-navy rounded-xl p-3 border border-navy-light text-sm space-y-1">
             <div className="flex justify-between text-gray-400">
-              <span>You spend</span>
-              <span className="tabular-nums">{displayAmount(amountNum)} pts</span>
+              <span>They get</span>
+              <span className="tabular-nums">{displayPoints(cost.net)} pts</span>
             </div>
-            {isDiscounted && (
-              <div className="flex justify-between text-amber-400/90">
-                <span>Verification burn ({percentHuman}% human)</span>
-                <span className="tabular-nums">-{displayAmount(verificationBurn)} pts</span>
-              </div>
-            )}
             <div className="flex justify-between text-gray-500">
               <span>Fee (0.5%)</span>
-              <span className="tabular-nums">{displayAmount(fee)} pts</span>
+              <span className="tabular-nums">{displayPoints(cost.fee)} pts</span>
             </div>
+            {cost.burned > 0n && (
+              <div className="flex justify-between text-amber-400/90">
+                <span>Lost: your account is {percentHuman}% proven human</span>
+                <span className="tabular-nums">{displayPoints(cost.burned)} pts</span>
+              </div>
+            )}
             <div className="flex justify-between text-white font-medium border-t border-navy-light pt-1">
-              <span>Recipient gets</span>
-              <span className="tabular-nums">{displayAmount(net)} pts</span>
+              <span>You pay</span>
+              <span className="tabular-nums">{displayPoints(toSend)} pts</span>
             </div>
           </div>
         )}
 
-        {/* At 0% verified there is no amount that delivers anything — the whole
-            payment burns. The gross-up maths divides by percentHuman, so it
-            fell back to the typed amount and the button read "tap to send 50.00
-            so they receive the full 50.00" while the preview directly above
-            correctly said the recipient gets 0.00. Tapping was a no-op. That is
-            the state EVERY new joiner is in on day one, so it needs to be a
-            blocker, not a nudge. */}
-        {pointType === 'active' && percentHuman === 0 && amountNum > 0 && (
-          <div className="w-full text-xs bg-red-900/20 border border-red-500/40 rounded-lg py-2 px-3 text-red-300">
-            You're not verified yet, so none of this reaches them. Every point
-            burns.{' '}
-            <Link to="/verify" className="underline">
-              Get verified first
-            </Link>
-            .
-          </div>
+        {tooMuch && toSend !== null && (
+          <p className="text-xs text-red-400">
+            That costs {displayPoints(toSend)} with the fee, and you have {displayBalance} {pointTypeLabel(pointType).toLowerCase()} points. Lower the amount.
+          </p>
         )}
 
-        {/* Gross-up nudge, only where grossing up actually works: partially
-            verified. Part of an active spend burns, so offer to raise the
-            amount until the recipient gets what was intended. */}
-        {isDiscounted && percentHuman > 0 && amountNum > 0 && (
-          <button
-            onClick={() => setAmount(grossedUp.toFixed(2))}
-            className="w-full text-xs text-teal bg-teal/10 rounded-lg py-2 px-3 hover:bg-teal/20 transition-colors text-left"
-          >
-            At {percentHuman}% human, {displayAmount(verificationBurn)} pts burn. Tap to send{' '}
-            <span className="font-medium tabular-nums">{displayAmount(grossedUp)}</span> so they receive the full {displayAmount(amountNum)}.
-          </button>
+        {/* At 0% proven human no amount of daily points delivers anything:
+            all of it burns. Every new person starts there, so it blocks the
+            send rather than nudging. */}
+        {nothingArrives && (
+          <div className="w-full text-xs bg-red-900/20 border border-red-500/40 rounded-lg py-2 px-3 text-red-300">
+            Your account isn&apos;t proven human yet, so daily points you send don&apos;t reach anyone.{' '}
+            <Link to="/verify" className="underline">
+              Prove you are human first
+            </Link>
+            , or send earned points.
+          </div>
         )}
 
         <button
-          onClick={inPersonMode ? handleMakeCode : handleSend}
-          disabled={!amount || amountNum <= 0 || sending}
+          onClick={handleSend}
+          disabled={toSend === null || tooMuch || sending}
           className="w-full py-3.5 bg-teal text-white rounded-xl font-medium hover:bg-teal-dark transition-colors disabled:opacity-50"
         >
-          {inPersonMode
-            ? (sending ? 'Making the code...' : 'Make the payment code')
-            : (sending ? 'Sending...' : 'Send')}
+          {sending ? 'Sending...' : 'Send'}
         </button>
 
         {result && (

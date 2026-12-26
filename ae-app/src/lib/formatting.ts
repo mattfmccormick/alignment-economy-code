@@ -115,6 +115,13 @@ export function displayPercent(share: number): string {
  * what it is: the points that arrive every day and reset every night. Only the
  * label changes; every value sent to the node stays `active`.
  */
+/** What kind of account this is, for one that is not a person's. */
+export function accountKindText(type: string): string {
+  if (type === 'government') return 'Government account';
+  if (type === 'ai_bot') return 'Bot account';
+  return 'Business account';
+}
+
 export function pointTypeLabel(pointType: string): string {
   if (pointType === 'active') return 'Daily';
   return pointType.charAt(0).toUpperCase() + pointType.slice(1);

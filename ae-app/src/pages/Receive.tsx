@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
 import QRCode from 'qrcode';
 import { loadWallet } from '../lib/keys';
 
@@ -52,20 +51,6 @@ export function Receive() {
         </button>
       </div>
 
-      {/* The receiver's half of an in-person payment (lib/inPerson.ts). */}
-      <div className="bg-navy border border-navy-light rounded-2xl p-4 space-y-2">
-        <h3 className="text-base text-white font-medium">Being paid in person?</h3>
-        <p className="text-xs text-gray-400">
-          When someone pays you face to face, their wallet shows a payment code. Scan it or paste it here, check who is
-          paying and how much, and confirm.
-        </p>
-        <Link
-          to="/receive/in-person"
-          className="block w-full py-3 text-center bg-teal/20 text-teal rounded-xl text-sm font-medium hover:bg-teal/30 transition-colors"
-        >
-          Confirm a payment in person
-        </Link>
-      </div>
     </div>
   );
 }

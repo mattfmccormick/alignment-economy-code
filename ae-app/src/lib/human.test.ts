@@ -29,7 +29,7 @@ function meetingCode(over: { personId?: string; timestamp?: number; signer?: typ
 }
 
 const seated = testCheck(SUBJECT, 'review', person.accountId, {
-  seats: [{ subject: SUBJECT, seat: 0, accountId: miner.accountId, minerId: 'm-1', status: 'seated', seatedAt: now - 60, deadline: now + 3600, closedAt: null }],
+  seats: [{ subject: SUBJECT, seat: 0, accountId: miner.accountId, minerId: 'm-1', status: 'seated', seatedAt: now - 60, deadline: now + 3600, closedAt: null, verdict: null }],
 });
 const getCheck = (check = seated) => async () => ({ success: true, data: check });
 

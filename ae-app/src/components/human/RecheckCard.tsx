@@ -96,12 +96,17 @@ export function RecheckCard({
       )}
 
       {pair ? (
+        <>
         <p className="text-xs text-gray-400">
           In a pair check the network picks miners {DRAW_DELAY_TEXT} after you ask. Within {seatHours} hours each of them meets both
           accounts in person, one at a time, then says whether they are one person or two. If most say two people, the pause lifts. If
           most say one person, the newer account stays paused. An account that stays away from most of the miners while the other one
           meets them is paused. When a miner shows you a meeting code, open <Link to="/meeting" className="text-teal">Confirm a meeting</Link>.
         </p>
+        <p className="text-xs text-gray-400">
+          Are both accounts yours? Then <Link to="/close-account" className="text-teal">close the newer one</Link> instead, signing with both.
+        </p>
+        </>
       ) : (
         <p className="text-xs text-gray-400">
           In a re-check the network picks miners {DRAW_DELAY_TEXT} after you ask, and they have {seatHours} hours to score you. A score of{' '}

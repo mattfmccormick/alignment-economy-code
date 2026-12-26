@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { Send } from './Send';
 import { api } from '../lib/api';
 import { toBaseUnits } from '../lib/formatting';
+import { amountToSend } from '../lib/fees';
 import type { TransactionData } from '../lib/types';
 import { resetContactsForTest } from '../lib/contacts';
 
@@ -37,7 +38,7 @@ const mockAccount = vi.hoisted(() => ({
     type: 'individual',
     percentHuman: 100,
     activeBalance: '10000000',
-    earnedBalance: '0',
+    earnedBalance: '10000000000000',
     isEscrowed: false,
   } as Record<string, unknown>,
 }));
@@ -98,7 +99,7 @@ describe('Send flow', () => {
     // Reset to a fully-verified account; the gross-up test opts into <100%.
     mockAccount.current = {
       type: 'individual', percentHuman: 100,
-      activeBalance: '10000000', earnedBalance: '0', isEscrowed: false,
+      activeBalance: '10000000', earnedBalance: '10000000000000', isEscrowed: false,
     };
     mockApi.getContacts.mockResolvedValue({ success: true, data: { contacts: [] } });
     mockApi.getTransactions.mockResolvedValue({
@@ -129,12 +130,14 @@ describe('Send flow', () => {
       signature: string;
       payload: { to: string; amount: string; pointType: string; isInPerson: boolean };
     };
-    // The wire amount is the canonical base-unit integer string for 12.50 —
-    // e.g. "1250" — and critically a string, never the JS number 12.5.
-    expect(arg.payload.amount).toBe(toBaseUnits(12.5));
+    // The wire amount is a base-unit integer string, never the JS number 12.5:
+    // 12.50 plus the fee on top, so exactly 12.50 arrives (lib/fees.ts).
+    expect(arg.payload.amount).toBe(amountToSend(BigInt(toBaseUnits(12.5)), 'earned', 'individual', 100)!.toString());
     expect(typeof arg.payload.amount).toBe('string');
+    expect(BigInt(arg.payload.amount)).toBeGreaterThan(BigInt(toBaseUnits(12.5)));
     expect(arg.payload.to).toBe(RECIPIENT);
-    expect(arg.payload.pointType).toBe('active');
+    // Earned points unless the person picks Daily.
+    expect(arg.payload.pointType).toBe('earned');
     expect(arg.payload.isInPerson).toBe(false);
     expect(arg.accountId).toBe('me');
     expect(arg.signature).toBe('test-signature');
@@ -230,11 +233,11 @@ describe('Send flow', () => {
     expect(await screen.findByText('Insufficient balance')).toBeTruthy();
   });
 
-  it('shows the verification burn and grosses up an active spend below 100% human', async () => {
-    // A 90%-human individual: an active spend of 20 delivers 20×0.9 − fee.
+  it('adds the fee and the burn on top for daily points from an account part-way proven human', async () => {
+    // A 90%-human individual sending 20 daily points: 20 must arrive.
     mockAccount.current = {
       type: 'individual', percentHuman: 90,
-      activeBalance: '10000000', earnedBalance: '0', isEscrowed: false,
+      activeBalance: '10000000000', earnedBalance: '0', isEscrowed: false,
     };
     mockApi.sendTransaction.mockResolvedValue({
       success: true,
@@ -243,16 +246,86 @@ describe('Send flow', () => {
 
     render(<MemoryRouter><Send /></MemoryRouter>);
     selectRecipientAndEnterAmount(RECIPIENT, '20.00');
+    fireEvent.click(screen.getByRole('button', { name: 'Daily' }));
 
-    // The preview must tell the truth: 2 pts burn to verification, recipient
-    // gets 20×0.9 − 0.5% fee = 17.91, not the old (wrong) 19.90.
-    expect(await screen.findByText('-2.00 pts')).toBeTruthy();
-    expect(screen.getByText('17.91 pts')).toBeTruthy();
+    const pay = amountToSend(BigInt(toBaseUnits(20)), 'active', 'individual', 90)!;
+    expect(await screen.findByText('They get')).toBeTruthy();
+    expect(screen.getByText('20.00 pts')).toBeTruthy();
+    expect(screen.getByText(/your account is 90% proven human/)).toBeTruthy();
+    // 20 / 0.9 / 0.995 = 22.33
+    expect(screen.getByText('22.33 pts')).toBeTruthy();
 
-    // The gross-up control raises the amount to 20 ÷ 0.9 = 22.22 so the
-    // recipient receives the full intended value.
-    fireEvent.click(screen.getByText(/receive the full/));
-    expect((screen.getByPlaceholderText('0.00') as HTMLInputElement).value).toBe('22.22');
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(mockApi.sendTransaction).toHaveBeenCalledTimes(1));
+    const arg = mockApi.sendTransaction.mock.calls[0][0] as { payload: { amount: string; pointType: string } };
+    expect(arg.payload.amount).toBe(pay.toString());
+    expect(arg.payload.pointType).toBe('active');
+  });
+
+  it('shows what they get, the fee and what you pay, and starts on earned points', async () => {
+    render(<MemoryRouter><Send /></MemoryRouter>);
+    selectRecipientAndEnterAmount(RECIPIENT, '24');
+    expect(screen.getByRole('button', { name: 'Earned' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByText('They get')).toBeTruthy();
+    expect(screen.getByText('24.00 pts')).toBeTruthy();
+    expect(screen.getByText('Fee (0.5%)')).toBeTruthy();
+    expect(screen.getByText('0.12 pts')).toBeTruthy();
+    expect(screen.getByText('You pay')).toBeTruthy();
+    expect(screen.getByText('24.12 pts')).toBeTruthy();
+    // No in-person choice any more.
+    expect(screen.queryByText('In person')).toBeNull();
+  });
+
+  it('refuses an amount that costs more than the balance once the fee is on top', () => {
+    // Exactly 24.00 earned points: 24 arriving would cost 24.12.
+    mockAccount.current = {
+      type: 'individual', percentHuman: 100,
+      activeBalance: '0', earnedBalance: '2400000000', isEscrowed: false,
+    };
+    render(<MemoryRouter><Send /></MemoryRouter>);
+    selectRecipientAndEnterAmount(RECIPIENT, '24');
+    expect(screen.getByText(/That costs 24\.12 with the fee, and you have 24\.00 earned points/)).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    expect(mockApi.sendTransaction).not.toHaveBeenCalled();
+  });
+
+  it('blocks daily points from an account at 0% human, where nothing would arrive', () => {
+    mockAccount.current = {
+      type: 'individual', percentHuman: 0,
+      activeBalance: '144000000000', earnedBalance: '0', isEscrowed: false,
+    };
+    render(<MemoryRouter><Send /></MemoryRouter>);
+    selectRecipientAndEnterAmount(RECIPIENT, '10');
+    fireEvent.click(screen.getByRole('button', { name: 'Daily' }));
+    expect(screen.getByText(/isn.t proven human yet/)).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('a business sends earned points only: it has no daily points', () => {
+    mockAccount.current = {
+      type: 'company', percentHuman: 0,
+      activeBalance: '0', earnedBalance: '10000000000', isEscrowed: false,
+    };
+    render(<MemoryRouter><Send /></MemoryRouter>);
+    selectRecipientAndEnterAmount(RECIPIENT, '10');
+    expect(screen.getByRole('button', { name: 'Earned' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Daily' })).toBeNull();
+    // At full value whatever its percent human: 10 arrives for 10.05.
+    expect(screen.getByText('10.05 pts')).toBeTruthy();
+  });
+
+  it('explains "This account is a human" from the small i next to it', () => {
+    render(<MemoryRouter><Send /></MemoryRouter>);
+    selectRecipientAndEnterAmount(RECIPIENT, '1');
+    expect(screen.queryByText(/helps everyone see which accounts are human/)).toBeNull();
+    fireEvent.mouseEnter(screen.getByRole('button', { name: /What does this account is a human mean/ }));
+    expect(screen.getByText(/helps everyone see which accounts are human/)).toBeTruthy();
+    fireEvent.mouseLeave(screen.getByRole('button', { name: /What does this account is a human mean/ }));
+    expect(screen.queryByText(/helps everyone see which accounts are human/)).toBeNull();
+    // A tap works too, for phones.
+    fireEvent.click(screen.getByRole('button', { name: /What does this account is a human mean/ }));
+    expect(screen.getByText(/helps everyone see which accounts are human/)).toBeTruthy();
   });
 });
 
@@ -325,7 +398,7 @@ describe('Send and contacts', () => {
     resetContactsForTest();
     mockAccount.current = {
       type: 'individual', percentHuman: 100,
-      activeBalance: '10000000', earnedBalance: '0', isEscrowed: false,
+      activeBalance: '10000000', earnedBalance: '10000000000000', isEscrowed: false,
     };
     mockApi.getContacts.mockResolvedValue({ success: true, data: { contacts: [] } });
     mockApi.getTransactions.mockResolvedValue({ success: true, data: { transactions: [], total: 0, page: 1, limit: 20 } });

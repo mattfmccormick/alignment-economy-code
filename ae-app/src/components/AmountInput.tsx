@@ -20,10 +20,12 @@ function plain(typed: string): string | null {
   return decimals === undefined ? digits : `${digits}.${decimals}`;
 }
 
-export function AmountInput({ value, onChange, className }: {
+export function AmountInput({ value, onChange, className, id }: {
   value: string;
   onChange: (plain: string) => void;
   className?: string;
+  /** For a <label htmlFor>. */
+  id?: string;
 }) {
   function typed(e: ChangeEvent<HTMLInputElement>) {
     const box = e.target;
@@ -52,6 +54,7 @@ export function AmountInput({ value, onChange, className }: {
 
   return (
     <input
+      id={id}
       type="text"
       inputMode="decimal"
       autoComplete="off"
