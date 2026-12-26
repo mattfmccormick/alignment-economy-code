@@ -133,6 +133,22 @@ export function countdown(seconds: number): string {
   return `${m}m`;
 }
 
+/**
+ * Block height for a status line (Mining).
+ *
+ * At roughly a block a second the chain passes 31 million in a year and 315
+ * million in a decade, so a raw grouped number stops being readable long before
+ * it stops being wrong. Abbreviate past a million, with two decimals: a height
+ * is an identifier people compare between machines, so "2.85M" carries useful
+ * signal where "2.8M" hides a 50,000-block gap. Callers put the exact number
+ * in a `title`, one hover away.
+ */
+export function formatBlockHeight(n: number): string {
+  if (n >= 1_000_000_000) return (n / 1_000_000_000).toFixed(2) + 'B';
+  if (n >= 1_000_000) return (n / 1_000_000).toFixed(2) + 'M';
+  return n.toLocaleString('en-US');
+}
+
 export function timeAgo(timestamp: number): string {
   const diff = Math.floor(Date.now() / 1000) - timestamp;
   if (diff < 60) return 'just now';

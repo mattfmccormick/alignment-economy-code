@@ -162,6 +162,18 @@ export async function setFavorite(signer: Signer, contact: Contact, isFavorite: 
   return change(signer, () => api.toggleFavorite(contact.id, signer, { isFavorite }), 'That did not save');
 }
 
+/**
+ * Save a name for an account, or change the one saved (Mining, All accounts):
+ * adds a contact the first time, renames it after that.
+ */
+export async function nameAccount(accountId: string, nickname: string): Promise<Outcome> {
+  const wallet = loadWallet();
+  if (!wallet?.accountId || !wallet.privateKey) return { ok: false, message: 'Sign in first' };
+  const signer = { accountId: wallet.accountId, privateKey: wallet.privateKey };
+  const existing = contacts.find((c) => c.accountId === accountId.toLowerCase());
+  return existing ? renameContact(signer, existing, nickname) : addContact(signer, accountId, nickname);
+}
+
 /** For tests: forget the loaded contacts. */
 export function resetContactsForTest(): void {
   owner = null;

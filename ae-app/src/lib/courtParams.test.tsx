@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, cleanup } from '@testing-library/react';
 import { courtParamsFrom, daysText, DEFAULT_COURT_PARAMS } from './courtParams';
-import { courtSteps } from './courtSteps';
+import { courtSteps, minerCourtSteps } from './courtSteps';
 import { useCourtParams } from './useCourtParams';
 import { api } from './api';
 
@@ -43,6 +43,16 @@ describe('court settings in the app', () => {
     expect(text).not.toContain('180 days');
     expect(text).not.toContain('anyone else for');
     expect(daysText(100 / 86_400)).toBe('2 minutes');
+  });
+
+  it('writes the miner seats\' steps (Mining, Court) with those numbers too', () => {
+    const text = JSON.stringify(minerCourtSteps(courtParamsFrom(nodeSettings)));
+    expect(text).toContain('Up to 10 days');
+    expect(text).toContain('2,000');
+    expect(text).toContain('25%');
+    expect(text).toContain('90 days');
+    expect(text).not.toContain('180 days');
+    expect(text).not.toContain('anyone else for');
   });
 
   it('loads them from the node', async () => {

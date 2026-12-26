@@ -417,7 +417,8 @@ export interface MinerData {
 /** `GET /miners/status/:id`: whether the account is a miner, and the record. */
 export interface MinerStatus {
   isMiner: boolean;
-  miner?: MinerData;
+  /** null (or left out) when the account is not a miner. */
+  miner?: MinerData | null;
 }
 
 /**

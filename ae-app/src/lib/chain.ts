@@ -4,6 +4,8 @@
 import { useSyncExternalStore } from 'react';
 import type { ChainProgress } from './types';
 
+export type { ChainProgress };
+
 let current: ChainProgress | null = null;
 const listeners = new Set<() => void>();
 
@@ -81,5 +83,64 @@ export function chainNotice(chain: ChainProgress | null): { title: string; text:
       return { title: 'Catching up with the network', text: 'Balances and payments may be out of date for a moment.' };
     default:
       return null;
+  }
+}
+
+// ─── The status light (Mining) ────────────────────────────────────────────
+//
+// Miners see a light with the node's state on the Mining pages: green while
+// blocks are made, amber when the network is paused or this node is cut off,
+// red when the node does not answer. It used to say "Node running" in green
+// whenever the page had loaded, also while the network was frozen.
+
+export interface ChainLight {
+  color: 'green' | 'amber' | 'red' | 'grey';
+  label: string;
+  /** More for the label where there is room. */
+  more?: string;
+  /** A line under the light: what is wrong and what to do. */
+  detail?: string;
+}
+
+/**
+ * @param reached null before the first answer, false when the node does not answer
+ * @param chain   null from a node older than December 2026, which does not say
+ */
+export function chainLight(reached: boolean | null, chain: ChainProgress | null): ChainLight {
+  if (reached === null) return { color: 'grey', label: 'Checking...' };
+  if (!reached) return { color: 'red', label: 'Node offline', detail: 'This app cannot reach its node. What you see here may be out of date.' };
+  const last = chain?.secondsSinceBlock == null ? undefined : `last block ${duration(chain.secondsSinceBlock)} ago`;
+  switch (chain?.state) {
+    case 'paused': {
+      const { validatorsPresent: here, validatorsNeeded: needed, validatorsTotal: total } = chain;
+      return {
+        color: 'amber',
+        label: 'Network paused',
+        more: last,
+        detail:
+          here !== null && needed !== null && total !== null
+            ? `Making a block takes ${needed} of the network's ${total} validators, and ${here} ${here === 1 ? 'is' : 'are'} here. It starts again by itself when enough are back.`
+            : 'No new blocks are being made. Payments and reviews wait until it starts again.',
+      };
+    }
+    case 'cut-off':
+      return {
+        color: 'amber',
+        label: 'Not connected',
+        more: last,
+        detail: 'This node cannot reach any other. Check its internet connection; if that is fine, the other machines may be off.',
+      };
+    case 'halted':
+      return {
+        color: 'red',
+        label: 'Node stopped',
+        detail: 'This node no longer follows the network. Its log says why, and what to do.',
+      };
+    case 'catching-up':
+      return { color: 'amber', label: 'Catching up', detail: 'This node is fetching what it missed. What you see here may be out of date for a moment.' };
+    case 'starting':
+      return { color: 'amber', label: 'Waiting for the first block' };
+    default:
+      return { color: 'green', label: 'Node running' };
   }
 }

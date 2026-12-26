@@ -3,18 +3,21 @@
 // later ones are grey. With onSelect, every dot is a button, so a person can
 // tap ahead and see what each step will look like.
 
-import { COURT_STEPS, stepIndex, type CaseProgress, type CourtStepId } from '../../lib/courtSteps';
+import { COURT_STEPS, stepIndex, type CaseProgress, type CourtStep, type CourtStepId } from '../../lib/courtSteps';
 
+/** `steps`: the same six steps in other words (a miner's, Mining, Court). */
 export function CaseTracker({
   progress,
   selected,
   onSelect,
   compact = false,
+  steps = COURT_STEPS,
 }: {
   progress: CaseProgress;
   selected?: CourtStepId;
   onSelect?: (id: CourtStepId) => void;
   compact?: boolean;
+  steps?: CourtStep[];
 }) {
   const currentIdx = stepIndex(progress.current);
   const dot = compact ? 'w-5 h-5 text-[10px]' : 'w-8 h-8 text-xs';
@@ -27,7 +30,7 @@ export function CaseTracker({
         <PhaseLabel span={4} label="Court" active={currentIdx >= 2} compact={compact} />
       </div>
       <ol className="grid grid-cols-6">
-        {COURT_STEPS.map((step, i) => {
+        {steps.map((step, i) => {
           const done = i < currentIdx || (i === currentIdx && progress.current === 'final' && !progress.endedEarly);
           const isCurrent = i === currentIdx && !done;
           const skipped = progress.endedEarly !== null && i > currentIdx;

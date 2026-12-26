@@ -15,7 +15,8 @@ const SAME_IN_BOTH = new Set(['black', 'red-600', 'orange-400', 'orange-500']);
 
 const light = css.slice(css.indexOf('html.light {'));
 const values = new Map([...light.slice(0, light.indexOf('}')).matchAll(/--color-([\w-]+):\s*(#[0-9A-F]{6})/gi)].map((m) => [m[1], m[2]]));
-const names = '(white|black|navy-dark|navy-light|navy|teal-dark|teal|gold-dim|gold|(?:gray|red|green|yellow|amber|orange|blue|slate|emerald)-\\d+)';
+// The wallet's names (navy...) and the Mining pages' (bg, panel, border, muted...).
+const names = '(white|black|navy-dark|navy-light|navy|bg|panel|border|sidebar|muted|teal-dark|teal|gold-dim|gold|red|green|(?:gray|red|green|yellow|amber|orange|blue|slate|emerald)-\\d+)';
 const used = (kinds: string) => new Set([...source.matchAll(new RegExp(`(?<![\\w-])(?:${kinds})-${names}(?![\\w-])`, 'g'))].map((m) => m[1]));
 
 const luminance = (hex: string) => {
@@ -36,7 +37,7 @@ describe('the white view', () => {
   it('keeps every text color readable on the page and on a card', () => {
     const texts = [...used('text')].filter((name) => values.has(name) && name !== 'gray-700' /* an icon */);
     expect(texts.length).toBeGreaterThan(4);
-    for (const behind of ['navy-dark', 'navy']) {
+    for (const behind of ['navy-dark', 'navy', 'bg', 'panel']) {
       const faint = texts.filter((name) => contrast(values.get(name)!, values.get(behind)!) < 4.5);
       expect(faint, `on ${behind}`).toEqual([]);
     }
@@ -44,5 +45,6 @@ describe('the white view', () => {
 
   it('catches white text on a white card', () => {
     expect(contrast('#FFFFFF', values.get('navy')!)).toBeLessThan(4.5);
+    expect(contrast('#FFFFFF', values.get('panel')!)).toBeLessThan(4.5);
   });
 });

@@ -110,7 +110,7 @@ describe('Prove Human on the Verify page', () => {
     mockApi.getCheck.mockResolvedValue({
       success: true,
       data: testCheck('p-open', 'review', me.accountId, {
-        seats: [{ subject: 'p-open', seat: 0, accountId: miner.accountId, minerId: 'm-1', status: 'seated', seatedAt: now() - 60, deadline: now() + 3600, closedAt: null }],
+        seats: [{ subject: 'p-open', seat: 0, accountId: miner.accountId, minerId: 'm-1', status: 'seated', seatedAt: now() - 60, deadline: now() + 3600, closedAt: null, verdict: null }],
       }),
     });
     at(<Verify />);

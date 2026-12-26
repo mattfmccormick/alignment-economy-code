@@ -1,8 +1,11 @@
 // Pieces the proof-of-human pages share: a flag's status, a flag in a list,
-// one check with its drawn miners, and an account picker that takes any full
-// account number as well as a contact.
+// one check with its drawn miners, an account picker that takes any full
+// account number as well as a contact, and a code shown for a phone to scan
+// (a miner meeting someone, Mining, My checks).
 
+import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
+import QRCode from 'qrcode';
 import { AccountName } from '../AccountName';
 import { accountIdProblem, useContacts } from '../../lib/contacts';
 import { loadWallet } from '../../lib/keys';
@@ -10,6 +13,7 @@ import { flagKindText } from '../../lib/human';
 import {
   CHECK_KIND_TEXT,
   FLAG_STATUS_TEXT,
+  codeParts,
   seatText,
   dayText,
   pausedIds,
@@ -157,6 +161,77 @@ export function AccountPicker({ label, value, onChange, inputId }: { label: stri
             </button>
           ))}
         </div>
+      )}
+    </div>
+  );
+}
+
+/** How long each QR part stays on screen. */
+const PART_MS = 800;
+
+/** A code for a phone to scan: a short loop of QR parts, with a way to copy it as text. */
+export function CodeDisplay({ code, label }: { code: string; label: string }) {
+  const parts = useMemo(() => codeParts(code), [code]);
+  const [images, setImages] = useState<string[]>([]);
+  const [shown, setShown] = useState(0);
+  const [copied, setCopied] = useState(false);
+  const [showText, setShowText] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    Promise.all(parts.map((p) => QRCode.toString(p, { type: 'svg', errorCorrectionLevel: 'L', margin: 2 })))
+      .then((svgs) => { if (live) setImages(svgs.map((s) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(s)}`)); })
+      .catch(() => {});
+    return () => { live = false; };
+  }, [parts]);
+
+  useEffect(() => {
+    if (parts.length < 2) return;
+    const t = setInterval(() => setShown((i) => (i + 1) % parts.length), PART_MS);
+    return () => clearInterval(t);
+  }, [parts.length]);
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setShowText(true);
+    }
+  }
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-col items-center gap-2 bg-bg border border-border rounded-lg p-4">
+        {images[shown] ? (
+          // White in both views: a QR code needs a light frame to scan.
+          <img src={images[shown]} alt={`${label}, part ${shown + 1} of ${parts.length}`} className="w-72 h-72 max-w-full rounded-lg p-1" style={{ backgroundColor: '#FFFFFF' }} />
+        ) : (
+          <div className="w-72 h-72 max-w-full rounded-lg bg-panel animate-pulse" />
+        )}
+        {parts.length > 1 && (
+          <p className="text-xs text-muted text-center">
+            Part {shown + 1} of {parts.length}. The code changes by itself; hold the screen steady until their phone has every part.
+          </p>
+        )}
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <button onClick={copy} className="px-3 py-2 rounded-lg text-sm bg-teal/10 text-teal border border-teal/40 hover:bg-teal/20">
+          {copied ? 'Copied' : 'Copy the code'}
+        </button>
+        <button onClick={() => setShowText((s) => !s)} className="px-3 py-2 rounded-lg text-sm border border-border text-muted hover:text-white">
+          {showText ? 'Hide the text' : 'Show the code as text'}
+        </button>
+      </div>
+      {showText && (
+        <textarea
+          readOnly
+          value={code}
+          aria-label={label}
+          onFocus={(e) => e.currentTarget.select()}
+          className="w-full h-32 bg-bg border border-border rounded-lg p-2 text-[10px] text-muted font-mono break-all"
+        />
       )}
     </div>
   );

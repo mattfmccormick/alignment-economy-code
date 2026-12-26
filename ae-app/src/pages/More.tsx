@@ -13,9 +13,7 @@ import {
   isSessionExpired,
 } from '../lib/platform';
 import { getTheme, setTheme } from '../lib/theme';
-import { api, getChainDomain } from '../lib/api';
-import type { MinerStatus } from '../lib/types';
-import { signMinerRegister } from '../lib/crypto';
+import { MiningEntry } from '../components/MiningEntry';
 import { SessionReauthModal } from '../components/SessionReauthModal';
 import { useHumanStatus } from '../lib/human';
 
@@ -41,8 +39,6 @@ export function More() {
   const wallet = loadWallet();
   const humanRules = useHumanStatus();
   const [currentTheme, setCurrentTheme] = useState(getTheme());
-  const [minerStatus, setMinerStatus] = useState<MinerStatus | null>(null);
-  const [registering, setRegistering] = useState(false);
   const [copied, setCopied] = useState(false);
   // Recovery phrase export. The phrase is the source of truth for the wallet,
   // so we gate behind a confirm step and a clear shoulder-surfing warning.
@@ -94,16 +90,6 @@ export function More() {
   const [reauthOpen, setReauthOpen] = useState(false);
   const [pendingAction, setPendingAction] = useState<(() => void) | null>(null);
   const platformEmail = wallet?.track === 'platform' ? loadPlatformSession()?.email ?? '' : '';
-
-  useEffect(() => {
-    if (wallet?.accountId) {
-      api.getMinerStatus(wallet.accountId).then(res => {
-        if (res.success && res.data) {
-          setMinerStatus(res.data);
-        }
-      }).catch(() => {});
-    }
-  }, [wallet?.accountId]);
 
   /**
    * Wrap a platform-server call with auto-reauth on 401. The wrapped
@@ -274,23 +260,6 @@ export function More() {
     const next = currentTheme === 'dark' ? 'light' : 'dark';
     setTheme(next);
     setCurrentTheme(next);
-  }
-
-  async function handleRegisterMiner() {
-    if (!wallet?.accountId) return;
-    setRegistering(true);
-    try {
-      // Miner registration rides the chain: sign a MinerOperation and send it
-      // inside a signed request (api.registerMiner signs the request itself).
-      const ts = Math.floor(Date.now() / 1000);
-      const op = signMinerRegister(wallet.accountId, ts, wallet.privateKey, await getChainDomain());
-      const res = await api.registerMiner(wallet, { op });
-      if (res.success) {
-        // res.data is { miner }, so unwrap it — don't nest the wrapper.
-        setMinerStatus({ isMiner: true, miner: res.data.miner });
-      }
-    } catch { /* ignore */ }
-    setRegistering(false);
   }
 
   function copyAccountId() {
@@ -682,30 +651,8 @@ export function More() {
         ))}
       </div>
 
-      {/* Miner status */}
-      <div className="bg-navy rounded-xl p-4 border border-navy-light">
-        <h3 className="text-sm font-medium text-white mb-2">Miner Status</h3>
-        {minerStatus?.isMiner ? (
-          <div>
-            <p className="text-xs text-teal mb-1">Registered as a miner</p>
-            <p className="text-xs text-gray-500">You can verify other participants' identity to earn rewards.</p>
-          </div>
-        ) : (
-          <div>
-            <p className="text-xs text-gray-400 mb-3">
-              Miners verify that each account belongs to a real, singular human.
-              Register to start earning verification rewards.
-            </p>
-            <button
-              onClick={handleRegisterMiner}
-              disabled={registering}
-              className="w-full py-2.5 bg-teal/20 text-teal rounded-lg text-sm font-medium hover:bg-teal/30 transition-colors disabled:opacity-50"
-            >
-              {registering ? 'Registering...' : 'Become a Miner'}
-            </button>
-          </div>
-        )}
-      </div>
+      {/* Mining: the Mining pages for a miner, Become a miner for anyone else */}
+      <MiningEntry />
 
       <button
         onClick={() => { clearWallet(); window.location.reload(); }}

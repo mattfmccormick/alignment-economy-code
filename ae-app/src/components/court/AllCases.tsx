@@ -7,7 +7,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, type CaseListMeta, type CaseListStatus } from '../../lib/api';
 import type { CourtCaseData } from '../../lib/types';
-import { COURT_STEPS, caseProgress, caseVerdict, claimText, stepIndex } from '../../lib/courtSteps';
+import { caseProgress, caseVerdict, claimText, whereLabel } from '../../lib/courtSteps';
 import { wsClient } from '../../lib/websocket';
 import { AccountName } from '../AccountName';
 import { CaseTracker } from './CaseTracker';
@@ -22,20 +22,12 @@ const FILTERS: Array<{ id: CaseListStatus; label: string }> = [
   { id: 'closed', label: 'Closed' },
 ];
 
-/** "Step 2 of 6: Respond", or how the case closed early. */
-function whereLabel(status: string): string {
-  const p = caseProgress(status);
-  if (p.endedEarly === 'withdrawn') return 'Closed: challenger withdrew';
-  if (p.endedEarly === 'dismissed') return 'Closed: dismissed';
-  const i = stepIndex(p.current);
-  return `Step ${i + 1} of 6: ${COURT_STEPS[i].label}`;
-}
-
 function filedOn(ts: number): string {
   return new Date(ts * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
-export function AllCases({ me }: { me: string | null }) {
+/** `base`: where a case opens (/court in the wallet, /mining/court for a juror's view). */
+export function AllCases({ me, base = '/court' }: { me: string | null; base?: string }) {
   const [status, setStatus] = useState<CaseListStatus>('all');
   const [rows, setRows] = useState<CourtCaseData[]>([]);
   const [meta, setMeta] = useState<CaseListMeta | null>(null);
@@ -162,7 +154,7 @@ export function AllCases({ me }: { me: string | null }) {
               return (
                 <li key={c.id}>
                   <Link
-                    to={`/court/${c.id}`}
+                    to={`${base}/${c.id}`}
                     data-testid="case-row"
                     className="block bg-navy rounded-xl border border-navy-light hover:border-teal/40 transition-colors p-4 space-y-3"
                   >

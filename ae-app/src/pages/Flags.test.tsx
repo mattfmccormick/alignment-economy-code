@@ -139,7 +139,7 @@ describe("a flag's page", () => {
   const subject = '9'.repeat(40);
   const flag = testFlag({ id: '4'.repeat(40), flaggerId: me.accountId, targetId: target.accountId });
   const check = testCheck(subject, 'recheck', target.accountId, {
-    seats: [{ subject, seat: 0, accountId: miner.accountId, minerId: 'm-1', status: 'seated', seatedAt: 1, deadline: Math.floor(Date.now() / 1000) + 3600, closedAt: null }],
+    seats: [{ subject, seat: 0, accountId: miner.accountId, minerId: 'm-1', status: 'seated', seatedAt: 1, deadline: Math.floor(Date.now() / 1000) + 3600, closedAt: null, verdict: null }],
   });
 
   it('lists each check with the drawn miner in full, and the flagger can take the flag back', async () => {
