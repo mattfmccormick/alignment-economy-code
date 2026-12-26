@@ -31,7 +31,7 @@ export default function Leads() {
   const current = answer?.days === days ? answer : null;
   const data = current?.data ?? null;
 
-  const back = { to: `/leads?days=${days}`, label: 'Back to leads' };
+  const back = { to: `/mining/leads?days=${days}`, label: 'Back to leads' };
 
   return (
     <div className="space-y-4">

@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, cleanup, within, fireEvent, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import Leads from './Leads';
 import { api, type InsightLeads } from '../../lib/api';
 import { resetContactsForTest } from '../../lib/contacts';
@@ -81,6 +81,24 @@ describe('Leads page', () => {
     expect(within(ring).getByText(CARE)).toBeTruthy();
     expect(within(ring).getByText('6 accounts send most of their daily points here.')).toBeTruthy();
     expect(screen.getByText(/Left out 1 popular account/)).toBeTruthy();
+  });
+
+  it('opens a report whose Back goes to Leads on the Mining pages', async () => {
+    function Report() {
+      const back = (useLocation().state as { back?: { to: string; label: string } } | null)?.back;
+      return <p>back to {back?.to} ({back?.label})</p>;
+    }
+    render(
+      <MemoryRouter initialEntries={['/mining/leads']}>
+        <Routes>
+          <Route path="/mining/leads" element={<Leads />} />
+          <Route path="/mining/accounts/:id/report" element={<Report />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    const [pair] = await screen.findAllByTestId('pair-lead');
+    fireEvent.click(within(pair).getByText(ALICE));
+    expect(await screen.findByText('back to /mining/leads?days=90 (Back to leads)')).toBeTruthy();
   });
 
   it('says plainly when there is nothing to look at, and follows the window picked', async () => {

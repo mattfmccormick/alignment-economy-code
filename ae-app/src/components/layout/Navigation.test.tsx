@@ -74,6 +74,7 @@ function show(at: string) {
           <Route element={<MiningLayout />}>
             <Route path="/mining" element={<p>mining dashboard</p>} />
             <Route path="/mining/leads" element={<p>leads page</p>} />
+            <Route path="/mining/accounts/:id/report" element={<a href="#/mining/accounts">Back to all accounts</a>} />
           </Route>
         </Route>
       </Routes>
@@ -151,6 +152,20 @@ describe('the Mining pages', () => {
     show('/more');
     expect((await screen.findByText('Mining', { selector: 'main p' })).closest('a')?.getAttribute('href')).toBe('/mining');
     expect(screen.queryByText('Become a miner', { selector: 'main p' })).toBeNull();
+  });
+});
+
+describe('Back', () => {
+  it('is one link on a report that brings its own, and the bar\'s on any other inner page', async () => {
+    serve({ miner: true });
+    show(`/mining/accounts/${ME}/report`);
+    expect(await screen.findByText('Back to all accounts')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Go back' })).toBeNull();
+    cleanup();
+    show('/mining/leads');
+    expect(await screen.findByText('leads page')).toBeTruthy();
+    // Leads is in the sidebar (no Back there on a computer), but a phone needs it.
+    expect(screen.getByRole('button', { name: 'Go back' })).toBeTruthy();
   });
 });
 

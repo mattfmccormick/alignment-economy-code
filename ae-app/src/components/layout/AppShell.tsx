@@ -29,6 +29,12 @@ function parentOf(pathname: string): string {
   return '/more';
 }
 
+// Mining pages with their own Back link, which knows where you came from (a
+// report opened from Leads goes back to Leads). A second Back would only confuse.
+function hasOwnBack(pathname: string): boolean {
+  return /^\/mining\/(accounts\/[^/]+\/report|compare\/|court\/.)/.test(pathname);
+}
+
 /** How often the wallet asks whether the network is still making blocks. */
 const CHAIN_CHECK_MS = 15_000;
 
@@ -52,6 +58,7 @@ export function AppShell() {
     (mining.isMiner && miningItems(humanRules.active).some((i) => i.to === location.pathname)) ||
     (mining.loaded && !mining.isMiner && location.pathname === JOIN_PATH);
   const isMiningPage = location.pathname === '/mining' || location.pathname.startsWith('/mining/');
+  const ownBack = hasOwnBack(location.pathname);
 
   // A page opened from halfway down another one starts at its top. Going back
   // is left to the browser, which returns to where you were.
@@ -116,9 +123,9 @@ export function AppShell() {
         )}
         {/* On a computer screen the sidebar carries the name, so this bar is
             there only for Back. */}
-        <header className={`border-b border-navy-light ${isTabRoot || inSidebar ? 'lg:hidden' : ''}`}>
+        <header className={`border-b border-navy-light ${isTabRoot || inSidebar || ownBack ? 'lg:hidden' : ''}`}>
           <div className={`${isMiningPage ? 'max-w-5xl' : 'max-w-3xl'} mx-auto px-4 py-3 flex items-center gap-3`}>
-            {!isTabRoot && (
+            {!isTabRoot && !ownBack && (
               <button
                 onClick={goBack}
                 className={`text-sm text-teal hover:text-teal-dark shrink-0 ${inSidebar ? 'lg:hidden' : ''}`}

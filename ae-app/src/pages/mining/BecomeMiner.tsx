@@ -24,6 +24,12 @@ export default function BecomeMiner() {
   const [error, setError] = useState('');
   const [sentAgo, setSentAgo] = useState<number | null>(() => registrationSentAgoMs());
 
+  // Ask again on opening: the last answer can be up to 15 seconds old, and a
+  // miner made elsewhere (another device) should go straight in.
+  useEffect(() => {
+    void refreshMining();
+  }, []);
+
   // Sent and waiting for a block: look often, so the Mining pages open soon after.
   const waiting = sentAgo !== null;
   useEffect(() => {
