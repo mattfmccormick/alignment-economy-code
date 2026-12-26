@@ -6,7 +6,7 @@
 // evidence against you, your side, and a form to answer with text, files and
 // an offer to meet on a call or in person.
 //
-// Voting happens in the miner app (jurors are miners). The court runs on
+// A juror votes from Mining, Court (/mining/court/:id). The court runs on
 // chain: every action here is a court operation signed on this device, and it
 // takes effect in the next block, so the page says "sent" and refreshes when
 // the block lands.

@@ -166,7 +166,9 @@ to 22 are still open.
   introduce themselves no longer keep others out (`tests/bad-frames.test.ts`).
 - **The apps say when the network is paused** (December 12): amber light in the
   miner app, banner and "Pending" labels in the wallet, `chain.state` in
-  `GET /status` and `ae_chain_paused` in `/metrics`.
+  `GET /status` and `ae_chain_paused` in `/metrics`. (Since December 26 the miner
+  app is part of the wallet: miners see the light at the top of the sidebar and on
+  the Mining dashboard.)
 - **Founder ceremony moves no private keys.** Each founding validator makes
   its own keys and sends a validator card of public keys.
 - **Consensus gossip is checked before it is passed on.** Proposals and votes

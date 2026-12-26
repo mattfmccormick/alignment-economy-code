@@ -7,10 +7,11 @@
 // the commitment, so the vote cannot be changed after seeing others.
 //
 // The salt is derived, not stored: HMAC-SHA256 keyed with the juror's own
-// private key over the case and round. The miner app recomputes it at reveal
+// private key over the case and round. The wallet recomputes it at reveal
 // time from the key it already holds, so nothing secret has to be saved, and
-// nobody without the key can derive it. ae-miner/src/lib/court.ts has the
-// browser copy of both functions; they must stay byte-identical.
+// nobody without the key can derive it. ae-app/src/lib/court-ops.ts has the
+// browser copy of both functions; they must stay byte-identical
+// (tests/court-app-signing.test.ts checks).
 
 import { createHmac } from 'node:crypto';
 import { sha256 } from '../core/crypto.js';
@@ -29,7 +30,7 @@ export function computeVoteCommitment(
   );
 }
 
-/** The juror's salt for one case and round (64 hex). Used by tests and scripts; the miner app has its own copy. */
+/** The juror's salt for one case and round (64 hex). Used by tests and scripts; the wallet has its own copy. */
 export function deriveVoteSalt(privateKeyHex: string, binding: ChainBinding, caseId: string, round: number): string {
   return createHmac('sha256', Buffer.from(privateKeyHex, 'hex'))
     .update(`ae.court.salt.v1|${binding.networkId}|${binding.genesisHash}|${caseId}|${round}`)

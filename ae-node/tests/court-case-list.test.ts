@@ -1,5 +1,5 @@
 // GET /court/cases: every case on the network, for the "All cases" lists in
-// the wallet and the miner app. Courts are public, so anyone can read the
+// the wallet. Courts are public, so anyone can read the
 // list. It filters by open or closed, pages, and says how many there are of
 // each, and a plain GET still answers as it always did (the newest 200, open
 // ones first) for older apps and the SDK.

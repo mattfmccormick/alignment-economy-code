@@ -9,10 +9,10 @@ Running a **genesis ceremony**: a public network spec everyone shares. The spec 
 No private key travels. Each founding validator makes their own keys in their own app and sends the founder a **validator card**, which holds only public keys. The founder adds the cards, generates the spec and shares it. Each validator loads the spec in their app, the app checks they are in it, and they start validating.
 
 > **Running from source instead of the packaged app?** Build the SDK before
-> either app: `cd sdk && npm install && npm run build`. `ae-app` and `ae-miner`
-> both depend on it via `file:../sdk`, and its `dist/` is gitignored, so a fresh
-> clone does not have it. Skip this and both apps serve a blank page with the
-> only error in the vite terminal, never in the browser.
+> the wallet: `cd sdk && npm install && npm run build`. `ae-app` depends on it
+> via `file:../sdk`, and its `dist/` is gitignored, so a fresh clone does not
+> have it. Skip this and the wallet serves a blank page with the only error in
+> the vite terminal, never in the browser.
 >
 > On Windows use PowerShell, and set environment variables with
 > `$env:VAR="value"`. The `set VAR=value` form is Command Prompt syntax; in
@@ -73,8 +73,8 @@ built yet; for now validators decide.)
 ## Who keeps the record
 
 The founders' computers do from the first block, and after that every miner's computer
-does: someone registers as a miner in the miner app and their computer joins by itself.
-No points are staked. The whole story is in
+does: someone chooses Become a miner in the wallet, opens Mining, and their computer
+joins by itself. No points are staked. The whole story is in
 [Who keeps the record](running-a-node.md#who-keeps-the-record). Three things to know here:
 
 - **Verified humans only.** An account needs a percent-human score of at least

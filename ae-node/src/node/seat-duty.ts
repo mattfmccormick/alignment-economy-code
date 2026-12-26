@@ -328,7 +328,7 @@ export class SeatDuty {
   /** A seat enrolled with another VRF key than this computer has: its blocks would prove nothing. */
   private keyProblem(seat: Seat): string | null {
     if (seat.vrfPublicKey === this.identity.vrf?.publicKey) return null;
-    return 'The VRF key in this computer\'s key file is not the one it was enrolled with. Register this computer again in the miner app';
+    return 'The VRF key in this computer\'s key file is not the one it was enrolled with. Register this computer again: open Mining in the wallet on this computer';
   }
 
   private head(): number {

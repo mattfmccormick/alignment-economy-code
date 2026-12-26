@@ -385,7 +385,7 @@ describe('panel evidence: commitment and review access', () => {
     assert.deepEqual(got, bytes);
   });
 
-  it('a miner app on another site can fetch the file (open CORS on the signed read routes only)', async () => {
+  it("a miner's wallet on another site can fetch the file (open CORS on the signed read routes only)", async () => {
     const db = freshDb();
     const base = await startApp(db);
     const alice = person(db);

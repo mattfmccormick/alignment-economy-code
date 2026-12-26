@@ -9,7 +9,7 @@
 // id and its genesis block hash, from GET /status), so an operation signed for
 // a test network or an older chain can never be replayed on this one.
 //
-// The same file lives in ae-app and ae-miner; keep the two identical.
+// The wallet's court pages and its Mining pages (a juror's vote) both use it.
 
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import { sha256 } from '@noble/hashes/sha2.js';

@@ -3,6 +3,10 @@
 Matt approved this on December 23: the build spec below, with the six changes and
 the decisions in "What changed from the spec". Where the two disagree, the changes win.
 
+> **Since then (December 26):** the miner app became part of the wallet. Where this
+> plan says "the miner app", read the wallet's Mining pages (`/mining/...`, reached
+> from Become a miner, then Mining). Flags are one page, `/flags`, for everyone.
+
 ## What changed from the spec (Matt approved, December 23)
 
 1. **A two-key proof takes back what the second account sent.** `same_owner_proof`

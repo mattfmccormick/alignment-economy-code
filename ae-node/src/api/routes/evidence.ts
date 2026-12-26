@@ -30,7 +30,7 @@
 // (evidence-files.ts storeEvidenceDraft), so throwaway accounts cannot fill
 // the disk for everyone.
 //
-// The two panel read routes are called from miner apps on OTHER nodes, so the
+// The two panel read routes are called from miners' wallets on OTHER nodes, so the
 // CORS layer lets any origin call them (server.ts corsMiddleware, open paths).
 // That is safe because nothing is returned without a valid signature from an
 // account the chain allows to see the panel.
@@ -251,7 +251,7 @@ export function evidenceRoutes(db: DatabaseSync, hostCfg: EvidenceHostConfig = {
   });
 
   // GET /evidence/panels/:panelId/files/:hash — the bytes of one committed
-  // file. The miner app checks their sha256 against the on-chain commitment.
+  // file. The miner's wallet checks their sha256 against the on-chain commitment.
   router.get('/panels/:panelId/files/:hash', authMiddleware(db), readLimit, (req, res, next) => {
     try {
       const panelId = String(req.params.panelId);

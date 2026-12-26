@@ -2289,6 +2289,9 @@ export function Onboarding() {
             >
               {loading ? 'Signing in...' : 'Sign In'}
             </button>
+            <button onClick={() => navigate('/sign-in/key-file')} className="text-xs text-gray-500 hover:text-gray-300 mb-3">
+              A validator&apos;s computer with a key file instead? Sign in with it
+            </button>
           </>
         )}
 

@@ -12,6 +12,9 @@ import {
   signTagSupportiveSubmit,
   signTagAmbientSubmit,
   signVouchWithdraw,
+  signMinerRegister,
+  signPanelScore,
+  signSeatEnroll,
   hexToBytes,
 } from './crypto';
 
@@ -219,5 +222,36 @@ describe('signVouchWithdraw (vouch_withdraw canonical bytes)', () => {
     expect(check(canonical)).toBe(false);
     expect(check(onChain(canonical, { networkId: 'ae-test', genesisHash: 'e'.repeat(64) }))).toBe(false);
     expect(check(onChain(canonical, { networkId: 'ae-mainnet', genesisHash: DOMAIN.genesisHash }))).toBe(false);
+  });
+});
+
+// From the miner app's tests (Mining now lives in the wallet).
+describe('signMinerRegister and signPanelScore', () => {
+  it('signs the canonical miner_register bytes behind the chain prefix the node verifies', () => {
+    const { publicKey, privateKey } = mnemonicToKeypair(PHRASE);
+    const op = signMinerRegister('acct-1', 1_700_000_000, privateKey, DOMAIN);
+    expect(op.signature).toMatch(/^[0-9a-f]+$/);
+    const bytes = new TextEncoder().encode(onChain('miner_register|acct-1|1700000000'));
+    expect(ml_dsa65.verify(hexToBytes(op.signature), bytes, hexToBytes(publicKey))).toBe(true);
+  });
+
+  it('a panel score for one chain does not verify on another with the same network id', () => {
+    const { publicKey, privateKey } = mnemonicToKeypair(PHRASE);
+    const op = signPanelScore('acct-1', 'p'.repeat(40), 80, 1_700_000_000, privateKey, DOMAIN);
+    const canonical = `panel_score|acct-1|${'p'.repeat(40)}|80|1700000000`;
+    const check = (text: string) =>
+      ml_dsa65.verify(hexToBytes(op.signature), new TextEncoder().encode(text), hexToBytes(publicKey));
+    expect(check(onChain(canonical))).toBe(true);
+    expect(check(canonical)).toBe(false);
+    expect(check(onChain(canonical, { networkId: 'ae-test', genesisHash: 'e'.repeat(64) }))).toBe(false);
+  });
+
+  it('signs the seat-enroll bytes and keeps the computer\'s own half as it came', () => {
+    const { publicKey, privateKey } = mnemonicToKeypair(PHRASE);
+    const consent = { nodePublicKey: 'n'.repeat(64), vrfPublicKey: 'v'.repeat(64), timestamp: 1_700_000_000, nodeSignature: 's', vrfProof: 'p' };
+    const change = signSeatEnroll('acct-1', consent, privateKey, DOMAIN);
+    expect(change).toMatchObject({ type: 'enroll', accountId: 'acct-1', ...consent });
+    const bytes = new TextEncoder().encode(onChain(`seat-enroll|acct-1|${'n'.repeat(64)}|${'v'.repeat(64)}|1700000000`));
+    expect(ml_dsa65.verify(hexToBytes(change.signature), bytes, hexToBytes(publicKey))).toBe(true);
   });
 });

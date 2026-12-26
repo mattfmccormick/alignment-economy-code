@@ -2,6 +2,10 @@
 
 Last updated: July 3, 2026.
 
+> **Since then (December 26, 2026):** the miner app (`ae-miner`) became part of the
+> wallet (`ae-app`), and CI runs only ae-node and ae-app. Where this plan names
+> ae-miner, that code now lives in the wallet's Mining pages.
+
 ## Progress
 
 - **Group A (safety net): DONE.**

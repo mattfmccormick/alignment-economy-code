@@ -8,7 +8,9 @@ import type {
   CaseAttachment,
   CaseOffer,
   CourtOpReceipt,
-  MinerData,
+  CourtCaseStatus,
+  CaseArgumentData,
+  JurorData,
   MinerStatus,
   NetworkStatus,
   BlockSummary,
@@ -33,11 +35,18 @@ import type {
   SharePoint,
   BalanceDay,
 } from './types';
-import { signCourtOp, type UnsignedCourtOp } from './court-ops';
-import type { Check, Flag, FlagDetail, FlagStatus, HumanAccount, HumanOp, HumanStatus } from './human-ops';
+import { computeVoteCommitment, deriveVoteSalt, signCourtOp, type JuryVote, type UnsignedCourtOp } from './court-ops';
+import type { Check, Flag, FlagDetail, FlagStatus, HumanAccount, HumanOp, HumanStatus, LeakReport } from './human-ops';
 import { randomNonce, signRequest } from './request-signing';
 import { setChain } from './chain';
-import { deriveAccountId, type ChainDomain } from './crypto';
+import { deriveAccountId, type ChainDomain, type SeatConsent } from './crypto';
+import type { ComputerStatus } from './computer';
+import {
+  EVIDENCE_FETCH_TIMEOUT_MS,
+  EVIDENCE_MAX_FILE_BYTES,
+  readBodyWithLimit,
+  safeEvidenceHost,
+} from './evidence-host';
 import {
   buildAccountRegistration,
   DEFAULT_REGISTRATION_POW_BITS,
@@ -61,6 +70,76 @@ export interface ApiResponse<T = unknown> {
   data: T;
   error?: { code: string; message: string; details?: unknown };
   meta?: { timestamp: number };
+}
+
+// ─── Two ways to be told about a failure ─────────────────────────────────
+//
+// `api` answers every call with { success, data, error }: a refusal, or a node
+// that cannot be reached, comes back as success: false with the node's error.
+// The wallet's pages are written that way.
+//
+// `strictApi` (further down) is the same calls, but a failure THROWS an
+// ApiError instead. The Mining pages came from the miner app, which was
+// written that way (try/catch, errorText), so they use strictApi.
+
+/** Thrown by strictApi on any failure. `code` is the node's error code when it sent one. */
+export class ApiError extends Error {
+  /** The HTTP status; 0 when the node could not be reached at all. */
+  readonly status: number;
+  readonly code: string | undefined;
+  /** The node's error object, when it sent one (e.g. { code, message, pending }). */
+  readonly error: Record<string, unknown> | undefined;
+  constructor(message: string, status: number, code: string | undefined, error?: Record<string, unknown>) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.error = error;
+  }
+}
+
+/**
+ * What to show a person when a call fails: the node's own sentence when it
+ * sent one ("fewer than 3 miners could sit on a jury..."), not the raw
+ * technical message the error carries for logs.
+ */
+export function errorText(e: unknown, fallback: string): string {
+  if (e instanceof ApiError) {
+    const said = e.error?.message;
+    return typeof said === 'string' && said.trim() !== '' ? said : fallback;
+  }
+  if (e instanceof TypeError) return 'Could not reach the node. Check it is running and try again.';
+  return e instanceof Error && e.message ? e.message : fallback;
+}
+
+// The HTTP status of each answer fetchJson made, so a failure can be turned
+// into an ApiError with it. Kept beside the answer, not in it, so the answers
+// the wallet's pages read are unchanged.
+const answerStatus = new WeakMap<object, { status: number; method: string; path: string }>();
+
+function noted<T>(res: ApiResponse<T>, status: number, method: string, path: string): ApiResponse<T> {
+  answerStatus.set(res, { status, method, path });
+  return res;
+}
+
+/** Throw an ApiError when the answer is a failure; otherwise hand it back. */
+export function orThrow<T>(res: ApiResponse<T>): ApiResponse<T> {
+  if (!res || typeof res !== 'object' || res.success !== false) return res;
+  const seen = answerStatus.get(res);
+  // A bare failure with no error object ({ error: 'Account not found' }).
+  const bare = (res.data as { error?: unknown } | undefined)?.error;
+  const error: Record<string, unknown> | undefined =
+    res.error ?? (typeof bare === 'string' ? { message: bare } : undefined);
+  const status = seen?.status ?? (res.error?.code === 'NODE_UNREACHABLE' || res.error?.code === 'OFFLINE' ? 0 : 400);
+  const where = seen ? `API ${seen.method} ${seen.path} failed (${seen.status})` : 'API call failed';
+  const said = typeof error?.message === 'string' ? error.message : '';
+  throw new ApiError(said ? `${where}: ${said}` : where, status, typeof error?.code === 'string' ? error.code : undefined, error);
+}
+
+/** Is this one of the answers above that failed? (registerAccount's own result is not.) */
+function isFailedAnswer(v: unknown): v is ApiResponse<unknown> {
+  if (!v || typeof v !== 'object') return false;
+  const r = v as { success?: unknown; error?: unknown };
+  return r.success === false && (answerStatus.has(v) || (typeof r.error === 'object' && r.error !== null));
 }
 
 // Track the last failure mode so the UI can decide whether to show a
@@ -104,6 +183,16 @@ async function fetchJson<T>(
   body?: unknown,
   extraHeaders?: Record<string, string>,
 ): Promise<ApiResponse<T>> {
+  const { res, status } = await fetchAnswer<T>(method, path, body, extraHeaders);
+  return noted(res, status, method, path);
+}
+
+async function fetchAnswer<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  extraHeaders?: Record<string, string>,
+): Promise<{ res: ApiResponse<T>; status: number }> {
   const opts: RequestInit = {
     method,
     headers: { 'Content-Type': 'application/json', ...(extraHeaders ?? {}) },
@@ -120,15 +209,18 @@ async function fetchJson<T>(
     const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
     if (offline) {
       setNodeStatus('offline');
-      return { success: false, data: {} as T, error: { code: 'OFFLINE', message: "You're offline. Check your internet connection." } };
+      return { status: 0, res: { success: false, data: {} as T, error: { code: 'OFFLINE', message: "You're offline. Check your internet connection." } } };
     }
     setNodeStatus('node-down');
     return {
-      success: false,
-      data: {} as T,
-      error: {
-        code: 'NODE_UNREACHABLE',
-        message: 'Could not reach the local node. If you just restarted the app, give it a few seconds. If this keeps happening, the bundled node may have failed to start.',
+      status: 0,
+      res: {
+        success: false,
+        data: {} as T,
+        error: {
+          code: 'NODE_UNREACHABLE',
+          message: 'Could not reach the local node. If you just restarted the app, give it a few seconds. If this keeps happening, the bundled node may have failed to start.',
+        },
       },
     };
   }
@@ -140,10 +232,10 @@ async function fetchJson<T>(
     // A node that is up but older than this wallet: it has no such address yet.
     if (res.status === 404) {
       setNodeStatus('ok');
-      return { success: false, data: {} as T, error: { code: 'OLDER_NODE', message: 'The node on this computer runs an older version. Restart it to get this.' } };
+      return { status: 404, res: { success: false, data: {} as T, error: { code: 'OLDER_NODE', message: 'The node on this computer runs an older version. Restart it to get this.' } } };
     }
     setNodeStatus('node-down');
-    return { success: false, data: {} as T, error: { code: 'PARSE_ERROR', message: `Server returned ${res.status}` } };
+    return { status: res.status, res: { success: false, data: {} as T, error: { code: 'PARSE_ERROR', message: `Server returned ${res.status}` } } };
   }
 
   // Reaching here means the node responded with parseable JSON, regardless
@@ -152,10 +244,10 @@ async function fetchJson<T>(
 
   // Some newer routes return plain JSON without the success wrapper.
   if (json && typeof json === 'object' && typeof (json as { success?: unknown }).success === 'boolean') {
-    return json as ApiResponse<T>;
+    return { status: res.status, res: json as ApiResponse<T> };
   }
   // Wrap plain responses in the standard format.
-  return { success: res.ok, data: json as T };
+  return { status: res.status, res: { success: res.ok, data: json as T } };
 }
 
 // ─── Signed requests (ae-request-v3) ─────────────────────────────────────
@@ -586,6 +678,434 @@ export async function signedBlob(path: string, signer: Signer): Promise<Blob | n
   }
 }
 
+
+// ─── Mining (the pages that came from the miner app) ─────────────────────
+//
+// The names the Mining pages use for shapes the wallet already has.
+export type Account = AccountDetail;
+export type CaseHeader = CourtCaseData;
+export type CaseArgument = CaseArgumentData;
+export type JurorRow = JurorData;
+export type MyCase = MyCaseData;
+export type ScoreBreakdown = ScoreBreakdownData;
+export type { CallMessage, MinerStatus, NetworkStatus };
+
+/** One row of GET /accounts (the All Accounts page). Balances are base-unit strings. */
+export interface AccountListRow {
+  id: string;
+  type: string;
+  percentHuman: number;
+  /** False once a court verdict closed it. */
+  isActive: boolean;
+  createdAt: number;
+  earnedBalance: string;
+  lockedBalance: string;
+  isMiner: boolean;
+  minerTier: 1 | 2 | null;
+  /** Has a computer enrolled to keep the record. */
+  hasComputer: boolean;
+  /** A court case is open against it. */
+  onTrial: boolean;
+}
+
+export type AccountListSort = 'joined' | 'human' | 'earned';
+export type AccountListFilter = 'all' | 'verified' | 'partly' | 'unverified' | 'miners' | 'closed';
+
+export interface AccountListQuery {
+  sort?: AccountListSort;
+  order?: 'asc' | 'desc';
+  filter?: AccountListFilter;
+  /** The start of an account ID. */
+  q?: string;
+  page?: number;
+  limit?: number;
+}
+
+// --- Life-fingerprint reports (GET /insights/..., ae-node/src/insights/) ---
+//
+// Read-only reports a miner uses to decide whether to look closer at an
+// account. Points are base-unit strings; shares run from 0 to 1. Every report
+// is computed from the chain as of the newest block (asOf).
+
+export type InsightDays = 30 | 90 | 180;
+
+export interface InsightAsOf {
+  height: number;
+  timestamp: number;
+  days: InsightDays;
+  from: number;
+  to: number;
+}
+
+export interface InsightAccount {
+  id: string;
+  type: string;
+  percentHuman: number;
+  isActive: boolean;
+  createdAt: number;
+  isMiner: boolean;
+}
+
+export interface InsightReview {
+  accountId: string;
+  panelId: string;
+  score: number;
+  scoredAt: number;
+}
+
+/** A court case that names the account (flags join this list later). */
+export interface InsightFlag {
+  kind: 'court_case';
+  id: string;
+  caseType: string;
+  role: 'defendant' | 'counterpart';
+  status: string;
+  outcome: string | null;
+  filedAt: number;
+  open: boolean;
+}
+
+export interface AccountInsights {
+  account: InsightAccount;
+  asOf: InsightAsOf;
+  ageDays: number;
+  activeDays: number;
+  lastActivityAt: number | null;
+  sent: { count: number; amount: string; daily: string };
+  received: { count: number; amount: string };
+  uniqueRecipients: number;
+  uniqueSenders: number;
+  top1RecipientShare: number | null;
+  top5RecipientShare: number | null;
+  topRecipientId: string | null;
+  reciprocalShare: number | null;
+  daysAllDailyToOne: number;
+  daysAllDailyToOneRecipientId: string | null;
+  standingOrders: { paying: number; receiving: number };
+  standingPayments: { sent: number; received: number };
+  inPersonCount: number;
+  inPersonCounterparties: number;
+  humanTagsReceived: number;
+  uniqueTaggers: number;
+  humanTagsGiven: number;
+  timedSends: number;
+  /** Payments they signed, per hour of the week in UTC; index 0 is Sunday 00:00. */
+  hourOfWeek: number[];
+  sendTimeSpreadMinutes: number | null;
+  shareWithin10MinOfMint: number | null;
+  unusedDailyShare: number | null;
+  distinctSpaces: number;
+  topSpaceShare: number | null;
+  cities: number;
+  panels: number;
+  reviewers: InsightReview[];
+  vouchesReceived: number;
+  vouchesGiven: number;
+  flags: InsightFlag[];
+}
+
+export interface InsightOverlap {
+  count: number;
+  overlapRatio: number | null;
+  aCount: number;
+  bCount: number;
+  top: Array<{ accountId: string; a: string; b: string }>;
+}
+
+export interface PairInsights {
+  a: InsightAccount;
+  b: InsightAccount;
+  asOf: InsightAsOf;
+  aToB: { count: number; amount: string };
+  bToA: { count: number; amount: string };
+  shareOfOutflow: { a: number | null; b: number | null };
+  sharedRecipients: InsightOverlap;
+  sharedSenders: InsightOverlap;
+  sharedReviewers: string[];
+  sharedVouchers: string[];
+  vouchEachOther: boolean;
+  sharedEvidenceFile: number;
+  sharedSpaces: number;
+  sameSpaceSameDay: number;
+  createdGapSeconds: number;
+  timedSends: { a: number; b: number };
+  hourOfWeekCorrelation: number | null;
+  nearSimultaneous: number;
+  expectedNearSimultaneous: number;
+  seenApart: number;
+  seenTogether: number;
+}
+
+export interface RingFeeder {
+  accountId: string;
+  createdAt: number;
+  ageDays: number;
+  percentHuman: number;
+  recipients: number;
+  reviewers: string[];
+  dailySpent: string;
+  sentToCollector: string;
+  shareToCollector: number;
+}
+
+export interface RingInsights {
+  collector: InsightAccount;
+  asOf: InsightAsOf;
+  inflow: { count: number; amount: string };
+  feeders: RingFeeder[];
+  feederCount: number;
+  feederShareOfInflow: number | null;
+  feedersShareReviewer: Array<{ accountId: string; feeders: number }>;
+  feedersCreatedWithinHours: number | null;
+}
+
+export type LeadSignalName =
+  | 'directTransfer'
+  | 'sharedRecipients'
+  | 'sharedReviewers'
+  | 'createdClose'
+  | 'vouchEachOther'
+  | 'sharedVouchers'
+  | 'sharedEvidenceFile'
+  | 'sameSpaceSameDay'
+  | 'nearSimultaneous'
+  | 'sameWeeklyPattern'
+  | 'seenTogether';
+
+export interface LeadSignal {
+  signal: LeadSignalName;
+  value: number;
+  ratio?: number;
+  expected?: number;
+}
+
+export interface PairLead {
+  a: string;
+  b: string;
+  signals: LeadSignal[];
+  signalCount: number;
+  seenApart: number;
+}
+
+export interface RingLead {
+  collectorId: string;
+  feederCount: number;
+  feederIds: string[];
+}
+
+export interface InsightLeads {
+  asOf: InsightAsOf;
+  pairs: PairLead[];
+  pairLeadCount: number;
+  rings: RingLead[];
+  looked: { candidatePairs: number; popularRecipients: number; truncated: boolean };
+}
+
+export interface EvidenceScore {
+  score: ScoreBreakdown;
+  vouchCount: number;
+}
+
+export interface HealthCheck {
+  status: string;
+  timestamp: number;
+}
+
+// One row of the transaction_log audit trail (every balance change).
+export interface LedgerEntry {
+  id: string;
+  account_id: string;
+  change_type: string;   // tx_receive, fee_distribution, bounty, mint, burn_*, vouch_*, etc.
+  point_type: string;
+  amount: string;        // bigint serialized as string (base units)
+  balance_before: string;
+  balance_after: string;
+  reference_id: string;
+  timestamp: number;     // unix seconds
+}
+
+// A miner's verification-queue row (one applicant panel assigned to them).
+export interface PanelAssignment {
+  panelId: string;
+  applicantAccountId: string;
+  /**
+   * withdrawn: the applicant took it back. expired: its deadline passed first.
+   * refused: scores came in, but a file in it had already verified another
+   * account, so it closed without changing anyone's percentHuman.
+   */
+  panelStatus: 'pending' | 'in_progress' | 'complete' | 'withdrawn' | 'expired' | 'refused';
+  panelCreatedAt: number;
+  panelCompletedAt: number | null;
+  medianScore: number | null;
+  assignedAt: number;
+  deadline: number;
+  myReviewSubmitted: boolean;
+  missed: boolean;
+}
+
+// Full detail for one verification panel (evidence + prior reviews + live score).
+export interface PanelDetail {
+  panel: {
+    id: string;
+    accountId: string;
+    status: string;
+    createdAt: number;
+    completedAt: number | null;
+    medianScore: number | null;
+    /** Scores after this (unix seconds) do not count. Older nodes omit it. */
+    deadline?: number | null;
+    /** sha256 of each photo or video the applicant committed to, on chain. */
+    evidenceHashes?: string[];
+    /** The node holding those files, where they are fetched from. */
+    evidenceHost?: string | null;
+  };
+  evidence: Array<{ id: string; evidenceTypeId: string; evidenceHash: string; submittedAt: number }>;
+  reviews: Array<{ id: string; minerId: string; score: number; submittedAt: number }>;
+  assignedMiners: Array<{ miner_id: string; completed: number; missed: number }>;
+  liveScore: { totalScore: number; breakdown: { tierA: number; tierB: number; tierC: number } };
+}
+
+// A seat this miner holds on an open case (jury-duty queue row).
+export interface JuryAssignment {
+  caseId: string;
+  round: number;
+  seat: number;
+  stake: string;
+  status: CourtCaseStatus;
+  caseType: 'not_human' | 'duplicate_account';
+  defendantId: string;
+  commitDeadline: number | null;
+  revealDeadline: number | null;
+  committed: boolean;
+  revealed: boolean;
+}
+
+
+// The juror's sealed vote. Each answers like any court operation: success
+// false when the node refuses (Mining pages pass the answer through orThrow).
+
+/** Seal a vote: the commitment hides it until reveal; the salt comes from this miner's key, so nothing needs storing. */
+export async function sealVote(signer: Signer, caseId: string, round: number, vote: JuryVote): Promise<ApiResponse<CourtOpReceipt>> {
+  const binding = await getChainDomain();
+  const salt = deriveVoteSalt(signer.privateKey, binding, caseId, round);
+  const commitment = computeVoteCommitment(binding, caseId, round, signer.accountId, vote, salt);
+  return sendCourtOp(signer, `/court/cases/${caseId}/vote-commit`, { type: 'court_vote_commit', caseId, round, commitment });
+}
+
+/** Reveal a sealed vote. The node checks it matches the seal. */
+export async function revealVote(signer: Signer, caseId: string, round: number, vote: JuryVote): Promise<ApiResponse<CourtOpReceipt>> {
+  const binding = await getChainDomain();
+  const salt = deriveVoteSalt(signer.privateKey, binding, caseId, round);
+  return sendCourtOp(signer, `/court/cases/${caseId}/vote-reveal`, { type: 'court_vote_reveal', caseId, round, vote, salt });
+}
+
+
+export type EvidenceFetchResult =
+  | { ok: true; bytes: ArrayBuffer; mimeType: string }
+  | { ok: false; reason: 'unreachable' | 'closed' | 'forbidden' | 'missing' | 'too_large' | 'error'; message: string };
+
+/**
+ * Fetch one evidence file of a panel from the node holding it, which is
+ * usually NOT this miner's own node: the applicant's node, named on chain in
+ * the panel's evidenceHost. The request is signed as this miner (same network
+ * id, path from /api/v1), so that node can check on chain that the signer is
+ * an active miner and the panel is still open. The caller checks the bytes'
+ * sha256 against the on-chain commitment; this function only fetches.
+ */
+export async function fetchEvidenceFile(
+  host: string,
+  panelId: string,
+  hash: string,
+  signer: Signer,
+  opts: { maxBytes?: number; timeoutMs?: number } = {},
+): Promise<EvidenceFetchResult> {
+  const hostUrl = safeEvidenceHost(host);
+  if (!hostUrl) {
+    return {
+      ok: false,
+      reason: 'error',
+      message: 'The address given for these files is not a plain web address, so this app will not open it.',
+    };
+  }
+  const base = hostUrl.href.replace(/\/+$/, '');
+  const maxBytes = opts.maxBytes ?? EVIDENCE_MAX_FILE_BYTES;
+  let domain: ChainDomain;
+  try {
+    domain = await getChainDomain();
+  } catch {
+    return { ok: false, reason: 'error', message: 'Could not reach your own node to sign the request.' };
+  }
+  const path = `/evidence/panels/${encodeURIComponent(panelId)}/files/${encodeURIComponent(hash)}`;
+  const timestamp = Math.floor(Date.now() / 1000);
+  const nonce = randomNonce();
+  const signature = signRequest(
+    { ...domain, method: 'GET', path: signedPathFor(path), accountId: signer.accountId, timestamp, nonce, payload: {} },
+    signer.privateKey,
+  );
+  // A slow or endless answer must not hang the review: give up after a while.
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), opts.timeoutMs ?? EVIDENCE_FETCH_TIMEOUT_MS);
+  try {
+    let res: Response;
+    try {
+      res = await fetch(`${base}/api/v1${path}`, {
+        credentials: 'omit',
+        signal: stop.signal,
+        headers: {
+          'X-AE-Account': signer.accountId,
+          'X-AE-Timestamp': String(timestamp),
+          'X-AE-Nonce': nonce,
+          'X-AE-Signature': signature,
+        },
+      });
+    } catch {
+      return {
+        ok: false,
+        reason: 'unreachable',
+        message: stop.signal.aborted
+          ? 'The computer holding these files took too long to answer.'
+          : 'Could not reach the computer holding these files.',
+      };
+    }
+    if (res.ok) {
+      let bytes: ArrayBuffer | null;
+      try {
+        bytes = await readBodyWithLimit(res, maxBytes);
+      } catch {
+        return {
+          ok: false,
+          reason: 'unreachable',
+          message: stop.signal.aborted
+            ? 'The file took too long to arrive, so it was not loaded.'
+            : 'The file stopped arriving part way through.',
+        };
+      }
+      if (!bytes) {
+        return {
+          ok: false,
+          reason: 'too_large',
+          message: 'This file is bigger than the 5 MB any real evidence file can be, so it was not loaded.',
+        };
+      }
+      return { ok: true, bytes, mimeType: res.headers.get('content-type') ?? '' };
+    }
+    return await describeEvidenceFailure(res);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function describeEvidenceFailure(res: Response): Promise<EvidenceFetchResult> {
+  let message = `The computer holding these files answered ${res.status}.`;
+  try {
+    const body = (await res.json()) as { error?: { message?: string } };
+    if (body.error?.message) message = body.error.message;
+  } catch { /* not JSON */ }
+  const reason =
+    res.status === 410 ? 'closed' : res.status === 401 || res.status === 403 ? 'forbidden' : res.status === 404 ? 'missing' : 'error';
+  return { ok: false, reason, message };
+}
+
 export const api = {
   // Accounts
   // Client custody only: the keypair is made on this device (from the 12
@@ -673,8 +1193,10 @@ export const api = {
   // Miners
   // Only the account being registered can register itself. The payload
   // carries the separately signed miner_register chain operation.
+  // The node queues it ({ status: 'pending', minerId }); it counts once a block
+  // carries it. An account that is a miner already gets a bare 409.
   registerMiner: (signer: Signer, payload: { op: unknown }) =>
-    signedRequest<{ miner: MinerData }>('POST', '/miners/register', signer, payload),
+    signedRequest<{ status: string; minerId: string }>('POST', '/miners/register', signer, payload),
 
   getMinerStatus: (accountId: string) =>
     request<MinerStatus>('GET', `/miners/status/${accountId}`),
@@ -769,10 +1291,10 @@ export const api = {
   submitVerificationEvidence: (signer: Signer, payload: { evidenceTypeId: string; evidenceHash: string }) =>
     signedRequest<{ evidence: unknown }>('POST', '/verification/evidence', signer, payload),
 
-  // Public: get full panel detail (evidence + reviews + assigned miners + live score).
-  // Snake_case, deeply nested join; no consumer maps it yet, so it stays loose.
+  // Public: full panel detail (evidence, prior reviews, assigned miners, live
+  // score). Mining, Reviews reads it.
   getPanel: (panelId: string) =>
-    request<Record<string, unknown>>('GET', `/verification/panels/${panelId}`),
+    request<PanelDetail>('GET', `/verification/panels/${panelId}`),
 
   // Public: list all panels filed for an account (history).
   getAccountPanels: (accountId: string) =>
@@ -927,7 +1449,97 @@ export const api = {
     genesisTimestamp?: number;
   }) =>
     request<{ spec: unknown; specHash: string }>('POST', '/founder/generate-genesis', body),
+
+  // ─── Mining (from the miner app) ───────────────────────────────────────
+
+  health: () =>
+    request<HealthCheck>('GET', '/health'),
+
+  // GET /status: the network id, the genesis hash, the rules and more.
+  nodeStatus: () =>
+    request<Record<string, unknown>>('GET', '/status'),
+
+  // Every account on the chain, a page at a time. Public, like getAccount.
+  listAccounts: (query: AccountListQuery = {}) => {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(query)) {
+      if (value !== undefined && value !== '') params.set(key, String(value));
+    }
+    const qs = params.toString();
+    return request<{ accounts: AccountListRow[]; total: number; page: number; limit: number }>('GET', `/accounts${qs ? `?${qs}` : ''}`);
+  },
+
+  // Life-fingerprint reports (public reads, ae-node/src/insights/).
+  getAccountInsights: (id: string, days: InsightDays = 90) =>
+    request<AccountInsights>('GET', `/insights/accounts/${id}?days=${days}`),
+  getPairInsights: (a: string, b: string, days: InsightDays = 90) =>
+    request<PairInsights>('GET', `/insights/pairs/${a}/${b}?days=${days}`),
+  getRingInsights: (id: string, days: InsightDays = 90) =>
+    request<RingInsights>('GET', `/insights/rings/${id}?days=${days}`),
+  getLeads: (days: InsightDays = 90) =>
+    request<InsightLeads>('GET', `/insights/leads?days=${days}`),
+  // Proven second accounts, a month at a time (two-key proofs).
+  getLeak: () =>
+    request<LeakReport>('GET', '/insights/leak'),
+
+  // The account's transaction_log (every balance change, newest first).
+  // Powers the Income page. Paginated.
+  getLedger: (accountId: string, page = 1, limit = 50) =>
+    request<{ entries: LedgerEntry[]; total: number; page: number; limit: number }>('GET', `/accounts/${accountId}/ledger?page=${page}&limit=${limit}`),
+
+  // The computer this app runs on (lib/computer.ts).
+  getComputer: () =>
+    request<ComputerStatus>('GET', '/node/seat'),
+  getComputerConsent: (accountId: string) =>
+    request<SeatConsent>('POST', '/node/seat/consent', { accountId }),
+  getComputerOf: (accountId: string) =>
+    request<{ accountId: string; nodePublicKey: string; duty: string }>('GET', `/validators/${accountId}`),
+  // Signed by the account and by the computer itself, so it needs no request signature.
+  enrollComputer: (change: object) =>
+    request<{ status: string }>('POST', '/validators/enroll', { change }),
+
+  // Verification panels, miner side. The assignment record is on chain, so it
+  // is public; only scoring is signed.
+  getAssignedPanels: (minerAccountId: string) =>
+    request<{ minerRegistered: boolean; assignments: PanelAssignment[] }>('GET', `/verification/miners/${minerAccountId}/assignments`),
+
+  // Submit my %Human score for an open panel (signed panel_score op). Chain-
+  // ordered: returns { status: 'pending', reviewId }; the review applies and the
+  // median/percentHuman are written when the block commits.
+  submitPanelScore: (panelId: string, signer: Signer, payload: { op: unknown }) =>
+    signedRequest<{ status: string; reviewId: string }>('POST', `/verification/panels/${panelId}/score`, signer, payload),
+
+  // Live call. The platform only introduces the two people: the miner sets up
+  // the call on their own tool and sends the applicant the link here.
+  sendCallMessage: (panelId: string, signer: Signer, payload: { text: string }) =>
+    signedRequest<{ message: CallMessage }>('POST', `/verification/panels/${panelId}/call-messages`, signer, payload),
+
+  // File a challenge (active miners only; before the switch to flags). The
+  // case id comes from the signature.
+  fileChallenge: (
+    signer: Signer,
+    f: { defendantId: string; caseType: 'not_human' | 'duplicate_account'; counterpartId: string; stakePercent: number; text: string; attachments: CaseAttachment[] },
+  ) => sendCourtOp(signer, '/court/challenges', { type: 'court_file', ...f }),
+
+  // Seats this miner holds on open cases.
+  getJuryDuty: (accountId: string) =>
+    request<JuryAssignment[]>('GET', `/court/jury-duty/${accountId}`),
 };
+
+/**
+ * The same calls as `api`, but a failure throws an ApiError (see the note at
+ * the top). The Mining pages use these: `const r = await strictApi.getLeads()`
+ * gives a successful answer or throws, and errorText(e, ...) says why.
+ */
+export const strictApi: typeof api = Object.fromEntries(
+  Object.entries(api).map(([name, call]) => [
+    name,
+    (...args: unknown[]) =>
+      Promise.resolve((call as (...a: unknown[]) => unknown)(...args)).then((answer) =>
+        isFailedAnswer(answer) ? orThrow(answer) : answer,
+      ),
+  ]),
+) as typeof api;
 
 // ─── All court cases ─────────────────────────────────────────────────────
 
@@ -967,6 +1579,8 @@ async function listCases(query: CaseListQuery): Promise<CaseList> {
     meta?: Partial<CaseListMeta>;
   };
   if (res.meta?.counts) return res as CaseList;
+  // A failure goes back as it came (strictApi turns it into an ApiError).
+  if (!res.success) return res as CaseList;
   const all = Array.isArray(res.data) ? res.data : [];
   const isOpen = (c: CourtCaseData) => OPEN_STATUSES.has(c.status);
   const counts = { all: all.length, open: all.filter(isOpen).length, closed: all.filter((c) => !isOpen(c)).length };

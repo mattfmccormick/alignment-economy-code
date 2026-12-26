@@ -24,8 +24,8 @@
 // code is cut into parts (AEPART/<set>/<n>/<of>/<piece>, the same format as a
 // pay-in-person code) and the scanner collects them in any order.
 //
-// The same file lives in ae-app and ae-miner; keep the two identical
-// (ae-node/tests/human-app-signing.test.ts checks).
+// The wallet's Prove Human and Flags pages and its Mining pages (My checks)
+// all use it; ae-node/tests/human-app-signing.test.ts checks its bytes.
 
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import { sha256 } from '@noble/hashes/sha2.js';

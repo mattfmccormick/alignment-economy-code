@@ -10,7 +10,7 @@ export default defineConfig({
   // file:///assets/index-abc.js — the root of the user's filesystem, not
   // the bundle — and the page renders blank because no JS loads.
   // base: './' makes paths relative: ./assets/index-abc.js, which works
-  // under file:// and http:// alike. Same fix is in ae-miner/vite.config.ts.
+  // under file:// and http:// alike.
   base: './',
   plugins: [
     react(),

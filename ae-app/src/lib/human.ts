@@ -48,21 +48,37 @@ export function useHumanStatus(): { loaded: boolean; status: HumanStatus | null;
   return { ...state, active: state.status?.active === true };
 }
 
-/** GET /human/accounts/:id while the rules hold. `refresh` reads it again. */
-export function useHumanAccount(accountId: string | null, active: boolean): { account: HumanAccount | null; refresh: () => void } {
+/**
+ * GET /human/accounts/:id while the rules hold. `refresh` reads it again.
+ * `error` says why the last look failed (Mining, My checks shows it); the
+ * account last read stays until a look succeeds.
+ */
+export function useHumanAccount(
+  accountId: string | null,
+  active: boolean,
+): { account: HumanAccount | null; error: string | null; refresh: () => void } {
   const [account, setAccount] = useState<HumanAccount | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [round, setRound] = useState(0);
   useEffect(() => {
     if (!accountId || !active) return;
     let live = true;
     Promise.resolve()
       .then(() => api.getHumanAccount(accountId))
-      .then((r) => { if (live && r.success) setAccount(r.data); })
-      .catch(() => { /* the next look tries again */ });
+      .then((r) => {
+        if (!live) return;
+        if (r.success) {
+          setAccount(r.data);
+          setError(null);
+        } else {
+          setError(reasonText(r.error, 'Could not reach the node. Check it is running and try again.'));
+        }
+      })
+      .catch(() => { if (live) setError('Could not reach the node. Check it is running and try again.'); });
     return () => { live = false; };
   }, [accountId, active, round]);
   const refresh = useCallback(() => setRound((n) => n + 1), []);
-  return { account, refresh };
+  return { account, error, refresh };
 }
 
 /** The node's answer, and the op as sent (with the chain it was signed for) when it was taken. */
@@ -118,6 +134,11 @@ export function reasonText(error: { message?: string } | undefined, fallback: st
   if (!m) return fallback;
   const s = m.charAt(0).toUpperCase() + m.slice(1);
   return /[.!?]$/.test(s) ? s : `${s}.`;
+}
+
+/** Any text (a node's reason, an error) as a sentence: a capital first, a full stop last. */
+export function sentence(text: string): string {
+  return reasonText({ message: text }, '');
 }
 
 /** What to say once the node took an operation: it counts with the next block. */

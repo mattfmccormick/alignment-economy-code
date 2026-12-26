@@ -1,6 +1,7 @@
-# Start this computer's part of a home network: the node, the wallet and the miner
-# app, each in its own window, then both pages in the browser. Started by
-# start-home-network.cmd (double-click).
+# Start this computer's part of a home network: the node and the wallet, each in
+# its own window, then the wallet in the browser. Mining is in the wallet: Become a
+# miner (More, or the sidebar), then Mining. Started by start-home-network.cmd
+# (double-click).
 #
 # The first time, and whenever there is a new network, it finds genesis.json in
 # your Downloads folder and writes this computer's settings. Every network gets its
@@ -68,16 +69,18 @@ function Test-Port([int]$port) { [bool](Get-NetTCPConnection -State Listen -Loca
 # Build when the code is newer than the last build. The stamp is written last, so
 # a build that was broken off is done again.
 $stamp = Join-Path $node 'dist\.built'
-$sources = foreach ($p in 'sdk', 'ae-node', 'ae-app', 'ae-miner') { Get-Item (Join-Path $Root "$p\package-lock.json"), (Join-Path $Root "$p\package.json") -ErrorAction SilentlyContinue }
+$sources = foreach ($p in 'sdk', 'ae-node', 'ae-app') { Get-Item (Join-Path $Root "$p\package-lock.json"), (Join-Path $Root "$p\package.json") -ErrorAction SilentlyContinue }
 $sources = @($sources) + @(Get-ChildItem -Recurse -File (Join-Path $Root 'sdk\src'), (Join-Path $node 'src'))
 $newest = ($sources | Measure-Object LastWriteTimeUtc -Maximum).Maximum
 if (-not (Test-Path $stamp) -or (Get-Item $stamp).LastWriteTimeUtc -lt $newest) {
+  # 5174 is the old miner app's window. The miner app is now part of the wallet,
+  # but a window left open from before must still be closed first.
   if ((Test-Port 3000) -or (Test-Port 5173) -or (Test-Port 5174)) {
-    Write-Host 'There is newer code to build, but the old one is still running. Press Ctrl+C in the node window, close the wallet and miner app windows, then start this again.'
+    Write-Host 'There is newer code to build, but the old one is still running. Press Ctrl+C in the node window, close the wallet window and any old miner app window, then start this again.'
     exit 1
   }
   Write-Host 'Installing and building. This takes a few minutes the first time...'
-  foreach ($step in @('sdk', 'ci'), @('sdk', 'run', 'build'), @('ae-node', 'ci'), @('ae-node', 'run', 'build'), @('ae-app', 'ci'), @('ae-miner', 'ci')) {
+  foreach ($step in @('sdk', 'ci'), @('sdk', 'run', 'build'), @('ae-node', 'ci'), @('ae-node', 'run', 'build'), @('ae-app', 'ci')) {
     Push-Location (Join-Path $Root $step[0])
     & npm.cmd @($step[1..($step.Count - 1)]) --no-fund --no-audit --loglevel=error
     $failed = $LASTEXITCODE -ne 0
@@ -92,17 +95,14 @@ function Open-Window([string]$folder, [string]$title, [string]$command) {
   Start-Process powershell -WorkingDirectory (Join-Path $Root $folder) -ArgumentList '-NoExit', '-Command', "`$Host.UI.RawUI.WindowTitle='$title'; $command"
 }
 $runNode = 'node dist/node/cli.js --config=./node-config.family.json'
-$runWallet = $runMiner = 'npm.cmd run dev -- --strictPort'
+$runWallet = 'npm.cmd run dev -- --strictPort'
 if (-not $Technical) {
   $runNode = "`$env:AE_LOG_STYLE='plain'; $runNode"
   $runWallet = 'node ../scripts/app-window.mjs Wallet 5173'
-  $runMiner = "node ../scripts/app-window.mjs 'Miner app' 5174"
 }
 if (-not (Test-Port 3000)) { Open-Window 'ae-node' 'Node - press Ctrl+C here before you turn this computer off' $runNode }
 if (-not (Test-Port 5173)) { Open-Window 'ae-app' 'Wallet - keep this window open' $runWallet }
-if (-not (Test-Port 5174)) { Open-Window 'ae-miner' 'Miner app - keep this window open' $runMiner }
-foreach ($url in 'http://127.0.0.1:3000/api/v1/status', 'http://localhost:5173', 'http://localhost:5174') {
+foreach ($url in 'http://127.0.0.1:3000/api/v1/status', 'http://localhost:5173') {
   foreach ($i in 1..60) { try { $null = Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 $url; break } catch { Start-Sleep 1 } }
 }
 Start-Process 'http://localhost:5173'
-Start-Process 'http://localhost:5174'

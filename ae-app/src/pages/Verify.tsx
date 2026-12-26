@@ -364,7 +364,7 @@ export function Verify() {
    * server only returns rows with status='pending'. Silent, and unrecoverable
    * through the UI.
    *
-   * Order matters and is the same as ae-miner's: if the stake fails we must
+   * Order matters: if the stake fails we must
    * leave the request pending so it can be retried. Marking it accepted first
    * would strand it exactly the way the old code did.
    */

@@ -9,25 +9,23 @@ source of truth). For **how to run and configure a node** read `README.md`.
 
 ## The packages
 
-A monorepo of six independent packages (no workspace tooling, each has its
+A monorepo of five independent packages (no workspace tooling, each has its
 own `package.json` and is built/tested on its own). Node 22+ is required
 (`ae-node` uses the built-in `node:sqlite`).
 
 | Package | What it is | Run (dev) | Test gate |
 |---|---|---|---|
 | `ae-node` | The protocol node: consensus, economics, API, P2P, storage. The heart of the system. | `npm run dev` | `npm test` (`tsx --test tests/*.test.ts`) |
-| `ae-app` | User wallet (React + Vite + Electron). Hold keys, send/receive points, tag goods/spaces, get verified, use the court. | `npm run dev` (Vite :5173) | `npm run build` |
-| `ae-miner` | Miner/verifier console (React + Vite + Electron). Review verification panels, vouch, serve juries, see income. | `npm run dev` (Vite :5174) | `npm run build` |
+| `ae-app` | The wallet (React + Vite + Electron), the one app for everyone. Hold keys, send/receive points, tag goods/spaces, get verified, flag accounts, use the court. Anyone can Become a miner in it; miners also get the Mining pages (`/mining`): review verification panels, checks, all accounts and leads, jury duty, income. There is no separate miner app any more. | `npm run dev` (Vite :5173) | `npm run build` |
 | `platform-server` | Optional custodial backend: email/password signup, encrypted vault, Gmail-style recovery, 2FA. Lets non-technical users skip self-custody. Separate service from `ae-node`. | `npm run dev` | `npm test` |
 | `sdk` | `@alignmenteconomy/sdk`: typed client for third parties (read APIs + signed write helpers + `PlatformClient`). | `npm run build` | `npm test` |
 | `explorer` | Read-only block explorer (React + Vite). Inspect blocks / txs / accounts. Depends on the SDK. | `npm run dev` (:5175) | `npm run build` |
 
-The desktop apps bundle `ae-node` and spawn it as a child process
-(`ae-app/electron/main.cjs`, `ae-miner/electron/main.cjs`): one installed app
-= one local node. With no saved network the bundled node runs its own private
-one-validator chain (Solo); with a saved network config it joins that network
-as a BFT validator (see the onboarding network-mode picker). Every node runs
-BFT consensus.
+The desktop app bundles `ae-node` and spawns it as a child process
+(`ae-app/electron/main.cjs`): one installed app = one local node. With no
+saved network the bundled node runs its own private one-validator chain
+(Solo); with a saved network config it joins that network as a BFT validator
+(see the onboarding network-mode picker). Every node runs BFT consensus.
 
 ---
 
@@ -108,7 +106,7 @@ BFT consensus.
 
 Key tables: `accounts`; `transactions`; **`transaction_log`** (append-only
 audit trail of every balance change — the source of truth for follower
-replay and the wallet/miner ledger views); `blocks`; `fee_pool`;
+replay and the wallet's ledger views, Mining's income page included); `blocks`; `fee_pool`;
 `rebase_events`; `day_cycle_state`; `protocol_params`; the validator set +
 snapshots; `verification_evidence` / `verification_panels` /
 `panel_reviews`; `vouches`; `miners`; `court_*`. The schema is versioned

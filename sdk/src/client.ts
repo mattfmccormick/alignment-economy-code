@@ -73,7 +73,7 @@ export class AlignmentEconomyClient {
   // relaunch failed until the caller knew to call resetNetworkId(). Now it is
   // dropped once it is CHAIN_CACHE_MS old, when the node refuses a signature,
   // and when any /status answer names another network or genesis block, the
-  // same rules the wallet and the miner app follow.
+  // same rules the wallet follows.
   private networkIdPromise: Promise<string> | null = null;
   private networkIdAt = 0;
   private cachedNetworkId: string | null = null;

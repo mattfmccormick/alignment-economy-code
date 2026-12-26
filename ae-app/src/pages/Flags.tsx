@@ -8,12 +8,15 @@ import { loadWallet } from '../lib/keys';
 import { useHumanStatus } from '../lib/human';
 import { displayPoints } from '../lib/formatting';
 import { FlagCard } from '../components/human/HumanParts';
+import { NetworkFlags } from '../components/human/NetworkFlags';
+import { useMining } from '../lib/mining';
 import type { Flag } from '../lib/human-ops';
 
 export function Flags() {
   const wallet = loadWallet();
   const me = wallet?.accountId ?? '';
   const { loaded, status, active } = useHumanStatus();
+  const mining = useMining();
   const [flags, setFlags] = useState<Flag[] | null>(null);
   const [error, setError] = useState('');
 
@@ -94,6 +97,8 @@ export function Flags() {
           </section>
         </>
       )}
+
+      {mining.isMiner && <NetworkFlags />}
 
       <Link to="/court" className="block text-sm text-teal">Old court cases</Link>
     </div>

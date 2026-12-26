@@ -2,7 +2,7 @@
 // (or a node started with no network settings), never a network.
 //
 // Bumps every individual account's percentHuman to 100 and seeds a spendable
-// earned balance, so the wallet and miner UIs can be exercised end to end
+// earned balance, so the wallet (its Mining pages too) can be exercised end to end
 // without verification panels. Reads the same SQLite file the running node
 // uses (WAL mode, so the node can keep running).
 //
@@ -130,6 +130,6 @@ db.close();
 console.log('');
 console.log(`STATE ROOT: ${root}`);
 console.log('');
-console.log('Done. The miner dashboard picks this up within 30s (it polls).');
-console.log('The wallet has no poll and emits no balance:updated event for a raw');
-console.log('SQL write — switch tabs or reload the page to see the new numbers.');
+console.log('Done. The Mining dashboard in the wallet picks this up within 30s (it polls).');
+console.log('The other wallet pages have no poll and get no balance:updated event for a raw');
+console.log('SQL write: switch tabs or reload the page to see the new numbers.');

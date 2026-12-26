@@ -32,6 +32,19 @@ import { FlagDetail } from './pages/FlagDetail';
 import { FlagAccount } from './pages/FlagAccount';
 import { ConfirmMeeting } from './pages/ConfirmMeeting';
 import { CloseAccount } from './pages/CloseAccount';
+import { MiningLayout } from './components/layout/MiningLayout';
+import BecomeMiner from './pages/mining/BecomeMiner';
+import MiningDashboard from './pages/mining/Dashboard';
+import Reviews from './pages/mining/Reviews';
+import Checks from './pages/mining/Checks';
+import Accounts from './pages/mining/Accounts';
+import AccountReport from './pages/mining/AccountReport';
+import Compare from './pages/mining/Compare';
+import Leads from './pages/mining/Leads';
+import Income from './pages/mining/Income';
+import MiningCourt from './pages/mining/Court';
+import MiningCaseDetail from './pages/mining/CaseDetail';
+import { KeyFileSignIn } from './pages/KeyFileSignIn';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   // Bump on unlock so this re-renders and re-reads the (module-level) session.
@@ -48,6 +61,7 @@ export default function App() {
     <HashRouter>
       <Routes>
         <Route path="/onboarding" element={<Onboarding />} />
+        <Route path="/sign-in/key-file" element={<KeyFileSignIn />} />
         <Route
           element={
             <ProtectedRoute>
@@ -76,6 +90,22 @@ export default function App() {
           <Route path="/tx/:id" element={<TransactionDetail />} />
           <Route path="/contacts" element={<Contacts />} />
           <Route path="/recurring" element={<Recurring />} />
+          {/* Mining: for miners only (MiningLayout sends anyone else to Become a miner). */}
+          <Route path="/mining/join" element={<BecomeMiner />} />
+          <Route element={<MiningLayout />}>
+            <Route path="/mining" element={<MiningDashboard />} />
+            <Route path="/mining/reviews" element={<Reviews />} />
+            <Route path="/mining/checks" element={<Checks />} />
+            <Route path="/mining/accounts" element={<Accounts />} />
+            <Route path="/mining/accounts/:id/report" element={<AccountReport />} />
+            <Route path="/mining/compare/:a" element={<Compare />} />
+            <Route path="/mining/compare/:a/:b" element={<Compare />} />
+            <Route path="/mining/leads" element={<Leads />} />
+            <Route path="/mining/income" element={<Income />} />
+            <Route path="/mining/court" element={<MiningCourt />} />
+            <Route path="/mining/court/:id" element={<MiningCaseDetail />} />
+            <Route path="/mining/*" element={<Navigate to="/mining" replace />} />
+          </Route>
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

@@ -3,10 +3,10 @@
 Walks one invitee through joining a network the founder already created. About 5 minutes.
 
 > **Running from source instead of the packaged app?** Build the SDK before
-> either app: `cd sdk && npm install && npm run build`. `ae-app` and `ae-miner`
-> both depend on it via `file:../sdk`, and its `dist/` is gitignored, so a fresh
-> clone does not have it. Skip this and both apps serve a blank page with the
-> only error in the vite terminal, never in the browser.
+> the wallet: `cd sdk && npm install && npm run build`. `ae-app` depends on it
+> via `file:../sdk`, and its `dist/` is gitignored, so a fresh clone does not
+> have it. Skip this and the wallet serves a blank page with the only error in
+> the vite terminal, never in the browser.
 >
 > On Windows use PowerShell, and set environment variables with
 > `$env:VAR="value"`. The `set VAR=value` form is Command Prompt syntax; in
@@ -15,16 +15,16 @@ Walks one invitee through joining a network the founder already created. About 5
 
 ## Which of these are you?
 
-**Everyone's computer can help keep the record.** Join as a member, then register as a
-miner in the miner app on the same computer. Once you are verified as human (90% or
-more), it checks and signs blocks by itself whenever it is on. See
+**Everyone's computer can help keep the record.** Join as a member, then, in the wallet
+on the same computer, choose **Become a miner** (in More, or the sidebar) and open
+**Mining**. Once you are verified as human (90% or more), the computer checks and signs
+blocks by itself whenever it is on. See
 [Who keeps the record](running-a-node.md#who-keeps-the-record).
 
-> **This works when you run from source** (the wallet and the miner app in the browser,
-> both talking to the one node on your computer). The packaged desktop apps are not there
-> yet: the miner app starts a node of its own on a private chain and has no screen to pick
-> another network, and the wallet's "Create wallet & join" does not move its node to the
-> new network either. Whoever packages the apps has to connect those two.
+> **This works when you run from source** (the wallet in the browser, talking to the one
+> node on your computer). The packaged desktop app is not there yet: its "Create wallet &
+> join" does not move its node to the new network. Whoever packages the app has to
+> connect that.
 
 The kinds of people who join:
 
@@ -58,16 +58,17 @@ You can:
 - See the chain advancing as other computers (including the founder's) make blocks.
 - Send and receive points with everyone else on the network.
 - Vouch for other people on the network to raise their percent-human scores.
-- Register as a miner in the miner app, which also puts this computer to work (when you
-  run from source; see the box above for the packaged apps). Sign in
-  there with your wallet's Account ID and 12 words instead of creating another account.
+- Become a miner (in More, or in the sidebar on a computer), then open Mining, which
+  also puts this computer to work (when you run from source; see the box above for the
+  packaged app). It uses the account you are signed in with: there is no second
+  account and no second sign-in.
 
 If your node never sees other computers (no blocks advance, peer count stays at 0), the founder's node is unreachable from yours. Possible reasons:
 - The founder isn't running their wallet right now. Ask them to open it.
 - You're on different home networks and NAT is blocking peering. For now you'll need to be on the same LAN, both on Tailscale (or similar), or have one of you port-forward.
 - The founder's node has a different `genesis.json` than yours. Re-check the spec hash with them.
 
-Peering uses the P2P port (9000 for the wallet, 9001 for the miner). The app's API port (3000 / 3001) only listens on your own computer, so other people cannot read or call your node's API, and you never need to open it in a firewall to join. If you run a node from source and others need to reach its API, see "Who can reach the API" in [running-a-node.md](running-a-node.md). Every node setting is listed there under [Every setting](running-a-node.md#every-setting).
+Peering uses the P2P port (9000). The app's API port (3000) only listens on your own computer, so other people cannot read or call your node's API, and you never need to open it in a firewall to join. If you run a node from source and others need to reach its API, see "Who can reach the API" in [running-a-node.md](running-a-node.md). Every node setting is listed there under [Every setting](running-a-node.md#every-setting).
 
 ## Recovery
 

@@ -1,14 +1,15 @@
-# Release pipeline: build installers for both Electron apps on every version
-# tag and publish them to GitHub Releases. That feed is what electron-updater
-# in ae-app/ae-miner polls (their package.json `publish` config points at this
-# repo), so installed clients auto-update once a release exists.
+# Release pipeline: build the wallet's (ae-app's) Electron installers on every
+# version tag and publish them to GitHub Releases. That feed is what
+# electron-updater in ae-app polls (its package.json `publish` config points at
+# this repo), so installed clients auto-update once a release exists. Mining is
+# part of the wallet, so there is no separate miner installer any more.
 #
 # Trigger:  git tag v0.2.0 && git push origin v0.2.0
 # Manual:   workflow_dispatch (builds without needing a new tag; publishes as
 #           a draft against the most recent tag).
 #
 # Notes:
-# - Each app bundles ae-node via electron-builder extraResources
+# - The wallet bundles ae-node via electron-builder extraResources
 #   (../ae-node/dist + node_modules), so ae-node builds first on every runner.
 # - Windows/mac builds are UNSIGNED until the org has certs (SmartScreen /
 #   Gatekeeper will warn). CSC_IDENTITY_AUTO_DISCOVERY=false stops
@@ -28,13 +29,12 @@ permissions:
 
 jobs:
   build:
-    name: ${{ matrix.app }} on ${{ matrix.os }}
+    name: ae-app on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, macos-latest, ubuntu-24.04]
-        app: [ae-app, ae-miner]
     steps:
       - uses: actions/checkout@v4
 
@@ -44,21 +44,21 @@ jobs:
           cache: 'npm'
           cache-dependency-path: |
             ae-node/package-lock.json
-            ${{ matrix.app }}/package-lock.json
+            ae-app/package-lock.json
 
-      # The bundled protocol node ships inside both installers.
+      # The bundled protocol node ships inside the installer.
       - name: Build ae-node
         working-directory: ae-node
         run: |
           npm ci
           npm run build
 
-      - name: Install ${{ matrix.app }}
-        working-directory: ${{ matrix.app }}
+      - name: Install ae-app
+        working-directory: ae-app
         run: npm ci
 
       - name: Build + publish installer
-        working-directory: ${{ matrix.app }}
+        working-directory: ae-app
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'

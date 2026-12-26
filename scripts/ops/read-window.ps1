@@ -1,7 +1,7 @@
 param([int]$processId, [string]$out)
 trap { Set-Content $out "error: $($_.Exception.Message)"; exit 1 }
-# Reads what another console window shows (read-only), for example a node,
-# wallet or miner window that stopped: attach to its console, open its screen
+# Reads what another console window shows (read-only), for example a node
+# or wallet window that stopped: attach to its console, open its screen
 # buffer, copy the characters out to a file. Run it in a hidden PowerShell of
 # its own, since it detaches from the console it was started in:
 #
