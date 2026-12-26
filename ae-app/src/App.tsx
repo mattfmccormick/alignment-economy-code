@@ -45,6 +45,7 @@ import Leads from './pages/mining/Leads';
 import Income from './pages/mining/Income';
 import MiningCourt from './pages/mining/Court';
 import MiningCaseDetail from './pages/mining/CaseDetail';
+import { KeyFileSignIn } from './pages/KeyFileSignIn';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   // Bump on unlock so this re-renders and re-reads the (module-level) session.
@@ -61,6 +62,7 @@ export default function App() {
     <HashRouter>
       <Routes>
         <Route path="/onboarding" element={<Onboarding />} />
+        <Route path="/sign-in/key-file" element={<KeyFileSignIn />} />
         <Route
           element={
             <ProtectedRoute>

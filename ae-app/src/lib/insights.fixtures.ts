@@ -1,4 +1,4 @@
-// Sample reports for the miner app's tests (insights.test.ts and the Report,
+// Sample reports for the Mining tests (insights.test.ts and the Report,
 // Compare and Leads page tests): a feeder-like account and a same-person pair.
 
 import type { AccountInsights, PairInsights } from './api';
