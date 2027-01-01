@@ -3,7 +3,12 @@
 The add chain (chain rules `2027-01-01.1`, schema 39, `docs/add-chain-plan.md`)
 cannot replay the old network's blocks, so it needs a new network: new
 genesis, new databases, new accounts, nothing carried over. Matt does the
-reset himself. Until then `ae-family-2` keeps running on the old code.
+reset himself.
+
+**Done January 1, 2027:** `ae-family-2` stopped on both servers; `ae-family-3`
+started on Matt's computer with `scripts/ops/new-network.mjs` (it replaces
+step 3 below and writes the computer's settings). Still to do: steps 4 to 7 for
+the laptops and servers.
 
 A node on the new code refuses an old database that has data in it, with a
 plain message, so an old database is never opened by mistake.
@@ -14,7 +19,7 @@ plain message, so an old database is never opened by mistake.
 |---|---|---|
 | 1 | Matt | Pick the new network name, for example `ae-family-3`. |
 | 2 | Matt | Decide the founders. Every account in the genesis file is a founder: at the top of the add chain, nobody above it, and the last step of every flag under it. One founder (Matt) means every flag ends with Matt. |
-| 3 | Everyone | Write down nothing new: each person's 12 words still make their account. A new network starts everyone at zero. |
+| 3 | Everyone | A new network starts everyone at zero, with new accounts: each person makes a new account with an invite code (Create Account), and writes down its new 12 words. |
 
 ## The day
 

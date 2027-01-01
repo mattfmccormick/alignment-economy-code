@@ -1,6 +1,6 @@
 # Alignment Economy (AE) Platform
 
-> Last updated January 1, 2027. Keep the "Right now" and "Recent changes"
+> Last updated January 1, 2027 (ae-family-3 started). Keep the "Right now" and "Recent changes"
 > sections current: after anything ships, add a line, and fix whatever here is
 > no longer true. The long history (audits July to December 2026, every fix
 > with its reasoning, the old roadmap) is in `docs/history/CLAUDE-2026-history.md`.
@@ -19,15 +19,22 @@ Meanwhile a real network runs on it (below). Its job is to find what breaks with
 
 **The white paper was the spec** (the clean June 29, 2026 version). Since December 27, 2026 Matt says it is out of date for proof of human and the court: for those, go by the code and `docs/add-chain-plan.md`. Elsewhere, when the code departs from it, say so plainly. Known departures are listed under "Open decisions".
 
-## Right now: the add chain is on `main`, waiting for a new network
+## Right now: the new network `ae-family-3` (since January 1, 2027)
 
-On January 1, 2027 the **add chain** (below, "Recent changes") went to `main`. It replaces proof of human, % human, the court and the fee split, and it **cannot run `ae-family-2`**: chain rules `2027-01-01.1`, schema 39, and a node on it refuses a database with old data. Matt resets and relaunches himself (`docs/relaunch-add-chain.md`), planned for early January.
+On January 1, 2027, 12:32 PM ET, Matt started **`ae-family-3`** on his main computer: the **add chain** (below, "Recent changes"; chain rules `2027-01-01.1`, schema 39). New accounts, nothing carried over from `ae-family-2`.
 
-- **Until the relaunch, don't `git pull` on any of the five computers, and don't run `update-this-computer.ps1` or `update-server-node.sh`.** A node on the new code will not start on the old database, and a wallet pulled from source talks to the old node with the new pages. The last `ae-family-2` code is tagged `ae-family-2-final` (`9702c0e`): `git checkout ae-family-2-final` goes back.
-- On January 1 this computer's node (port 3000) did not answer; the state below is from December 26.
-- Practice network for the add chain: `ae-node/node-config.practice.json` (git-ignored, ports 3300/9300, `corsOrigins` for the app on 5373) with a throwaway founder in `ae-node/testnet/practice-people/`; the app runs with `AE_NODE_PORT=3300 npx vite --port 5373` (`vite.config.ts` reads `AE_NODE_PORT`).
+| Computer | State |
+|---|---|
+| Matt's main computer | Runs `ae-family-3` from the live copy (`fa28fa8`), the only computer keeping the record so far: the network pauses while it is off. Founder account **0d42ba8a210bf314fb24b623d61e915e478cf1fb** (Matt's new 12 words, made by `scripts/ops/new-network.mjs` in a window on his screen); node key `testnet/family/keys/7bf065d7…json`; database `ae-node/data/ae-family-3.db`; seeds both servers |
+| ae-server-1, ae-server-2 | `ae-family-2` stopped and switched off (`ae-node` service and `ae-backup.timer` disabled). Final copy `~/ae-backups/final-ae-family-2-20270101.db` (last blocks 99,046 and 99,048). Not on `ae-family-3` yet |
+| Two laptops | Still on the old code; `ae-family-2` cannot make blocks without the servers, so it is paused there |
 
-## The old network `ae-family-2` (as of December 26)
+- **Genesis file to share:** `Downloads\genesis-ae-family-3.json` on Matt's computer (nothing in it is secret). One founder (Matt), every setting written in (86, including the add chain's).
+- **Next:** Matt signs in to the wallet with his 12 words and presses **Add a person** for each family member. Laptops: `git pull`, put the genesis file in Downloads, double-click `start-home-network.cmd` (it asks to change to the newer network), then Create Account with the code, then Become a miner. Servers: each needs a person's account added by an invite, then a new config pointing at the new genesis and database, then the service switched back on (`update-server-node.sh` does not do this part yet).
+- The old network's files on this computer are kept, renamed: `ae-node/testnet/family-ae-family-2/` (genesis, node key and signing record) and `ae-node/node-config.family-ae-family-2.json`; `ae-node/data/ae-family-2.db` is untouched. The last `ae-family-2` code is tagged `ae-family-2-final` (`9702c0e`).
+- Practice network for the add chain: `ae-node/node-config.practice.json` in the work copy (git-ignored, ports 3300/9300, `corsOrigins` for the app on 5373) with a throwaway founder in `ae-node/testnet/practice-people/`; the app runs with `AE_NODE_PORT=3300 npx vite --port 5373` (`vite.config.ts` reads `AE_NODE_PORT`).
+
+## The old network `ae-family-2` (stopped January 1, 2027; as of December 26)
 
 Real since December 14, 2026. Every miner's computer keeps the record; no one computer matters.
 
@@ -50,14 +57,14 @@ Real since December 14, 2026. Every miner's computer keeps the record; no one co
 
 ### Folders on Matt's computer
 
-- `C:\Users\Mattf\alignment-economy-code` is the **live** copy: the network runs from it (config `ae-node/node-config.family.json`, database `ae-node/data/ae-family-2.db`, genesis and node key in `ae-node/testnet/family/`).
+- `C:\Users\Mattf\alignment-economy-code` is the **live** copy: the network runs from it (config `ae-node/node-config.family.json`, database `ae-node/data/ae-family-3.db`, genesis and node key in `ae-node/testnet/family/`).
 - `C:\Users\Mattf\alignment-economy-fix` is the **work** copy: change, build and test here, never in the live one.
 - `OneDrive\Documents\Code\alignment-economy-code` stopped on September 4, 2026, and `OneDrive\Documents\Idea\AE Code` is older still. Don't work in either.
 - GitHub: `mattfmccormick/alignment-economy-code` (private). The website is the separate `alignment-economy-website` repo (deploys by hand with `vercel --prod`).
 
 ### Never, while the network runs
 
-- Touch `ae-node/data/ae-family-2.db`, `node-config.family.json`, `ae-node/testnet/family/` or the `keys` folder (reading and copying the database is fine; use SQLite's backup, it is safe while the node runs).
+- Touch `ae-node/data/ae-family-3.db`, `node-config.family.json`, `ae-node/testnet/family/` or the `keys` folder (reading and copying the database is fine; use SQLite's backup, it is safe while the node runs).
 - Run anything on ports 3000, 9000, 5173 or 5174 (the live node, P2P, wallet, and the old miner app's window on computers not yet updated), including `npm run dev` or `npm run dev:solo`. Practice nodes go on other ports (3300/9300) with their own config.
 - Rebuild `dist` in the live copy. `start-home-network.cmd` builds it when the code is newer.
 - Copy or print private keys or the 12 words. New accounts' words are shown only in a window on the owner's screen.
@@ -70,7 +77,7 @@ One computer at a time, checking before each that all computers on duty are sign
 2. **Push to `main`** on GitHub (no branches or PRs for this project).
 3. **Servers:** `scripts/ops/update-server-node.sh` (database copy, stop, build, start, wait until on duty). The header has the push and ssh commands.
 4. **Matt's computer:** `scripts/ops/update-this-computer.ps1` (Ctrl+C sign-off, database copy, git pull, restart from the desktop, wait until voting).
-5. **A change to the wallet only** (nothing in `ae-node` or `sdk`, no new packages): `git pull` in the live copy is enough (not until the relaunch: see "Right now"). The wallet runs from source and picks it up in the browser; the node keeps running.
+5. **A change to the wallet only** (nothing in `ae-node` or `sdk`, no new packages): `git pull` in the live copy is enough. The wallet runs from source and picks it up in the browser; the node keeps running.
 6. **Laptops:** their owner presses Ctrl+C in the node window, closes the wallet window (and the old miner app window, if one is still open), runs `git pull` in `alignment-economy-code`, and double-clicks `start-home-network.cmd`.
 
 **A change to how blocks apply (chain rules) needs no reset.** Old blocks must still replay exactly as before.
@@ -88,6 +95,7 @@ A change that cannot replay old blocks unchanged needs a new genesis (a new netw
 
 ## Recent changes (December 14, 2026 to January 1, 2027)
 
+- January 1, 2027, **`ae-family-3` started** on Matt's computer (see "Right now"): `ae-family-2` stopped on both servers (services off, final database copies kept); `scripts/ops/new-network.mjs` made Matt's new 12 words in a window on his screen, this computer's node keys, the genesis file (one founder, every setting written in, since newer settings otherwise read as the build's defaults) and the settings.
 - January 1, 2027, **the add chain** (needs a new network; plan, rules and settings in `docs/add-chain-plan.md`, relaunch steps in `docs/relaunch-add-chain.md`). Matt's design of the same day:
   - **Joining:** every new account is added by an existing one with a one-use invite code (7 days). The chain records who added whom, back to a founder (an account in the genesis file). No wait, no cap; fast adders show under Leads as a data point. A business account can be added but adds nobody and gets no daily points.
   - **% human is gone.** A person is 100% from the moment they are added, a business 0. No reviews, vouches, test cases, re-checks or court.
@@ -135,7 +143,7 @@ A change that cannot replay old blocks unchanged needs a new genesis (a new netw
 
 Things to fix or watch, roughly in order:
 - **Add chain** (January 1, 2027):
-  - **Relaunch:** `docs/relaunch-add-chain.md`; Matt does it. Until then, no `git pull` on the five computers (see "Right now").
+  - **Bring the other computers onto `ae-family-3`:** the two laptops (git pull, new genesis, start, join with an invite, Become a miner) and both servers (an account added by invite, new config and database, service back on). Until then Matt's computer keeps the record alone and the network pauses while it is off. `docs/relaunch-add-chain.md` has the steps.
   - **Known limits** (`docs/add-chain-plan.md`): a proposer can leave a valid vote out of the certificate, and a late vote can miss it, either costing that block toward the 99%; the proposer of the day's last block has 1 bit of choice over the drawing's seed; a re-add moves a whole branch in one statement; a case that reaches a founder has no deadline.
   - **Open decision: the finder pot only fills.** It takes 20% of fees and pays only bounties, which are capped by penalties collected, so most of it will sit unused.
   - **Old code still in the repository, switched off:** `ae-node/src/court/`, `src/human/` (December 23 modules other than operations and apply), `src/verification/` (panels, vouches, decay), `human/legacy-operations.ts`, and the app's old court API calls in `lib/api.ts`. Deleting it is the next cleanup.
