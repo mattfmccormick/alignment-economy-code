@@ -4,7 +4,8 @@
  * It does what the wallet's Become a miner and Mining pages do, skipping what is
  * done already:
  *
- *   1. registers the account on the network, if the network does not know it
+ *   1. registers the account on the network, if the network does not know it,
+ *      with the invite code someone on it gave (--invite-file: the add chain)
  *   2. registers it as a miner
  *   3. enrolls the computer for it
  *
@@ -35,24 +36,28 @@ Options:
   --keystore <file>   REQUIRED. A file holding the account's keys: keystore.json from
                       "npm run validator:setup", or one from "npm run genesis:init".
   --node <url>        The node on this computer. Default http://127.0.0.1:3000.
+  --invite-file <f>   A file holding the invite code someone on the network gave this
+                      account. Needed to register a new account on the add chain.
   --help, -h          Show this message.
 `);
   process.exit(1);
 }
 
-function parseArgs(argv: string[]): { keystore: string; node: string } {
+function parseArgs(argv: string[]): { keystore: string; node: string; inviteFile: string } {
   let keystore = '';
   let node = 'http://127.0.0.1:3000';
+  let inviteFile = '';
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--keystore') keystore = argv[++i] ?? '';
     else if (argv[i] === '--node') node = argv[++i] ?? '';
+    else if (argv[i] === '--invite-file') inviteFile = argv[++i] ?? '';
     else {
       if (argv[i] !== '--help' && argv[i] !== '-h') console.error(`Unknown flag: ${argv[i]}`);
       usage();
     }
   }
   if (!keystore || !node) usage();
-  return { keystore, node: node.replace(/\/+$/, '') };
+  return { keystore, node: node.replace(/\/+$/, ''), inviteFile };
 }
 
 async function call<T>(node: string, path: string, body?: unknown): Promise<T> {
@@ -135,8 +140,17 @@ async function main(): Promise<void> {
   };
   if (!(await known())) {
     console.log('Registering the account (a little proof of work, then a block)...');
-    const reg = signAccountRegistration({ domain, publicKey, privateKey, powBits: chain.accountRegistration.powBits });
-    await call(args.node, '/accounts', { type: reg.type, publicKey: reg.publicKey, nonce: reg.nonce, signature: reg.signature });
+    // A file, not a flag, so the code never shows in the list of running programs.
+    const inviteCode = args.inviteFile ? readFileSync(resolve(args.inviteFile), 'utf8').trim() : undefined;
+    const reg = signAccountRegistration({ domain, publicKey, privateKey, powBits: chain.accountRegistration.powBits, inviteCode });
+    await call(args.node, '/accounts', {
+      type: reg.type,
+      publicKey: reg.publicKey,
+      nonce: reg.nonce,
+      signature: reg.signature,
+      inviteId: reg.inviteId,
+      inviteSignature: reg.inviteSignature,
+    });
     if (!(await waitFor(known))) throw new Error(NOT_IN_A_BLOCK);
   }
 
