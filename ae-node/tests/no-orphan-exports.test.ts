@@ -71,6 +71,26 @@ const KNOWN_ORPHANS: Record<string, string> = {
   checkpointWAL: 'operator helper, invoked manually',
   pruneChain: 'operator helper, invoked manually',
 
+  newInviteCode: 'wallets make invite codes in their own code (ae-app src/lib/people.ts); tests and scripts use this one',
+  signInviteCreate: "wallets sign an invite's proof in their own code (ae-app src/lib/people.ts, sdk src/invites.ts); tests use this one to match them byte for byte",
+
+  // SWITCHED OFF by the add chain (docs/add-chain-plan.md, "Old lanes"): proof
+  // of human's checks, fades and miner tiers no longer run. Delete each with
+  // its module (an open item in CLAUDE.md).
+  applyCanaryCommit: 'SWITCHED OFF: proof-of-human canaries',
+  applyCanaryReveal: 'SWITCHED OFF: proof-of-human canaries',
+  expireCanaries: 'SWITCHED OFF: proof-of-human canaries',
+  applyMeeting: 'SWITCHED OFF: proof-of-human meetings',
+  applyPairVerdict: 'SWITCHED OFF: proof-of-human pair checks',
+  applyRecheckRequest: 'SWITCHED OFF: proof-of-human flags (people/cases.ts took their place)',
+  sweepFlags: 'SWITCHED OFF: proof-of-human flags (people/cases.ts took their place)',
+  rebaseFlagDeposits: 'SWITCHED OFF: proof-of-human flags (people/cases.ts rebaseCaseDeposits took its place)',
+  applySameOwnerProof: 'SWITCHED OFF: proof-of-human same-owner proofs',
+  expireSeats: 'SWITCHED OFF: proof-of-human review seats',
+  markHumanRulesSince: 'SWITCHED OFF: the December 23 rules switch (the add chain holds from the first block)',
+  runScoreFade: 'SWITCHED OFF: % human is gone',
+  runMinerTierEvaluation: 'SWITCHED OFF: miner tiers are gone (the node bonus took their place)',
+
   // â”€â”€ UNWIRED: real gaps, documented in CLAUDE.md â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   // Each of these implements a white-paper mechanism that therefore does not
   // happen on a running network. Listed so the guard protects against NEW

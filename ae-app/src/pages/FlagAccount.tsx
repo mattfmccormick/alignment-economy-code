@@ -1,23 +1,22 @@
-// Flag an account: one account that may not be a real, unique person, or two
-// accounts that belong to one person. The note of what you saw stays on this
-// device; only its fingerprint (sha256) goes on the network. The deposit is
-// shown before anything is sent.
+// Flag an account you think is not a real person, or is a second account of
+// someone (lib/people.ts). The note of what you saw stays on this device; only
+// its fingerprint (sha256) goes on the network. The 1,440-point deposit comes
+// from savings and is shown before anything is sent: back to you if the
+// account is fake, to them if they are real.
 
 import { useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { loadWallet } from '../lib/keys';
 import { useAccount } from '../hooks/useAccount';
-import { displayPoints } from '../lib/formatting';
 import { accountIdProblem } from '../lib/contacts';
-import { reasonText, saveFlagNote, sendFlagOpen, useHumanStatus } from '../lib/human';
-import { flagIdOf, noteFingerprint } from '../lib/human-ops';
+import { pointsText } from '../lib/people';
+import { reasonText, sendFlagOpen, usePeopleAccount, usePeopleStatus } from '../lib/people-send';
 import { AccountName } from '../components/AccountName';
-import { AccountPicker } from '../components/human/HumanParts';
-
-type Kind = 'single' | 'pair';
+import { AccountPicker } from '../components/AccountPicker';
 
 /** Shortest note: enough to say what was seen. */
 const NOTE_MIN = 10;
+const UNITS = 100_000_000n;
 
 export function FlagAccount() {
   const wallet = loadWallet();
@@ -25,39 +24,26 @@ export function FlagAccount() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const { account } = useAccount(me || null);
-  const { loaded, status, active } = useHumanStatus();
-  const [kind, setKind] = useState<Kind>(params.get('other') ? 'pair' : 'single');
+  const status = usePeopleStatus();
   const [target, setTarget] = useState((params.get('target') ?? '').toLowerCase());
-  const [other, setOther] = useState((params.get('other') ?? '').toLowerCase());
+  const lineage = usePeopleAccount(accountIdProblem(target) ? null : target);
   const [note, setNote] = useState('');
   const [step, setStep] = useState<'form' | 'confirm'>('form');
   const [problem, setProblem] = useState('');
   const [busy, setBusy] = useState(false);
 
-  if (loaded && !active) {
-    return (
-      <div className="p-4 space-y-4">
-        <h2 className="text-xl font-serif text-white">Flag an account</h2>
-        <p className="text-sm text-gray-300">Flags start when the network switches to the new proof-of-human rules.</p>
-      </div>
-    );
-  }
-
-  const deposit = status?.settings.flagDeposit ?? null;
+  const depositPoints = status?.settings['flag.deposit_points'] ?? 1440;
+  const deposit = BigInt(depositPoints) * UNITS;
   const earned = account ? BigInt(account.earnedBalance) : null;
-  const short = deposit !== null && earned !== null && earned < BigInt(deposit);
+  const short = earned !== null && earned < deposit;
+  const mine = lineage.data?.account.addedBy === me;
 
   function formProblem(): string | null {
     const t = accountIdProblem(target);
-    if (t) return kind === 'pair' ? `First account: ${t}` : t;
+    if (t) return t;
     if (target === me) return 'That is your own account.';
-    if (kind === 'pair') {
-      const o = accountIdProblem(other);
-      if (o) return `Second account: ${o}`;
-      if (other === target) return 'Name two different accounts.';
-      if (other === me) return 'One of the two is your own account. To close a second account of your own, use Close a second account.';
-    }
     if (note.trim().length < NOTE_MIN) return 'Say in a few words what you saw.';
+    if (short) return `You need ${pointsText(deposit.toString())} points in savings for the deposit.`;
     return null;
   }
 
@@ -71,126 +57,73 @@ export function FlagAccount() {
     if (!wallet) return;
     setBusy(true);
     setProblem('');
-    const text = note.trim();
-    const evidenceHash = noteFingerprint(text);
-    const res = await sendFlagOpen(wallet, { targetId: target, otherId: kind === 'pair' ? other : null, evidenceHash });
+    const res = await sendFlagOpen(wallet, target, note.trim());
     setBusy(false);
-    if (res.success && res.sent) {
-      saveFlagNote(evidenceHash, text);
-      navigate(`/flags/${flagIdOf(res.sent.op, res.sent.domain)}`, { replace: true });
-    } else {
-      setProblem(reasonText(res.error, 'The flag was not sent. Try again.'));
-    }
+    if (res.success && res.caseId) navigate(`/people/cases/${res.caseId}`, { replace: true });
+    else setProblem(reasonText(res.error, 'The network did not take the flag.'));
   }
 
   if (step === 'confirm') {
     return (
-      <div className="p-4 space-y-4">
+      <div className="p-4 space-y-4 max-w-3xl">
+        <button onClick={() => setStep('form')} className="text-sm text-teal hover:text-teal-dark">
+          Change the flag
+        </button>
         <h2 className="text-xl font-serif text-white">Check the flag</h2>
         <div className="bg-navy rounded-xl p-4 border border-navy-light space-y-3">
-          <p className="text-sm text-white font-medium">{kind === 'pair' ? 'One person with two accounts' : 'This account may not be a real, unique person'}</p>
           <div>
-            <p className="text-[11px] text-gray-500">{kind === 'pair' ? 'First account' : 'Account'}</p>
+            <p className="text-[11px] text-gray-500">Account</p>
             <AccountName id={target} />
           </div>
-          {kind === 'pair' && (
-            <div>
-              <p className="text-[11px] text-gray-500">Second account</p>
-              <AccountName id={other} />
-            </div>
-          )}
           <div>
             <p className="text-[11px] text-gray-500">What you saw (stays on this device)</p>
             <p className="text-sm text-gray-200 whitespace-pre-wrap break-words">{note.trim()}</p>
           </div>
         </div>
-
         <div className="bg-gold/10 rounded-xl p-4 border border-gold/40 space-y-2">
-          <p className="text-sm text-gold font-medium">Deposit: {deposit !== null ? displayPoints(deposit) : '...'} earned points</p>
+          <p className="text-sm text-gold font-medium">Deposit: {pointsText(deposit.toString())} points from your savings</p>
           <p className="text-xs text-gray-300">
-            These points are locked from your earned points while the flag is open. If the account passes a re-check, or you take the flag
-            back while it is open, the deposit goes to {kind === 'pair' ? 'the paused account (half of it; the other half is burned)' : 'that account'}. If no re-check passes within {status?.settings.respondDays ?? 30} days,
-            you get it back.{' '}
-            {kind === 'pair'
-              ? 'If most of the drawn miners say they are one person, you also earn a finder\'s share.'
-              : 'You may earn a finder\'s share on top.'}
+            If the account is found fake, you get the deposit back{mine ? '' : ', and a bounty if you were the first to flag it'}. If it is a real person, the deposit goes to them, for the trouble.
           </p>
-          {kind === 'pair' && (
-            <p className="text-xs text-gray-300">Both accounts need a passing score. The newer one is paused first and can ask for a pair check: drawn miners meet both accounts and say whether they are one person or two, and an account that stays away from most of them while the other one comes is paused.</p>
-          )}
-          {earned !== null && <p className="text-xs text-gray-400">Your earned points now: {displayPoints(earned)}</p>}
-          {short && <p className="text-xs text-red-400">You need at least {displayPoints(deposit!)} earned points to flag an account.</p>}
+          <p className="text-xs text-gray-300">
+            The person who added the account is asked, then it goes up the add chain one person at a time, until someone who has been here a while decides.
+          </p>
+          {mine && <p className="text-xs text-gray-300">You added this account. Flagging it yourself halves the daily points held back from you, and there is no bounty.</p>}
         </div>
-
-        {problem && <p role="alert" className="text-sm text-red-400">{problem}</p>}
-
-        <div className="flex gap-2">
-          <button onClick={() => setStep('form')} disabled={busy} className="flex-1 py-3 rounded-xl border border-navy-light text-sm text-gray-300 hover:text-white">
-            Change it
-          </button>
-          <button
-            onClick={send}
-            disabled={busy || short || deposit === null}
-            className="flex-1 py-3 bg-teal text-white rounded-xl text-sm font-medium hover:bg-teal-dark transition-colors disabled:opacity-50"
-          >
-            {busy ? 'Sending...' : 'Flag it and lock the deposit'}
-          </button>
-        </div>
+        <button onClick={() => void send()} disabled={busy} className="w-full py-3 rounded-xl bg-teal text-white text-sm font-medium hover:bg-teal-dark disabled:opacity-50">
+          {busy ? 'Sending...' : 'Send the flag'}
+        </button>
+        {problem && <p className="text-sm text-red-400">{problem}</p>}
       </div>
     );
   }
 
   return (
-    <div className="p-4 space-y-4">
-      <h2 className="text-xl font-serif text-white">Flag an account</h2>
-      <p className="text-sm text-gray-300">
-        Flag an account when you have reason to think it is not a real, unique person, or that one person has two accounts. Its daily points
-        pause until a re-check by miners the network picks.
-      </p>
-
-      <fieldset className="space-y-2">
-        <legend className="text-xs text-gray-400 mb-1">What do you want to flag?</legend>
-        {([
-          ['single', 'One account', 'It may not be a real, unique person.'],
-          ['pair', 'One person with two accounts', 'Two accounts that belong to the same person.'],
-        ] as Array<[Kind, string, string]>).map(([k, label, hint]) => (
-          <label
-            key={k}
-            className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer ${kind === k ? 'border-teal bg-teal/10' : 'border-navy-light bg-navy'}`}
-          >
-            <input type="radio" name="flag-kind" checked={kind === k} onChange={() => { setKind(k); setProblem(''); }} className="mt-1" />
-            <span>
-              <span className="block text-sm text-white">{label}</span>
-              <span className="block text-xs text-gray-400">{hint}</span>
-            </span>
-          </label>
-        ))}
-      </fieldset>
-
-      <AccountPicker label={kind === 'pair' ? 'First account' : 'The account'} value={target} onChange={setTarget} inputId="flag-target" />
-      {kind === 'pair' && <AccountPicker label="Second account" value={other} onChange={setOther} inputId="flag-other" />}
-
+    <div className="p-4 space-y-4 max-w-3xl">
+      <div>
+        <h2 className="text-xl font-serif text-white">Flag an account</h2>
+        <p className="text-sm text-gray-400 mt-1">For an account you think is not a real person, or is a second account of someone who already has one.</p>
+      </div>
+      <AccountPicker label="The account" value={target} onChange={setTarget} inputId="flag-target" />
       <label htmlFor="flag-note" className="text-xs text-gray-400 block">
         What did you see?
         <textarea
           id="flag-note"
           value={note}
           onChange={(e) => setNote(e.target.value)}
-          placeholder="For example: the same face on both accounts' photos"
-          className="w-full mt-1 h-28 bg-navy-dark border border-navy-light rounded-lg px-3 py-2.5 text-white text-sm placeholder-gray-600 focus:border-teal focus:outline-none"
+          rows={4}
+          className="mt-1.5 w-full bg-navy border border-navy-light rounded-xl px-4 py-3 text-white text-sm focus:outline-none focus:border-teal"
         />
       </label>
-      <p className="text-[11px] text-gray-500">
-        Only a fingerprint of this note goes on the network. The note stays on this device, so you can show it to anyone who asks, and they
-        can check it matches.
+      <p className="text-[11px] text-gray-500">Your note stays on this device. Only a fingerprint of it goes on the network, so you can show later that it is the note you flagged with.</p>
+      <p className="text-xs text-gray-300">
+        Deposit: {pointsText(deposit.toString())} points from your savings.{' '}
+        {earned !== null && <span className={short ? 'text-gold' : 'text-gray-400'}>You have {pointsText(earned.toString())} in savings.</span>}
       </p>
-
-      {problem && <p role="alert" className="text-sm text-red-400">{problem}</p>}
-
-      <button onClick={review} className="w-full py-3 bg-teal text-white rounded-xl text-sm font-medium hover:bg-teal-dark transition-colors">
-        Next: see the deposit
+      <button onClick={review} className="w-full py-3 rounded-xl bg-teal text-white text-sm font-medium hover:bg-teal-dark">
+        Next
       </button>
-      <Link to="/flags" className="block text-center text-sm text-gray-400 hover:text-white">Cancel</Link>
+      {problem && <p className="text-sm text-red-400">{problem}</p>}
     </div>
   );
 }

@@ -246,27 +246,6 @@ describe('panel queue: requests cannot crowd out reviews (finding 1)', () => {
     assert.equal(panelQueueProblem(db, s1), null, 'the same op again is fine (ignored)');
   });
 
-  it('after a withdrawal the same account waits an hour of block time to ask again', () => {
-    const db = freshDb();
-    const domain = chainDomain(db);
-    const a = party(db);
-    const create = createOp(db, a, T0);
-    applyBlockOperations(db, { panelOperations: [create] }, T0, 2);
-    const panelId = derivePanelId(create, domain);
-    const withdraw = signPanelWithdraw({ domain, accountId: a.id, panelId, timestamp: T0 + 10, accountPrivateKey: a.priv });
-    applyBlockOperations(db, { panelOperations: [withdraw] }, T0 + 10, 3);
-    assert.equal(verificationStore(db).findPanelById(panelId)?.status, 'withdrawn');
-
-    const tooSoon = createOp(db, a, T0 + 20);
-    assert.match(panelOperationProblem(db, tooSoon, T0 + 20) ?? '', /withdrew a review recently/);
-    applyBlockOperations(db, { panelOperations: [tooSoon] }, T0 + 20, 4);
-    assert.equal(panelCount(db, a.id), 1, 'skipped at apply too');
-
-    const later = createOp(db, a, T0 + 10 + PANEL_WITHDRAW_COOLDOWN_SEC);
-    assert.equal(panelOperationProblem(db, later, T0 + 10 + PANEL_WITHDRAW_COOLDOWN_SEC), null);
-    applyBlockOperations(db, { panelOperations: [later] }, T0 + 10 + PANEL_WITHDRAW_COOLDOWN_SEC, 5);
-    assert.equal(panelCount(db, a.id), 2);
-  });
 });
 
 // ── 2. Registration queue ─────────────────────────────────────────────
@@ -371,35 +350,6 @@ describe('registrations never wait forever (finding 2)', () => {
 // ── 3. Duplicate files at completion ──────────────────────────────────
 
 describe('a file proves one person, checked again when a review completes (finding 3)', () => {
-  it('two open reviews naming the same file: the first to complete counts, the second is refused', () => {
-    const db = freshDb();
-    const domain = chainDomain(db);
-    const alice = party(db);
-    const bob = party(db);
-    const m = party(db, 'individual', 100);
-    applyMinerOperation(db, signMinerRegister({ domain, accountId: m.id, timestamp: T0, accountPrivateKey: m.priv }), T0);
-    const file = 'd'.repeat(64);
-    const create = (p: Party, ts: number) =>
-      signPanelCreate({ domain, accountId: p.id, timestamp: ts, accountPrivateKey: p.priv, evidenceHashes: [file], evidenceHost: HOST });
-    const aliceCreate = create(alice, T0 + 10);
-    const bobCreate = create(bob, T0 + 11);
-    applyBlockOperations(db, { panelOperations: [aliceCreate, bobCreate] }, T0 + 12, 2);
-    const alicePanel = derivePanelId(aliceCreate, domain);
-    const bobPanel = derivePanelId(bobCreate, domain);
-    assert.equal(panelCount(db, bob.id), 1, 'both opened: an open review does not lock its files');
-
-    const score = (panelId: string, ts: number) =>
-      signPanelScore({ domain, accountId: m.id, panelId, score: 80, timestamp: ts, accountPrivateKey: m.priv });
-    applyBlockOperations(db, { panelOperations: [score(alicePanel, T0 + 20)] }, T0 + 20, 3);
-    assert.equal(verificationStore(db).findPanelById(alicePanel)?.status, 'complete');
-    assert.equal(getAccount(db, alice.id)?.percentHuman, 80);
-
-    applyBlockOperations(db, { panelOperations: [score(bobPanel, T0 + 30)] }, T0 + 30, 4);
-    const refused = verificationStore(db).findPanelById(bobPanel)!;
-    assert.equal(refused.status, 'refused');
-    assert.equal(refused.medianScore, 80, 'the scores are kept for the record');
-    assert.equal(getAccount(db, bob.id)?.percentHuman, 0, 'percentHuman is not raised');
-  });
 });
 
 // ── 4. Evidence quota ─────────────────────────────────────────────────

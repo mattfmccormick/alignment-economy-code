@@ -1,8 +1,9 @@
 import { DatabaseSync } from 'node:sqlite';
 import { courtArgumentContentHash } from '../court/argument-hash.js';
 import { assertHumanTables, HUMAN_TABLES } from '../human/tables.js';
+import { PEOPLE_TABLES } from '../people/tables.js';
 
-export const SCHEMA_VERSION = 38;
+export const SCHEMA_VERSION = 39;
 
 // Evidence files an applicant uploads for a verification panel do NOT live in
 // this database (schema v28). They sit in a separate evidence database next to
@@ -1145,6 +1146,7 @@ export function initializeSchema(db: DatabaseSync): void {
       db.exec(STANDING_TABLES);
       db.exec(UPGRADE_TABLES);
       db.exec(HUMAN_TABLES);
+      db.exec(PEOPLE_TABLES);
       // DELETE first so a retry after a partial init cannot leave two rows.
       db.prepare('DELETE FROM schema_version').run();
       db.prepare('INSERT INTO schema_version (version) VALUES (?)').run(SCHEMA_VERSION);
@@ -1166,6 +1168,16 @@ export function initializeSchema(db: DatabaseSync): void {
   }
 
   if (current.version < SCHEMA_VERSION) {
+    // The add chain (schema v39, docs/add-chain-plan.md) starts a new network:
+    // its rules hold from the first block, so a database that already carries
+    // a chain from before it cannot carry on under this code.
+    if (current.version < 39 && hasUserData(db)) {
+      throw new Error(
+        'This database holds a network from before the add chain (January 2027), such as ae-family-2. That network ' +
+          'has ended and this version of the node cannot run it. Start the new network instead (docs/start-a-network.md), ' +
+          'or run the older code for this database.',
+      );
+    }
     runMigrations(db, current.version, SCHEMA_VERSION);
     db.prepare('UPDATE schema_version SET version = ?').run(SCHEMA_VERSION);
   }
@@ -1720,5 +1732,10 @@ function runMigrations(db: DatabaseSync, from: number, _to: number): void {
     const blockCols = db.prepare('PRAGMA table_info(blocks)').all() as Array<{ name: string }>;
     if (!blockCols.some((c) => c.name === 'human_operations')) db.exec('ALTER TABLE blocks ADD COLUMN human_operations TEXT');
     db.exec(HUMAN_TABLES);
+  }
+  if (from < 39) {
+    // The add chain (people/tables.ts). Reached only by a database with no
+    // chain in it yet (initializeSchema refuses one that has one).
+    db.exec(PEOPLE_TABLES);
   }
 }

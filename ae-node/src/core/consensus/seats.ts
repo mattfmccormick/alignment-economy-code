@@ -49,6 +49,8 @@
 // Everything here reads and writes chain state only, inside block apply, so
 // every node seats and unseats the same computers at the same block.
 
+import { recordSigners } from '../../people/node-bonus.js';
+import { cycleStateStore } from '../stores/SqliteCycleStateStore.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { getAccount } from '../account.js';
 import { getNumberParam } from '../../config/params.js';
@@ -212,7 +214,7 @@ export function dutyProblem(db: DatabaseSync, accountId: string, height: number,
   const first = getNumberParam(db, 'consensus.validator_min_percent_human');
   const min = wasOnDutyLately(seat, height) ? Math.min(first, STAY_PERCENT_HUMAN) : first;
   if (account.percentHuman < min) {
-    return `Its owner's percent-human score is ${account.percentHuman}, and keeping the record takes ${min}. The owner can ask to be verified in the wallet, under Prove Human`;
+    return `Its percent-human score is ${account.percentHuman}, and keeping the record takes ${min}. On the add chain a person's account is 100 and a business's 0, so only a person's computer keeps the record`;
   }
   return jailProblem(db, accountId, height);
 }
@@ -297,6 +299,9 @@ export function settleSeats(
     if (vote && vote.blockHash === parentCertificate!.blockHash) signers.add(vote.validatorAccountId);
   }
   const signed = db.prepare('UPDATE validators SET last_signed_height = MAX(last_signed_height, ?) WHERE account_id = ? AND is_active = 1');
+  // The node bonus (people/node-bonus.ts) counts, per chain day, the blocks and
+  // who signed each one's parent on time: the certificate is in this block's hash.
+  if (parentCertificate) recordSigners(db, cycleStateStore(db).getState().currentDay, signers);
 
   const seats = seatsOnDuty(db);
   for (const s of seats) {

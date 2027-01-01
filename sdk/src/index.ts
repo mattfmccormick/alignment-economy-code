@@ -46,6 +46,7 @@ export {
   signAccountRegistration,
 } from './registration.js';
 export type { AccountRegistration, RegistrationProgress } from './registration.js';
+export { normalizeInviteCode, inviteKeyOf, inviteIdOf, inviteIdOfCode, signInviteUse, signInviteCreate } from './invites.js';
 
 export { PlatformClient, PlatformError } from './platform.js';
 export type { PlatformClientOptions, PlatformSession, SignupArgs } from './platform.js';

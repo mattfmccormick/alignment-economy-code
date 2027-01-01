@@ -429,13 +429,14 @@ describe('the walk: every governable setting at each end of its range, through e
     const { db } = result;
     const count = (sql: string) => (db.prepare(sql).get() as { n: number }).n;
     assert.equal(count('SELECT COUNT(*) AS n FROM miners WHERE is_active = 1'), 5, 'four miners joined the founder');
-    assert.equal(count("SELECT COUNT(*) AS n FROM vouches"), 1, 'the vouch applied');
+    // Vouches and reviews are switched off on the add chain (docs/add-chain-plan.md): the lanes still carry them and skip them.
+    assert.equal(count("SELECT COUNT(*) AS n FROM vouches"), 0, 'the vouch was skipped');
     assert.equal(count('SELECT COUNT(*) AS n FROM products'), 1, 'the product registered');
     assert.equal(count('SELECT COUNT(*) AS n FROM spaces'), 1, 'the space registered');
     assert.equal(count('SELECT COUNT(*) AS n FROM applied_evidence'), 1, 'the evidence applied');
     assert.equal(count('SELECT COUNT(*) AS n FROM validators WHERE is_active = 1'), 1, 'the candidate took over from the one that signed twice');
     assert.equal(new SqliteValidatorSet(db).listActive()[0].accountId, fx.candidate.id);
-    assert.equal(count('SELECT COUNT(*) AS n FROM verification_panels'), 1, 'the panel opened');
+    assert.equal(count('SELECT COUNT(*) AS n FROM verification_panels'), 0, 'the review request was skipped');
     assert.equal(count('SELECT COUNT(*) AS n FROM protocol_param_changes'), 1, 'the param change applied');
   });
 

@@ -35,7 +35,7 @@ function BurnNotice({ percentHuman }: { percentHuman: number }) {
       {percentHuman === 0
         ? 'You are not verified yet, so every daily point you send burns. '
         : `You are ${percentHuman}% human, so ${100 - percentHuman}% of the daily points you send burns. `}
-      <Link to="/verify" className="underline">Get verified</Link>
+      <Link to="/people" className="underline">People</Link>
     </p>
   );
 }

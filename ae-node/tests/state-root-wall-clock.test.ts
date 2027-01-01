@@ -149,9 +149,10 @@ describe('state root and the wall clock', () => {
 
     // The chain really exercised those lanes (otherwise agreeing proves little).
     for (const db of [a, b]) {
-      assert.equal((db.prepare('SELECT COUNT(*) AS n FROM vouches').get() as { n: number }).n, 1, 'vouch applied');
+      // Vouches and reviews are switched off on the add chain: carried, and skipped the same way on both.
+      assert.equal((db.prepare('SELECT COUNT(*) AS n FROM vouches').get() as { n: number }).n, 0, 'vouch skipped');
       assert.equal((db.prepare('SELECT COUNT(*) AS n FROM miners').get() as { n: number }).n, 4, 'miner applied');
-      assert.equal((db.prepare('SELECT COUNT(*) AS n FROM verification_panels').get() as { n: number }).n, 1, 'panel applied');
+      assert.equal((db.prepare('SELECT COUNT(*) AS n FROM verification_panels').get() as { n: number }).n, 0, 'panel skipped');
       assert.equal((db.prepare('SELECT COUNT(*) AS n FROM products').get() as { n: number }).n, 1, 'product applied');
       assert.equal(getParam(db, 'mining.panel_size'), 5, 'param change applied');
       assert.ok((db.prepare('SELECT MAX(last_signed_height) AS n FROM validators').get() as { n: number }).n >= 2, 'who signed is recorded');

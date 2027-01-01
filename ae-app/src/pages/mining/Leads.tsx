@@ -1,21 +1,27 @@
-// Leads (GET /insights/leads): pairs of accounts and rings worth a look,
-// ranked by how many signals they trip. No hidden score: each lead shows every
-// signal it tripped, with its number.
+// Leads: accounts adding many people quickly (GET /people/leads), and pairs of
+// accounts and rings worth a look (GET /insights/leads), ranked by how many
+// signals they trip. No hidden score: each lead shows every signal it tripped,
+// with its number. A lead is only a reason to look; it changes nothing.
 
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { strictApi as api, errorText, type InsightDays, type InsightLeads } from '../../lib/api';
 import { count, daysFrom, signalText } from '../../lib/insights';
 import { AccountLink, Card, ErrorBox, Loading, WindowPicker } from '../../components/insights/InsightParts';
-import { useHumanStatus } from '../../lib/human';
-import type { LeakReport } from '../../lib/human-ops';
+import { api as plainApi } from '../../lib/api';
+import type { Lead } from '../../lib/people';
 
 export default function Leads() {
   const [search, setSearch] = useSearchParams();
   const days = daysFrom(`?${search.toString()}`);
   const pick = (d: InsightDays) => setSearch({ days: String(d) }, { replace: true });
   const [answer, setAnswer] = useState<{ days: InsightDays; data: InsightLeads | null; error: string } | null>(null);
-  const human = useHumanStatus();
+  const [fast, setFast] = useState<{ over: number; leads: Lead[] } | null>(null);
+  useEffect(() => {
+    let live = true;
+    void plainApi.getPeopleLeads().then((r) => live && r.success && setFast(r.data)).catch(() => undefined);
+    return () => { live = false; };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -43,6 +49,30 @@ export default function Leads() {
           accounts apart on every signal, and anyone can read these same reports.
         </p>
       </div>
+
+      <Card title={`Adding people fast (${fast ? fast.leads.length.toLocaleString('en-US') : '...'})`}>
+        {!fast ? (
+          <p className="text-sm text-muted">Loading...</p>
+        ) : fast.leads.length === 0 ? (
+          <p className="text-sm text-muted">No account added more than {fast.over} people in the last 30 days.</p>
+        ) : (
+          <ul className="space-y-3">
+            {fast.leads.map((l) => (
+              <li key={l.accountId} className="bg-bg border border-border rounded-md p-3 space-y-2" data-testid="fast-adder">
+                <AccountLink id={l.accountId} days={days} back={back} />
+                <p className="text-sm text-gold">Added {count(l.adds, 'person', 'people')} in the last 30 days.</p>
+                <Link
+                  to={`/mining/accounts/${l.accountId}/report?days=${days}`}
+                  state={{ back }}
+                  className="inline-block px-3 py-1.5 rounded-md text-xs border border-teal/50 text-teal hover:bg-teal/10 transition-colors"
+                >
+                  See who they added
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
 
       <WindowPicker days={days} onChange={pick} />
 
@@ -79,20 +109,11 @@ export default function Leads() {
                     )}
                     <div className="flex flex-wrap gap-2">
                       <Link
-                        to={`/mining/compare/${p.a}/${p.b}?days=${days}`}
-                        state={{ back }}
-                        className="inline-block px-3 py-1.5 rounded-md text-xs border border-teal/50 text-teal hover:bg-teal/10 transition-colors"
+                        to={`/flags/new?target=${p.b}`}
+                        className="inline-block px-3 py-1.5 rounded-md text-xs border border-gold/40 text-gold hover:bg-gold/10 transition-colors"
                       >
-                        Compare them
+                        Flag the second account
                       </Link>
-                      {human.active && (
-                        <Link
-                          to={`/flags/new?target=${p.a}&other=${p.b}`}
-                          className="inline-block px-3 py-1.5 rounded-md text-xs border border-gold/40 text-gold hover:bg-gold/10 transition-colors"
-                        >
-                          Flag as one person
-                        </Link>
-                      )}
                     </div>
                   </li>
                 ))}
@@ -125,8 +146,6 @@ export default function Leads() {
             )}
           </Card>
 
-          {human.active && <LeakCard />}
-
           <p className="text-xs text-muted">
             Looked at {count(data.looked.candidatePairs, 'pair')} that pay each other, pay the same people or share a miner who scored them.
             {data.looked.popularRecipients > 0 &&
@@ -136,72 +155,5 @@ export default function Leads() {
         </>
       ) : null}
     </div>
-  );
-}
-
-/** What the second accounts had used to get in (human/same-owner.ts evidenceKinds). */
-const EVIDENCE_TEXT: Record<string, string> = {
-  files: 'photos or video',
-  meeting: 'a meeting in person',
-  vouch: 'vouches',
-  'none recorded': 'nothing recorded',
-};
-
-/**
- * Proven second accounts (GET /insights/leak): accounts closed by a two-key
- * proof, the only proof that two accounts have one owner. How many get
- * through is the number that says whether the checks work.
- */
-function LeakCard() {
-  const [leak, setLeak] = useState<{ data: LeakReport | null; error: string } | null>(null);
-  useEffect(() => {
-    let live = true;
-    api.getLeak()
-      .then((r) => { if (live) setLeak({ data: r.data, error: '' }); })
-      .catch((e) => { if (live) setLeak({ data: null, error: errorText(e, 'Could not load the proven second accounts.') }); });
-    return () => { live = false; };
-  }, []);
-  return (
-    <Card title={`Proven second accounts (${leak?.data ? leak.data.total.toLocaleString('en-US') : '...'})`}>
-      <p className="text-sm text-muted">
-        Second accounts closed because both keys signed that they have one owner. Each one got past the checks for a while, so this count is how
-        well the checks work.
-      </p>
-      {!leak ? (
-        <Loading what="proven second accounts" />
-      ) : leak.error ? (
-        <ErrorBox message={leak.error} />
-      ) : leak.data && leak.data.months.length === 0 ? (
-        <p className="text-sm text-muted">None so far.</p>
-      ) : (
-        <ul className="space-y-2">
-          {leak.data!.months.map((m) => (
-            <li key={m.month} className="bg-bg border border-border rounded-md p-3 text-sm" data-testid="leak-month">
-              <div className="flex flex-wrap justify-between gap-2">
-                <span className="text-white font-medium">{new Date(`${m.month}-15T12:00:00Z`).toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}</span>
-                <span className="text-gold">{count(m.proofs, 'account')}</span>
-              </div>
-              {Object.keys(m.byEvidence).length > 0 && (
-                <p className="text-xs text-muted mt-1">
-                  What they had used: {Object.entries(m.byEvidence).map(([k, n]) => `${EVIDENCE_TEXT[k] ?? k} (${n})`).join(', ')}
-                  {m.medianAgeDays !== null ? `. Typical age when closed: ${count(Math.round(m.medianAgeDays), 'day')}.` : '.'}
-                </p>
-              )}
-              {Object.keys(m.byReviewer).length > 0 && (
-                <div className="mt-2 space-y-1">
-                  <div className="text-xs text-muted">Miners who had passed them</div>
-                  {Object.entries(m.byReviewer).map(([id, n]) => (
-                    <div key={id} className="flex items-start justify-between gap-2">
-                      <AccountLink id={id} />
-                      <span className="text-xs text-muted shrink-0">{n}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
-    </Card>
   );
 }

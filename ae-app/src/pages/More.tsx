@@ -15,29 +15,17 @@ import {
 import { getTheme, setTheme } from '../lib/theme';
 import { MiningEntry } from '../components/MiningEntry';
 import { SessionReauthModal } from '../components/SessionReauthModal';
-import { useHumanStatus } from '../lib/human';
 
 const links = [
   { to: '/contacts', label: 'Contacts', desc: 'Manage your saved contacts' },
   { to: '/recurring', label: 'Recurring Transfers', desc: 'Automatic scheduled payments' },
   { to: '/history', label: 'Transaction History', desc: 'View all past transactions' },
   { to: '/network', label: 'Network', desc: 'Block explorer and stats' },
-];
-
-const COURT_LINK = { to: '/court', label: 'Court Cases', desc: 'Active cases involving your account' };
-
-// After the network switches to the proof-of-human rules, flags take the
-// court's place. Cases filed before the switch stay readable. Confirm a
-// meeting and Close a second account are not listed: they show where they are
-// needed (a review or check with miners to meet, a same-person flag).
-const HUMAN_LINKS = [
-  { to: '/flags', label: 'Flags', desc: 'Flags on your account, flags you filed, and flagging an account' },
-  { to: '/court', label: 'Old court cases', desc: 'Cases filed before the switch to flags' },
+  { to: '/people', label: 'People', desc: 'Add a person, people you added, how you joined, flags' },
 ];
 
 export function More() {
   const wallet = loadWallet();
-  const humanRules = useHumanStatus();
   const [currentTheme, setCurrentTheme] = useState(getTheme());
   const [copied, setCopied] = useState(false);
   // Recovery phrase export. The phrase is the source of truth for the wallet,
@@ -641,7 +629,7 @@ export function More() {
 
       {/* Navigation links */}
       <div className="space-y-2">
-        {[...links, ...(humanRules.active ? HUMAN_LINKS : [COURT_LINK])].map((link) => (
+        {links.map((link) => (
           <Link
             key={link.to}
             to={link.to}

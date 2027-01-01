@@ -30,6 +30,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, deriveAccountId, hexToBytes } from './crypto.js';
 import type { AccountType } from './types.js';
 import type { ChainDomain } from './signing.js';
+import { inviteIdOfCode, signInviteUse } from './invites.js';
 
 export const ACCOUNT_REGISTRATION_SIGNATURE_PREFIX = 'ae-account-register-v2';
 export const ACCOUNT_REGISTRATION_POW_PREFIX = 'ae-account-pow-v2';
@@ -43,6 +44,10 @@ export interface AccountRegistration {
   type: AccountType;
   nonce: number;
   signature: string;
+  /** The invite of the person adding this account (src/invites.ts); null with no code. */
+  inviteId: string | null;
+  /** The registration signed with the invite code's key; null with no code. */
+  inviteSignature: string | null;
 }
 
 export interface RegistrationProgress {
@@ -136,6 +141,8 @@ export async function signAccountRegistration(args: {
   privateKey: string;
   type?: AccountType;
   powBits: number;
+  /** The invite code of the person adding this account. A network on the add chain refuses an account without one. */
+  inviteCode?: string | null;
   onProgress?: (p: RegistrationProgress) => void;
   signal?: AbortSignal;
 }): Promise<AccountRegistration> {
@@ -155,5 +162,8 @@ export async function signAccountRegistration(args: {
     onProgress: args.onProgress,
     signal: args.signal,
   });
-  return { accountId, publicKey, type, nonce, signature };
+  const code = args.inviteCode?.trim() || null;
+  const inviteId = code ? inviteIdOfCode(code) : null;
+  const inviteSignature = code ? signInviteUse(code, args.domain, accountId, type) : null;
+  return { accountId, publicKey, type, nonce, signature, inviteId, inviteSignature };
 }

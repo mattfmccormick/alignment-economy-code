@@ -158,7 +158,9 @@ describe('continuation genesis', () => {
     // The things an operator would check by hand.
     assert.equal(getAccount(fresh, alice.id)!.earnedBalance, getAccount(source, alice.id)!.earnedBalance);
     assert.equal(getAccount(fresh, alice.id)!.lockedBalance, getAccount(source, alice.id)!.lockedBalance);
-    assert.equal((fresh.prepare('SELECT COUNT(*) AS n FROM vouches').get() as { n: number }).n, 1);
+    // The vouch rode a block and was skipped (switched off on the add chain); the add chain's own rows carry over.
+    assert.equal((fresh.prepare('SELECT COUNT(*) AS n FROM vouches').get() as { n: number }).n, 0);
+    assert.equal((fresh.prepare('SELECT COUNT(*) AS n FROM adds').get() as { n: number }).n, (source.prepare('SELECT COUNT(*) AS n FROM adds').get() as { n: number }).n);
     assert.equal((fresh.prepare('SELECT COUNT(*) AS n FROM miners').get() as { n: number }).n, 3);
     assert.equal(getParam(fresh, 'mining.panel_size'), 5);
     assert.equal(new SqliteValidatorSet(fresh).listActive().length, 3);

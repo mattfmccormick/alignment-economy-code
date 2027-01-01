@@ -188,7 +188,7 @@ export function applyBlockAccountRegistrations(
   list.forEach((reg, i) => {
     applyOrSkip(db, 'account_registration', () => `account ${String(reg?.accountId).slice(0, 12)}`, height, () => {
       if (i >= cap) throw new Error(`past the cap of ${cap} account registrations per block`);
-      return applyAccountRegistration(db, reg, blockTimestampSec, powBits);
+      return applyAccountRegistration(db, reg, blockTimestampSec, powBits, height);
     });
   });
 }
@@ -285,8 +285,13 @@ export function applyBlockOperations(
       applyValidatorChange(db, change, blockTimestampSec, height),
     );
   }
+  // Vouches and verification panels are switched off on the add chain
+  // (docs/add-chain-plan.md, "Old lanes"): being added is the proof. A block
+  // that carries one still applies; the operation is skipped on every node.
   for (const op of asList(ops.vouchOperations)) {
-    applyOrSkip(db, 'vouch', () => shortRef(op), height, () => applyVouchOperation(db, op, blockTimestampSec, height));
+    applyOrSkip(db, 'vouch', () => shortRef(op), height, () => {
+      throw new Error('vouches are switched off on the add chain');
+    });
   }
   for (const op of asList(ops.minerOperations)) {
     applyOrSkip(db, 'miner', () => shortRef(op), height, () => applyMinerOperation(db, op, blockTimestampSec));
@@ -302,8 +307,7 @@ export function applyBlockOperations(
     const overCap = isCreate && ++panelCreates > MAX_PANEL_CREATES_PER_BLOCK;
     applyOrSkip(db, 'panel', () => shortRef(op), height, () => {
       if (overCap) throw new Error(`past the cap of ${MAX_PANEL_CREATES_PER_BLOCK} verification requests per block`);
-      const closed = applyPanelOperation(db, op, blockTimestampSec, height);
-      if (closed) closedPanels.push(closed);
+      throw new Error('verification reviews are switched off on the add chain');
     });
   }
   // Every block, not only blocks carrying panel ops: a panel's deadline passes

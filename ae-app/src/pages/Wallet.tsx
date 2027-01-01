@@ -12,7 +12,7 @@ import { AllocationBar } from '../components/wallet/AllocationBar';
 import { displayPoints, timeAgo, countdown, secondsUntilDailyExpiry, accountKindText } from '../lib/formatting';
 import type { TransactionData, NetworkStatus } from '../lib/types';
 import { useContacts } from '../lib/contacts';
-import { FlagBanner } from '../components/human/FlagBanner';
+import { PeopleBanner } from '../components/PeopleBanner';
 
 /** While a payment is waiting for its block, look again this often. */
 const PENDING_REFRESH_MS = 10_000;
@@ -147,29 +147,7 @@ export function Wallet() {
         lockedBalance={account.lockedBalance}
       />
 
-      {account.isEscrowed && (
-        <div className="mx-4 bg-red-500/10 rounded-xl p-4 border border-red-500/40">
-          <div className="flex items-start gap-3">
-            <span className="text-red-400 text-lg shrink-0">⚠</span>
-            <div>
-              <p className="text-sm font-medium text-red-300">You have been challenged in court</p>
-              <p className="text-xs text-gray-400 mt-0.5">
-                A miner says this account is not a real, unique person. Your earned
-                points are frozen until the case ends. Daily points still work. You
-                can answer, add evidence, and ask for a jury right away.
-              </p>
-              <Link
-                to="/court"
-                className="inline-block text-xs text-red-300 mt-2 hover:text-red-200"
-              >
-                See the case and tell your side →
-              </Link>
-            </div>
-          </div>
-        </div>
-      )}
-
-      <FlagBanner />
+      <PeopleBanner />
 
       {notSent.length > 0 && (
         <div role="alert" className="mx-4 bg-gold/10 rounded-xl p-4 border border-gold/40">
@@ -187,17 +165,16 @@ export function Wallet() {
       )}
 
       {/* A business or group gets no daily points and has nothing to prove
-          (white paper section 2: only people get a daily allocation). */}
+          (only people get a daily allocation). */}
       {account.type && account.type !== 'individual' ? (
         <div className="bg-navy rounded-xl p-4 mx-4 border border-navy-light">
           <p className="text-sm font-medium text-white">{accountKindText(account.type)}</p>
           <p className="text-xs text-gray-400 mt-1">
-            It gets and sends points like anyone, but gets no daily points, and it doesn&apos;t need to prove it is human.
+            It gets and sends points like anyone, but gets no daily points and cannot add people.
           </p>
         </div>
       ) : (
       <>
-      <VerificationStatus percentHuman={account.percentHuman ?? 0} />
 
       <div className="bg-navy rounded-xl p-4 mx-4 border border-navy-light space-y-3">
         <div className="flex items-center justify-between">
@@ -272,67 +249,5 @@ export function Wallet() {
         )}
       </div>
     </div>
-  );
-}
-
-function VerificationStatus({ percentHuman }: { percentHuman: number }) {
-  const fullyVerified = percentHuman >= 100;
-  const unverified = percentHuman === 0;
-
-  if (fullyVerified) {
-    return (
-      <div className="mx-4 flex items-center justify-between bg-navy rounded-xl px-4 py-2 border border-teal/40">
-        <span className="text-xs text-gray-400">Verification</span>
-        <span className="text-sm text-teal">✓ 100% human · full spend</span>
-      </div>
-    );
-  }
-
-  if (unverified) {
-    return (
-      <Link
-        to="/verify"
-        className="block mx-4 bg-red-500/10 rounded-xl p-4 border border-red-500/40 hover:border-red-500/70 transition-colors"
-      >
-        <div className="flex items-center justify-between">
-          <div>
-            <p className="text-sm font-medium text-red-300">Not verified yet</p>
-            {/* Said "your daily mint accumulates", which is the opposite of
-                what the node does. expireDaily zeroes every non-zero daily
-                balance each night regardless of verification, so an unverified
-                user was told their points were piling up while they evaporated
-                nightly. */}
-            <p className="text-xs text-gray-400 mt-0.5">
-              You get points every day, but they transfer as 0 until a miner
-              verifies you. Unspent points reset each night either way.
-            </p>
-          </div>
-          <span className="text-red-300 text-xl">→</span>
-        </div>
-      </Link>
-    );
-  }
-
-  return (
-    <Link
-      to="/verify"
-      className="block mx-4 bg-gold/10 rounded-xl p-4 border border-gold/40 hover:border-gold/70 transition-colors"
-    >
-      <div className="flex items-center justify-between">
-        <div>
-          <p className="text-sm font-medium text-gold">{percentHuman}% verified</p>
-          {/* The discount applies to DAILY points only. Earned points transfer
-              at full value (core/transaction.ts gates on isDailyPointType), and
-              the Send screen has always said so — leaving this card claiming a
-              flat multiplier meant the two screens told the same user different
-              things about the same money. */}
-          <p className="text-xs text-gray-400 mt-0.5">
-            {percentHuman}% of a daily-point payment reaches them; the rest
-            burns. Earned points always send in full.
-          </p>
-        </div>
-        <span className="text-gold text-xl">→</span>
-      </div>
-    </Link>
   );
 }

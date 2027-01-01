@@ -36,7 +36,7 @@ import type {
   BalanceDay,
 } from './types';
 import { computeVoteCommitment, deriveVoteSalt, signCourtOp, type JuryVote, type UnsignedCourtOp } from './court-ops';
-import type { Check, Flag, FlagDetail, FlagStatus, HumanAccount, HumanOp, HumanStatus, LeakReport } from './human-ops';
+import type { Bounty, CaseStatus, CaseStep, Drawing, Invite, Lead, PeopleAccount, PeopleCase, PeopleOp, PeopleStatus } from './people';
 import { randomNonce, signRequest } from './request-signing';
 import { setChain } from './chain';
 import { deriveAccountId, type ChainDomain, type SeatConsent } from './crypto';
@@ -541,6 +541,8 @@ async function registerAccount(args: {
   publicKey: string;
   privateKey: string;
   type?: AccountType;
+  /** The invite code of the person adding this account (lib/people.ts). */
+  inviteCode?: string;
   onStage?: (stage: RegistrationStage) => void;
   timeoutMs?: number;
   pollMs?: number;
@@ -606,6 +608,7 @@ async function registerAccount(args: {
         publicKey,
         privateKey: args.privateKey,
         type: args.type,
+        inviteCode: args.inviteCode,
         powBits,
         signal: args.signal,
         onProgress: (p) => args.onStage?.({ stage: 'working', percent: p.percent }),
@@ -1119,6 +1122,8 @@ export const api = {
       publicKey: reg.publicKey,
       nonce: reg.nonce,
       signature: reg.signature,
+      inviteId: reg.inviteId,
+      inviteSignature: reg.inviteSignature,
     }),
 
   registerAccount,
@@ -1335,32 +1340,44 @@ export const api = {
   appealCase: (caseId: string, signer: Signer, stakePercent = 0) =>
     sendCourtOp(signer, `/court/cases/${caseId}/appeal`, { type: 'court_appeal', caseId, stakePercent }),
 
-  // Proof of human (rules 2026-12-23.1, lib/human-ops.ts). Reads are public,
+  // The add chain (lib/people.ts, docs/add-chain-plan.md). Reads are public,
   // like the chain. A write is an operation signed on this device; the node
-  // checks and queues it (202), or says in plain words why not (400
-  // HUMAN_OPERATION_REFUSED), and it counts once a block carries it.
-  getHumanStatus: () =>
-    request<HumanStatus>('GET', '/human/status'),
+  // checks and queues it (202) or says in plain words why not (400
+  // OPERATION_REFUSED), and it counts once a block carries it.
+  getPeopleStatus: () =>
+    request<PeopleStatus>('GET', '/people/status'),
 
-  getHumanAccount: (accountId: string) =>
-    request<HumanAccount>('GET', `/human/accounts/${accountId}`),
+  getPeopleAccount: (accountId: string) =>
+    request<PeopleAccount>('GET', `/people/accounts/${accountId}`),
 
-  listFlags: (query: { status?: FlagStatus; account?: string } = {}) => {
+  getInvitesOf: (accountId: string) =>
+    request<{ invites: Invite[] }>('GET', `/people/accounts/${accountId}/invites`),
+
+  getInvite: (inviteId: string) =>
+    request<{ invite: Invite; inviterCanAdd: string | null }>('GET', `/people/invites/${inviteId}`),
+
+  listPeopleCases: (query: { accountId?: string; status?: CaseStatus } = {}) => {
     const params = new URLSearchParams();
+    if (query.accountId) params.set('accountId', query.accountId);
     if (query.status) params.set('status', query.status);
-    if (query.account) params.set('account', query.account);
     const qs = params.toString();
-    return request<{ flags: Flag[] }>('GET', `/human/flags${qs ? `?${qs}` : ''}`);
+    return request<{ cases: PeopleCase[] }>('GET', `/people/cases${qs ? `?${qs}` : ''}`);
   },
 
-  getFlag: (flagId: string) =>
-    request<FlagDetail>('GET', `/human/flags/${flagId}`),
+  getPeopleCase: (caseId: string) =>
+    request<{ case: PeopleCase; steps: CaseStep[] }>('GET', `/people/cases/${caseId}`),
 
-  getCheck: (subject: string) =>
-    request<Check>('GET', `/human/checks/${encodeURIComponent(subject)}`),
+  getPeopleLeads: () =>
+    request<{ over: number; leads: Lead[] }>('GET', '/people/leads'),
 
-  sendHumanOperation: (op: HumanOp) =>
-    request<{ status: string }>('POST', '/human/operations', { op }),
+  getBounties: (hunterId?: string) =>
+    request<{ bounties: Bounty[] }>('GET', `/people/bounties${hunterId ? `?hunterId=${hunterId}` : ''}`),
+
+  getDrawings: () =>
+    request<{ drawings: Drawing[] }>('GET', '/people/drawings'),
+
+  sendPeopleOperation: (op: PeopleOp) =>
+    request<{ status: string }>('POST', '/people/operations', { op }),
 
   // Network
   getNetworkStatus: () =>
@@ -1478,10 +1495,6 @@ export const api = {
     request<RingInsights>('GET', `/insights/rings/${id}?days=${days}`),
   getLeads: (days: InsightDays = 90) =>
     request<InsightLeads>('GET', `/insights/leads?days=${days}`),
-  // Proven second accounts, a month at a time (two-key proofs).
-  getLeak: () =>
-    request<LeakReport>('GET', '/insights/leak'),
-
   // The account's transaction_log (every balance change, newest first).
   // Powers the Income page. Paginated.
   getLedger: (accountId: string, page = 1, limit = 50) =>

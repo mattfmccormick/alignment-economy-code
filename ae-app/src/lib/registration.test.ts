@@ -131,7 +131,9 @@ describe('registerAccount', () => {
     expect(res.success).toBe(true);
     expect(res.accountId).toBe(accountId);
     expect(posts).toHaveLength(1);
-    expect(Object.keys(posts[0]).sort()).toEqual(['nonce', 'publicKey', 'signature', 'type']);
+    expect(Object.keys(posts[0]).sort()).toEqual(['inviteId', 'inviteSignature', 'nonce', 'publicKey', 'signature', 'type']);
+    // No code given: nothing to prove, and the node says an invite is needed.
+    expect(posts[0].inviteId).toBeNull();
     expect(JSON.stringify(posts[0])).not.toContain(kp.privateKey);
     expect(registrationPowZeroBits('ae-test', kp.publicKey, posts[0].signature as string, posts[0].nonce as number)).toBeGreaterThanOrEqual(8);
     const signed = new TextEncoder().encode(registrationSigningString('ae-test', GENESIS, accountId, 'individual'));

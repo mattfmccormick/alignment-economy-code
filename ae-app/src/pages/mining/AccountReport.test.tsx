@@ -14,7 +14,7 @@ vi.mock('../../lib/keys', () => ({
   loadWallet: () => ({ accountId: MINER, privateKey: 'priv', publicKey: 'pub' }),
 }));
 
-const mockedApi = vi.hoisted(() => ({ getAccountInsights: vi.fn(), getRingInsights: vi.fn(), getContacts: vi.fn() }));
+const mockedApi = vi.hoisted(() => ({ getAccountInsights: vi.fn(), getRingInsights: vi.fn(), getContacts: vi.fn(), getPeopleAccount: vi.fn() }));
 vi.mock('../../lib/api', async (importOriginal) => {
   const real = await importOriginal<typeof import('../../lib/api')>();
   return {
@@ -49,7 +49,30 @@ beforeEach(() => {
     data: accountInsights({ asOf: { ...accountInsights().asOf, days } }),
   }));
   mockApi.getRingInsights.mockResolvedValue({ success: true, data: ring() });
+  mockApi.getPeopleAccount.mockResolvedValue({ success: true, data: lineage() } as never);
 });
+
+const FOUNDER = 'f'.repeat(40);
+const brief = (accountId: string, addedBy: string | null, status: 'ok' | 'waiting' | 'closed' = 'ok') => ({
+  accountId, type: 'individual', createdAt: 1, addedBy, addedAt: 1_767_225_600, status, waitingUntil: null, closedAt: null, closeReason: null,
+});
+function lineage(over: Record<string, unknown> = {}) {
+  return {
+    account: brief(ALICE, BOB),
+    founder: false,
+    waitingReason: null,
+    up: [brief(BOB, FOUNDER), brief(FOUNDER, null)],
+    added: [brief(MINER, ALICE, 'waiting')],
+    history: [{ seq: 1, addedBy: BOB, kind: 'join', at: 1_767_225_600 }],
+    owedDailyPoints: '0',
+    canAct: null,
+    established: null,
+    openCases: [],
+    today: { day: 1, blocks: 0, signed: 0 },
+    tickets: 0,
+    ...over,
+  };
+}
 
 afterEach(() => cleanup());
 
@@ -74,9 +97,10 @@ describe('Account report page', () => {
 
     expect(screen.getByText(ALICE)).toBeTruthy();
     expect(screen.getByText(/Recurring transfers are left out/)).toBeTruthy();
-    expect(screen.getByText('100% human')).toBeTruthy();
+    expect(screen.queryByText(/% human/)).toBeNull();
+    expect(screen.getAllByText('In good standing').length).toBeGreaterThan(0);
     expect(screen.getByRole('link', { name: '← Back to all accounts' }).getAttribute('href')).toBe('/mining/accounts');
-    expect(screen.getByRole('link', { name: 'Compare with another account' }).getAttribute('href')).toBe(`/mining/compare/${ALICE}?days=90`);
+    expect(screen.getByRole('link', { name: 'Flag this account' }).getAttribute('href')).toBe(`/flags/new?target=${ALICE}`);
     expect(screen.getByText('No account sends most of its daily points here.')).toBeTruthy();
     expect(mockApi.getAccountInsights).toHaveBeenCalledWith(ALICE, 90);
   });
@@ -102,7 +126,7 @@ describe('Account report page', () => {
     renderAt(`/mining/accounts/${ALICE}/report?days=180`);
     const feeders = await screen.findByRole('list', { name: 'Feeders' });
     expect(within(feeders).getByText(BOB)).toBeTruthy();
-    expect(within(feeders).getByText(/Sent 97% of its daily points here \(1,400\.00 points\)\. 0% human/)).toBeTruthy();
+    expect(within(feeders).getByText(/Sent 97% of its daily points here \(1,400\.00 points\)\. Opened 3 days ago/)).toBeTruthy();
     expect(mockApi.getRingInsights).toHaveBeenCalledWith(ALICE, 180);
   });
 
@@ -112,5 +136,24 @@ describe('Account report page', () => {
     );
     renderAt(`/mining/accounts/${ALICE}/report`);
     expect(await screen.findByText(`Account not found: ${ALICE}`)).toBeTruthy();
+  });
+
+  it('traces how the account joined, up to a founder, and lists who it added', async () => {
+    renderAt(`/mining/accounts/${ALICE}/report`);
+    const up = (await screen.findByText('How it joined')).closest('section')!;
+    expect(within(up).getByText('Added it')).toBeTruthy();
+    expect(within(up).getByText(BOB)).toBeTruthy();
+    expect(within(up).getByText(/2 steps up · founder/)).toBeTruthy();
+    expect(within(up).getByText(FOUNDER)).toBeTruthy();
+    const added = screen.getByText('Who it added (1)').closest('section')!;
+    expect(within(added).getByText(MINER)).toBeTruthy();
+    expect(within(added).getByText('Paused: waiting to be added again')).toBeTruthy();
+  });
+
+  it('says a founder was added by nobody', async () => {
+    mockApi.getPeopleAccount.mockResolvedValue({ success: true, data: lineage({ founder: true, up: [], added: [] }) } as never);
+    renderAt(`/mining/accounts/${ALICE}/report`);
+    expect(await screen.findByText(/A founder: this account started the network/)).toBeTruthy();
+    expect(screen.getByText('Nobody yet.')).toBeTruthy();
   });
 });

@@ -17,6 +17,7 @@ import type { ValidatorChange } from '../core/consensus/validator-change.js';
 import { tagRoutes } from './routes/tags.js';
 import { standingOrderRoutes, type StandingOrderHost } from './routes/standing-orders.js';
 import { humanRoutes, leakRoute, type HumanHost } from './routes/human.js';
+import { peopleRoutes } from './routes/people.js';
 import { founderRoutes } from './routes/founder.js';
 import { evidenceRoutes, EVIDENCE_OPEN_CORS_PREFIX } from './routes/evidence.js';
 import type { EvidenceHostConfig } from '../verification/evidence-host.js';
@@ -343,6 +344,20 @@ export function createApp(db: DatabaseSync, opts: CreateAppOptions = {}) {
   app.use(express.json());
 
   // Routes
+  // The add chain (docs/add-chain-plan.md) took the place of proof of human,
+  // vouches, verification reviews and the court: their old doors refuse new
+  // work. What they recorded can still be read.
+  const gone: express.RequestHandler = (req, res, next) => {
+    if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return next();
+    res.status(410).json({
+      success: false,
+      error: { code: 'SWITCHED_OFF', message: 'This is switched off: people join by being added, and flags go up the add chain (/api/v1/people).' },
+    });
+  };
+  app.use('/api/v1/human', gone);
+  app.use('/api/v1/verification', gone);
+  app.use('/api/v1/court', gone);
+  app.use(['/api/v1/miners/vouches', '/api/v1/miners/vouch-requests'], gone);
   app.use('/api/v1/accounts', accountRoutes(db, opts.accountBroadcaster));
   app.use(
     '/api/v1/transactions',
@@ -362,6 +377,7 @@ export function createApp(db: DatabaseSync, opts: CreateAppOptions = {}) {
   app.use('/api/v1/miners', minerRoutes(db, opts.vouchOpBroadcaster, opts.minerOpBroadcaster));
   app.use('/api/v1/recurring', recurringRoutes(db));
   app.use('/api/v1/standing-orders', standingOrderRoutes(db, opts.standingOrders));
+  app.use('/api/v1/people', peopleRoutes(db, opts.human));
   app.use('/api/v1/human', humanRoutes(db, opts.human));
   app.get('/api/v1/insights/leak', leakRoute(db));
   app.use('/api/v1/verification', verificationRoutes(db, opts.panelOpBroadcaster, opts.evidenceHost));

@@ -4,11 +4,10 @@ import { MemoryRouter } from 'react-router-dom';
 import Dashboard from './Dashboard';
 import { api, type Account, type MinerStatus } from '../../lib/api';
 
-// The dashboard's tier card has to state the rules the node actually applies
-// (ae-node/src/mining/tiers.ts). Since December 2026 there is no uptime or
-// "online" rule, and Tier 2 needs the miner's own account verified as human, so
-// a miner let in early under the start-up exemption must be told that, not told
-// to keep working for a promotion that will not come.
+// The dashboard has to state the pay the node actually gives on the add chain
+// (ae-node people/node-bonus.ts): the node bonus for a day with 99% of the
+// blocks signed on time, and a drawing ticket for each such day. There are no
+// tiers, reviews or jury votes any more.
 
 const { clearWallet } = vi.hoisted(() => ({ clearWallet: vi.fn() }));
 vi.mock('../../lib/keys', () => ({
@@ -23,12 +22,14 @@ const mockedApi = vi.hoisted(() => ({
     getMinerStatus: vi.fn(),
     getAccount: vi.fn(),
     getNetworkStatus: vi.fn(),
-    getAssignedPanels: vi.fn(),
-    getJuryDuty: vi.fn(),
+    getPeopleAccount: vi.fn(),
+    getPeopleStatus: vi.fn(),
   }));
 vi.mock('../../lib/api', () => ({
   api: mockedApi, strictApi: mockedApi,
 }));
+
+const SETTINGS = { 'people.node_bonus_points': 144, 'people.node_bonus_uptime': 0.99, 'people.ticket_window_days': 30 };
 
 const mockApi = vi.mocked(api);
 
@@ -52,15 +53,15 @@ function account(percentHuman: number): Account {
   } as Account;
 }
 
-function serve(tier: 1 | 2, percentHuman: number) {
+function serve(tier: 1 | 2, percentHuman: number, signed = 100) {
   mockApi.getMinerStatus.mockResolvedValue({ success: true, data: minerStatus(tier) });
   mockApi.getAccount.mockResolvedValue({ success: true, data: account(percentHuman) });
   mockApi.getNetworkStatus.mockResolvedValue({
     success: true,
     data: { participantCount: 3, blockHeight: 10, currentDay: 2, minerCount: 2 } as never,
   });
-  mockApi.getAssignedPanels.mockResolvedValue({ success: true, data: { assignments: [] } } as never);
-  mockApi.getJuryDuty.mockResolvedValue({ success: true, data: [] } as never);
+  mockApi.getPeopleStatus.mockResolvedValue({ success: true, data: { settings: SETTINGS } } as never);
+  mockApi.getPeopleAccount.mockResolvedValue({ success: true, data: { tickets: 7, today: { day: 2, blocks: 100, signed } } } as never);
 }
 
 function renderDashboard() {
@@ -71,45 +72,36 @@ function renderDashboard() {
   );
 }
 
-describe('miner dashboard: tier card', () => {
+describe('miner dashboard: the node bonus', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     sessionStorage.clear();
   });
   afterEach(() => cleanup());
 
-  it('explains the Tier 2 rules without any uptime or online requirement', async () => {
+  it('says what a day on earns, with no tiers, reviews or juries', async () => {
     serve(1, 100);
     renderDashboard();
 
     expect(await screen.findByText('You are an active miner')).toBeTruthy();
-    expect(screen.getByText(/Do the work accurately and show up for jury duty/)).toBeTruthy();
-
-    fireEvent.click(screen.getByRole('button', { name: 'How tiers work' }));
-    const tier2 = screen.getByText(/Verified miners with a track record/);
-    expect(tier2.textContent).toMatch(/accurate reviews/);
-    expect(tier2.textContent).toMatch(/no missed jury duty/);
-    expect(tier2.textContent).toMatch(/checked once a day/);
-    expect(tier2.textContent).not.toMatch(/online|uptime/i);
-    expect(document.body.textContent).not.toMatch(/uptime|online reliably/i);
+    expect(await screen.findByText(/signs 99% or more of the blocks on time, you get 144 earned points and one\s+ticket in the daily drawing/)).toBeTruthy();
+    expect(screen.queryByText(/Tier/)).toBeNull();
+    expect(document.body.textContent).not.toMatch(/jury|Checks to do|People to verify/i);
   });
 
-  it('tells an unverified Tier 1 miner that verification, not more work, is what moves them up', async () => {
-    serve(1, 0);
+  it('shows today\'s blocks signed and the tickets, on track at 99%', async () => {
+    serve(1, 100, 99);
     renderDashboard();
-
-    expect(
-      await screen.findByText(/Your own account has to be verified as human before you can move up to Tier 2/),
-    ).toBeTruthy();
-    expect(screen.queryByText(/Do the work accurately and show up for jury duty/)).toBeNull();
+    expect(await screen.findByText('99 of 100')).toBeTruthy();
+    expect(screen.getByText('On track for the node bonus →')).toBeTruthy();
+    expect(screen.getByText('7')).toBeTruthy();
   });
 
-  it('shows a Tier 2 miner how to stay there', async () => {
-    serve(2, 100);
+  it('says what is missing below 99%', async () => {
+    serve(1, 100, 98);
     renderDashboard();
-
-    expect(await screen.findByText('Tier 2')).toBeTruthy();
-    expect(screen.getByText(/Keep reviews accurate and never miss jury duty to stay here/)).toBeTruthy();
+    expect(await screen.findByText('98 of 100')).toBeTruthy();
+    expect(screen.getByText('Needs 99% for the node bonus →')).toBeTruthy();
   });
 });
 

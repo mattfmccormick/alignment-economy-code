@@ -78,7 +78,7 @@ function freshDb(): DatabaseSync {
 }
 
 function body(reg: AccountRegistration): Record<string, unknown> {
-  return { type: reg.type, publicKey: reg.publicKey, nonce: reg.nonce, signature: reg.signature };
+  return { type: reg.type, publicKey: reg.publicKey, nonce: reg.nonce, signature: reg.signature, inviteId: reg.inviteId, inviteSignature: reg.inviteSignature };
 }
 
 function rowCount(db: DatabaseSync): number {
@@ -93,11 +93,12 @@ describe('POST /accounts queues a registration; a block creates the account', ()
     db.prepare('UPDATE day_cycle_state SET current_day = 7 WHERE id = 1').run();
     const app = createApp(db);
     const reg = testRegistration(db);
+    const before = rowCount(db); // the founder whose invite this uses
 
     const r = await call(app, 'POST', '/api/v1/accounts', body(reg));
     assert.equal(r.status, 202, JSON.stringify(r.data));
     assert.deepEqual(r.data.data, { accountId: reg.accountId, publicKey: reg.publicKey, type: 'individual', pending: true });
-    assert.equal(rowCount(db), 0, 'the API writes no account row');
+    assert.equal(rowCount(db), before, 'the API writes no account row');
 
     const waiting = await call(app, 'GET', `/api/v1/accounts/${reg.accountId}`);
     assert.equal(waiting.status, 404);
@@ -110,7 +111,7 @@ describe('POST /accounts queues a registration; a block creates the account', ()
     assert.equal(got.status, 200);
     assert.equal(got.data.data.publicKey, reg.publicKey);
     assert.equal(got.data.data.joinedDay, 7, 'joinedDay is the chain day when the block applied');
-    assert.equal(got.data.data.percentHuman, 0);
+    assert.equal(got.data.data.percentHuman, 100, 'a person added by someone counts as a person');
   });
 
   it('resubmitting is harmless, before and after the block', async () => {
@@ -226,8 +227,8 @@ describe('gossiped registrations are queued, never written', () => {
 
   it('a valid gossiped registration is queued and creates no row', () => {
     const { db, node: n } = node();
-    const before = rowCount(db);
     const reg = testRegistration(db);
+    const before = rowCount(db);
     n.peerManager.emit('account:received', reg, 'peer-1');
     assert.equal(getAccount(db, reg.accountId), null, 'gossip does not create a row');
     assert.equal(rowCount(db), before);

@@ -23,7 +23,7 @@ import { getNumberParam, getParam } from '../config/params.js';
 import { getAccount } from '../core/account.js';
 import { chainDomain } from '../core/chain-domain.js';
 import { humanRulesActive, DAY_SEC } from './rules.js';
-import { canaryCommitHash, humanOpId, type CanaryCommit, type CanaryReveal } from './operations.js';
+import { canaryCommitHash, humanOpId, type CanaryCommit, type CanaryReveal } from './legacy-operations.js';
 import { closeForGood, courtHoldProblem } from './close.js';
 
 /** A sealed test must be opened within this long. */

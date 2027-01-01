@@ -7,9 +7,9 @@ import type { ContactData } from '../../lib/types';
 import { resetContactsForTest } from '../../lib/contacts';
 
 // The All Accounts page lists every account so miners can spot ones that are
-// not real people and take them to court. These tests pin what each row shows,
-// that sorting and filtering ask the node (which does the work), who gets a
-// Challenge button, and that a failed load says so instead of showing nothing.
+// not real people and flag them. These tests pin what each row shows, that
+// sorting and filtering ask the node (which does the work), who gets a Flag
+// button, and that a failed load says so instead of showing nothing.
 
 vi.mock('../../lib/keys', () => ({
   loadWallet: () => ({ accountId: 'a'.repeat(40), privateKey: 'priv', publicKey: 'pub' }),
@@ -68,7 +68,7 @@ beforeEach(() => {
   mockApi.getContacts.mockImplementation(async () => ({ success: true, data: { contacts: saved } }));
   mockApi.listAccounts.mockImplementation(async (query = {}) =>
     // limit 1 is the count for a filter button; the rest is the list itself.
-    query.limit === 1 ? answer([], query.filter === 'unverified' ? 1 : 4) : answer([me, fake, closed, accused]),
+    query.limit === 1 ? answer([], query.filter === 'miners' ? 1 : 4) : answer([me, fake, closed, accused]),
   );
 });
 
@@ -79,27 +79,28 @@ function renderPage() {
 }
 
 describe('All Accounts page', () => {
-  it('shows every account in full, with its score, roles and a Challenge button only where one can be filed', async () => {
+  it('shows every account in full, with its roles and a Flag button only where one can be sent', async () => {
     renderPage();
     const rows = await screen.findAllByTestId('account-row');
     expect(rows).toHaveLength(4);
-    const [mine, theirs, gone, onTrial] = rows;
+    const [mine, theirs, gone, other] = rows;
 
     // Full IDs, not shortened.
     expect(within(theirs).getByText('b'.repeat(40))).toBeTruthy();
-    expect(within(theirs).getByText('0%')).toBeTruthy();
+    expect(within(theirs).queryByText('0%')).toBeNull(); // no % Human on the add chain
     expect(within(theirs).getByText('754.61')).toBeTruthy();
     expect(within(theirs).getByText('Miner')).toBeTruthy();
     expect(within(mine).getByText('You')).toBeTruthy();
     expect(within(mine).getByText('Computer keeps the record')).toBeTruthy();
-    expect(within(gone).getByText('Closed by the court')).toBeTruthy();
-    expect(within(onTrial).getByText('On trial')).toBeTruthy();
+    expect(within(gone).getByText('Closed')).toBeTruthy();
 
-    // Challenge opens the court form with the account filled in. Not for
-    // yourself, a closed account, or one already on trial.
-    const challenge = within(theirs).getByRole('link', { name: 'Challenge in court' });
-    expect(challenge.getAttribute('href')).toBe(`/mining/court?challenge=${'b'.repeat(40)}`);
-    for (const r of [mine, gone, onTrial]) expect(within(r).queryByRole('link', { name: 'Challenge in court' })).toBeNull();
+    // Flag opens the flag form with the account filled in. Not for yourself or
+    // a closed account.
+    const flag = within(theirs).getByRole('link', { name: 'Flag this account' });
+    expect(flag.getAttribute('href')).toBe(`/flags/new?target=${'b'.repeat(40)}`);
+    expect(within(other).getByRole('link', { name: 'Flag this account' })).toBeTruthy();
+    for (const r of [mine, gone]) expect(within(r).queryByRole('link', { name: 'Flag this account' })).toBeNull();
+    expect(screen.queryByText(/court/i)).toBeNull();
 
     // Every row, yours included, opens the account's report.
     for (const r of rows) {
@@ -108,7 +109,8 @@ describe('All Accounts page', () => {
     }
 
     // Each filter button carries its count.
-    expect(await screen.findByRole('button', { name: /Not verified\s*1/ })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: /Miners\s*1/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Not verified/ })).toBeNull();
     expect(screen.getByText('Showing 4 of 4 accounts')).toBeTruthy();
   });
 
@@ -119,14 +121,14 @@ describe('All Accounts page', () => {
 
     expect(lastList()).toMatchObject({ sort: 'joined', order: 'desc', filter: 'all', page: 1 });
 
-    fireEvent.click(screen.getByRole('button', { name: /% Human/ }));
-    await waitFor(() => expect(lastList()).toMatchObject({ sort: 'human', order: 'asc' }));
+    fireEvent.click(screen.getByRole('button', { name: /Earned/ }));
+    await waitFor(() => expect(lastList()).toMatchObject({ sort: 'earned', order: 'desc' }));
 
-    fireEvent.click(screen.getByRole('button', { name: /% Human/ }));
-    await waitFor(() => expect(lastList()).toMatchObject({ sort: 'human', order: 'desc' }));
+    fireEvent.click(screen.getByRole('button', { name: /Earned/ }));
+    await waitFor(() => expect(lastList()).toMatchObject({ sort: 'earned', order: 'asc' }));
 
-    fireEvent.click(screen.getByRole('button', { name: /Not verified/ }));
-    await waitFor(() => expect(lastList()).toMatchObject({ filter: 'unverified', sort: 'human' }));
+    fireEvent.click(screen.getByRole('button', { name: /Miners/ }));
+    await waitFor(() => expect(lastList()).toMatchObject({ filter: 'miners', sort: 'earned' }));
   });
 
   it('pages with Show more, adding the next page under the first', async () => {

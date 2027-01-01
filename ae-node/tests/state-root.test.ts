@@ -55,14 +55,14 @@ describe('state root', () => {
 
   it('is stable across repeated calls', () => {
     const kp = generateKeyPair();
-    createAccount(a, 'individual', 1, 0, kp.publicKey);
+    createAccount(a, 'individual', 1, 100, kp.publicKey);
     assert.equal(computeStateRoot(a), computeStateRoot(a));
   });
 
   it('two nodes holding identical accounts agree', () => {
     const kps = [generateKeyPair(), generateKeyPair(), generateKeyPair()];
     for (const kp of kps) {
-      const created = createAccount(a, 'individual', 1, 0, kp.publicKey);
+      const created = createAccount(a, 'individual', 1, 100, kp.publicKey);
       insertRegisteredAccount(accountStore(b), {
         id: created.account.id,
         publicKey: created.account.publicKey,
@@ -79,7 +79,7 @@ describe('state root', () => {
     // the digest depended on insertion order, honest nodes would disagree
     // constantly and the check would be worse than useless.
     const kps = [generateKeyPair(), generateKeyPair(), generateKeyPair()];
-    const made = kps.map((kp) => createAccount(a, 'individual', 1, 0, kp.publicKey).account);
+    const made = kps.map((kp) => createAccount(a, 'individual', 1, 100, kp.publicKey).account);
 
     for (const acct of [...made].reverse()) {
       insertRegisteredAccount(accountStore(b), {
@@ -98,7 +98,7 @@ describe('state root', () => {
     // registrations (the block's timestamp), so honest nodes always agree on
     // createdAt and a difference is real drift.
     const kp = generateKeyPair();
-    const created = createAccount(a, 'individual', 1, 0, kp.publicKey);
+    const created = createAccount(a, 'individual', 1, 100, kp.publicKey);
     insertRegisteredAccount(accountStore(b), {
       id: created.account.id,
       publicKey: created.account.publicKey,
@@ -113,7 +113,7 @@ describe('state root', () => {
 
   it('catches a balance disagreement', () => {
     const kp = generateKeyPair();
-    const { id, createdAt } = createAccount(a, 'individual', 1, 0, kp.publicKey).account;
+    const { id, createdAt } = createAccount(a, 'individual', 1, 100, kp.publicKey).account;
     insertRegisteredAccount(accountStore(b), {
       id,
       publicKey: kp.publicKey,
@@ -133,7 +133,7 @@ describe('state root', () => {
     // the protocol. It is exactly what dev-bump-ph.mjs creates when run on one
     // node of a network and not the others.
     const kp = generateKeyPair();
-    const { id, createdAt } = createAccount(a, 'individual', 1, 0, kp.publicKey).account;
+    const { id, createdAt } = createAccount(a, 'individual', 1, 100, kp.publicKey).account;
     insertRegisteredAccount(accountStore(b), {
       id,
       publicKey: kp.publicKey,
@@ -143,7 +143,7 @@ describe('state root', () => {
     });
     assert.equal(computeStateRoot(a), computeStateRoot(b));
 
-    updatePercentHuman(a, id, 100);
+    updatePercentHuman(a, id, 40);
 
     assert.notEqual(
       computeStateRoot(a),
@@ -154,13 +154,13 @@ describe('state root', () => {
 
   it('catches an account that exists on only one node', () => {
     const kp = generateKeyPair();
-    createAccount(a, 'individual', 1, 0, kp.publicKey);
+    createAccount(a, 'individual', 1, 100, kp.publicKey);
     assert.notEqual(computeStateRoot(a), computeStateRoot(b));
   });
 
   it('reconverges once the missing account is replicated', () => {
     const kp = generateKeyPair();
-    const created = createAccount(a, 'individual', 1, 0, kp.publicKey);
+    const created = createAccount(a, 'individual', 1, 100, kp.publicKey);
     assert.notEqual(computeStateRoot(a), computeStateRoot(b));
 
     insertRegisteredAccount(accountStore(b), {
@@ -178,7 +178,7 @@ describe('state root', () => {
     // Number would collapse distinct large values onto the same digest, which
     // would hide divergence in exactly the accounts where it matters most.
     const kp = generateKeyPair();
-    const id = createAccount(a, 'individual', 1, 0, kp.publicKey).account.id;
+    const id = createAccount(a, 'individual', 1, 100, kp.publicKey).account.id;
     const kpB = kp;
     const idB = createAccount(b, 'individual', 1, 0, kpB.publicKey).account.id;
     assert.equal(id, idB);

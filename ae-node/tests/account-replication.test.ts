@@ -29,7 +29,7 @@ import { replayTransaction, calculateFee, deriveTxId } from '../src/core/transac
 import { generateKeyPair, deriveAccountId, signTransactionPayload } from '../src/core/crypto.js';
 import { runTransaction } from '../src/db/connection.js';
 import { applyBlockAccountRegistrations } from '../src/core/consensus/apply-operations.js';
-import { lowerRegistrationPow, testRegistration } from './helpers/registration.js';
+import { lowerRegistrationPow, testRegistration, testInviteCode } from './helpers/registration.js';
 
 const T0 = 1786890000;
 
@@ -102,7 +102,9 @@ describe('account rows come only from applied registrations', () => {
       ...({ percentHuman: 100, earnedBalance: '999999999999' } as object),
     });
     const acct = getAccount(nodeB, id)!;
-    assert.equal(acct.percentHuman, 0);
+    // A person counts as a person from the start (being added is the proof,
+    // docs/add-chain-plan.md); the smuggled fields change nothing.
+    assert.equal(acct.percentHuman, 100);
     assert.equal(acct.earnedBalance, 0n);
     assert.equal(acct.activeBalance, 0n);
   });
@@ -111,7 +113,10 @@ describe('account rows come only from applied registrations', () => {
   it('a node that applied the registration block can apply a payment that uses the account', () => {
     const senderKp = generateKeyPair();
     const recipientKp = generateKeyPair();
-    const regs = [testRegistration(nodeA, senderKp), testRegistration(nodeA, recipientKp)];
+    const regs = [
+      testRegistration(nodeA, senderKp, { inviteCode: testInviteCode([nodeA, nodeB]) }),
+      testRegistration(nodeA, recipientKp, { inviteCode: testInviteCode([nodeA, nodeB]) }),
+    ];
     const [senderId, recipientId] = regs.map((r) => r.accountId);
 
     const amount = 12_00000000n;

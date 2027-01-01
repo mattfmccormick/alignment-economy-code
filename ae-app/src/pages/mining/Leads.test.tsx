@@ -6,14 +6,15 @@ import { api, type InsightLeads } from '../../lib/api';
 import { resetContactsForTest } from '../../lib/contacts';
 import { ALICE, BOB, MINER, accountInsights } from '../../lib/insights.fixtures';
 
-// The Leads page: what a lead is (and is not) in plain words, then the pairs
-// and rings, each with every signal it tripped and its number.
+// The Leads page: what a lead is (and is not) in plain words, then accounts
+// adding people fast, then the pairs and rings, each with every signal it
+// tripped and its number.
 
 vi.mock('../../lib/keys', () => ({
   loadWallet: () => ({ accountId: MINER, privateKey: 'priv', publicKey: 'pub' }),
 }));
 
-const mockedApi = vi.hoisted(() => ({ getLeads: vi.fn(), getContacts: vi.fn() }));
+const mockedApi = vi.hoisted(() => ({ getLeads: vi.fn(), getContacts: vi.fn(), getPeopleLeads: vi.fn() }));
 vi.mock('../../lib/api', async (importOriginal) => {
   const real = await importOriginal<typeof import('../../lib/api')>();
   return { errorText: real.errorText, ApiError: real.ApiError, api: mockedApi, strictApi: mockedApi };
@@ -49,6 +50,7 @@ beforeEach(() => {
   resetContactsForTest();
   mockApi.getContacts.mockResolvedValue({ success: true, data: { contacts: [] } });
   mockApi.getLeads.mockResolvedValue({ success: true, data: leads() });
+  mockApi.getPeopleLeads.mockResolvedValue({ success: true, data: { over: 3, leads: [{ accountId: CARE, adds: 5 }] } } as never);
 });
 
 afterEach(() => cleanup());
@@ -66,7 +68,7 @@ describe('Leads page', () => {
     await screen.findAllByTestId('pair-lead');
   });
 
-  it('lists each pair in full with every signal as a sentence, seen apart, and a way to compare', async () => {
+  it('lists each pair in full with every signal as a sentence, seen apart, and a way to flag', async () => {
     renderPage();
     const [pair] = await screen.findAllByTestId('pair-lead');
     expect(within(pair).getByText(ALICE)).toBeTruthy();
@@ -75,7 +77,7 @@ describe('Leads page', () => {
     expect(within(pair).getByText('Money went between them 1 time')).toBeTruthy();
     expect(within(pair).getByText('Sent within a minute of each other 4 times, about 1 expected')).toBeTruthy();
     expect(within(pair).getByText(/But seen apart 1 time/)).toBeTruthy();
-    expect(within(pair).getByRole('link', { name: 'Compare them' }).getAttribute('href')).toBe(`/mining/compare/${ALICE}/${BOB}?days=90`);
+    expect(within(pair).getByRole('link', { name: 'Flag the second account' }).getAttribute('href')).toBe(`/flags/new?target=${BOB}`);
 
     const [ring] = screen.getAllByTestId('ring-lead');
     expect(within(ring).getByText(CARE)).toBeTruthy();
@@ -108,5 +110,19 @@ describe('Leads page', () => {
     fireEvent.click(screen.getByRole('button', { name: '180 days' }));
     await waitFor(() => expect(mockApi.getLeads).toHaveBeenLastCalledWith(180));
     expect(await screen.findByText('No account gets most of the daily points of 5 or more others in the last 180 days.')).toBeTruthy();
+  });
+
+  it('lists accounts adding people fast, as a reason to look and no more', async () => {
+    renderPage();
+    const [fast] = await screen.findAllByTestId('fast-adder');
+    expect(within(fast).getByText(CARE)).toBeTruthy();
+    expect(within(fast).getByText('Added 5 people in the last 30 days.')).toBeTruthy();
+    expect(within(fast).getByRole('link', { name: 'See who they added' }).getAttribute('href')).toBe(`/mining/accounts/${CARE}/report?days=90`);
+  });
+
+  it('says so when nobody is adding people fast', async () => {
+    mockApi.getPeopleLeads.mockResolvedValue({ success: true, data: { over: 3, leads: [] } } as never);
+    renderPage();
+    expect(await screen.findByText('No account added more than 3 people in the last 30 days.')).toBeTruthy();
   });
 });

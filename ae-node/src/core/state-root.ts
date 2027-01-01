@@ -51,6 +51,7 @@ import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { COURT_CONSENSUS_TABLES } from '../court/tables.js';
 import { HUMAN_CONSENSUS_TABLES } from '../human/tables.js';
+import { PEOPLE_CONSENSUS_TABLES } from '../people/tables.js';
 
 /** Digest format tag. Part of every table digest and of the root. */
 export const STATE_ROOT_VERSION = 'ae.stateRoot.v4';
@@ -296,6 +297,10 @@ export const STATE_TABLES: readonly StateTableSpec[] = [
   // flags, meetings, test cases, findings, fades and two-key proofs. Every one
   // counts once used, so a running network takes them along.
   ...HUMAN_CONSENSUS_TABLES,
+  // The add chain (schema v39, people/tables.ts): who added whom, invites,
+  // flags going up the chain, penalties, bounties, pots, the node bonus and
+  // the daily drawing.
+  ...PEOPLE_CONSENSUS_TABLES,
 ];
 
 /** Every other table in the schema, with the reason it is not consensus state. */

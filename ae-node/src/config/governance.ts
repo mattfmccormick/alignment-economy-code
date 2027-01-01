@@ -57,6 +57,9 @@ export interface ParamSpec {
 /** Settings that start with the proof-of-human rules. Their keys need no row in an older genesis file. */
 export const HUMAN_SINCE = '2026-12-23.1';
 
+/** Settings that start with the add chain (docs/add-chain-plan.md). */
+export const PEOPLE_SINCE = '2027-01-01.1';
+
 export const PARAM_GOVERNANCE: Record<string, ParamSpec> = {
 
   // ── Verification Evidence Weights (Open: miner judgment) ──────────
@@ -167,6 +170,23 @@ export const PARAM_GOVERNANCE: Record<string, ParamSpec> = {
   'flag.pair_clear_days':                  { class: 'open', low: 90, high: 365, genesisLow: 1, integer: true, since: HUMAN_SINCE, description: 'Days a pair found to be two people cannot be flagged as one again' },
   'decay.hold_days':                       { class: 'open', low: 180, high: 365, genesisLow: 1, integer: true, since: HUMAN_SINCE, description: 'Days a percent-human score holds before it starts to fade' },
   'leak.bounty_min_days':                  { class: 'open', low: 30, high: 180, genesisLow: 1, integer: true, since: HUMAN_SINCE, description: 'Days a second account must have passed before a two-key proof earns a finder share' },
+
+  // ── The add chain (docs/add-chain-plan.md) ──
+  // Day lengths may start at a few seconds in a test genesis; a live change keeps whole days.
+
+  'people.finder_share':                   { class: 'bounded', low: 0, high: 0.50, since: PEOPLE_SINCE, description: 'Share of each block\'s fees for the finder pot (the rest goes to the miner pot)' },
+  'people.drawing_share':                  { class: 'bounded', low: 0, high: 1, since: PEOPLE_SINCE, description: 'Share of the miner pot for the daily drawing winner (the rest is split evenly)' },
+  'people.penalty_per_day':                { class: 'open', low: 0, high: 1440, integer: true, since: PEOPLE_SINCE, description: 'Daily points an adder loses per day a fake it added was active' },
+  'people.self_report_discount':           { class: 'bounded', low: 0, high: 1, since: PEOPLE_SINCE, description: 'Share of the penalty taken off when the adder flagged the fake itself' },
+  'people.bounty_points':                  { class: 'open', low: 0, high: 14400, integer: true, since: PEOPLE_SINCE, description: 'Flat bounty for finding a fake, never more than the penalty' },
+  'people.established_days':               { class: 'open', low: 1, high: 365, genesisLow: 0, since: PEOPLE_SINCE, description: 'Days old an account must be to decide a case or add back a paused account' },
+  'people.readd_window_days':              { class: 'open', low: 30, high: 365, genesisLow: 0.0001, since: PEOPLE_SINCE, description: 'Days a paused account has to be added again before it closes' },
+  'people.step_days':                      { class: 'open', low: 1, high: 30, genesisLow: 0.0001, since: PEOPLE_SINCE, description: 'Days each account up the chain has to decide a case' },
+  'people.node_bonus_points':              { class: 'open', low: 0, high: 1440, since: PEOPLE_SINCE, description: 'Earned points a day for a computer that kept the record' },
+  'people.node_bonus_uptime':              { class: 'bounded', low: 0.5, high: 1, since: PEOPLE_SINCE, description: 'Share of the day\'s blocks a computer must sign on time for the node bonus' },
+  'people.ticket_window_days':             { class: 'open', low: 1, high: 90, integer: true, since: PEOPLE_SINCE, description: 'Days a node-bonus day counts as a drawing ticket' },
+  'people.invite_days':                    { class: 'open', low: 1, high: 30, genesisLow: 0.0001, since: PEOPLE_SINCE, description: 'Days an invite stays good' },
+  'people.fast_adder_count':               { class: 'open', low: 1, high: 100, integer: true, since: PEOPLE_SINCE, description: 'Adds in 30 days that put an account on the leads list' },
 };
 
 /** Every registered param key, sorted. */

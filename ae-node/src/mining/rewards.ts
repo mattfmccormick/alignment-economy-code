@@ -13,6 +13,7 @@ import { seatsOnDuty } from '../core/consensus/seats.js';
 import type { FeeDistribution } from './types.js';
 import { humanRulesSince } from '../human/rules.js';
 import { lotteryWinnerByTickets, payFinders } from '../human/rewards.js';
+import { fillPots, payBounties } from '../people/pots.js';
 
 const SHARE_SCALE = 10000n;
 
@@ -252,24 +253,12 @@ export function commitBlockSideEffects(
   const pool = getFeePool(db);
   if (pool.currentBalance === 0n) return;
 
-  const paid = distributeFeesPublicLottery(db, blockNumber, blockHash, pool.currentBalance, blockTimestampSec);
-
-  // Draw the pool down by exactly what was paid, and only if a payout happened.
-  //
-  // The decrement belongs here rather than inside distributeFeesPublicLottery:
-  // that function is a pure "pay these miners this amount" and is called
-  // directly by tests with amounts no pool backs. Putting the decrement inside
-  // it made those calls throw on the balance check.
-  //
-  // It also has to be conditional. distributeFeesPublicLottery returns null
-  // when there is no one to pay (no active miners) or when this block was
-  // already distributed — in both cases nothing left any account, so
-  // decrementing would destroy the fees a second time, which is the exact bug
-  // being fixed.
-  //
-  // Without the decrement the pool would re-pay the same fees on every
-  // subsequent block, turning a stranded-money bug into a money-printing one.
-  if (paid !== null) {
-    distributeFromFeePool(db, pool.currentBalance);
-  }
+  // The add chain (docs/add-chain-plan.md): the whole undistributed pool goes
+  // into the finder pot and the miner pot (people/pots.ts), and waiting
+  // bounties take what the finder pot now holds. The miner pot is paid once a
+  // day, by the drawing (people/node-bonus.ts). The per-block Tier 1 / Tier 2
+  // split above (distributeFeesPublicLottery) no longer runs on a chain.
+  fillPots(db, pool.currentBalance);
+  distributeFromFeePool(db, pool.currentBalance);
+  payBounties(db, blockTimestampSec);
 }

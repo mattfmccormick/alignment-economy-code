@@ -587,7 +587,7 @@ export function Send() {
               </div>
               <div className="flex-1 min-w-0">
                 <p className="text-xs text-white font-mono break-all">{acc.id}</p>
-                <p className="text-xs text-gray-500">{acc.percent_human ?? 0}% human</p>
+                <p className="text-xs text-gray-500">{acc.type === 'individual' ? 'Person' : 'Business'}</p>
               </div>
               <span className="text-xs text-teal">Select</span>
             </button>

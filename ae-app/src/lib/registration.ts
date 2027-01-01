@@ -13,6 +13,11 @@
 //      So nobody can register someone else's key first, and a registration
 //      made for one chain does not work on another.
 //
+//   Plus the invite (lib/people.ts): the person adding this account gave an
+//   invite code; the code's key signs this account id and type on this chain,
+//   and the registration carries inviteId and inviteSignature. No invite, no
+//   account.
+//
 //   2. Proof of work over that signature: sha256 over
 //        "ae-account-pow-v2\n<networkId>\n<publicKey>\n<sigHash>\n<nonce>"
 //      (sigHash = sha256 of the signature's bytes, as hex) must start with
@@ -27,6 +32,7 @@
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, deriveAccountId, hexToBytes } from './crypto';
+import { inviteIdOfCode, signInviteUse } from './people';
 
 export const REGISTRATION_SIGNATURE_PREFIX = 'ae-account-register-v2';
 export const REGISTRATION_POW_PREFIX = 'ae-account-pow-v2';
@@ -41,6 +47,9 @@ export interface AccountRegistration {
   type: AccountType;
   nonce: number;
   signature: string;
+  /** The invite this account joins by (lib/people.ts), and the code key's signature over it. */
+  inviteId: string | null;
+  inviteSignature: string | null;
 }
 
 export interface PowProgress {
@@ -137,6 +146,8 @@ export async function buildAccountRegistration(args: {
   publicKey: string;
   privateKey: string;
   type?: AccountType;
+  /** The invite code of the person adding this account. */
+  inviteCode?: string;
   powBits: number;
   onProgress?: (p: PowProgress) => void;
   signal?: AbortSignal;
@@ -150,7 +161,11 @@ export async function buildAccountRegistration(args: {
     onProgress: args.onProgress,
     signal: args.signal,
   });
-  return { accountId, publicKey, type, nonce, signature };
+  const domain = { networkId: args.networkId, genesisHash: args.genesisHash };
+  const invite = args.inviteCode
+    ? { inviteId: inviteIdOfCode(args.inviteCode), inviteSignature: signInviteUse(args.inviteCode, domain, accountId, type) }
+    : { inviteId: null, inviteSignature: null };
+  return { accountId, publicKey, type, nonce, signature, ...invite };
 }
 
 /** Where creating an account is up to, for the progress line on screen. */

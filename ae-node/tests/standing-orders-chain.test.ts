@@ -178,34 +178,11 @@ describe('a network that was running before standing orders existed', () => {
     db.close();
   });
 
-  it('carries its database on, history and all; one from before that is still refused', () => {
+  it('a database from before standing orders is refused (it is from before the add chain too)', () => {
     const db = openStateChainNode(net.spec);
     applySyncedBlock(db, nextStateChainBlock(db, T0 + 10, {}, null), new SqliteValidatorSet(db));
-    const root = computeStateRoot(db);
-    // Back to how the older version left it.
-    for (const t of ['standing_orders', 'standing_payments', 'pending_standing_operations']) db.exec(`DROP TABLE ${t}`);
-    const { sql } = db.prepare("SELECT sql FROM sqlite_master WHERE name = 'blocks'").get() as { sql: string };
-    const before = sql.replace(/,\s*(--[^\n]*\n\s*)*standing_operations TEXT/, '');
-    assert.notEqual(before, sql);
-    db.exec(before.replace('blocks', 'blocks_before'));
-    const columns = (db.prepare('PRAGMA table_info(blocks_before)').all() as Array<{ name: string }>).map((c) => c.name).join(', ');
-    db.exec(`INSERT INTO blocks_before SELECT ${columns} FROM blocks; DROP TABLE blocks; ALTER TABLE blocks_before RENAME TO blocks`);
     db.exec('UPDATE schema_version SET version = 35');
-    db.exec("UPDATE chain_meta SET value = '2026-12-14.1' WHERE key = 'chain_rules'");
-    assert.equal(computeStateRoot(db), root, 'readable as it is');
-
-    initializeSchema(db);
-    bindNetworkId(db, 'ae-test-standing');
-    assert.equal(computeStateRoot(db), root);
-    const rules = () => (db.prepare("SELECT value FROM chain_meta WHERE key = 'chain_rules'").get() as { value: string }).value;
-    assert.equal(rules(), CHAIN_RULES_VERSION);
-    const cert = certificateFromAll(net.keystores, 1, getLatestBlock(db)!.hash, T0 + 10);
-    applySyncedBlock(db, nextStateChainBlock(db, T0 + 20, { standingOperations: [order(db, payer, net.alice.id, T0 + 15)] }, cert), new SqliteValidatorSet(db));
-    assert.equal(standingOrdersOf(db, payer.id).length, 1);
-
-    db.exec("UPDATE chain_meta SET value = '2026-12-12.1' WHERE key = 'chain_rules'");
-    assert.throws(() => bindNetworkId(db, 'ae-test-standing'));
-    assert.equal(rules(), '2026-12-12.1');
+    assert.throws(() => initializeSchema(db), /before the add chain/);
     db.close();
   });
 

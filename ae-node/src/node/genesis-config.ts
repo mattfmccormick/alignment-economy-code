@@ -27,6 +27,7 @@
 //   - Idempotent on a fresh DB. Re-running on a DB that already has a
 //     genesis block is a no-op (schema-init guards prevent double-insert).
 
+import { insertFounder } from '../people/tables.js';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -585,6 +586,8 @@ function applyAccountGenesis(db: DatabaseSync, spec: GenesisSpec, genesis: Block
       createdAt: spec.genesisTimestamp,
     });
     aStore.updateBalance(id, 'earned_balance', BigInt(a.earnedBalance));
+    // The founders are the top of the add chain: nobody added them.
+    insertFounder(db, id, spec.genesisTimestamp);
   }
 
   // 3. The founders' computers. atHeight 0: the genesis block seats them, so

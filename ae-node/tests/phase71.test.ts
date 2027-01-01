@@ -91,68 +91,14 @@ describe('Phase 71: auth-hardening regression', () => {
   beforeEach(() => resetRateLimits());
 
   describe('POST /miners/vouches', () => {
-    it('rejects unsigned body with 401 AUTH_MISSING', async () => {
+    it('is switched off: vouches gave way to the add chain (410)', async () => {
       const db = freshDb();
       const voucher = makeAccount(db);
-      const vouchee = makeAccount(db);
       const app = createApp(db);
-      const r = await request(app, 'POST', '/api/v1/miners/vouches', {
-        voucherId: voucher.accountId,
-        vouchedId: vouchee.accountId,
-        stakePercent: 10,
-      });
-      assert.equal(r.status, 401);
-      assert.equal(r.data?.error?.code, 'AUTH_MISSING');
+      const r = await request(app, 'POST', '/api/v1/miners/vouches', { voucherId: voucher.accountId });
       db.close();
-    });
-
-    it('rejects a forged signature (signed by a different keypair) with 401', async () => {
-      const db = freshDb();
-      const voucher = makeAccount(db);
-      const vouchee = makeAccount(db);
-      const attacker = generateKeyPair(); // not the voucher's key
-      const ts = Math.floor(Date.now() / 1000);
-      const payload = { vouchedId: vouchee.accountId, stakePercent: 10 };
-      const app = createApp(db);
-      const r = await request(app, 'POST', '/api/v1/miners/vouches', signedBody('POST', '/api/v1/miners/vouches', voucher.accountId, attacker.privateKey, payload, { timestamp: ts }));
-      assert.equal(r.status, 401);
-      assert.equal(r.data?.error?.code, 'AUTH_INVALID');
-      db.close();
-    });
-
-    it('rejects an op whose voucherId disagrees with the signed account (403)', async () => {
-      const db = freshDb();
-      const voucher = makeAccount(db);
-      const vouchee = makeAccount(db);
-      const someoneElse = makeAccount(db);
-      const ts = Math.floor(Date.now() / 1000);
-      const op = signVouchCreate({ domain: chainDomain(db),
-        voucherId: someoneElse.accountId,
-        vouchedId: vouchee.accountId,
-        stakePercent: 10,
-        timestamp: ts,
-        voucherPrivateKey: voucher.privateKey,
-      });
-      const payload = { op };
-      const app = createApp(db);
-      const r = await request(app, 'POST', '/api/v1/miners/vouches', signedBody('POST', '/api/v1/miners/vouches', voucher.accountId, voucher.privateKey, payload, { timestamp: ts }));
-      assert.equal(r.status, 403);
-      assert.equal(r.data?.error?.code, 'VOUCHER_MISMATCH');
-      db.close();
-    });
-
-    it('passes auth on a correctly-signed envelope (then fails on insufficient balance, NOT on auth)', async () => {
-      const db = freshDb();
-      const voucher = makeAccount(db); // 0 earned balance
-      const vouchee = makeAccount(db);
-      const ts = Math.floor(Date.now() / 1000);
-      const payload = { vouchedId: vouchee.accountId, stakePercent: 10 };
-      const app = createApp(db);
-      const r = await request(app, 'POST', '/api/v1/miners/vouches', signedBody('POST', '/api/v1/miners/vouches', voucher.accountId, voucher.privateKey, payload, { timestamp: ts }));
-      // Auth passed. The protocol then rejected because earned=0.
-      assert.notEqual(r.status, 401, `auth rejected unexpectedly: ${JSON.stringify(r.data)}`);
-      assert.notEqual(r.status, 403, `403 unexpected: ${JSON.stringify(r.data)}`);
-      db.close();
+      assert.equal(r.status, 410);
+      assert.equal(r.data.error.code, 'SWITCHED_OFF');
     });
   });
 

@@ -82,7 +82,7 @@ describe('Phase 7: API Layer', () => {
     const kp = generateKeyPair();
     const reg = testRegistration(db, kp);
     const { status, data } = await request(app, 'POST', '/api/v1/accounts', {
-      type: 'individual', publicKey: kp.publicKey, nonce: reg.nonce, signature: reg.signature,
+      type: 'individual', publicKey: kp.publicKey, nonce: reg.nonce, signature: reg.signature, inviteId: reg.inviteId, inviteSignature: reg.inviteSignature,
     });
     assert.equal(status, 202);
     assert.equal(data.success, true);

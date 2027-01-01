@@ -17,10 +17,9 @@ import { cycleStateStore } from './stores/SqliteCycleStateStore.js';
 import { isLocalDatabaseFailure, runTransaction } from '../db/connection.js';
 import { rebalanceVouchLocks, rebaseVouchStakes } from '../verification/vouching.js';
 import { rebaseCourtStakes } from '../court/stakes.js';
-import { rebaseFlagDeposits } from '../human/flags.js';
-import { runScoreFade } from '../human/fade.js';
-import { expireOverdueAssignments } from '../mining/fifo-queue.js';
-import { runMinerTierEvaluation } from '../mining/tiers.js';
+import { owedOf, rebaseCaseDeposits, setOwed } from '../people/cases.js';
+import { releaseBounties } from '../people/pots.js';
+import { endOfDayPay } from '../people/node-bonus.js';
 import { finalizeSupportiveTags } from '../tagging/supportive.js';
 import { finalizeAmbientTags } from '../tagging/ambient.js';
 import { runStandingOrders } from './standing-order.js';
@@ -222,12 +221,28 @@ export function mintDaily(db: DatabaseSync, nowSec: number = Math.floor(Date.now
   // better than forking. The policy is worth keeping, but only once miner
   // status is itself chain-replicated (the proper fix); until then the daily
   // mint must not read node-local state.
+  //
+  // The add chain (docs/add-chain-plan.md): a paused account (waiting for
+  // someone to add it again) gets nothing, and an adder that owes daily points
+  // for a fake it added gets that much less of its 1,440 until it is paid.
+  const paused = new Set(
+    (db.prepare("SELECT account_id FROM adds WHERE status = 'waiting'").all() as Array<{ account_id: string }>).map((r) => r.account_id),
+  );
   runTransaction(db, () => {
     for (const acct of eligible) {
       if (alreadyMinted.has(acct.id)) continue; // resumed: skip, already credited
+      if (paused.has(acct.id)) continue;
 
-      updateBalance(db, acct.id, 'active_balance', DAILY_ACTIVE_POINTS);
-      recordLog(db, acct.id, 'mint', 'active', DAILY_ACTIVE_POINTS, 0n, DAILY_ACTIVE_POINTS, refId, now);
+      const owed = owedOf(db, acct.id);
+      const kept = owed < DAILY_ACTIVE_POINTS ? owed : DAILY_ACTIVE_POINTS;
+      if (kept > 0n) {
+        setOwed(db, acct.id, owed - kept);
+        // What it just paid backs that much of the bounties for its fakes.
+        releaseBounties(db, acct.id, kept);
+      }
+      const daily = DAILY_ACTIVE_POINTS - kept;
+      updateBalance(db, acct.id, 'active_balance', daily);
+      recordLog(db, acct.id, 'mint', 'active', daily, 0n, daily, refId, now);
 
       updateBalance(db, acct.id, 'supportive_balance', DAILY_SUPPORTIVE_POINTS);
       recordLog(db, acct.id, 'mint', 'supportive', DAILY_SUPPORTIVE_POINTS, 0n, DAILY_SUPPORTIVE_POINTS, refId, now);
@@ -375,7 +390,7 @@ export function rebase(db: DatabaseSync, nowSec: number = Math.floor(Date.now() 
       // Vouch stakes sit in locked_balance too; same reason, same gate.
       rebaseVouchStakes(db, targetTotal, preRebaseTotal);
       // So do flag deposits (human/flags.ts). None before the proof-of-human rules.
-      rebaseFlagDeposits(db, targetTotal, preRebaseTotal);
+      rebaseCaseDeposits(db, targetTotal, preRebaseTotal);
     }
 
     // Dust pass. Conservation requires sum == targetTotal. Distribute any
@@ -466,21 +481,11 @@ export function runExpireAndRebase(db: DatabaseSync, blockTimestampSec?: number,
   // day boundary during catch-up sync must expire exactly what the live nodes
   // expired. The wall clock is only the fallback for the legacy timer path.
   const nowSec = blockTimestampSec ?? Math.floor(Date.now() / 1000);
-  // Verification panels: mining.verification_deadline_hours was
-  // stamped on every assignment and never read, so one miner who ignored their
-  // queue held an applicant at their existing percentHuman indefinitely â€” zero
-  // for a new joiner, which means every spend burns.
-  expireOverdueAssignments(db, nowSec);
-  // Scores past their hold fade (human/fade.ts), before tiers read them. Does
-  // nothing before the proof-of-human rules apply.
-  // `height` is the block's (only the chain path passes one; the fade does
-  // nothing without the proof-of-human rules, which only a chain applies).
-  if (height !== undefined) runScoreFade(db, nowSec, height);
-  // Re-evaluate miner tiers. Tier decides the fee split, so it is consensus
-  // state: evaluated here, at the block that crosses the boundary, from chain
-  // state and the block's timestamp only, so every node (and a node replaying
-  // this boundary days later) reaches the same tiers. See mining/tiers.ts.
-  runMinerTierEvaluation(db, nowSec);
+  // The add chain (people/node-bonus.ts): the day's node bonus, then the
+  // drawing from the miner pot, both before the rebase so what they pay is
+  // rebased like all Earned points. Reviews, score fades and miner tiers are
+  // gone with % human (docs/add-chain-plan.md).
+  endOfDayPay(db, getCycleState(db).currentDay, nowSec, height ?? 0);
   // "Whatever is left at the end of the day" goes out before it would expire,
   // and arrives before the rebase.
   runStandingOrders(db, 'end', boundarySec ?? nowSec, nowSec);

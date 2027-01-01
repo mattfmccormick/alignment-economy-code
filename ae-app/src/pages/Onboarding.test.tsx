@@ -20,6 +20,7 @@ vi.mock('../lib/api', () => ({
     generateGenesis: vi.fn(),
     createAccount: vi.fn(),
     registerAccount: vi.fn(),
+    getInvite: vi.fn(),
   },
 }));
 
@@ -202,10 +203,32 @@ describe('Onboarding: founder ceremony keeps every private key at home', () => {
   });
 });
 
+// A good invite: open, not run out, and its maker can add people.
+const CODE = '7K3M9QXR2HTV8WNB4CDF';
+const INVITER = '9'.repeat(40);
+function inviteAnswer(status: 'open' | 'used' = 'open') {
+  return {
+    success: true,
+    data: {
+      invite: { id: 'i', inviteKey: 'k', inviterId: INVITER, createdAt: 1, expiresAt: 4_000_000_000, status, usedBy: null, usedAt: null },
+      inviterCanAdd: null,
+    },
+  } as never;
+}
+
+/** Pick who the account is for, then type a good invite code and create it. */
+async function createAs(who: 'Me, a person' | 'A business or group') {
+  fireEvent.click(await screen.findByText(who));
+  fireEvent.change(await screen.findByLabelText('Invite code'), { target: { value: CODE } });
+  await screen.findByText(/Good code/);
+  fireEvent.click(screen.getByRole('button', { name: 'Create Account' }));
+}
+
 describe('Onboarding: a new account waits for the network', () => {
   beforeEach(() => {
     localStorage.clear();
     vi.mocked(api.registerAccount).mockReset();
+    vi.mocked(api.getInvite).mockReset().mockResolvedValue(inviteAnswer());
   });
 
   afterEach(() => {
@@ -220,12 +243,13 @@ describe('Onboarding: a new account waits for the network', () => {
     });
     renderSetup();
     fireEvent.click(screen.getByText('Solo'));
-    fireEvent.click(await screen.findByText('Me, a person'));
+    await createAs('Me, a person');
 
     await screen.findByText(/Setting up your account \(50% done\)/);
     const args = vi.mocked(api.registerAccount).mock.calls[0][0];
     expect(args.publicKey).toMatch(/^[0-9a-f]{3904}$/);
     expect(args.type).toBe('individual');
+    expect(args.inviteCode).toBe(CODE);
     finish({ success: true, accountId: deriveAccountId(args.publicKey), account: {} as never });
 
     await screen.findByText('Before you see your phrase');
@@ -241,10 +265,10 @@ describe('Onboarding: a new account waits for the network', () => {
     });
     renderSetup();
     fireEvent.click(screen.getByText('Solo'));
-    fireEvent.click(await screen.findByText('Me, a person'));
+    await createAs('Me, a person');
     await screen.findByText('The Alignment Economy network has not added your account yet.');
 
-    fireEvent.click(screen.getByText('Me, a person'));
+    fireEvent.click(screen.getByRole('button', { name: 'Create Account' }));
     await vi.waitFor(() => expect(api.registerAccount).toHaveBeenCalledTimes(2));
     const [first, second] = vi.mocked(api.registerAccount).mock.calls.map((c) => c[0]);
     expect(second.publicKey).toBe(first.publicKey);
@@ -257,7 +281,7 @@ describe('Onboarding: a new account waits for the network', () => {
     fireEvent.click(screen.getByText('Solo'));
     expect(await screen.findByText('Who is this account for?')).toBeTruthy();
     expect(screen.getByText(/gets no daily points/)).toBeTruthy();
-    fireEvent.click(screen.getByText('A business or group'));
+    await createAs('A business or group');
     await screen.findByText('Before you see your phrase');
     expect(vi.mocked(api.registerAccount).mock.calls[0][0].type).toBe('company');
   });
@@ -271,12 +295,56 @@ describe('Onboarding: a new account waits for the network', () => {
     });
     renderSetup();
     fireEvent.click(screen.getByText('Solo'));
-    fireEvent.click(await screen.findByText('Me, a person'));
+    await createAs('Me, a person');
     await screen.findByText('The Alignment Economy network has not added your account yet.');
-    fireEvent.click(screen.getByText('A business or group'));
+    fireEvent.click(screen.getByText('← Back'));
+    fireEvent.click(await screen.findByText('A business or group'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Create Account' }));
     await vi.waitFor(() => expect(api.registerAccount).toHaveBeenCalledTimes(2));
     const [first, second] = vi.mocked(api.registerAccount).mock.calls.map((c) => c[0]);
     expect(second.type).toBe('company');
     expect(second.publicKey).not.toBe(first.publicKey);
+  });
+});
+
+describe('Onboarding: the invite code', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.mocked(api.registerAccount).mockReset();
+    vi.mocked(api.getInvite).mockReset();
+  });
+  afterEach(() => cleanup());
+
+  it('is filled in from the link, and shows who is adding you', async () => {
+    vi.mocked(api.getInvite).mockResolvedValue(inviteAnswer());
+    render(
+      <MemoryRouter initialEntries={['/onboarding?setup=network&invite=7k3m-9qxr-2htv-8wnb-4cdf']}>
+        <Onboarding />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByText('Solo'));
+    fireEvent.click(await screen.findByText('Me, a person'));
+    expect((screen.getByLabelText('Invite code') as HTMLInputElement).value).toBe('7K3M9-QXR2H-TV8WN-B4CDF');
+    expect(await screen.findByText(INVITER)).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Create Account' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('will not create an account with a used or unknown code', async () => {
+    vi.mocked(api.getInvite).mockResolvedValueOnce(inviteAnswer('used'));
+    renderSetup();
+    fireEvent.click(screen.getByText('Solo'));
+    fireEvent.click(await screen.findByText('Me, a person'));
+    const create = screen.getByRole('button', { name: 'Create Account' }) as HTMLButtonElement;
+    expect(create.disabled).toBe(true); // no code yet
+    fireEvent.change(screen.getByLabelText('Invite code'), { target: { value: CODE } });
+    await screen.findByText(/already used/);
+    expect(create.disabled).toBe(true);
+
+    vi.mocked(api.getInvite).mockResolvedValueOnce({ success: false, data: null, error: { code: 'NOT_FOUND', message: 'no' } } as never);
+    fireEvent.change(screen.getByLabelText('Invite code'), { target: { value: 'ABCDEFGHJK0123456789' } });
+    await screen.findByText(/No invite on the network has this code/);
+    expect(create.disabled).toBe(true);
+    fireEvent.click(create);
+    expect(api.registerAccount).not.toHaveBeenCalled();
   });
 });

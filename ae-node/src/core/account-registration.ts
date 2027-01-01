@@ -93,7 +93,8 @@
 // lifetime runs on this node's clock and never touches chain state.
 //
 // What a registration does NOT carry: a balance, a percentHuman, a join day or
-// a creation time. The row starts empty at percentHuman 0; joinedDay is the
+// a creation time. The row starts empty, at percentHuman 100 for a person and 0
+// for a business (being added is the proof, docs/add-chain-plan.md); joinedDay is the
 // chain's current day when the block applies and createdAt is the block's
 // timestamp, so every node writes the same values whatever the submitter said.
 //
@@ -110,6 +111,8 @@ import { chainDomain, type ChainDomain } from './chain-domain.js';
 import { cycleStateStore } from './stores/SqliteCycleStateStore.js';
 import { getParam } from '../config/params.js';
 import type { AccountType } from './types.js';
+import { getInvite, inviteIdOf, inviteKeyOf, inviteUseProblem, markInviteUsed, signInviteUse } from '../people/invites.js';
+import { recordJoin } from '../people/adds.js';
 
 export const ACCOUNT_REGISTRATION_SIGNATURE_PREFIX = 'ae-account-register-v2';
 export const ACCOUNT_REGISTRATION_POW_PREFIX = 'ae-account-pow-v2';
@@ -155,7 +158,7 @@ export const PEER_REGISTRATION_QUEUE_LIMIT = 9_000;
 /** ML-DSA-65: 1952-byte public key, 3309-byte signature, as hex. */
 const PUBLIC_KEY_HEX_LENGTH = 3904;
 const SIGNATURE_HEX_LENGTH = 6618;
-const REGISTRATION_FIELDS = new Set(['accountId', 'publicKey', 'type', 'nonce', 'signature']);
+const REGISTRATION_FIELDS = new Set(['accountId', 'publicKey', 'type', 'nonce', 'signature', 'inviteId', 'inviteSignature']);
 
 /** One account joining the ledger, as submitted, gossiped and carried by a block. */
 export interface AccountRegistration {
@@ -167,6 +170,13 @@ export interface AccountRegistration {
   nonce: number;
   /** ML-DSA-65 signature by `publicKey` over accountRegistrationSigningString. */
   signature: string;
+  /**
+   * The invite this account joins through (people/invites.ts), and the invite
+   * code's Ed25519 signature over this account and type. Every account after
+   * the founders needs one; null only in a registration that will be refused.
+   */
+  inviteId: string | null;
+  inviteSignature: string | null;
 }
 
 export interface RegistrationProblem {
@@ -253,6 +263,8 @@ export function signAccountRegistration(input: {
   privateKey: string;
   type?: AccountType;
   powBits: number;
+  /** The invite code the new person was given (people/invites.ts). */
+  inviteCode?: string;
 }): AccountRegistration {
   const publicKey = input.publicKey.toLowerCase();
   const accountId = deriveAccountId(publicKey);
@@ -269,7 +281,10 @@ export function signAccountRegistration(input: {
     input.privateKey,
   );
   const nonce = findRegistrationNonce(input.domain.networkId, publicKey, signature, input.powBits);
-  return { accountId, publicKey, type, nonce, signature };
+  const invite = input.inviteCode
+    ? { inviteId: inviteIdOf(inviteKeyOf(input.inviteCode)), inviteSignature: signInviteUse(input.inviteCode, input.domain, accountId, type) }
+    : { inviteId: null, inviteSignature: null };
+  return { accountId, publicKey, type, nonce, signature, ...invite };
 }
 
 // ── Checks ───────────────────────────────────────────────────────────
@@ -300,7 +315,27 @@ export function accountRegistrationShapeProblem(reg: unknown): string | null {
   if (typeof r.signature !== 'string' || r.signature.length !== SIGNATURE_HEX_LENGTH || !/^[0-9a-f]+$/.test(r.signature)) {
     return 'signature must be an ML-DSA-65 signature in lowercase hex';
   }
+  if (!Object.hasOwn(r, 'inviteId') || !Object.hasOwn(r, 'inviteSignature')) return 'registration must name its invite (inviteId, inviteSignature)';
+  if (r.inviteId !== null && (typeof r.inviteId !== 'string' || !/^[0-9a-f]{40}$/.test(r.inviteId))) return 'inviteId must be 40 lowercase hex characters, or null';
+  if (r.inviteSignature !== null && (typeof r.inviteSignature !== 'string' || !/^[0-9a-f]{128}$/.test(r.inviteSignature))) {
+    return 'inviteSignature must be an Ed25519 signature in lowercase hex, or null';
+  }
+  if ((r.inviteId === null) !== (r.inviteSignature === null)) return 'inviteId and inviteSignature come together';
   return null;
+}
+
+/**
+ * Why this registration may not join at `atSec`, or null: every account after
+ * the founders joins through an invite whose code signed it (people/invites.ts).
+ * Reads chain state, so it is checked when the registration is sent and again
+ * when its block applies.
+ */
+export function registrationInviteProblem(db: DatabaseSync, reg: AccountRegistration, atSec: number): RegistrationProblem | null {
+  if (reg.inviteId === null || reg.inviteSignature === null) {
+    return { code: 'INVITE_REQUIRED', message: 'a new account needs an invite: ask someone on the network to add you' };
+  }
+  const problem = inviteUseProblem(db, chainDomain(db), reg.inviteId, reg.inviteSignature, reg.accountId, reg.type, atSec);
+  return problem ? { code: 'INVALID_INVITE', message: problem } : null;
 }
 
 /**
@@ -453,7 +488,7 @@ export function blockAccountRegistrationsProblem(
 
 /** Fixed field order, pipe-delimited; no field can contain a pipe. */
 function canonicalBytesFor(reg: AccountRegistration): string {
-  return `${reg.accountId}|${reg.publicKey}|${reg.type}|${reg.nonce}#${reg.signature}`;
+  return `${reg.accountId}|${reg.publicKey}|${reg.type}|${reg.nonce}#${reg.signature}#${reg.inviteId ?? ''}#${reg.inviteSignature ?? ''}`;
 }
 
 /**
@@ -488,19 +523,28 @@ export function applyAccountRegistration(
   reg: AccountRegistration,
   blockTimestampSec: number,
   powBits: number = requiredRegistrationPowBits(db, blockTimestampSec),
+  height = 0,
 ): boolean {
   const shape = accountRegistrationShapeProblem(reg);
   if (shape) throw new ValidationError(`Account registration refused: ${shape}`, 'INVALID_REGISTRATION');
   if (accountStore(db).findById(reg.accountId)) return false;
   const problem = accountRegistrationProblem(reg, chainDomain(db), powBits);
   if (problem) throw new ValidationError(`Account registration refused: ${problem.message}`, problem.code);
-  return insertRegisteredAccount(accountStore(db), {
+  // The invite last: it reads chain state this block may have changed.
+  const invite = registrationInviteProblem(db, reg, blockTimestampSec);
+  if (invite) throw new ValidationError(`Account registration refused: ${invite.message}`, invite.code);
+  const inviterId = getInvite(db, reg.inviteId!)!.inviterId;
+  const written = insertRegisteredAccount(accountStore(db), {
     id: reg.accountId,
     publicKey: reg.publicKey,
     type: reg.type,
     joinedDay: cycleStateStore(db).getState().currentDay,
     createdAt: blockTimestampSec,
   });
+  if (!written) return false;
+  markInviteUsed(db, reg.inviteId!, reg.accountId, blockTimestampSec);
+  recordJoin(db, reg.accountId, inviterId, blockTimestampSec, height);
+  return true;
 }
 
 // ── The local queue ──────────────────────────────────────────────────
@@ -708,6 +752,8 @@ export function submitAccountRegistration(
     rememberRejected(rejectKey);
     throw new ValidationError(bad.message, bad.code);
   }
+  const invite = registrationInviteProblem(db, r, nowSec);
+  if (invite) throw new ValidationError(invite.message, invite.code);
   if (held) {
     // A gossiped fresh one while ours still stands: pass it on, keep ours (so
     // two good registrations for one account never take turns replacing each

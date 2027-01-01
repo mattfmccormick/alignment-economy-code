@@ -170,7 +170,7 @@ export const DEFAULT_PARAMS: Record<string, unknown> = {
   // Nobody makes test cases until a settings change names who may.
   'canary.makers': [],
   'canary.window': 20,
-  'flag.deposit_points': 4320,
+  'flag.deposit_points': 1440,
   'flag.respond_days': 30,
   'flag.retry_wait_days': 14,
   'flag.pass_mark': 50,
@@ -178,4 +178,35 @@ export const DEFAULT_PARAMS: Record<string, unknown> = {
   'flag.pair_clear_days': 180,
   'decay.hold_days': 180,
   'leak.bounty_min_days': 90,
+
+  // The add chain (docs/add-chain-plan.md). Matt's starting values of
+  // January 1, 2027; every one is a setting so the network can change it.
+  // Fees: this share of each block's fees goes to the finder pot, the rest to
+  // the miner pot; of the miner pot, this share goes to the day's one drawing
+  // winner and the rest is split evenly among the day's node-bonus earners.
+  'people.finder_share': 0.20,
+  'people.drawing_share': 0.60,
+  // Daily points an adder loses per day a fake it added was active (a quarter
+  // of the 1,440 a day the fake collected), and the discount when the adder
+  // is the one who flagged it.
+  'people.penalty_per_day': 360,
+  'people.self_report_discount': 0.50,
+  // The finder's flat bounty, never more than the adder's penalty.
+  'people.bounty_points': 1440,
+  // Days old an account must be to decide a case or add back a paused one.
+  'people.established_days': 90,
+  // Days a paused account has for someone to add it again before it closes.
+  'people.readd_window_days': 120,
+  // Days each account up the chain has to decide a case.
+  'people.step_days': 7,
+  // The node bonus: Earned points a day for a computer that signed this share
+  // of the day's blocks on time.
+  'people.node_bonus_points': 144,
+  'people.node_bonus_uptime': 0.99,
+  // Days a node-bonus day counts as a drawing ticket.
+  'people.ticket_window_days': 30,
+  // Days an invite stays good.
+  'people.invite_days': 7,
+  // More adds than this in 30 days puts an account on the leads list (not a rule).
+  'people.fast_adder_count': 3,
 };

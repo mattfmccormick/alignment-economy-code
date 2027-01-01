@@ -14,7 +14,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { getAccount } from '../core/account.js';
 import { chainDomain } from '../core/chain-domain.js';
 import { humanRulesActive } from './rules.js';
-import { humanOpId, type MeetingAttest } from './operations.js';
+import { humanOpId, type MeetingAttest } from './legacy-operations.js';
 import { getDraw, liveSeat } from './seats.js';
 
 /** The accounts a check meets: the person reviewed, or both accounts a same-person flag names (the newer first). */

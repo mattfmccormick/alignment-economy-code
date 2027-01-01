@@ -36,8 +36,8 @@ const mockedApi = vi.hoisted(() => ({
   nodeStatus: vi.fn(),
   getAccount: vi.fn(),
   getMinerStatus: vi.fn(),
-  getHumanStatus: vi.fn(),
-  getHumanAccount: vi.fn(),
+  getPeopleAccount: vi.fn(),
+  getPeopleStatus: vi.fn(),
 }));
 vi.mock('../../lib/api', async (original) => ({
   ...(await original<typeof import('../../lib/api')>()),
@@ -50,7 +50,8 @@ function serve({ type = 'individual', miner = false }: { type?: string; miner?: 
   mockApi.getNetworkStatus.mockResolvedValue({ success: true, data: { currentDay: 4, blockHeight: 90 } } as never);
   mockApi.nodeStatus.mockResolvedValue({ success: true, data: {} });
   mockApi.getAccount.mockResolvedValue({ success: true, data: { id: ME, type, percentHuman: 100 } } as never);
-  mockApi.getHumanStatus.mockResolvedValue({ success: false, data: null, error: { code: 'OLDER_NODE', message: '' } } as never);
+  mockApi.getPeopleAccount.mockResolvedValue({ success: false, data: null, error: { code: 'NOT_FOUND', message: '' } } as never);
+  mockApi.getPeopleStatus.mockResolvedValue({ success: false, data: null, error: { code: 'NOT_FOUND', message: '' } } as never);
   if (miner === 'down') {
     mockApi.getMinerStatus.mockResolvedValue({ success: false, data: {}, error: { code: 'NODE_UNREACHABLE', message: 'no' } } as never);
   } else {
@@ -98,9 +99,10 @@ describe('the Mining pages', () => {
     show('/');
     expect(await sidebar().findByRole('link', { name: 'Leads' })).toBeTruthy();
     expect(sidebar().getByRole('link', { name: 'Dashboard' }).getAttribute('href')).toBe('/mining');
-    expect(sidebar().getByRole('link', { name: 'Reviews' })).toBeTruthy();
+    expect(sidebar().getByRole('link', { name: 'Income' })).toBeTruthy();
+    expect(sidebar().queryByRole('link', { name: 'Reviews' })).toBeNull();
     expect(sidebar().queryByRole('link', { name: 'Become a miner' })).toBeNull();
-    expect(sidebar().getByText('Active miner, Tier 1')).toBeTruthy();
+    expect(sidebar().getByText('Active miner')).toBeTruthy();
   });
 
   it('are not in the menu for someone who is not a miner: only Become a miner is', async () => {
@@ -182,14 +184,15 @@ describe('the account box', () => {
   });
 });
 
-describe('Tag and Prove Human', () => {
+describe('Tag and People', () => {
   it('are gone for a business account, in the sidebar and the tabs', async () => {
     serve({ type: 'company' });
     show('/');
     await waitFor(() => expect(sidebar().queryByRole('link', { name: 'Tag' })).toBeNull());
-    expect(sidebar().queryByRole('link', { name: 'Prove Human' })).toBeNull();
     expect(tabs().queryByRole('link', { name: /Tag/ })).toBeNull();
-    expect(tabs().queryByRole('link', { name: /Prove Human/ })).toBeNull();
+    // A business still sees how it joined.
+    expect(sidebar().getByRole('link', { name: 'People' })).toBeTruthy();
+    expect(sidebar().queryByRole('link', { name: 'Prove Human' })).toBeNull();
     expect(tabs().getByRole('link', { name: /Send/ })).toBeTruthy();
     // Only a person can mine.
     expect(sidebar().queryByRole('link', { name: 'Become a miner' })).toBeNull();
@@ -202,12 +205,12 @@ describe('Tag and Prove Human', () => {
     show('/');
     // Not loaded yet: shown, as before.
     expect(sidebar().getByRole('link', { name: 'Tag' })).toBeTruthy();
-    expect(tabs().getByRole('link', { name: /Prove Human/ })).toBeTruthy();
+    expect(tabs().getByRole('link', { name: /People/ })).toBeTruthy();
     answer({ success: true, data: { id: ME, type: 'individual', percentHuman: 100 } });
     await waitFor(() => expect(mockApi.getAccount).toHaveBeenCalled());
     expect(sidebar().getByRole('link', { name: 'Tag' })).toBeTruthy();
-    expect(sidebar().getByRole('link', { name: 'Prove Human' })).toBeTruthy();
+    expect(sidebar().getByRole('link', { name: 'People' })).toBeTruthy();
     expect(tabs().getByRole('link', { name: /Tag/ })).toBeTruthy();
-    expect(tabs().getByRole('link', { name: /Prove Human/ })).toBeTruthy();
+    expect(tabs().getByRole('link', { name: /People/ })).toBeTruthy();
   });
 });

@@ -75,7 +75,6 @@ function makeAccount(db: DatabaseSync, percentHuman = 100) {
 // field we expect the validation message to name.
 const BAD_CASES = [
   { name: 'POST /miners/evidence (missing evidenceHash)', path: '/api/v1/miners/evidence', payload: { evidenceTypeId: 'gov_id' } },
-  { name: 'POST /verification/evidence (missing evidenceHash)', path: '/api/v1/verification/evidence', payload: { evidenceTypeId: 'gov_id' } },
   { name: 'POST /contacts (missing contactAccountId)', path: '/api/v1/contacts', payload: {} },
   // POST /miners/vouches no longer uses validateBody: it takes a signed vouch
   // operation and validates that shape itself (see phase71 + vouch-operation).

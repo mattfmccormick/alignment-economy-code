@@ -17,7 +17,7 @@ import { getNumberParam } from '../config/params.js';
 import { getAccount } from '../core/account.js';
 import { chainDomain } from '../core/chain-domain.js';
 import { humanRulesActive, DAY_SEC } from './rules.js';
-import { humanOpId, type SameOwnerProof } from './operations.js';
+import { humanOpId, type SameOwnerProof } from './legacy-operations.js';
 import { burnEarned } from './ledger.js';
 import { closeForGood, courtHoldProblem } from './close.js';
 import { flagDeposit, newerOf, recordFinding } from './flags.js';

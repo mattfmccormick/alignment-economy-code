@@ -131,7 +131,6 @@ import {
   humanSignatureProblem,
   type HumanOperation,
 } from '../human/operations.js';
-import { humanRulesActive } from '../human/rules.js';
 
 /**
  * Wire shape of a single transaction inside a block payload. bigint fields
@@ -798,8 +797,7 @@ function checkBlockOperationSignaturesInner(
 
   const human = payload.humanOperations ?? [];
   if (human.length > 0) {
-    // A computer on older rules refuses these outright, so none ride before the switch.
-    if (!humanRulesActive(db)) return { valid: false, error: 'humanOperations before the chain switched to the proof-of-human rules' };
+    // The add chain's operations ride from the first block (docs/add-chain-plan.md).
     for (const [i, op] of human.entries()) {
       const problem = humanSignatureProblem(op, domain, signerKey);
       if (problem) return { valid: false, error: `humanOperations[${i}] ${problem}` };

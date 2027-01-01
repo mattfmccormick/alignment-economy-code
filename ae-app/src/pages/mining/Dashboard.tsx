@@ -4,7 +4,7 @@ import { strictApi as api, type MinerStatus, type Account, type NetworkStatus } 
 import { clearWallet, loadWallet } from '../../lib/keys';
 import { displayPoints } from '../../lib/formatting';
 import ComputerCard from '../../components/ComputerCard';
-import { useHumanAccount, useHumanStatus } from '../../lib/human';
+import { usePeopleAccount, usePeopleStatus } from '../../lib/people-send';
 import {
   submitMinerRegistration,
   registrationSentAgoMs,
@@ -15,7 +15,7 @@ import {
 // The dashboard answers four questions and nothing else:
 //   1. Am I a miner right now?
 //   2. What is my computer doing for the network?
-//   3. Is there work waiting for me?
+//   3. Did my computer earn today's node bonus?
 //   4. What have I earned?
 //
 // It used to carry an uptime gauge that was 100 or 0 depending on a boolean, a
@@ -33,27 +33,23 @@ function isUnknownAccount(reason: unknown): boolean {
 }
 
 export default function Dashboard() {
-  // After the switch to the proof-of-human rules, the work waiting is the
-  // checks the network drew this miner for (My checks).
-  const humanRules = useHumanStatus();
-  const { account: humanAccount, refresh: refreshSeats } = useHumanAccount(loadWallet()?.accountId ?? null, humanRules.active);
-  const seatCount = humanAccount?.miner ? humanAccount.miner.seats.length : null;
+  // The node bonus (people/node-bonus.ts): blocks this account signed today,
+  // out of the day's blocks, and its tickets for the daily drawing.
+  const people = usePeopleAccount(loadWallet()?.accountId ?? null);
+  const peopleStatus = usePeopleStatus();
+  const refreshPeople = people.refresh;
   useEffect(() => {
-    if (!humanRules.active) return;
-    const t = setInterval(() => void refreshSeats(), 30_000);
+    const t = setInterval(refreshPeople, 30_000);
     return () => clearInterval(t);
-  }, [humanRules.active, refreshSeats]);
+  }, [refreshPeople]);
   const [minerStatus, setMinerStatus] = useState<MinerStatus | null>(null);
   const [account, setAccount] = useState<Account | null>(null);
   const [network, setNetwork] = useState<NetworkStatus | null>(null);
-  const [toReview, setToReview] = useState<number | null>(null);
-  const [votesDue, setVotesDue] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [nodeDown, setNodeDown] = useState(false);
   const [unknownAccount, setUnknownAccount] = useState(false);
   const [registering, setRegistering] = useState(false);
   const [registerError, setRegisterError] = useState('');
-  const [showTiers, setShowTiers] = useState(false);
   // Bumped to re-render while a registration is in flight, so "pending" can
   // roll over to "stuck" on time even when no fetch result changes.
   const [, setTick] = useState(0);
@@ -62,12 +58,10 @@ export default function Dashboard() {
   const fetchData = useCallback(async (): Promise<boolean> => {
     const wallet = loadWallet();
     if (!wallet) return false;
-    const [minerRes, accountRes, networkRes, panelsRes, juryRes] = await Promise.allSettled([
+    const [minerRes, accountRes, networkRes] = await Promise.allSettled([
       api.getMinerStatus(wallet.accountId),
       api.getAccount(wallet.accountId),
       api.getNetworkStatus(),
-      api.getAssignedPanels(wallet.accountId),
-      api.getJuryDuty(wallet.accountId),
     ]);
 
     // The node being unreachable and "you are not a miner" are different
@@ -89,19 +83,6 @@ export default function Dashboard() {
       setUnknownAccount(isUnknownAccount(accountRes.reason));
     }
     if (networkRes.status === 'fulfilled' && networkRes.value.success) setNetwork(networkRes.value.data);
-    if (panelsRes.status === 'fulfilled' && panelsRes.value.success) {
-      setToReview(
-        panelsRes.value.data.assignments.filter(
-          (a) => !a.myReviewSubmitted && !a.missed && a.panelStatus !== 'complete',
-        ).length,
-      );
-    }
-    if (juryRes.status === 'fulfilled' && juryRes.value.success) {
-      // A vote to seal, or a sealed vote to reveal.
-      setVotesDue(
-        juryRes.value.data.filter((a) => (a.status === 'voting' && !a.committed) || (a.status === 'revealing' && a.committed && !a.revealed)).length,
-      );
-    }
     setLoading(false);
     return isMiner;
   }, []);
@@ -174,12 +155,11 @@ export default function Dashboard() {
           : sentAgo < REGISTRATION_STUCK_AFTER_MS
             ? 'pending'
             : 'stuck';
-  const tier = miner?.tier === 2 ? 2 : 1;
-  // Tier 2 needs the miner's own account verified as human (50% or more, the
-  // same floor that keeps a miner active). A miner let in early under the
-  // network's start-up exemption can sit below it, and doing good work alone
-  // will never move them up, so say what will.
-  const needsVerification = account !== null && account.percentHuman < 50;
+  const today = people.data?.today ?? null;
+  const uptime = peopleStatus?.settings['people.node_bonus_uptime'] ?? 0.99;
+  const bonusPoints = peopleStatus?.settings['people.node_bonus_points'] ?? 144;
+  const ticketDays = peopleStatus?.settings['people.ticket_window_days'] ?? 30;
+  const onTrack = today !== null && today.blocks > 0 && today.signed >= today.blocks * uptime;
 
   return (
     <div className="space-y-5">
@@ -189,24 +169,11 @@ export default function Dashboard() {
           <div className="flex items-center gap-2.5">
             <span className="w-2.5 h-2.5 rounded-full bg-teal" />
             <h2 className="text-base font-semibold text-white">You are an active miner</h2>
-            <span className="text-xs font-semibold text-teal border border-teal/40 rounded px-2 py-0.5">Tier {tier}</span>
           </div>
           <p className="text-sm text-muted mt-2">
-            {tier === 2
-              ? humanRules.active
-                ? 'Tier 2 miners take the larger share of network fees. Finish every check you are drawn for and pass the test cases to stay here.'
-                : 'Tier 2 miners take the larger share of network fees. Keep reviews accurate and never miss jury duty to stay here.'
-              : needsVerification
-                ? 'Tier 1 is where every miner starts. Your own account has to be verified as human before you can move up to Tier 2.'
-                : humanRules.active
-                  ? 'Tier 1 is where every miner starts. Finish every check you are drawn for and pass the test cases to move up to Tier 2.'
-                  : 'Tier 1 is where every miner starts. Do the work accurately and show up for jury duty to move up to Tier 2.'}
-            {' '}
-            <button onClick={() => setShowTiers((v) => !v)} className="text-teal hover:underline">
-              {showTiers ? 'Hide' : 'How tiers work'}
-            </button>
+            Keep your computer on. Each day it signs {Math.round(uptime * 100)}% or more of the blocks on time, you get {bonusPoints} earned points and one
+            ticket in the daily drawing. Tickets count for {ticketDays} days.
           </p>
-          {showTiers && <TierExplainer humanRules={humanRules.active} />}
         </div>
       )}
 
@@ -237,7 +204,7 @@ export default function Dashboard() {
         <div className="bg-panel border border-border rounded-lg p-5">
           <h2 className="text-base font-semibold text-white">This account is not a miner yet</h2>
           <p className="text-sm text-muted mt-2">
-            Miners check that accounts belong to real people, sit on juries when someone is challenged, and keep the record: your computer checks and signs blocks whenever it is on. You earn a share of network fees for it.
+            Miners keep the record: your computer checks and signs blocks whenever it is on. Each day it signs nearly all of them, you get {bonusPoints} earned points and a ticket in the daily drawing of network fees.
           </p>
           <RegisterButton onClick={handleRegister} busy={registering} label="Become a miner" />
           {registerError && <p className="text-sm text-red mt-3">{registerError}</p>}
@@ -267,7 +234,7 @@ export default function Dashboard() {
         <div className="bg-red/10 border border-red/30 rounded-lg p-5">
           <h2 className="text-base font-semibold text-white">Your miner is switched off</h2>
           <p className="text-sm text-muted mt-2">
-            The network deactivates a miner when the person behind it is no longer verified as human. Go to Prove Human and get reviewed again. Then come back and register.
+            The network switches a miner off when its account is closed, or when the miner leaves. A paused account keeps its miner but gets no node bonus until someone adds it back.
           </p>
         </div>
       )}
@@ -277,29 +244,18 @@ export default function Dashboard() {
 
       {/* 3. Is there work waiting?   4. What have I earned? */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        {humanRules.active ? (
-          <Tile
-            to="/mining/checks"
-            label="Checks to do"
-            value={regState === 'active' ? fmtCount(seatCount) : '--'}
-            hint={seatCount ? 'Do them before the deadline' : 'Nothing waiting'}
-            highlight={regState === 'active' && !!seatCount}
-          />
-        ) : (
-          <Tile
-            to="/mining/reviews"
-            label="People to verify"
-            value={regState === 'active' ? fmtCount(toReview) : '--'}
-            hint={toReview ? 'Review them now' : 'Nothing waiting'}
-            highlight={regState === 'active' && !!toReview}
-          />
-        )}
         <Tile
-          to="/mining/court"
-          label="Jury votes due"
-          value={regState === 'active' ? fmtCount(votesDue) : '--'}
-          hint={votesDue ? 'Vote before the deadline' : 'Nothing waiting'}
-          highlight={regState === 'active' && !!votesDue}
+          to="/mining/income"
+          label="Blocks signed today"
+          value={regState === 'active' && today ? `${today.signed.toLocaleString()} of ${today.blocks.toLocaleString()}` : '--'}
+          hint={regState !== 'active' ? 'Once you are a miner' : onTrack ? 'On track for the node bonus' : `Needs ${Math.round(uptime * 100)}% for the node bonus`}
+          highlight={regState === 'active' && onTrack}
+        />
+        <Tile
+          to="/mining/income"
+          label="Drawing tickets"
+          value={people.data ? people.data.tickets.toLocaleString() : '--'}
+          hint={`Days with the node bonus, last ${ticketDays} days`}
         />
         <Tile
           to="/mining/income"
@@ -325,10 +281,6 @@ export default function Dashboard() {
       </div>
     </div>
   );
-}
-
-function fmtCount(n: number | null): string {
-  return n === null ? '--' : n.toLocaleString();
 }
 
 function Spinner() {
@@ -374,32 +326,6 @@ function Stat({ label, value }: { label: string; value: string }) {
     <div>
       <div className="text-[11px] text-muted uppercase tracking-wider">{label}</div>
       <div className="text-lg font-semibold font-mono mt-0.5">{value}</div>
-    </div>
-  );
-}
-
-// The numbers behind tiers are network parameters that can be changed by
-// governance, so this states the rules without quoting figures that would go
-// stale. The old card listed stake and uptime thresholds the protocol never had,
-// and later an "online reliably" rule that was dropped in December 2026.
-// Mirrors ae-node/src/mining/tiers.ts.
-function TierExplainer({ humanRules }: { humanRules: boolean }) {
-  return (
-    <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
-      <div className="bg-bg border border-border rounded-lg p-4">
-        <div className="text-sm font-semibold text-white mb-1">Tier 1</div>
-        <p className="text-xs text-muted leading-relaxed">
-          Every registered miner. Runs a node that helps keep the record, verifies people, and shares the smaller part of network fees while their computer is on duty.
-        </p>
-      </div>
-      <div className="bg-bg border border-border rounded-lg p-4">
-        <div className="text-sm font-semibold text-white mb-1">Tier 2</div>
-        <p className="text-xs text-muted leading-relaxed">
-          {humanRules
-            ? 'Miners at least 50% human who finish every check they are drawn for and pass the hidden test cases. They share the larger part of fees while their computer is on duty. Tiers are checked once a day. Slip on any of those and you drop back to Tier 1.'
-            : 'Verified miners with a track record: accurate reviews, every assignment finished, no missed jury duty. They share the larger part of fees while their computer is on duty. Tiers are checked once a day. Slip on any of those and you drop back to Tier 1.'}
-        </p>
-      </div>
     </div>
   );
 }

@@ -94,12 +94,12 @@ export function useMining(): MiningState {
   return accountId === current.accountId ? current : { ...EMPTY, accountId };
 }
 
-/** "Active miner, Tier 1", for the account box and More. */
+/** "Active miner", for the account box and More. */
 export function minerStatusText(s: MiningState): string {
   if (!s.loaded) return s.failed ? 'Could not check miner status' : 'Checking miner status...';
   if (!s.isMiner) return 'Not a miner';
   if (!s.miner) return 'Miner';
-  return s.miner.isActive ? `Active miner, Tier ${s.miner.tier === 2 ? 2 : 1}` : 'Miner, switched off';
+  return s.miner.isActive ? 'Active miner' : 'Miner, switched off';
 }
 
 /** For tests: forget the answer. */

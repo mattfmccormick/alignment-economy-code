@@ -3,14 +3,16 @@ import { strictApi as api, type Account, type LedgerEntry } from '../../lib/api'
 import { loadWallet } from '../../lib/keys';
 import { displayPoints, timeAgo } from '../../lib/formatting';
 import { filterIncome, incomeBySource, changeMeta, amountSign } from '../../lib/ledger';
-import { useHumanAccount, useHumanStatus } from '../../lib/human';
-import type { HumanAccount, HumanSettings } from '../../lib/human-ops';
+import { usePeopleAccount, usePeopleStatus } from '../../lib/people-send';
+import { pointsText, dateText, type Drawing } from '../../lib/people';
 
 export default function Income() {
-  // After the switch to the proof-of-human rules: lottery tickets for checks
-  // done, and the test-case record Tier 2 needs.
-  const human = useHumanStatus();
-  const { account: humanAccount } = useHumanAccount(loadWallet()?.accountId ?? null, human.active);
+  // The add chain's pay (people/node-bonus.ts, people/pots.ts): the node
+  // bonus, tickets, the two pots and the last drawings.
+  const me = loadWallet()?.accountId ?? null;
+  const people = usePeopleAccount(me);
+  const status = usePeopleStatus();
+  const [drawings, setDrawings] = useState<Drawing[]>([]);
   const [account, setAccount] = useState<Account | null>(null);
   const [ledger, setLedger] = useState<LedgerEntry[]>([]);
   const [loading, setLoading] = useState(true);
@@ -36,6 +38,7 @@ export default function Income() {
     }
 
     fetchData();
+    void api.getDrawings().then((r) => r.success && setDrawings(r.data.drawings.slice(0, 7))).catch(() => undefined);
   }, []);
 
   if (loading) {
@@ -89,16 +92,16 @@ export default function Income() {
           <div className="text-2xl font-bold text-teal">
             {account ? displayPoints(account.lockedBalance) : '0'}
           </div>
-          <div className="text-xs text-muted mt-1">{human.active ? 'held in vouches, flag deposits and old court cases' : 'staked in vouches and court cases'}</div>
+          <div className="text-xs text-muted mt-1">held in flag deposits</div>
         </div>
         <div className="bg-panel border border-border rounded-lg p-5">
-          <div className="text-xs text-muted mb-1">% Human Score</div>
-          <div className="text-2xl font-bold">{account?.percentHuman ?? 0}%</div>
-          <div className="text-xs text-muted mt-1">share of each daily-point spend that counts</div>
+          <div className="text-xs text-muted mb-1">Drawing tickets</div>
+          <div className="text-2xl font-bold">{people.data ? people.data.tickets.toLocaleString() : '--'}</div>
+          <div className="text-xs text-muted mt-1">node-bonus days, last {status?.settings['people.ticket_window_days'] ?? 30} days</div>
         </div>
       </div>
 
-      {human.active && human.status && <CheckRecord account={humanAccount} settings={human.status.settings} />}
+      <PayRecord today={people.data?.today ?? null} status={status} drawings={drawings} me={me} />
 
       {/* Income breakdown - empty state */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
@@ -133,9 +136,7 @@ export default function Income() {
               </svg>
               <p className="text-sm text-muted mb-1">No income yet</p>
               <p className="text-xs text-muted max-w-sm">
-                {human.active
-                  ? 'Income from the fee pool, the lottery and finder\'s shares will appear here as you do checks for the network.'
-                  : 'Income from verifications, court service, and fee pool distributions will appear here as you participate in the network.'}
+                The node bonus, the daily drawing and finder&apos;s bounties will appear here once your computer signs blocks.
               </p>
             </div>
           )}
@@ -183,12 +184,10 @@ export default function Income() {
                   <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75m-3-7.036A11.959 11.959 0 013.598 6 11.99 11.99 0 003 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751h-.152c-3.196 0-6.1-1.248-8.25-3.285z" />
                 </svg>
               </div>
-              <h4 className="text-sm font-semibold">Moving Up to Tier 2</h4>
+              <h4 className="text-sm font-semibold">Node Bonus</h4>
             </div>
             <p className="text-xs text-muted">
-              {human.active
-                ? "Every miner starts at Tier 1. Tier 2 needs your own account verified as human, every check you were drawn for finished, and a good record on test cases. Tiers are checked once a day. Slip on any of those and you drop back to Tier 1. Checks don't pay on their own; each one earns a lottery ticket."
-                : "Every miner starts at Tier 1. Tier 2 needs your own account verified as human, a strong accuracy record, every assigned review finished, and no missed jury duty. Tiers are checked once a day. Slip on any of those and you drop back to Tier 1. Reviews don't pay on their own; miners are paid from the fee pool and the court."}
+              {`Each day your computer signs ${Math.round((status?.settings['people.node_bonus_uptime'] ?? 0.99) * 100)}% or more of the blocks on time, you get ${status?.settings['people.node_bonus_points'] ?? 144} earned points. One bonus a person, however many computers. A business account, or a paused or closed one, gets none.`}
             </p>
           </div>
           <div>
@@ -198,12 +197,10 @@ export default function Income() {
                   <path strokeLinecap="round" strokeLinejoin="round" d="M12 3v17.25m0 0c-1.472 0-2.882.265-4.185.75M12 20.25c1.472 0 2.882.265 4.185.75M18.75 4.97A48.416 48.416 0 0012 4.5c-2.291 0-4.545.16-6.75.47m13.5 0c1.01.143 2.01.317 3 .52m-3-.52l2.62 10.726c.122.499-.106 1.028-.589 1.202a5.989 5.989 0 01-2.031.352 5.989 5.989 0 01-2.031-.352c-.483-.174-.711-.703-.59-1.202L18.75 4.971zm-16.5.52c.99-.203 1.99-.377 3-.52m0 0l2.62 10.726c.122.499-.106 1.028-.589 1.202a5.989 5.989 0 01-2.031.352 5.989 5.989 0 01-2.031-.352c-.483-.174-.711-.703-.59-1.202L5.25 4.971z" />
                 </svg>
               </div>
-              <h4 className="text-sm font-semibold">{human.active ? "Finder's Share" : 'Court Service'}</h4>
+              <h4 className="text-sm font-semibold">Finding Fakes</h4>
             </div>
             <p className="text-xs text-muted">
-              {human.active
-                ? "When no re-check passes on an account you flagged, you get your deposit back, and for 30 days a share of each block's fees, up to the deposit. Proving that two accounts belong to one person can pay a share too, when the newer one had passed reviews for a long time."
-                : "Jurors who vote with the final verdict get their stake back, plus an even share of the stakes of jurors who voted the other way or never voted. A challenger who proves an account isn't human gets a bounty from that account's savings."}
+              {`Flag an account you think is fake. If it is found fake, you get your deposit back, and if you flagged it first, a bounty of up to ${(status?.settings['people.bounty_points'] ?? 1440).toLocaleString()} points from the finder pot, paid as the person who added the fake pays for it (usually within a day). If the pot is empty, your bounty waits in line and is paid as fees come in. No bounty for flagging someone you added.`}
             </p>
           </div>
           <div>
@@ -213,12 +210,10 @@ export default function Income() {
                   <path strokeLinecap="round" strokeLinejoin="round" d="M16.5 18.75h-9m9 0a3 3 0 013 3h-15a3 3 0 013-3m9 0v-3.375c0-.621-.503-1.125-1.125-1.125h-.871M7.5 18.75v-3.375c0-.621.504-1.125 1.125-1.125h.872m5.007 0H9.497m5.007 0a7.454 7.454 0 01-.982-3.172M9.497 14.25a7.454 7.454 0 00.981-3.172M5.25 4.236c-.982.143-1.954.317-2.916.52A6.003 6.003 0 007.73 9.728M5.25 4.236V4.5c0 2.108.966 3.99 2.48 5.228M5.25 4.236V2.721C7.456 2.41 9.71 2.25 12 2.25c2.291 0 4.545.16 6.75.47v1.516M18.75 4.236c.982.143 1.954.317 2.916.52A6.003 6.003 0 0016.27 9.728M18.75 4.236V4.5c0 2.108-.966 3.99-2.48 5.228m0 0a6.023 6.023 0 01-7.54 0" />
                 </svg>
               </div>
-              <h4 className="text-sm font-semibold">Fee Pool</h4>
+              <h4 className="text-sm font-semibold">Daily Drawing</h4>
             </div>
             <p className="text-xs text-muted">
-              {human.active
-                ? "Every block, the fee pool goes to miners whose computer is on duty, after the finder's share comes off the top. A miner whose computer is off gets nothing for that block. Tier 1 miners split the smaller part evenly. Tier 2 miners split the larger part: some of it evenly, the rest to one Tier 2 miner whose lottery ticket is drawn each block. If only one tier has miners on duty, it takes the whole pool."
-                : 'Every block, the fee pool goes to miners whose computer is on duty: fees on payments and tags, and court fees. A miner whose computer is off gets nothing for that block. Tier 1 miners split the smaller part evenly. Tier 2 miners split the larger part: some of it evenly, the rest to one Tier 2 miner drawn by lottery each block. If only one tier has miners on duty, it takes the whole pool.'}
+              {`Every block's fees split: ${Math.round((status?.settings['people.finder_share'] ?? 0.2) * 100)}% to the finder pot for bounties, the rest to the miner pot. Once a day, ${Math.round((status?.settings['people.drawing_share'] ?? 0.6) * 100)}% of the miner pot goes to one winner drawn by ticket, and the rest is split evenly among everyone who got the node bonus that day.`}
             </p>
           </div>
         </div>
@@ -227,40 +222,37 @@ export default function Income() {
   );
 }
 
-/** Lottery tickets for checks done, and the test-case record Tier 2 needs. */
-function CheckRecord({ account, settings }: { account: HumanAccount | null; settings: HumanSettings }) {
-  const miner = account?.miner ?? null;
-  const c = miner?.canaries ?? null;
-  const bar = Math.round(settings.tier2CanaryPassRate * 100);
+/** Today's signing, the two pots, and the last drawings. */
+function PayRecord({
+  today, status, drawings, me,
+}: { today: { day: number; blocks: number; signed: number } | null; status: ReturnType<typeof usePeopleStatus>; drawings: Drawing[]; me: string | null }) {
   return (
-    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
       <div className="bg-panel border border-border rounded-lg p-5">
-        <div className="text-xs text-muted mb-1">Lottery tickets</div>
-        <div className="text-2xl font-bold text-gold tabular-nums">{miner ? miner.lotteryTickets.toLocaleString('en-US') : '--'}</div>
-        <p className="text-xs text-muted mt-2">
-          One ticket for each check you finished in the last {settings.ticketWindowDays} days (a score, or a meeting on a pair check), at most{' '}
-          {settings.ticketCapPerDay} a day. Each block, one Tier 2 miner&apos;s ticket is drawn for the lottery part of the fee pool.
-        </p>
+        <div className="text-xs text-muted mb-1">Blocks signed today</div>
+        <div className="text-2xl font-bold tabular-nums">{today ? `${today.signed.toLocaleString()} of ${today.blocks.toLocaleString()}` : '--'}</div>
+        <p className="text-xs text-muted mt-2">Counted from the votes in each block&apos;s certificate, so a late vote does not count.</p>
       </div>
       <div className="bg-panel border border-border rounded-lg p-5">
-        <div className="text-xs text-muted mb-1">Test cases</div>
-        {c ? (
-          <>
-            <div className="text-2xl font-bold tabular-nums">
-              {c.passed.toLocaleString('en-US')} of {c.graded.toLocaleString('en-US')} right
-              {c.rate !== null && <span className="text-base text-muted font-normal"> ({Math.round(c.rate * 100)}%)</span>}
-            </div>
-            <div className={`text-sm mt-1 ${c.passing ? 'text-teal' : 'text-gold'}`}>
-              {c.passing ? "Meets Tier 2's bar" : `Below Tier 2's bar of ${bar}%`}
-            </div>
-            <p className="text-xs text-muted mt-2">
-              {settings.canaryMakers.length === 0
-                ? 'Nobody is making test cases yet, so every miner meets this part of Tier 2.'
-                : `Some checks are test cases with a known answer, sealed on the network before anyone checks them. Tier 2 needs ${bar}% of your last ${c.window} graded test cases right. Until ${c.window} are graded, you meet the bar.`}
-            </p>
-          </>
+        <div className="text-xs text-muted mb-1">Pots now</div>
+        <div className="text-sm mt-1">Miner pot: <span className="font-semibold text-gold tabular-nums">{status ? pointsText(status.pots.miner) : '--'}</span></div>
+        <div className="text-sm mt-1">Finder pot: <span className="font-semibold text-gold tabular-nums">{status ? pointsText(status.pots.finder) : '--'}</span></div>
+        {status && status.bountiesWaiting > 0 && <p className="text-xs text-muted mt-2">{status.bountiesWaiting} bounties waiting for the finder pot.</p>}
+      </div>
+      <div className="bg-panel border border-border rounded-lg p-5">
+        <div className="text-xs text-muted mb-1">Last drawings</div>
+        {drawings.length === 0 ? (
+          <p className="text-sm text-muted">None yet.</p>
         ) : (
-          <p className="text-sm text-muted">This account is not a registered miner.</p>
+          <div className="space-y-1.5">
+            {drawings.map((d) => (
+              <div key={d.day} className="text-xs">
+                <span className="text-muted">{dateText(d.at)}:</span>{' '}
+                {d.winnerId === me ? <span className="text-gold font-semibold">You won {pointsText(d.prize)}</span> : <span>prize {pointsText(d.prize)}</span>}
+                <span className="text-muted">, {pointsText(d.evenEach)} each to {d.evenCount}</span>
+              </div>
+            ))}
+          </div>
         )}
       </div>
     </div>

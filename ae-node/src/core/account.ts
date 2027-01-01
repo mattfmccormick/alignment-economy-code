@@ -108,8 +108,9 @@ export const MAX_JOINED_DAY = 10_000_000;
  * block replayed twice, or the same account registered twice in history).
  *
  * Never trusted from the caller: the id (recomputed from the public key and
- * required to match), percentHuman (always 0, raised only by verification
- * panels) and balances (always 0, moved only by replayed transactions).
+ * required to match) and balances (always 0, moved only by replayed
+ * transactions). percentHuman is 100 for a person and 0 for anything else: on
+ * the add chain being added is the proof (docs/add-chain-plan.md).
  */
 export function insertRegisteredAccount(store: IAccountStore, reg: RegisteredAccountRow): boolean {
   if (typeof reg.publicKey !== 'string' || !/^[0-9a-f]{3904}$/i.test(reg.publicKey)) {
@@ -139,7 +140,7 @@ export function insertRegisteredAccount(store: IAccountStore, reg: RegisteredAcc
     id: derived,
     publicKey: reg.publicKey,
     type: reg.type,
-    percentHuman: 0,
+    percentHuman: reg.type === 'individual' ? 100 : 0,
     joinedDay: reg.joinedDay,
     createdAt: reg.createdAt,
   });

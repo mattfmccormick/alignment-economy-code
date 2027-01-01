@@ -39,7 +39,7 @@
 
 import type { DatabaseSync } from 'node:sqlite';
 import { humanRulesActive } from './rules.js';
-import type { PairVerdict } from './operations.js';
+import type { PairVerdict } from './legacy-operations.js';
 import { getDraw, liveSeat, seatDone, seatsOf, closeDraw } from './seats.js';
 import { checkPeople, metBy } from './meetings.js';
 import { getFlag, settleFlag } from './flags.js';

@@ -46,9 +46,8 @@ import { PRECISION } from '../core/constants.js';
 import { frozenProblem } from '../court/freeze.js';
 import { humanRulesActive, DAY_SEC } from './rules.js';
 import { burnLocked, lockEarned, payLocked, unlockEarned } from './ledger.js';
-import { humanOpId, type FlagOpen, type FlagWithdraw, type RecheckRequest } from './operations.js';
+import { humanOpId, type FlagOpen, type FlagWithdraw, type RecheckRequest } from './legacy-operations.js';
 import { contained } from './contain.js';
-import { pausingFlagId } from './pause.js';
 import { closeDraw, getDraw, openDraw } from './seats.js';
 
 export type FlagStatus = 'open' | 'passed' | 'failed' | 'cleared' | 'withdrawn';
@@ -86,6 +85,19 @@ export const QUIET_DAYS = 30;
 export const REVIEW_RETRY_WAIT_SEC = 7 * DAY_SEC;
 /** The longest wait between two checks of one flag: the wait doubles with each check up to this. */
 export const MAX_RETRY_WAIT_SEC = 112 * DAY_SEC;
+/** (Switched off with the rest of this file.) The id of the open or failed flag that pauses `accountId`, or null. */
+function pausingFlagId(db: DatabaseSync, accountId: string): string | null {
+  const r = db
+    .prepare(
+      `SELECT id, opened_height FROM flags WHERE target_id = ? AND status IN ('open', 'failed') AND target_paused = 1
+       UNION ALL
+       SELECT id, opened_height FROM flags WHERE other_id = ? AND status IN ('open', 'failed') AND other_paused = 1
+       ORDER BY opened_height, id LIMIT 1`,
+    )
+    .get(accountId, accountId) as { id: string } | undefined;
+  return r?.id ?? null;
+}
+
 /**
  * On a same-person flag the waits stop growing at 28 days. Whoever asks picks
  * when the other must come, and an honest account caught out has its own

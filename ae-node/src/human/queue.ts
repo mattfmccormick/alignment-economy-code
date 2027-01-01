@@ -1,4 +1,4 @@
-// This node's queue of proof-of-human operations waiting for a block
+// This node's queue of add-chain operations waiting for a block
 // (pending_human_operations, not consensus), and what a proposer puts in one.
 //
 // An operation is sent to a node, which keeps it until it is in a block or can
@@ -9,7 +9,6 @@ import type { DatabaseSync } from 'node:sqlite';
 import { getAccount } from '../core/account.js';
 import { chainDomain } from '../core/chain-domain.js';
 import { runSavepoint, isLocalDatabaseFailure } from '../db/connection.js';
-import { humanRulesActive } from './rules.js';
 import {
   HUMAN_OP_MAX_AGE_SEC,
   HUMAN_OP_MAX_FUTURE_SEC,
@@ -30,7 +29,6 @@ export type AdmitResult = { ok: true; fresh: boolean } | { ok: false; error: str
 
 /** Take an operation in for a later block: well formed, every signature good, and it would apply now. */
 export function admitHumanOperation(db: DatabaseSync, raw: unknown, nowSec: number): AdmitResult {
-  if (!humanRulesActive(db)) return { ok: false, error: 'the network has not switched to the proof-of-human rules yet' };
   const shape = humanOperationShapeProblem(raw);
   if (shape) return { ok: false, error: shape };
   const op = raw as HumanOperation;
@@ -68,7 +66,6 @@ class TriedOut extends Error {}
  * against the parent's accounts, as block validation will.
  */
 export function humanOperationsForBlock(db: DatabaseSync, ts: number, height: number): HumanOperation[] {
-  if (!humanRulesActive(db)) return [];
   const domain = chainDomain(db);
   const out: HumanOperation[] = [];
   try {

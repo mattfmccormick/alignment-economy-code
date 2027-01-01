@@ -44,9 +44,11 @@ export default defineConfig({
   ],
   server: {
     port: 5173,
+    // AE_NODE_PORT points a practice copy of the app at a practice node (for
+    // example 3300), so it never talks to the real node on 3000.
     proxy: {
-      '/api': 'http://localhost:3000',
-      '/ws': { target: 'ws://localhost:3000', ws: true },
+      '/api': `http://localhost:${process.env.AE_NODE_PORT ?? '3000'}`,
+      '/ws': { target: `ws://localhost:${process.env.AE_NODE_PORT ?? '3000'}`, ws: true },
     },
   },
 })

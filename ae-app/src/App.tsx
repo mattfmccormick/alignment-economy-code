@@ -14,36 +14,26 @@ import { Onboarding } from './pages/Onboarding';
 import { Wallet } from './pages/Wallet';
 import { Send } from './pages/Send';
 import { Tag } from './pages/Tag';
-import { Verify } from './pages/Verify';
 import { More } from './pages/More';
 import { History } from './pages/History';
 import { Network } from './pages/Network';
 import { BlockDetail } from './pages/BlockDetail';
-import { Court } from './pages/Court';
-import { CaseDetail } from './pages/CaseDetail';
 import { TransactionDetail } from './pages/TransactionDetail';
 import { Contacts } from './pages/Contacts';
 import { Recurring } from './pages/Recurring';
 import { Receive } from './pages/Receive';
 import { ShareHistory } from './pages/ShareHistory';
 import { BalanceHistory } from './pages/BalanceHistory';
-import { Flags } from './pages/Flags';
-import { FlagDetail } from './pages/FlagDetail';
 import { FlagAccount } from './pages/FlagAccount';
-import { ConfirmMeeting } from './pages/ConfirmMeeting';
-import { CloseAccount } from './pages/CloseAccount';
+import { People } from './pages/People';
+import { PeopleCase } from './pages/PeopleCase';
 import { MiningLayout } from './components/layout/MiningLayout';
 import BecomeMiner from './pages/mining/BecomeMiner';
 import MiningDashboard from './pages/mining/Dashboard';
-import Reviews from './pages/mining/Reviews';
-import Checks from './pages/mining/Checks';
 import Accounts from './pages/mining/Accounts';
 import AccountReport from './pages/mining/AccountReport';
-import Compare from './pages/mining/Compare';
 import Leads from './pages/mining/Leads';
 import Income from './pages/mining/Income';
-import MiningCourt from './pages/mining/Court';
-import MiningCaseDetail from './pages/mining/CaseDetail';
 import { KeyFileSignIn } from './pages/KeyFileSignIn';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
@@ -75,18 +65,20 @@ export default function App() {
           <Route path="/send" element={<Send />} />
           <Route path="/receive" element={<Receive />} />
           <Route path="/tag" element={<Tag />} />
-          <Route path="/verify" element={<Verify />} />
+          <Route path="/people" element={<People />} />
+          <Route path="/people/cases/:id" element={<PeopleCase />} />
+          {/* Proving human, the court and flag pages gave way to People (the add chain). */}
+          <Route path="/verify" element={<Navigate to="/people" replace />} />
           <Route path="/more" element={<More />} />
           <Route path="/history" element={<History />} />
           <Route path="/network" element={<Network />} />
           <Route path="/block/:number" element={<BlockDetail />} />
-          <Route path="/court" element={<Court />} />
-          <Route path="/court/:id" element={<CaseDetail />} />
-          <Route path="/flags" element={<Flags />} />
           <Route path="/flags/new" element={<FlagAccount />} />
-          <Route path="/flags/:id" element={<FlagDetail />} />
-          <Route path="/meeting" element={<ConfirmMeeting />} />
-          <Route path="/close-account" element={<CloseAccount />} />
+          <Route path="/flags/*" element={<Navigate to="/people" replace />} />
+          <Route path="/flags" element={<Navigate to="/people" replace />} />
+          <Route path="/court/*" element={<Navigate to="/people" replace />} />
+          <Route path="/meeting" element={<Navigate to="/people" replace />} />
+          <Route path="/close-account" element={<Navigate to="/people" replace />} />
           <Route path="/tx/:id" element={<TransactionDetail />} />
           <Route path="/contacts" element={<Contacts />} />
           <Route path="/recurring" element={<Recurring />} />
@@ -94,16 +86,10 @@ export default function App() {
           <Route path="/mining/join" element={<BecomeMiner />} />
           <Route element={<MiningLayout />}>
             <Route path="/mining" element={<MiningDashboard />} />
-            <Route path="/mining/reviews" element={<Reviews />} />
-            <Route path="/mining/checks" element={<Checks />} />
             <Route path="/mining/accounts" element={<Accounts />} />
             <Route path="/mining/accounts/:id/report" element={<AccountReport />} />
-            <Route path="/mining/compare/:a" element={<Compare />} />
-            <Route path="/mining/compare/:a/:b" element={<Compare />} />
             <Route path="/mining/leads" element={<Leads />} />
             <Route path="/mining/income" element={<Income />} />
-            <Route path="/mining/court" element={<MiningCourt />} />
-            <Route path="/mining/court/:id" element={<MiningCaseDetail />} />
             <Route path="/mining/*" element={<Navigate to="/mining" replace />} />
           </Route>
         </Route>

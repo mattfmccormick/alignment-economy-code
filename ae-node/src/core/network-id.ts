@@ -323,10 +323,17 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
 // or not, and even at 0% human (the first miners' start-up exemption), took a
 // share. Chains of 2026-12-21.1 and older replay exactly as they were until
 // that block; no new table or field.
-export const CHAIN_RULES_VERSION = '2026-12-23.1';
+// 2027-01-01.1 (the add chain, docs/add-chain-plan.md): a new network. Every
+// account after the founders is added by an existing one through an invite;
+// % human, reviews, vouches, the old court and the December 23 flags are gone;
+// a flag goes up the chain to an established account; the adder of a fake pays
+// in daily points, the finder is paid from a finder pot; computers that sign
+// 99% of a day's blocks earn a node bonus and the drawing's tickets. Nothing
+// older replays: a database from an older network is refused (db/schema.ts).
+export const CHAIN_RULES_VERSION = '2027-01-01.1';
 
-/** Older rules whose blocks this version replays to the last bit as they did. */
-const REPLAYED_UNCHANGED: readonly string[] = ['2026-12-14.1', '2026-12-20.1', '2026-12-21.1', '2026-12-21.2'];
+/** Older rules whose blocks this version replays to the last bit as they did. None: the add chain is a new network. */
+const REPLAYED_UNCHANGED: readonly string[] = [];
 
 /** Can this version carry on a chain built under `rules`? */
 export function carriesOn(rules: string | undefined): boolean {

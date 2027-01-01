@@ -157,7 +157,11 @@ export function accountRoutes(db: DatabaseSync, accountBroadcaster?: AccountBroa
         return;
       }
 
-      const reg = { accountId, publicKey, type, nonce, signature };
+      // The invite (people/invites.ts): who adds this person. A missing one is
+      // refused with INVITE_REQUIRED, after the proofs.
+      const inviteId = typeof body.inviteId === 'string' ? body.inviteId.toLowerCase() : null;
+      const inviteSignature = typeof body.inviteSignature === 'string' ? body.inviteSignature.toLowerCase() : null;
+      const reg = { accountId, publicKey, type, nonce, signature, inviteId, inviteSignature };
       // Throws a ValidationError (bad proof) or UnavailableError (queue full);
       // the error handler turns those into 400 / 503 with their codes.
       submitAccountRegistration(db, reg, 'local');

@@ -7,22 +7,19 @@ import { api, getNodeStatus, subscribeNodeStatus } from '../../lib/api';
 import { chainNotice, useChain } from '../../lib/chain';
 import { loadWallet } from '../../lib/keys';
 import { useMining } from '../../lib/mining';
-import { useHumanStatus } from '../../lib/human';
 import { useAccount } from '../../hooks/useAccount';
 import { wsClient } from '../../lib/websocket';
 
 // The bottom-nav tabs. Every other screen (Contacts, History, Network, a
 // transaction, a court case...) is one level down and gets a Back button.
-const TAB_ROOTS = new Set(['/', '/send', '/receive', '/tag', '/verify', '/more']);
+const TAB_ROOTS = new Set(['/', '/send', '/receive', '/tag', '/people', '/more']);
 
 // Where Back goes when there is no in-app history to return to, e.g. the
 // page was opened from a link or after a reload.
 function parentOf(pathname: string): string {
-  if (pathname.startsWith('/mining/court/')) return '/mining/court';
-  if (pathname.startsWith('/mining/accounts/') || pathname.startsWith('/mining/compare/')) return '/mining/accounts';
+  if (pathname.startsWith('/mining/accounts/')) return '/mining/accounts';
   if (pathname.startsWith('/mining/') && pathname !== JOIN_PATH) return '/mining';
-  if (pathname.startsWith('/court/')) return '/court';
-  if (pathname.startsWith('/flags/')) return '/flags';
+  if (pathname.startsWith('/people/') || pathname.startsWith('/flags/')) return '/people';
   if (pathname.startsWith('/block/')) return '/network';
   if (pathname.startsWith('/receive/')) return '/receive';
   if (pathname.startsWith('/tx/') || pathname === '/share' || pathname === '/balance') return '/';
@@ -32,7 +29,7 @@ function parentOf(pathname: string): string {
 // Mining pages with their own Back link, which knows where you came from (a
 // report opened from Leads goes back to Leads). A second Back would only confuse.
 function hasOwnBack(pathname: string): boolean {
-  return /^\/mining\/(accounts\/[^/]+\/report|compare\/|court\/.)/.test(pathname);
+  return /^\/mining\/accounts\/[^/]+\/report/.test(pathname);
 }
 
 /** How often the wallet asks whether the network is still making blocks. */
@@ -45,7 +42,7 @@ export function AppShell() {
   const isTabRoot = TAB_ROOTS.has(location.pathname);
   const notice = chainNotice(useChain());
 
-  // Tag and Prove Human are for a person's account (nav.ts). null: not loaded yet.
+  // Tag is for a person's account (nav.ts). null: not loaded yet.
   const wallet = loadWallet();
   const { account } = useAccount(wallet?.accountId ?? null);
   const personal = account ? account.type === 'individual' : null;
@@ -53,9 +50,8 @@ export function AppShell() {
   // On a computer screen the sidebar lists the main places, so those need no
   // Back there (a phone reaches them from More, so it keeps Back).
   const mining = useMining();
-  const humanRules = useHumanStatus();
   const inSidebar =
-    (mining.isMiner && miningItems(humanRules.active).some((i) => i.to === location.pathname)) ||
+    (mining.isMiner && miningItems().some((i) => i.to === location.pathname)) ||
     (mining.loaded && !mining.isMiner && location.pathname === JOIN_PATH);
   const isMiningPage = location.pathname === '/mining' || location.pathname.startsWith('/mining/');
   const ownBack = hasOwnBack(location.pathname);

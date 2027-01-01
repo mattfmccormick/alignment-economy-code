@@ -6,7 +6,7 @@ const ICONS: Record<string, string> = {
   '/send': '↗',
   '/receive': '↙',
   '/tag': '⬡',
-  '/verify': '✓',
+  '/people': '⚇',
   '/more': '⋯',
 };
 

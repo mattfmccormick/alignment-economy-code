@@ -1,6 +1,6 @@
 # Alignment Economy (AE) Platform
 
-> Last updated December 26, 2026. Keep the "Right now" and "Recent changes"
+> Last updated January 1, 2027. Keep the "Right now" and "Recent changes"
 > sections current: after anything ships, add a line, and fix whatever here is
 > no longer true. The long history (audits July to December 2026, every fix
 > with its reasoning, the old roadmap) is in `docs/history/CLAUDE-2026-history.md`.
@@ -17,9 +17,17 @@ Optimize for, in order:
 
 Meanwhile a real network runs on it (below). Its job is to find what breaks with real people, real computers and real outages. Deployment work at scale (NAT traversal, public bootstrap nodes, code signing, external audits) is the professional team's job; we make the code ready for it.
 
-**The white paper is the spec** (the clean June 29, 2026 version). When the code, a setup or a default departs from it, say so plainly. Known departures are listed under "Open decisions".
+**The white paper was the spec** (the clean June 29, 2026 version). Since December 27, 2026 Matt says it is out of date for proof of human and the court: for those, go by the code and `docs/add-chain-plan.md`. Elsewhere, when the code departs from it, say so plainly. Known departures are listed under "Open decisions".
 
-## Right now: the live network `ae-family-2`
+## Right now: the add chain is on `main`, waiting for a new network
+
+On January 1, 2027 the **add chain** (below, "Recent changes") went to `main`. It replaces proof of human, % human, the court and the fee split, and it **cannot run `ae-family-2`**: chain rules `2027-01-01.1`, schema 39, and a node on it refuses a database with old data. Matt resets and relaunches himself (`docs/relaunch-add-chain.md`), planned for early January.
+
+- **Until the relaunch, don't `git pull` on any of the five computers, and don't run `update-this-computer.ps1` or `update-server-node.sh`.** A node on the new code will not start on the old database, and a wallet pulled from source talks to the old node with the new pages. The last `ae-family-2` code is tagged `ae-family-2-final` (`9702c0e`): `git checkout ae-family-2-final` goes back.
+- On January 1 this computer's node (port 3000) did not answer; the state below is from December 26.
+- Practice network for the add chain: `ae-node/node-config.practice.json` (git-ignored, ports 3300/9300, `corsOrigins` for the app on 5373) with a throwaway founder in `ae-node/testnet/practice-people/`; the app runs with `AE_NODE_PORT=3300 npx vite --port 5373` (`vite.config.ts` reads `AE_NODE_PORT`).
+
+## The old network `ae-family-2` (as of December 26)
 
 Real since December 14, 2026. Every miner's computer keeps the record; no one computer matters.
 
@@ -62,7 +70,7 @@ One computer at a time, checking before each that all computers on duty are sign
 2. **Push to `main`** on GitHub (no branches or PRs for this project).
 3. **Servers:** `scripts/ops/update-server-node.sh` (database copy, stop, build, start, wait until on duty). The header has the push and ssh commands.
 4. **Matt's computer:** `scripts/ops/update-this-computer.ps1` (Ctrl+C sign-off, database copy, git pull, restart from the desktop, wait until voting).
-5. **A change to the wallet only** (nothing in `ae-node` or `sdk`, no new packages): `git pull` in the live copy is enough. The wallet runs from source and picks it up in the browser; the node keeps running.
+5. **A change to the wallet only** (nothing in `ae-node` or `sdk`, no new packages): `git pull` in the live copy is enough (not until the relaunch: see "Right now"). The wallet runs from source and picks it up in the browser; the node keeps running.
 6. **Laptops:** their owner presses Ctrl+C in the node window, closes the wallet window (and the old miner app window, if one is still open), runs `git pull` in `alignment-economy-code`, and double-clicks `start-home-network.cmd`.
 
 **A change to how blocks apply (chain rules) needs no reset.** Old blocks must still replay exactly as before.
@@ -78,7 +86,21 @@ How the switch happens:
 
 A change that cannot replay old blocks unchanged needs a new genesis (a new network): warn Matt first.
 
-## Recent changes (December 14 to 26, 2026)
+## Recent changes (December 14, 2026 to January 1, 2027)
+
+- January 1, 2027, **the add chain** (needs a new network; plan, rules and settings in `docs/add-chain-plan.md`, relaunch steps in `docs/relaunch-add-chain.md`). Matt's design of the same day:
+  - **Joining:** every new account is added by an existing one with a one-use invite code (7 days). The chain records who added whom, back to a founder (an account in the genesis file). No wait, no cap; fast adders show under Leads as a data point. A business account can be added but adds nobody and gets no daily points.
+  - **% human is gone.** A person is 100% from the moment they are added, a business 0. No reviews, vouches, test cases, re-checks or court.
+  - **Node bonus:** 144 earned points a day to each person whose computer signed 99% of the day's blocks on time (its vote in the next block's certificate). One per person.
+  - **Fees:** 20% to a finder pot, 80% to a miner pot. Once a day 60% of the miner pot goes to one winner drawn by tickets (one per node-bonus day in the last 30), 40% evenly to that day's node-bonus earners.
+  - **Flags:** a 1,440-point deposit from savings. The case goes up the add chain: the adder is asked but never decides; the first established account (90+ days) above it decides, 7 days a step; with nobody eligible, the founder. Real: the deposit goes to the flagged person. Fake: the account closes and its savings burn, the deposit comes back, the adder loses 360 daily points per day the fake was active (half if the adder flagged it), taken from future daily points only, and the flagger is owed a 1,440 bounty from the finder pot (capped at the penalty, none for flagging your own add, queued when the pot is empty).
+  - **Paused:** the people a fake added are paused (no daily points, savings untouched, can't add or flag) until an established account adds them back, which makes it responsible from that day. Not re-added in 120 days: closed as fake, and their own adds pause in turn.
+  - **Node:** `ae-node/src/people/` (tables, invites, adds, cases, pots, node bonus, pause and close), `human/operations.ts` and `apply.ts` (the six operations), `api/routes/people.ts` (`/api/v1/people/...`). Old vouch, panel, court and December 23 operations are refused; their old API writes answer 410. Tests: `people-add-chain`, `people-pay`, `people-api`.
+  - **App:** People page (add a person, your invites, people you added, add someone back, how you joined, flags), a case page, Flag an account, Create Account asks "Who is adding you?" (the invite link fills the code in), wallet notices when paused or points are held back. Mining: Dashboard shows blocks signed today and tickets, Income the pots and drawings, Leads fast adders, the account report who added it and whom it added. Prove Human, Court, Reviews, Checks and Compare are gone.
+  - **SDK:** `sdk/src/invites.ts`; `registerAccount` and `createAccount` take `inviteCode`.
+  - **Review fixes** (same day, after an adversarial review; table in `docs/add-chain-plan.md`, tests in `people-review-fixes.test.ts`): each account stores its founder and depth, so a flag never walks a long chain; a bounty is paid only as the adder's penalty is actually collected; an invite carries proof of its code (`inviteProof`); a closing account pauses all its adds; one open flag per flagger instead of per account; another founder decides a founder's own add, and nobody gets a bounty for deciding their own flag.
+  - **Second and third review fixes** (same day): one decision settles every flag on an account, so a decider cannot pick which flagger wins; the bounty goes to the first open flag's flagger that is neither the adder nor the decider; the self-report half-off needs the adder's flag to be the first open one; a deposit a fake was given by a wrong "real" decision comes back when it is found fake; a paused account can be added back while a flag is open, but not after its 4 months run out, and a re-add never moves a case away from its decider (only off the new adder, if it was deciding); `GET /people/bounties` fixed; paying bounties reads only the ones with something to pay. The third review found no halts, divergence or points created.
+  - Checked on a practice network (January 1): invite, join with the code, used code refused, flag by the adder, found fake, 180 daily points held back, no bounty; after the fixes, an invite with its proof.
 
 - `d35c692` Every miner's computer keeps the record (no stake, no commands; on duty at 90% human, stays down to 50%).
 - `81b8389` The network recovers by itself after an outage and the apps say when it is paused.
@@ -112,15 +134,22 @@ A change that cannot replay old blocks unchanged needs a new genesis (a new netw
 ## Open items
 
 Things to fix or watch, roughly in order:
+- **Add chain** (January 1, 2027):
+  - **Relaunch:** `docs/relaunch-add-chain.md`; Matt does it. Until then, no `git pull` on the five computers (see "Right now").
+  - **Known limits** (`docs/add-chain-plan.md`): a proposer can leave a valid vote out of the certificate, and a late vote can miss it, either costing that block toward the 99%; the proposer of the day's last block has 1 bit of choice over the drawing's seed; a re-add moves a whole branch in one statement; a case that reaches a founder has no deadline.
+  - **Open decision: the finder pot only fills.** It takes 20% of fees and pays only bounties, which are capped by penalties collected, so most of it will sit unused.
+  - **Old code still in the repository, switched off:** `ae-node/src/court/`, `src/human/` (December 23 modules other than operations and apply), `src/verification/` (panels, vouches, decay), `human/legacy-operations.ts`, and the app's old court API calls in `lib/api.ts`. Deleting it is the next cleanup.
+  - Seats still read the percent-human column (100 for a person, 0 for a business), so a business's computer cannot keep the record.
+  - `sdk/tests/platform.test.ts` needs `npm install` in `platform-server` first.
 - **One request limit for a whole computer.** The node allows 200 requests a minute per address, and everything on one computer (every wallet and miner tab, the windows) shares it. Many open tabs make the apps show errors for up to a minute. Fix: let the computer's own apps skip the limit (a node change and restart).
-- **Court cases on December 28** (see "Right now"): make sure every drawn juror votes. A guilty verdict closes the account, so with fewer participants the next rebase shrinks every balance by the same share (10 to 7 people: about 30%; nobody's % changes).
+- **Court cases on December 28** (ae-family-2, outcome not recorded here): make sure every drawn juror votes. A guilty verdict closes the account, so with fewer participants the next rebase shrinks every balance by the same share (10 to 7 people: about 30%; nobody's % changes).
 - **Email alerts** when a computer stops or the network pauses (Matt asked for them with the first server).
 - **Fees and computers that are off:** since rules 2026-12-21.2 (block 8,378), a laptop that is shut down earns no fees for those blocks. Miners without a computer (the two 0% miners, 754aa9b7...) stay registered but earn nothing.
 - **GitHub CI is red for setup reasons:** `court-app-signing.test.ts` needs the `ae-app` packages, and the "two halves" test in `peer-connections.test.ts` is flaky.
 - **The rules switch's 12-hour wait** starts over if an updated computer briefly drops off (it can only delay a switch).
 - **A continuation** (`docs/recover-a-stopped-chain.md`) gives no on-duty credit to computers left off its list, by design.
 - **Packaged desktop apps** cannot join a shared network yet; run from source.
-- **Proof of human, known limits** (details in `docs/proof-of-human-plan.md`):
+- **Proof of human, known limits** (ae-family-2 only; gone with the relaunch; details in `docs/proof-of-human-plan.md`):
   - A split pair check (one miner says two people, one met only each account) leaves the pause where it is: an attacker with an older account and one friendly drawn miner out of three can keep an honest newer account paused until its next check. Decision pending with Matt (see Open decisions, 20).
   - Miners on a pair check see only account numbers, not the accounts' review evidence, so a friend could stand in for one account.
   - The two-key take-back counts payments, not supportive or ambient tag payouts; reads pre-rebase amounts; and forgets history a continuation or pruning dropped. A proof that closes a voting miner drops a voter.
@@ -155,7 +184,7 @@ Things to fix or watch, roughly in order:
 15. Verification accuracy is never recorded, so Tier 2 and proposer weight rest on the jury record alone.
 16. Evidence files are not end-to-end encrypted (the node operator can read them).
 
-*Proof of human (rules 2026-12-23.1)*
+*Proof of human (rules 2026-12-23.1, ae-family-2 only; the add chain replaces all of 17 to 21)*
 17. **The court is replaced** for new cases by flags, drawn re-checks and pair checks. The paper's court sections need rewriting.
 18. **Score fade:** scores hold 180 days, then fade 10% a month; a fresh check renews them. The paper says five in-person payments a month slow the fade: not built (and since December 26 the wallet no longer offers in-person payments; the node still accepts them).
 19. **Miner pay and tiers:** a lottery ticket per finished check; Tier 2 rests on the test-case pass rate (85% of the last 20 graded), not jury attendance and accuracy.
@@ -177,11 +206,11 @@ Human economies have gone through three eras: **Capture** (take by force), **Con
 - **Supportive points (144/day):** flow to the durable goods a person uses (tagged in the wallet), rewarding durability.
 - **Ambient points (14.4/day):** flow to the spaces a person spends time in, presence-based funding in place of taxes.
 - **Earned points:** anything received from another person. They can be saved without limit.
-- **Verification gates spending, not minting.** Everyone gets the full daily mint; a daily-point spend delivers `percentHuman / 100` of its value and the rest burns (`burn_unverified`). Duplicate accounts can mint but cannot move value.
+- **Paused accounts don't mint.** Every person in good standing gets the full daily mint. A paused account gets none until someone adds it back; an adder who let a fake in has its next daily points held back. (The old rule, a daily-point spend delivering `percentHuman / 100`, still exists in the code but every person is 100.)
 - **Daily schedule (fixed EST, UTC-5, no daylight saving):** 3:59 AM expire daily points, then the rebase; 4:00 AM mint. The minute between is a blackout for daily-point payments. Driven by block timestamps, so every node runs it at the same block.
 - **Rebase:** a daily adjustment of earned and locked balances that keeps everyone's share of the economy constant as people join (no first-mover advantage, no deflation trap). Target 525,600 points per person (1 minute = 1 point).
-- **Proof of human:** miners review evidence (photos, video, vouches) and score each account; vouchers stake their own points. Only people at least 90% human keep the record.
-- **Court:** anyone can challenge an account (not human, duplicate). Arbitration first (7 days for the defendant to answer), then a jury of 3, 7 or 11 miners with sealed votes, one appeal. Fees split 20/80 between Tier 1 and Tier 2 miners; court burns are true burns.
+- **Proof of human is the add chain:** every account is added by someone already on it, back to a founder. A flag goes up that chain to an established account; a fake costs its adder daily points and pays the finder (`docs/add-chain-plan.md`).
+- **Miner pay:** 144 earned points a day for a computer that signs 99% of blocks on time, one ticket a day for the daily drawing of the miner pot, and bounties from the finder pot.
 
 ## How the code is built
 
@@ -191,7 +220,7 @@ Human economies have gone through three eras: **Capture** (take by force), **Con
 - **Consensus:** custom Tendermint-style BFT (`BftDriver`, `BftRuntime`, `BftBlockProducer`, `RoundController`). Quorum `floor((n + floor((n-1)/3))/2) + 1` by count: 2 of 3, 3 of 4, 4 of 5, 4 of 6, 5 of 7; with exactly two on, one votes and one stands by. Who is on duty: `core/consensus/seats.ts`; silent computers go off after `max(30, 10 × voters)` blocks. Double signing keeps a computer off duty about 30 days, costing no points.
 - **State is a function of the chain:** every consensus table is in the state root, which is in the block hash; a node votes NIL on a mismatch and stops on a committed one, naming the table.
 - **Home network on Windows:** `start-home-network.cmd` (`scripts/home-network.ps1`) builds and opens the node, wallet and miner windows; `-Technical` shows the JSON log. Plain-English log lines: `ae-node/src/node/plain-log.ts`; app windows: `scripts/app-window.mjs`.
-- **Tests (December 21):** 1,821 `ae-node` unit tests plus 2 smoke chains, all green; wallet 197, miner 124. From `ae-node`: `npm test` (unit + smoke), `npm run test:unit`, `npm run test:smoke`, `npm run test:e2e` (every `*.e2e.ts`, one at a time). Never add `--test-force-exit` on Windows. Test networking with real LAN addresses (`new RealNet(people, undefined, lanAddress)`), never only 127.0.0.1.
+- **Tests (January 1, 2027):** 1,798 `ae-node` unit tests (the add chain replaced the proof-of-human and court tests) plus 2 smoke chains, all green (a Windows temp-folder lock in `plain-log.test.ts` fails now and then and passes alone); the app 317, the SDK's invite tests 3. From `ae-node`: `npm test` (unit + smoke), `npm run test:unit`, `npm run test:smoke`, `npm run test:e2e` (every `*.e2e.ts`, one at a time). Never add `--test-force-exit` on Windows. Test networking with real LAN addresses (`new RealNet(people, undefined, lanAddress)`), never only 127.0.0.1.
 - **Scaling roadmap:** SQLite to ~10,000 people; Postgres and a single-SQL rebase to ~1M; sharded state and a published rebase multiplier to ~100M; a state tree and thousands of validators to 5B. Keep business logic out of storage, the rebase free of cross-account dependencies, and block production separate from consensus.
 
 ## Development approach
@@ -200,7 +229,7 @@ Human economies have gone through three eras: **Capture** (take by force), **Con
 - Test fixtures use neutral names (`validator-1`, `alice`, `bob`, `candidate`); no real identities in source.
 - Add and New buttons show whether a list is empty or full; pickers allow someone not listed.
 - Mobile-responsive; make it look real and polished, it gets shown to funders.
-- UI copy: spell out "Alignment Economy", "Daily" not "Active", "Prove Human", full account numbers, back buttons, no vendor names.
+- UI copy: spell out "Alignment Economy", "Daily" not "Active", "People" (the old "Prove Human" page is gone), full account numbers, back buttons, no vendor names.
 
 ## Matt's preferences
 

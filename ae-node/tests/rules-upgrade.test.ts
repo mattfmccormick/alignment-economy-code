@@ -64,11 +64,9 @@ describe('rules versions', () => {
     assert.deepEqual([...RULES_UPGRADES].sort(compareRules), [...RULES_UPGRADES], 'oldest first');
   });
 
-  it('chains of the versions before this one carry on; older ones still do not', () => {
-    assert.equal(carriesOn('2026-12-20.1'), true);
-    assert.equal(carriesOn('2026-12-14.1'), true);
+  it('the add chain is a new network: no chain of an earlier version carries on', () => {
     assert.equal(carriesOn(CHAIN_RULES_VERSION), true);
-    assert.equal(carriesOn('2026-12-12.1'), false);
+    for (const old of ['2026-12-23.1', '2026-12-20.1', '2026-12-14.1', '2026-12-12.1']) assert.equal(carriesOn(old), false, old);
   });
 });
 
@@ -108,24 +106,10 @@ describe('a chain that never switched', () => {
     db.close();
   });
 
-  it('carries its database on from the version before, and gets the table and column it lacks', () => {
+  it('a database from before the add chain is refused in plain words, not opened', () => {
     const db = openStateChainNode(net.spec);
-    // Back to how the version before left it.
-    db.exec('DROP TABLE chain_upgrades');
-    const { sql } = db.prepare("SELECT sql FROM sqlite_master WHERE name = 'blocks'").get() as { sql: string };
-    const before = sql.replace(/,\s*(--[^\n]*\n\s*)*rules_upgrade TEXT/, '');
-    assert.notEqual(before, sql);
-    db.exec(before.replace('blocks', 'blocks_before'));
-    const columns = (db.prepare('PRAGMA table_info(blocks_before)').all() as Array<{ name: string }>).map((c) => c.name).join(', ');
-    db.exec(`INSERT INTO blocks_before SELECT ${columns} FROM blocks; DROP TABLE blocks; ALTER TABLE blocks_before RENAME TO blocks`);
-    db.exec('UPDATE schema_version SET version = 36');
-    db.exec("UPDATE chain_meta SET value = '2026-12-20.1' WHERE key = 'chain_rules'");
-    const root = computeStateRoot(db);
-    initializeSchema(db);
-    bindNetworkId(db, 'ae-test-rules');
-    assert.equal(computeStateRoot(db), root);
-    assert.ok((db.prepare('PRAGMA table_info(blocks)').all() as Array<{ name: string }>).some((c) => c.name === 'rules_upgrade'));
-    assert.equal(chainRulesUpgrade(db), null);
+    db.exec('UPDATE schema_version SET version = 38');
+    assert.throws(() => initializeSchema(db), /before the add chain/);
     db.close();
   });
 });

@@ -1,6 +1,8 @@
-// Account report: one account's pattern of life (GET /insights/accounts/:id),
-// and the accounts that feed it (GET /insights/rings/:id). Opened from a row on
-// All Accounts, from Leads, or from any account named in another report.
+// Account report: how the account joined, up the add chain to a founder, and
+// everyone it added (GET /people/accounts/:id); its pattern of life (GET
+// /insights/accounts/:id); and the accounts that feed it (GET
+// /insights/rings/:id). Opened from a row on All Accounts, from Leads, or from
+// any account named in another report.
 //
 // Everything here is read from the chain. A report is a reason to look closer,
 // never a judgment, and opening one changes nothing.
@@ -10,8 +12,10 @@ import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { strictApi as api, errorText, type AccountInsights, type InsightDays, type RingInsights } from '../../lib/api';
 import { useContacts } from '../../lib/contacts';
 import { displayPoints } from '../../lib/formatting';
-import { count, daysFrom, moneyLines, pct, presenceLines, ringLines, timingLines, toLocalWeek, trustLines } from '../../lib/insights';
+import { count, daysFrom, moneyLines, pct, presenceLines, ringLines, timingLines, toLocalWeek } from '../../lib/insights';
 import { AccountLink, BackLink, Card, ErrorBox, LineList, Loading, WeekGrid, WindowPicker } from '../../components/insights/InsightParts';
+import { usePeopleAccount } from '../../lib/people-send';
+import { STATUS_TEXT, dateText, type PersonBrief } from '../../lib/people';
 
 const TYPE_LABEL: Record<string, string> = { company: 'Company', government: 'Government', ai_bot: 'AI bot' };
 
@@ -30,6 +34,7 @@ export default function AccountReport() {
     ringError: string;
   } | null>(null);
   const [copied, setCopied] = useState(false);
+  const lineage = usePeopleAccount(id || null);
 
   useEffect(() => {
     let cancelled = false;
@@ -69,8 +74,8 @@ export default function AccountReport() {
       <div>
         <h1 className="text-2xl font-bold text-white">Account report</h1>
         <p className="text-sm text-muted mt-1">
-          What this account&apos;s payments, places and reviews look like. It is a reason to look closer, never a verdict:
-          opening it changes nothing.
+          How this account joined, who it added, and what its payments and places look like. It is a reason to look closer,
+          never a verdict: opening it changes nothing.
         </p>
       </div>
 
@@ -81,21 +86,18 @@ export default function AccountReport() {
         </div>
         {report && (
           <div className="flex flex-wrap gap-1.5 text-xs">
-            <span className={`px-2 py-0.5 rounded ${report.account.percentHuman >= 100 ? 'bg-teal/15 text-teal' : report.account.percentHuman <= 0 ? 'bg-red/15 text-red' : 'bg-gold/15 text-gold'}`}>
-              {report.account.percentHuman}% human
-            </span>
-            {!report.account.isActive && <span className="px-2 py-0.5 rounded bg-red/15 text-red">Closed by the court</span>}
+            {lineage.data && <StatusChip status={lineage.data.account.status} />}
+            {!report.account.isActive && !lineage.data && <span className="px-2 py-0.5 rounded bg-red/15 text-red">Closed</span>}
             {report.account.isMiner && <span className="px-2 py-0.5 rounded bg-teal/15 text-teal">Miner</span>}
             {TYPE_LABEL[report.account.type] && <span className="px-2 py-0.5 rounded bg-bg text-muted">{TYPE_LABEL[report.account.type]}</span>}
           </div>
         )}
         <div className="flex flex-wrap gap-2">
           <Link
-            to={`/mining/compare/${id}?days=${days}`}
-            state={{ back: here }}
-            className="px-3 py-1.5 rounded-md text-xs border border-teal/50 text-teal hover:bg-teal/10 transition-colors"
+            to={`/flags/new?target=${id}`}
+            className="px-3 py-1.5 rounded-md text-xs border border-gold/40 text-gold hover:bg-gold/10 transition-colors"
           >
-            Compare with another account
+            Flag this account
           </Link>
           <button onClick={copyId} className="px-3 py-1.5 rounded-md text-xs border border-border text-muted hover:text-white transition-colors">
             {copied ? 'Copied' : 'Copy ID'}
@@ -111,6 +113,8 @@ export default function AccountReport() {
           </p>
         )}
       </div>
+
+      <Chain lineage={lineage.data} error={lineage.error} days={days} back={here} />
 
       {!current ? (
         <Loading what="the report" />
@@ -145,9 +149,6 @@ export default function AccountReport() {
             <LineList lines={presenceLines(report)} days={days} back={here} />
           </Card>
 
-          <Card title="Proving human, vouches and court">
-            <LineList lines={trustLines(report)} days={days} back={here} />
-          </Card>
 
           <Card title="Accounts that feed this one">
             {current.ringError ? (
@@ -161,8 +162,7 @@ export default function AccountReport() {
                       <li key={f.accountId} className="bg-bg border border-border rounded-md p-3 space-y-1">
                         <AccountLink id={f.accountId} days={days} back={here} />
                         <p className="text-xs text-muted">
-                          Sent {pct(f.shareToCollector)} of its daily points here ({displayPoints(f.sentToCollector)} points). {f.percentHuman}% human,
-                          opened {f.ageDays.toLocaleString('en-US')} days ago, paid {f.recipients.toLocaleString('en-US')} {f.recipients === 1 ? 'account' : 'accounts'}.
+                          Sent {pct(f.shareToCollector)} of its daily points here ({displayPoints(f.sentToCollector)} points). Opened {f.ageDays.toLocaleString('en-US')} days ago, paid {f.recipients.toLocaleString('en-US')} {f.recipients === 1 ? 'account' : 'accounts'}.
                         </p>
                       </li>
                     ))}
@@ -173,6 +173,63 @@ export default function AccountReport() {
           </Card>
         </>
       ) : null}
+    </div>
+  );
+}
+
+function StatusChip({ status }: { status: PersonBrief['status'] }) {
+  const tone = status === 'ok' ? 'bg-teal/15 text-teal' : status === 'waiting' ? 'bg-gold/15 text-gold' : 'bg-red/15 text-red';
+  return <span className={`inline-block px-2 py-0.5 rounded text-xs ${tone}`}>{STATUS_TEXT[status]}</span>;
+}
+
+/** How the account joined, up to a founder, and everyone it added. */
+function Chain({
+  lineage, error, days, back,
+}: { lineage: ReturnType<typeof usePeopleAccount>['data']; error: string | null; days: InsightDays; back: { to: string; label: string } }) {
+  if (!lineage) return error ? <ErrorBox message={error} /> : null;
+  const a = lineage.account;
+  const readds = lineage.history.filter((h) => h.kind === 'readd');
+  return (
+    <div className="grid gap-4 lg:grid-cols-2">
+      <Card title="How it joined">
+        {lineage.founder ? (
+          <p className="text-sm text-muted">A founder: this account started the network, so nobody added it.</p>
+        ) : (
+          <>
+            <p className="text-xs text-muted">
+              Added {dateText(a.addedAt)}. Each step is who added the one below it, up to a founder.
+              {readds.length > 0 && ` Added back ${count(readds.length, 'time')} after a pause.`}
+            </p>
+            <ol className="space-y-2">
+              {lineage.up.map((p, i) => (
+                <li key={p.accountId} className="bg-bg border border-border rounded-md p-3 space-y-1">
+                  <p className="text-[11px] text-muted">
+                    {i === 0 ? 'Added it' : `${i + 1} steps up`}
+                    {p.addedBy === null ? ' · founder' : ''}
+                  </p>
+                  <AccountLink id={p.accountId} days={days} back={back} />
+                  <StatusChip status={p.status} />
+                </li>
+              ))}
+            </ol>
+          </>
+        )}
+      </Card>
+      <Card title={`Who it added (${lineage.added.length.toLocaleString('en-US')})`}>
+        {lineage.added.length === 0 ? (
+          <p className="text-sm text-muted">Nobody yet.</p>
+        ) : (
+          <ul className="space-y-2">
+            {lineage.added.map((p) => (
+              <li key={p.accountId} className="bg-bg border border-border rounded-md p-3 space-y-1">
+                <AccountLink id={p.accountId} days={days} back={back} />
+                <p className="text-[11px] text-muted">Added {dateText(p.addedAt)}</p>
+                <StatusChip status={p.status} />
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
     </div>
   );
 }

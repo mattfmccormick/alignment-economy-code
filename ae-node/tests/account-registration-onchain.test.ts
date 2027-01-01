@@ -45,7 +45,7 @@ import { chainDomain, getGenesisHash } from '../src/core/chain-domain.js';
 import { runTransaction } from '../src/db/connection.js';
 import { UnavailableError, ValidationError } from '../src/core/errors.js';
 import type { Block } from '../src/core/types.js';
-import { lowerRegistrationPow, testRegistration, TEST_POW_BITS } from './helpers/registration.js';
+import { lowerRegistrationPow, testInviteCode, testRegistration, TEST_POW_BITS } from './helpers/registration.js';
 
 const T0 = 1_786_890_000;
 
@@ -69,6 +69,20 @@ function blockWith(regs: unknown): IncomingBlockPayload {
 /** Change one hex digit of a signature, keeping its shape. */
 function tamper(sig: string): string {
   return (sig[0] === 'a' ? 'b' : 'a') + sig.slice(1);
+}
+
+/**
+ * The signature changed in one place, where the old proof of work no longer
+ * covers it. A plain tamper passes the work check by luck 1 time in
+ * 2^TEST_POW_BITS, and then fails on the signature instead.
+ */
+function tamperPastWork(reg: { publicKey: string; signature: string; nonce: number }): string {
+  for (const c of '0123456789abcdef') {
+    if (c === reg.signature[0]) continue;
+    const sig = c + reg.signature.slice(1);
+    if (registrationPowZeroBits(DEFAULT_NETWORK_ID, reg.publicKey, sig, reg.nonce) < TEST_POW_BITS) return sig;
+  }
+  throw new Error('no tamper fails the proof of work');
 }
 
 /** A nonce whose proof-of-work hash has fewer than 4 leading zero bits. */
@@ -210,7 +224,7 @@ describe('on-chain account registrations', () => {
     const acct = getAccount(db, reg.accountId)!;
     assert.equal(acct.createdAt, T0);
     assert.equal(acct.joinedDay, 42, 'the chain day, not anything the submitter sent');
-    assert.equal(acct.percentHuman, 0);
+    assert.equal(acct.percentHuman, 100, 'a person added by someone counts as a person (docs/add-chain-plan.md)');
     assert.equal(acct.earnedBalance, 0n);
   });
 
@@ -254,7 +268,7 @@ describe('on-chain account registrations', () => {
     const reg = testRegistration(db);
     const cases: Array<[unknown, RegExp]> = [
       [[withSignature(reg, tamper(reg.signature))], /signature does not verify/],
-      [[{ ...reg, signature: tamper(reg.signature) }], /proof of work too weak/],
+      [[{ ...reg, signature: tamperPastWork(reg) }], /proof of work too weak/],
       [[{ ...reg, nonce: weakNonce(reg) }], /proof of work too weak/],
       [[{ ...reg, joinedDay: 1 }], /unexpected field/],
       [[reg, reg], /registered twice/],
@@ -349,12 +363,13 @@ describe('on-chain account registrations', () => {
   it('a node that never saw the submission learns the account purely from the block', () => {
     const nodeA = freshDb();
     const nodeB = freshDb();
-    const reg = testRegistration(nodeA);
+    const reg = testRegistration(nodeA, undefined, { inviteCode: testInviteCode([nodeA, nodeB]) });
     submitAccountRegistration(nodeA, reg);
     assert.equal(getAccount(nodeB, reg.accountId), null);
+    const before = countActiveParticipants(nodeB);
     runTransaction(nodeB, () => applyBlockAccountRegistrations(nodeB, [reg], T0, 1));
     assert.equal(getAccount(nodeB, reg.accountId)!.publicKey, reg.publicKey);
-    assert.equal(countActiveParticipants(nodeB), 1);
+    assert.equal(countActiveParticipants(nodeB), before + 1);
   });
 
   it('the default difficulty is the protocol param, and the nonce search meets it', () => {

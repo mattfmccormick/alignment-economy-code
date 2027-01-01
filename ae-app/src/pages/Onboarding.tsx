@@ -6,6 +6,9 @@ import { newMnemonic, mnemonicToKeypair, isValidMnemonic, deriveAccountId } from
 import { registrationStageText, type AccountType } from '../lib/registration';
 import { truncateId } from '../lib/formatting';
 import { encodeInviteLink, decodeInviteLink } from '../lib/invite';
+import { InviteCodeField } from '../components/InviteCodeField';
+import { useInviteCheck } from '../lib/invite-check';
+import { formatInviteCode, normalizeInviteCode } from '../lib/people';
 import {
   makeValidatorCard,
   parseValidatorCard,
@@ -21,6 +24,7 @@ import { PlatformError } from '@alignmenteconomy/sdk';
 type Flow =
   | 'welcome'
   | 'account-kind'           // Who the new account is for: a person, or a business or group
+  | 'invite-code'            // The invite code of the person adding this account
   | 'platform-signup'        // Platform track: email + password form
   | 'platform-busy'          // Platform track: in-flight network call
   | 'platform-totp'          // Platform track: 2FA prompt after email + password OK
@@ -38,7 +42,6 @@ type Flow =
   | 'learn-recovery'
   | 'show-key'
   | 'confirm-key'
-  | 'get-verified'
   | 'login';
 
 // The founder ceremony's result. Everything here is public: the spec, its
@@ -124,6 +127,16 @@ export function Onboarding() {
   // A person's account, or a business or group's (no daily points, nothing to
   // prove; white paper section 2).
   const [accountKind, setAccountKind] = useState<AccountType>('individual');
+  // Everyone is added by someone already on the network (lib/people.ts). A
+  // link from the person adding you fills it in (/onboarding?invite=...).
+  const [inviteCode, setInviteCode] = useState<string>(() => {
+    const fromLink =
+      new URLSearchParams(location.search).get('invite') ??
+      new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '').get('invite');
+    return fromLink ? (normalizeInviteCode(fromLink) ? formatInviteCode(fromLink) : fromLink) : '';
+  });
+  const inviteCheck = useInviteCheck(inviteCode);
+  const inviteReady = inviteCheck.state === 'ok';
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Plain progress text while a new account is set up and the network adds it.
@@ -218,9 +231,8 @@ export function Onboarding() {
   // SDK generates an AE keypair locally, encrypts to a server-held vault
   // and a server-decryptable recovery blob, hits POST /signup, returns
   // a session plus the in-memory private key. We persist the session so
-  // restarts skip the password prompt while the token is fresh, and we
-  // route to /verify so the user can opt into proof-of-human just like
-  // self-custody users do.
+  // restarts skip the password prompt while the token is fresh. Like the
+  // self-custody path, it needs the invite code of the person adding them.
   // Platform password policy: 15+ chars, at least one uppercase, at least one
   // special character. Enforced client-side because the platform server only
   // ever receives a derived hash, never the raw password.
@@ -271,6 +283,10 @@ export function Onboarding() {
 
   async function handlePlatformSignup() {
     setPlatformError(null);
+    if (!inviteReady) {
+      setPlatformError('Type the invite code of the person adding you first.');
+      return;
+    }
     if (!platformEmail.trim() || !platformPassword) {
       setPlatformError('Email and password are required.');
       return;
@@ -316,6 +332,7 @@ export function Onboarding() {
         const acctRes = await api.registerAccount({
           publicKey: session.publicKey,
           privateKey: session.privateKey,
+          inviteCode,
           onStage: (stage) => setProgress(registrationStageText(stage)),
         });
         if (!acctRes.success) {
@@ -787,6 +804,7 @@ export function Onboarding() {
       const res = await api.registerAccount({
         publicKey: keys.publicKey,
         privateKey: keys.privateKey,
+        inviteCode,
         onStage: (stage) => setProgress(registrationStageText(stage)),
       });
       if (res.success) {
@@ -837,6 +855,7 @@ export function Onboarding() {
         publicKey: keys.publicKey,
         privateKey: keys.privateKey,
         type,
+        inviteCode,
         onStage: (stage) => setProgress(registrationStageText(stage)),
       });
       if (res.success) {
@@ -882,11 +901,9 @@ export function Onboarding() {
           vrfPublicKey: localValidator.vrfPublicKey,
         });
         setFlow('validator-card');
-      } else if (accountKind !== 'individual') {
-        // A business or group has nothing to prove: straight to its wallet.
-        navigate('/');
       } else {
-        setFlow('get-verified');
+        // Being added was the proof (docs/add-chain-plan.md): straight to the wallet.
+        navigate('/');
       }
     } else {
       setConfirmError(true);
@@ -1025,7 +1042,7 @@ export function Onboarding() {
   // a business or group gets and sends points but gets no daily points.
   if (flow === 'account-kind') {
     const choices: Array<{ kind: AccountType; title: string; text: string }> = [
-      { kind: 'individual', title: 'Me, a person', text: 'You get 1,440 daily points to spend, once you prove you are human.' },
+      { kind: 'individual', title: 'Me, a person', text: 'You get 1,440 daily points to spend every day.' },
       { kind: 'company', title: 'A business or group', text: 'A shop, company or club. It gets and sends points, but gets no daily points.' },
     ];
     return (
@@ -1046,7 +1063,8 @@ export function Onboarding() {
                 onClick={() => {
                   setAccountKind(c.kind);
                   persistNetworkMode('solo');
-                  void createAccount(c.kind);
+                  setError(null);
+                  setFlow('invite-code');
                 }}
                 disabled={loading}
                 className="w-full text-left bg-navy border border-navy-light rounded-xl p-4 hover:border-teal/60 transition-colors disabled:opacity-50"
@@ -1056,6 +1074,39 @@ export function Onboarding() {
               </button>
             ))}
           </div>
+          {progress && <p className="text-sm text-gray-300 mt-4 text-center" role="status">{progress}</p>}
+          {error && <p className="text-sm text-red-400 mt-4 text-center">{error}</p>}
+        </div>
+      </div>
+    );
+  }
+
+  // The invite code of the person adding this account. Nobody joins without
+  // one (lib/people.ts): the code is checked with the network before the
+  // account is made, so a wrong or used code is caught here.
+  if (flow === 'invite-code') {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-dvh px-6 bg-navy-dark">
+        <div className="w-full max-w-sm">
+          <button
+            onClick={() => { setError(null); setFlow('account-kind'); }}
+            disabled={loading}
+            className="text-sm text-teal hover:text-teal-dark mb-4 disabled:opacity-50"
+          >
+            ← Back
+          </button>
+          <h2 className="text-2xl font-serif text-white mb-2">Who is adding you?</h2>
+          <p className="text-sm text-gray-400 mb-6">
+            Type the invite code someone on the network gave you. They vouch that you are a real person, one account each.
+          </p>
+          <InviteCodeField code={inviteCode} onChange={setInviteCode} check={inviteCheck} />
+          <button
+            onClick={() => void createAccount(accountKind)}
+            disabled={loading || !inviteReady}
+            className="w-full mt-6 py-3.5 bg-teal text-white rounded-xl font-medium hover:bg-teal-dark transition-colors disabled:opacity-50"
+          >
+            {loading ? 'Creating...' : 'Create Account'}
+          </button>
           {progress && <p className="text-sm text-gray-300 mt-4 text-center" role="status">{progress}</p>}
           {error && <p className="text-sm text-red-400 mt-4 text-center">{error}</p>}
         </div>
@@ -1486,9 +1537,12 @@ export function Onboarding() {
               <p className="text-[11px] text-gray-400 mb-3">
                 Creates a fresh self-custody wallet on <span className="font-mono text-white">{joinSpec.networkId}</span>. Your recovery phrase stays on this device. No keystore file needed.
               </p>
+              <div className="mb-3">
+                <InviteCodeField code={inviteCode} onChange={setInviteCode} check={inviteCheck} />
+              </div>
               <button
                 onClick={joinNetworkAsNewMember}
-                disabled={loading}
+                disabled={loading || !inviteReady}
                 className="w-full py-2.5 bg-teal text-white rounded-lg text-sm font-medium hover:bg-teal-dark transition-colors disabled:opacity-50"
               >
                 {loading ? 'Creating your wallet...' : 'Create wallet & join'}
@@ -1672,8 +1726,8 @@ export function Onboarding() {
 
   // Platform-track signup form. Email + password + confirm. On submit,
   // handlePlatformSignup walks through the SDK signup flow (key gen,
-  // vault + recovery blob encryption, POST /signup), persists the
-  // session, and routes to /verify.
+  // vault + recovery blob encryption, POST /signup) and persists the
+  // session. The invite code comes first: no invite, no account.
   if (flow === 'platform-signup') {
     return (
       <div className="flex flex-col items-center justify-center min-h-dvh px-6 bg-navy-dark py-8">
@@ -1705,6 +1759,9 @@ export function Onboarding() {
         </div>
 
         <div className="w-full max-w-sm space-y-3 mb-6">
+          <div className="text-left">
+            <InviteCodeField code={inviteCode} onChange={setInviteCode} check={inviteCheck} />
+          </div>
           <div className="text-left">
             <label className="text-xs text-gray-400 block mb-1.5">Email</label>
             <input
@@ -2105,40 +2162,10 @@ export function Onboarding() {
           Submit
         </button>
         <button
-          onClick={() => setFlow('get-verified')}
+          onClick={() => navigate('/')}
           className="text-sm text-gray-500 hover:text-gray-300"
         >
           I will do it later
-        </button>
-      </div>
-    );
-  }
-
-  // Get verified
-  if (flow === 'get-verified') {
-    return (
-      <div className="flex flex-col items-center justify-center min-h-dvh px-6 text-center bg-navy-dark">
-        <h2 className="text-2xl font-serif text-white mb-6">Get Verified</h2>
-        {/* Said "10 vouches = 100% verified = full spending power". None of
-            that is how it works: vouches score by SUMMED STAKE PERCENTAGE (ten
-            friends at the 5% minimum comes to 50, not 100), and a vouch never
-            sets percentHuman at all — only a completed miner panel does. The
-            Verify screen already carries a note walking this back, which is the
-            tell that the promise was wrong rather than merely simplified. */}
-        <p className="text-gray-400 text-sm leading-relaxed max-w-sm mb-8">
-          You get points every day from the start, but they transfer as 0 until
-          a miner verifies you. Vouches from verified friends are the easiest
-          way to build a case. Each one stakes their own points on you. A miner
-          then reviews everything and sets your score.
-        </p>
-        <button
-          onClick={() => navigate('/verify')}
-          className="w-full max-w-xs py-3.5 bg-teal text-white rounded-xl font-medium hover:bg-teal-dark transition-colors mb-3"
-        >
-          Add Proof of Human
-        </button>
-        <button onClick={() => navigate('/')} className="text-sm text-gray-500 hover:text-gray-300">
-          Skip for now
         </button>
       </div>
     );

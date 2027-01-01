@@ -279,7 +279,7 @@ export class AlignmentEconomyClient {
     type: Account['type'],
     publicKey: string,
     privateKey: string,
-    opts: { onProgress?: (p: RegistrationProgress) => void; signal?: AbortSignal } = {},
+    opts: { onProgress?: (p: RegistrationProgress) => void; signal?: AbortSignal; inviteCode?: string | null } = {},
   ): Promise<CreateAccountResult> {
     const accountId = deriveAccountId(publicKey.toLowerCase());
     try {
@@ -297,6 +297,7 @@ export class AlignmentEconomyClient {
       privateKey,
       type,
       powBits: rules?.powBits ?? DEFAULT_REGISTRATION_POW_BITS,
+      inviteCode: opts.inviteCode,
       onProgress: opts.onProgress,
       signal: opts.signal,
     });
@@ -310,6 +311,8 @@ export class AlignmentEconomyClient {
       publicKey: reg.publicKey,
       nonce: reg.nonce,
       signature: reg.signature,
+      inviteId: reg.inviteId ?? null,
+      inviteSignature: reg.inviteSignature ?? null,
     });
   }
 
@@ -381,6 +384,8 @@ export class AlignmentEconomyClient {
       pollMs?: number;
       repostAfterMs?: number;
       attempts?: number;
+      /** The invite code of the person adding this account. */
+      inviteCode?: string | null;
       onProgress?: (p: RegistrationProgress) => void;
       signal?: AbortSignal;
     } = {},
@@ -388,7 +393,7 @@ export class AlignmentEconomyClient {
     const attempts = Math.max(1, Math.floor(opts.attempts ?? 3));
     let accountId = deriveAccountId(publicKey.toLowerCase());
     for (let i = 0; i < attempts; i++) {
-      const sent = await this.createAccount(type, publicKey, privateKey, { onProgress: opts.onProgress, signal: opts.signal });
+      const sent = await this.createAccount(type, publicKey, privateKey, { onProgress: opts.onProgress, signal: opts.signal, inviteCode: opts.inviteCode });
       if (sent.account) return sent.account;
       accountId = sent.accountId;
       try {

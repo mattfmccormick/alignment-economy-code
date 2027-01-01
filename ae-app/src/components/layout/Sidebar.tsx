@@ -7,7 +7,6 @@ import { useState } from 'react';
 import { NavLink } from 'react-router-dom';
 import { clearWallet, loadWallet } from '../../lib/keys';
 import { minerStatusText, useMining } from '../../lib/mining';
-import { useHumanAccount, useHumanStatus } from '../../lib/human';
 import { JOIN_PATH, miningItems, walletItems, type NavItem } from './nav';
 
 function Item({ item, badge }: { item: NavItem; badge?: number }) {
@@ -35,9 +34,6 @@ export function Sidebar({ personal }: { personal: boolean | null }) {
   const wallet = loadWallet();
   const accountId = wallet?.accountId ?? '';
   const mining = useMining();
-  const humanRules = useHumanStatus();
-  const { account: human } = useHumanAccount(mining.isMiner ? accountId : null, humanRules.active);
-  const seats = human?.miner?.seats.length ?? 0;
   const [confirmOut, setConfirmOut] = useState(false);
 
   return (
@@ -54,8 +50,8 @@ export function Sidebar({ personal }: { personal: boolean | null }) {
         {mining.isMiner ? (
           <div className="space-y-0.5">
             <p className="px-3 pb-1 text-[11px] uppercase tracking-wider text-gray-500">Mining</p>
-            {miningItems(humanRules.active).map((i) => (
-              <Item key={i.to} item={i} badge={i.to === '/mining/checks' ? seats : undefined} />
+            {miningItems().map((i) => (
+              <Item key={i.to} item={i} />
             ))}
           </div>
         ) : (

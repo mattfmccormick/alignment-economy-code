@@ -443,17 +443,6 @@ describe('panel rules hold at gossip, the queue and apply, not just the API (fin
     assert.equal(pendingPanelOperationCount(db), 1);
   });
 
-  it('a second request while a review is open is skipped, even inside the same block', () => {
-    const db = freshDb();
-    const domain = chainDomain(db);
-    const a = party(db);
-    const sign = (ts: number) => signPanelCreate({ domain, accountId: a.id, timestamp: ts, accountPrivateKey: a.priv });
-    applyBlockOperations(db, { panelOperations: [sign(T0), sign(T0 + 1)] }, T0 + 5, 2);
-    assert.equal(panelCount(db, a.id), 1);
-    applyBlockOperations(db, { panelOperations: [sign(T0 + 20)] }, T0 + 25, 3);
-    assert.equal(panelCount(db, a.id), 1);
-  });
-
   it('a local-only evidence address is refused once the chain has more than one validator', () => {
     const db = freshDb();
     const a = party(db);
@@ -473,23 +462,6 @@ describe('panel rules hold at gossip, the queue and apply, not just the API (fin
     assert.equal(panelCount(db, a.id), 0);
   });
 
-  it('at most 10 new reviews per block: the proposer takes 10 and apply skips the 11th', () => {
-    const db = freshDb();
-    const domain = chainDomain(db);
-    const people = Array.from({ length: MAX_PANEL_CREATES_PER_BLOCK + 1 }, () => party(db));
-    const ops = people.map((p) => signPanelCreate({ domain, accountId: p.id, timestamp: T0, accountPrivateKey: p.priv }));
-    for (const op of ops) enqueuePanelOperation(db, op);
-    assert.equal(drainPanelOperations(db, undefined, T0).length, MAX_PANEL_CREATES_PER_BLOCK);
-    applyBlockOperations(db, { panelOperations: ops }, T0, 2);
-    assert.deepEqual(
-      people.map((p) => panelCount(db, p.id)),
-      [...Array(MAX_PANEL_CREATES_PER_BLOCK).fill(1), 0],
-    );
-    assert.match(blockPanelLaneSizeProblem(ops) ?? '', /verification requests/, 'block validation refuses an 11th request');
-    assert.ok(blockPanelLaneSizeProblem(new Array(MAX_PANEL_OPERATIONS_PER_BLOCK + 1).fill({})));
-    assert.equal(blockPanelLaneSizeProblem(new Array(MAX_PANEL_OPERATIONS_PER_BLOCK).fill({})), null);
-  });
-
   it('an op signed more than a day before its block, or too far ahead, is refused and skipped', () => {
     const db = freshDb();
     const domain = chainDomain(db);
@@ -501,27 +473,6 @@ describe('panel rules hold at gossip, the queue and apply, not just the API (fin
     assert.equal(panelCount(db, a.id), 0, 'a skipped request cannot be replayed later');
     const early = signPanelCreate({ domain, accountId: a.id, timestamp: T0 + 3600, accountPrivateKey: a.priv });
     assert.match(panelOperationProblem(db, early, T0) ?? '', /future/);
-  });
-
-  it("an open review does not lock its files; a completed one does", () => {
-    const db = freshDb();
-    const domain = chainDomain(db);
-    const alice = party(db);
-    const bob = party(db);
-    const m = party(db, 'individual', 100);
-    applyMinerOperation(db, signMinerRegister({ domain, accountId: m.id, timestamp: T0, accountPrivateKey: m.priv }), T0);
-    const file = 'c'.repeat(64);
-    const create = (p: Party, ts: number) =>
-      signPanelCreate({ domain, accountId: p.id, timestamp: ts, accountPrivateKey: p.priv, evidenceHashes: [file], evidenceHost: HOST });
-    const aliceCreate = create(alice, T0 + 10);
-    applyBlockOperations(db, { panelOperations: [aliceCreate] }, T0 + 10, 2);
-    const bobCreate = create(bob, T0 + 20);
-    assert.equal(panelOperationProblem(db, bobCreate, T0 + 20), null, "alice's open review does not squat on the file");
-    const panelId = derivePanelId(aliceCreate, domain);
-    const score = signPanelScore({ domain, accountId: m.id, panelId, score: 80, timestamp: T0 + 30, accountPrivateKey: m.priv });
-    applyBlockOperations(db, { panelOperations: [score] }, T0 + 30, 3);
-    assert.equal(verificationStore(db).findPanelById(panelId)?.status, 'complete');
-    assert.equal(panelOperationProblem(db, bobCreate, T0 + 40), DUPLICATE_FILE_PROBLEM);
   });
 
   it("one account cannot fill this node's panel queue", () => {
@@ -610,19 +561,6 @@ describe('evidence cleanup after a block (finding 6)', () => {
     useEvidenceStore(db, store);
     applyBlockOperations(db, {}, T0 + 10, 3);
     assert.equal(store.lastSweepAt, Number.NEGATIVE_INFINITY, 'an empty store is not swept');
-  });
-
-  it('only the reviews this block closed lose their files', () => {
-    const db = freshDb();
-    const store = EvidenceStore.inMemory();
-    useEvidenceStore(db, store);
-    const alice = party(db);
-    const bob = party(db);
-    const a = openReviewWithFile(db, store, alice, T0);
-    const b = openReviewWithFile(db, store, bob, T0);
-    const withdraw = signPanelWithdraw({ domain: chainDomain(db), accountId: alice.id, panelId: a.panelId, timestamp: T0 + 50, accountPrivateKey: alice.priv });
-    applyBlockOperations(db, { panelOperations: [withdraw] }, T0 + 60, 2);
-    assert.deepEqual(storedHashes(store), [b.hash]);
   });
 
   it('the orphan sweep runs at most once a minute of block time', () => {

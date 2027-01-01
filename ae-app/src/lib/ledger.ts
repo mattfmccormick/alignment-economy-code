@@ -30,6 +30,15 @@ const CHANGE_META: Record<string, ChangeMeta> = {
   burn_unverified: { label: 'Burned (unverified spend)', direction: 'out', color: 'text-red' },
   burn_expire: { label: 'Expired (unspent daily)', direction: 'out', color: 'text-muted' },
   rebase: { label: 'Rebase adjustment', direction: 'neutral', color: 'text-muted' },
+  // The add chain (ae-node people/ledger.ts).
+  node_bonus: { label: 'Node bonus', direction: 'in', color: 'text-gold' },
+  drawing_prize: { label: 'Daily drawing: prize', direction: 'in', color: 'text-gold' },
+  drawing_even: { label: 'Daily drawing: even share', direction: 'in', color: 'text-gold' },
+  finder_bounty: { label: 'Bounty for finding a fake account', direction: 'in', color: 'text-gold' },
+  flag_deposit_lock: { label: 'Flag deposit held', direction: 'out', color: 'text-muted' },
+  flag_deposit_return: { label: 'Flag deposit returned', direction: 'in', color: 'text-teal' },
+  flag_deposit_award: { label: 'Flag deposit (for the trouble)', direction: 'in', color: 'text-teal' },
+  fake_burn: { label: 'Burned: account closed', direction: 'out', color: 'text-red' },
 };
 
 export function changeMeta(changeType: string): ChangeMeta {
@@ -43,11 +52,15 @@ export function amountSign(direction: ChangeMeta['direction']): string {
   return '';
 }
 
-// Earned income the miner actually accrues: direct payments, court bounties,
-// jury rewards, court compensation, and fee-pool / mining distributions. (Daily mint and returned vouch stakes
-// are balance increases but not "income" in the earnings sense, so they stay
-// out of the Income view and live only in the full Audit log.)
-export const INCOME_TYPES = ['tx_receive', 'bounty', 'jury_reward', 'court_compensation', 'fee_distribution'] as const;
+// Earned income the miner actually accrues: direct payments, the node bonus,
+// the daily drawing, finder's bounties and a flag deposit paid for the trouble
+// (and, from older networks, court and fee-pool pay). The daily mint and a
+// returned deposit are balance increases but not "income" in the earnings
+// sense, so they stay out of the Income view and live only in the full log.
+export const INCOME_TYPES = [
+  'tx_receive', 'node_bonus', 'drawing_prize', 'drawing_even', 'finder_bounty', 'flag_deposit_award',
+  'bounty', 'jury_reward', 'court_compensation', 'fee_distribution',
+] as const;
 
 export function isIncome(changeType: string): boolean {
   return (INCOME_TYPES as readonly string[]).includes(changeType);

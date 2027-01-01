@@ -1,10 +1,10 @@
-// All Accounts: every account on the chain, so miners can see who is verified
-// and who is not, open an account's report (its payments, places and reviews),
-// and take a suspect account to court from its row.
+// All Accounts: every account on the chain, so miners can open an account's
+// report (how it joined, who it added, its payments and places) and flag a
+// suspect account from its row.
 //
-// Nothing is ever deleted from the chain. A court verdict of "not human" is how
-// an account is closed, so the action here is Challenge, which opens the
-// Court page's File Challenge form with the account filled in.
+// Nothing is ever deleted from the chain. A flag found fake is how an account
+// is closed, so the action here is Flag, which opens the flag form with the
+// account filled in.
 //
 // Sorting, filtering and paging all happen on the node (GET /accounts), so the
 // page works the same with nine accounts or nine million.
@@ -15,24 +15,18 @@ import { strictApi as api, type AccountListFilter, type AccountListRow, type Acc
 import { loadWallet } from '../../lib/keys';
 import { displayPoints } from '../../lib/formatting';
 import { NAME_MAX, nameAccount, useContacts } from '../../lib/contacts';
-import { useHumanStatus } from '../../lib/human';
 
 const PAGE_SIZE = 50;
 
 const FILTERS: Array<{ key: AccountListFilter; label: string }> = [
   { key: 'all', label: 'All' },
-  { key: 'verified', label: 'Verified' },
-  { key: 'partly', label: 'Partly verified' },
-  { key: 'unverified', label: 'Not verified' },
   { key: 'miners', label: 'Miners' },
   { key: 'closed', label: 'Closed' },
 ];
 
-// The order a sort starts in when you pick it: newest first, least human
-// first (where a fake would sit), most earned first.
+// The order a sort starts in when you pick it: newest first, most earned first.
 const SORTS: Array<{ key: AccountListSort; label: string; first: 'asc' | 'desc' }> = [
   { key: 'joined', label: 'Joined', first: 'desc' },
-  { key: 'human', label: '% Human', first: 'asc' },
   { key: 'earned', label: 'Earned', first: 'desc' },
 ];
 
@@ -46,17 +40,10 @@ function joinedFull(createdAt: number): string {
   });
 }
 
-function humanColor(ph: number): string {
-  if (ph >= 100) return 'text-teal';
-  if (ph <= 0) return 'text-red';
-  return 'text-gold';
-}
-
 const TYPE_LABEL: Record<string, string> = { company: 'Company', government: 'Government', ai_bot: 'AI bot' };
 
 export default function Accounts() {
   const me = loadWallet()?.accountId ?? null;
-  const humanRules = useHumanStatus();
   // Your names for accounts (your contacts). Saved here or in the wallet.
   const { contacts, nameOf } = useContacts();
   const [filter, setFilter] = useState<AccountListFilter>('all');
@@ -146,7 +133,7 @@ export default function Accounts() {
         <h1 className="text-2xl font-bold text-white">All Accounts</h1>
         <p className="text-sm text-muted mt-1">
           Every account on the network. Nothing is ever deleted from the chain, so a fake account stays on this list.
-          If you think one is not a real person, challenge it in court. A guilty verdict closes it.
+          If you think one is not a real person, flag it. An account found fake is closed and its points burn.
         </p>
       </div>
 
@@ -227,7 +214,7 @@ export default function Accounts() {
           <ul className="space-y-2">
             {rows.map((a) => {
               const isMe = a.id === me;
-              const canChallenge = a.isActive && !a.onTrial && a.type === 'individual' && !isMe;
+              const canChallenge = a.isActive && !isMe;
               return (
                 <li key={a.id} className="bg-panel border border-border rounded-lg p-4" data-testid="account-row">
                   <div className="flex flex-col md:flex-row md:items-start gap-3">
@@ -236,18 +223,13 @@ export default function Accounts() {
                       <div className={`font-mono break-all ${!isMe && nameOf(a.id) ? 'text-xs text-muted' : 'text-sm text-white'}`}>{a.id}</div>
                       <div className="flex flex-wrap gap-1.5 mt-2 text-xs">
                         {isMe && <span className="px-2 py-0.5 rounded bg-gold/15 text-gold">You</span>}
-                        {!a.isActive && <span className="px-2 py-0.5 rounded bg-red/15 text-red">Closed by the court</span>}
-                        {a.onTrial && <span className="px-2 py-0.5 rounded bg-gold/15 text-gold">On trial</span>}
+                        {!a.isActive && <span className="px-2 py-0.5 rounded bg-red/15 text-red">Closed</span>}
                         {TYPE_LABEL[a.type] && <span className="px-2 py-0.5 rounded bg-bg text-muted">{TYPE_LABEL[a.type]}</span>}
                         {a.isMiner && <span className="px-2 py-0.5 rounded bg-teal/15 text-teal">Miner</span>}
                         {a.hasComputer && <span className="px-2 py-0.5 rounded bg-teal/15 text-teal">Computer keeps the record</span>}
                       </div>
                     </div>
-                    <div className="flex flex-wrap justify-between gap-x-3 gap-y-2 md:grid md:grid-cols-[3.5rem_1fr_6rem] md:gap-4 md:w-80 md:text-right">
-                      <div>
-                        <div className="text-[11px] text-muted uppercase tracking-wider">Human</div>
-                        <div className={`text-base font-semibold font-mono ${humanColor(a.percentHuman)}`}>{a.percentHuman}%</div>
-                      </div>
+                    <div className="flex flex-wrap justify-between gap-x-3 gap-y-2 md:grid md:grid-cols-[1fr_6rem] md:gap-4 md:w-64 md:text-right">
                       <div>
                         <div className="text-[11px] text-muted uppercase tracking-wider">Earned</div>
                         <div className="text-sm md:text-base font-semibold font-mono text-white">{displayPoints(a.earnedBalance)}</div>
@@ -274,10 +256,10 @@ export default function Accounts() {
                     </button>
                     {canChallenge && (
                       <Link
-                        to={humanRules.active ? `/flags/new?target=${a.id}` : `/mining/court?challenge=${a.id}`}
+                        to={`/flags/new?target=${a.id}`}
                         className="px-3 py-1.5 rounded-md text-xs border border-gold/40 text-gold hover:bg-gold/10 transition-colors"
                       >
-                        {humanRules.active ? 'Flag this account' : 'Challenge in court'}
+                        Flag this account
                       </Link>
                     )}
                   </div>

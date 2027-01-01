@@ -93,7 +93,15 @@ export type ChangeType =
   | 'flag_deposit_return'
   | 'flag_deposit_award'
   | 'finder_reward'
-  | 'same_owner_burn';
+  | 'same_owner_burn'
+  // The add chain (people/ledger.ts): the node bonus, the daily drawing's
+  // prize and even split, a finder's bounty from the finder pot, and what a
+  // fake account (or one nobody added back) burns when it closes.
+  | 'node_bonus'
+  | 'drawing_prize'
+  | 'drawing_even'
+  | 'finder_bounty'
+  | 'fake_burn';
 
 export interface TransactionLogEntry {
   id: string;

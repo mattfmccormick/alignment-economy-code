@@ -346,9 +346,9 @@ describe('POST /accounts never handles private keys', () => {
     const db = freshDb();
     lowerRegistrationPow(db);
     const kp = generateKeyPair();
-    const { nonce, signature } = testRegistration(db, kp);
+    const { nonce, signature, inviteId, inviteSignature } = testRegistration(db, kp);
     const r = await call(createApp(db), 'POST', '/api/v1/accounts', {
-      body: { type: 'individual', publicKey: kp.publicKey, nonce, signature },
+      body: { type: 'individual', publicKey: kp.publicKey, nonce, signature, inviteId, inviteSignature },
     });
     assert.equal(r.status, 202, JSON.stringify(r.data));
     assert.equal(r.data.data.pending, true);
