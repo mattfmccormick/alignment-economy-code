@@ -18,8 +18,8 @@ function bytesToHex(bytes: Uint8Array): string {
 
 // ─── Which chain an operation is for ────────────────────────────────────
 //
-// Every operation that rides a block (vouches, miner sign-ups, verification
-// requests and scores, tags) is signed over the chain's network id AND its
+// Every operation that rides a block (miner sign-ups, computer enrollment,
+// tags, standing orders) is signed over the chain's network id AND its
 // genesis block hash, then the op's own canonical bytes:
 //   ae-chain-op-v1 \n networkId \n genesisHash \n canonical
 // Both come from GET /status (api.getChainDomain). Without them an op signed
@@ -36,55 +36,6 @@ export function chainOpSigningString(domain: ChainDomain, canonical: string): st
 
 function signOp(domain: ChainDomain, canonical: string, privateKeyHex: string): string {
   return bytesToHex(ml_dsa65.sign(new TextEncoder().encode(chainOpSigningString(domain, canonical)), hexToBytes(privateKeyHex)));
-}
-
-// Vouch operations (audit #4/#16). A vouch rides the chain, so the client signs
-// a VouchOperation over its CANONICAL pipe-delimited bytes, byte-identical to
-// ae-node's verification/vouch-operation.ts canonicalBytesFor(). Raw ML-DSA
-// over the canonical string, not a JSON envelope.
-export interface VouchOpCreate {
-  type: 'vouch_create';
-  voucherId: string;
-  vouchedId: string;
-  stakePercent: number;
-  timestamp: number;
-  signature: string;
-}
-
-export function signVouchCreate(
-  voucherId: string,
-  vouchedId: string,
-  stakePercent: number,
-  timestamp: number,
-  privateKeyHex: string,
-  domain: ChainDomain,
-): VouchOpCreate {
-  const canonical = `vouch_create|${voucherId}|${vouchedId}|${stakePercent}|${timestamp}`;
-  const signature = signOp(domain, canonical, privateKeyHex);
-  return { type: 'vouch_create', voucherId, vouchedId, stakePercent, timestamp, signature };
-}
-
-// Taking a stake back rides the chain too. POST /miners/vouches/:id/withdraw
-// wants a signed vouch_withdraw operation in payload.op, signed over the same
-// pipe-joined bytes ae-node's canonicalBytesFor builds for a withdrawal.
-export interface VouchOpWithdraw {
-  type: 'vouch_withdraw';
-  voucherId: string;
-  vouchId: string;
-  timestamp: number;
-  signature: string;
-}
-
-export function signVouchWithdraw(
-  voucherId: string,
-  vouchId: string,
-  timestamp: number,
-  privateKeyHex: string,
-  domain: ChainDomain,
-): VouchOpWithdraw {
-  const canonical = `vouch_withdraw|${voucherId}|${vouchId}|${timestamp}`;
-  const signature = signOp(domain, canonical, privateKeyHex);
-  return { type: 'vouch_withdraw', voucherId, vouchId, timestamp, signature };
 }
 
 export function signMinerRegister(
@@ -121,64 +72,6 @@ export function signSeatEnroll(
   const { nodePublicKey, vrfPublicKey, timestamp, nodeSignature, vrfProof } = consent;
   const canonical = `seat-enroll|${accountId}|${nodePublicKey}|${vrfPublicKey}|${timestamp}`;
   return { type: 'enroll', accountId, nodePublicKey, vrfPublicKey, timestamp, nodeSignature, vrfProof, signature: signOp(domain, canonical, privateKeyHex) };
-}
-
-// A signed panel_score operation (a miner scores an open verification panel,
-// Mining, Reviews). Canonical bytes must match ae-node canonicalBytesFor exactly.
-export function signPanelScore(
-  accountId: string,
-  panelId: string,
-  score: number,
-  timestamp: number,
-  privateKeyHex: string,
-  domain: ChainDomain,
-): { type: 'panel_score'; accountId: string; panelId: string; score: number; timestamp: number; signature: string } {
-  const canonical = `panel_score|${accountId}|${panelId}|${score}|${timestamp}`;
-  const signature = signOp(domain, canonical, privateKeyHex);
-  return { type: 'panel_score', accountId, panelId, score, timestamp, signature };
-}
-
-export interface PanelCreateOp {
-  type: 'panel_create';
-  accountId: string;
-  evidenceHashes: string[];
-  evidenceHost: string;
-  timestamp: number;
-  signature: string;
-}
-
-// A signed panel_create operation (the applicant requests verification of their
-// own account). It commits to the sha256 of each evidence file and the address
-// of the node holding them; both are empty for a request with no files.
-// Canonical bytes must match ae-node canonicalBytesFor exactly: hashes sorted
-// ascending, joined with commas.
-export function signPanelCreate(
-  accountId: string,
-  timestamp: number,
-  privateKeyHex: string,
-  domain: ChainDomain,
-  evidence: { hashes: string[]; host: string } = { hashes: [], host: '' },
-): PanelCreateOp {
-  const evidenceHashes = [...evidence.hashes].sort();
-  const evidenceHost = evidenceHashes.length > 0 ? evidence.host : '';
-  const canonical = `panel_create|${accountId}|${timestamp}|${evidenceHost}|${evidenceHashes.join(',')}`;
-  const signature = signOp(domain, canonical, privateKeyHex);
-  return { type: 'panel_create', accountId, evidenceHashes, evidenceHost, timestamp, signature };
-}
-
-// A signed panel_withdraw operation: the applicant takes back their own open
-// review. The node holding the files deletes them once the withdrawal is on
-// chain (until then miners may still be looking).
-export function signPanelWithdraw(
-  accountId: string,
-  panelId: string,
-  timestamp: number,
-  privateKeyHex: string,
-  domain: ChainDomain,
-): { type: 'panel_withdraw'; accountId: string; panelId: string; timestamp: number; signature: string } {
-  const canonical = `panel_withdraw|${accountId}|${panelId}|${timestamp}`;
-  const signature = signOp(domain, canonical, privateKeyHex);
-  return { type: 'panel_withdraw', accountId, panelId, timestamp, signature };
 }
 
 // ─── Tagging operations (audit #16) ─────────────────────────────────────────

@@ -12,7 +12,7 @@
 //     replaced and an expiry height, so they cannot be replayed on another
 //     chain, after the setting moved on, or months later.
 //   - A rolled-back block leaves no changed value visible (no stale cache).
-//   - The seed script and getPolicy write no params.
+//   - The seed script writes no params.
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -52,7 +52,6 @@ import { chainDomain } from '../src/core/chain-domain.js';
 import { signDuty } from '../src/core/consensus/validator-change.js';
 import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
 import { PRECISION } from '../src/core/constants.js';
-import { getPolicy } from '../src/verification/policy.js';
 import { SMALL_NETWORK_PARAMS } from '../src/node/solo-network.js';
 import { createApp } from '../src/api/server.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
@@ -566,15 +565,6 @@ describe('protocol param changes on-chain', () => {
 });
 
 describe('nothing writes params on the side', () => {
-  it('getPolicy reads the default without writing it', () => {
-    const db = new DatabaseSync(':memory:');
-    initializeSchema(db);
-    const policy = getPolicy(db);
-    assert.ok(Array.isArray(policy.evidenceTypes));
-    assert.equal((db.prepare('SELECT COUNT(*) AS n FROM protocol_params').get() as { n: number }).n, 0);
-    assert.equal((db.prepare('SELECT COUNT(*) AS n FROM protocol_param_changes').get() as { n: number }).n, 0);
-  });
-
   it('the seed script writes no params: its small-network values come from genesis', () => {
     const src = readFileSync(new URL('../src/scripts/seed-test.ts', import.meta.url), 'utf8');
     assert.doesNotMatch(src, /setParam|seedParams/);

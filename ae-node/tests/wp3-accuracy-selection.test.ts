@@ -1,9 +1,9 @@
 // W3: accuracy-weighted proposer selection (WP §8.4).
 //
-// Validators are weighted for block proposal by their proof-of-human
-// verification/jury accuracy, "not on capital staked." The weight lives in
-// ValidatorInfo.proposerWeight (populated by the live validator set from
-// getCompositeAccuracy); selectProposer uses it, counting one without a weight as
+// Validators are weighted for block proposal by their jury accuracy, "not on
+// capital staked." The weight lives in ValidatorInfo.proposerWeight (populated
+// by the live validator set from getProposerAccuracy: 100 for a validator with
+// no jury record); selectProposer uses it, counting one without a weight as
 // 100. Quorum is unaffected (count-based), so this only
 // changes who proposes, never finality.
 

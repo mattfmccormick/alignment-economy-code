@@ -8,7 +8,7 @@
 // node's local `miners` table with no gossip and no block, so the set differed
 // per node - the fork source behind the fee-distribution findings (#5/#7) and
 // the reason the daily-mint exclusion had to be dropped (#6). This module puts
-// registration on the chain, mirroring exactly what vouch-operation /
+// registration on the chain, mirroring exactly what
 // account-registration / validator-change already do: a signed operation,
 // queued locally, gossiped so any proposer includes it, folded into the block
 // hash, and applied deterministically at commit on every node.

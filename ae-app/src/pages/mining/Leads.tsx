@@ -147,7 +147,7 @@ export default function Leads() {
           </Card>
 
           <p className="text-xs text-muted">
-            Looked at {count(data.looked.candidatePairs, 'pair')} that pay each other, pay the same people or share a miner who scored them.
+            Looked at {count(data.looked.candidatePairs, 'pair')} that pay each other or pay the same people.
             {data.looked.popularRecipients > 0 &&
               ` Left out ${count(data.looked.popularRecipients, 'popular account')} (paid by more than 50 others), so one busy shop does not pair every customer.`}
             {data.looked.truncated && ' The network is big enough that the search stopped early; some pairs were not looked at.'}

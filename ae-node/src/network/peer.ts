@@ -118,11 +118,8 @@ export const DEFAULT_GOSSIP_RATES: Readonly<Partial<Record<NetworkMessage['type'
   new_block: { burst: 128, perSec: 32 },
   new_transaction: { burst: 1000, perSec: 200 },
   new_account: { burst: 200, perSec: 20 },
-  new_vouch_op: { burst: 200, perSec: 20 },
   new_miner_op: { burst: 200, perSec: 20 },
-  new_panel_op: { burst: 200, perSec: 20 },
   new_tagging_op: { burst: 200, perSec: 20 },
-  new_court_op: { burst: 200, perSec: 20 },
   new_standing_op: { burst: 200, perSec: 20 },
   new_human_op: { burst: 200, perSec: 20 },
   new_param_change: { burst: 20, perSec: 2 },
@@ -266,11 +263,8 @@ export class PeerManager extends EventEmitter {
   // LRU eviction at the cap keeps memory bounded over long uptime.
   private seenTx = new Set<string>();
   private seenAccounts = new Set<string>();
-  private seenVouchOps = new Set<string>();
   private seenMinerOps = new Set<string>();
-  private seenPanelOps = new Set<string>();
   private seenTaggingOps = new Set<string>();
-  private seenCourtOps = new Set<string>();
   private seenStandingOps = new Set<string>();
   private seenHumanOps = new Set<string>();
   private seenParamChanges = new Set<string>();
@@ -888,15 +882,6 @@ export class PeerManager extends EventEmitter {
         this.gossipAfterAccept('new_miner_op', 'miner_op:received', msg, this.seenMinerOps, 5000);
         break;
       }
-      case 'new_court_op': {
-        // Signed court operations go to every node's QUEUE and apply only at
-        // block commit. Deduped on content and relayed only once the handler
-        // checked the op in full (court/admission.ts) and queued it, so a peer
-        // cannot use this node to spread operations that cannot apply.
-        if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
-        this.gossipAfterAccept('new_court_op', 'court_op:received', msg, this.seenCourtOps, 5000);
-        break;
-      }
       case 'new_standing_op': {
         // Standing orders set, changed or stopped (core/standing-order.ts). Same
         // discipline: relayed only once the handler checked it in full and queued it.
@@ -908,15 +893,6 @@ export class PeerManager extends EventEmitter {
         // Proof-of-human operations (human/operations.ts). Same discipline.
         if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
         this.gossipAfterAccept('new_human_op', 'human_op:received', msg, this.seenHumanOps, 5000);
-        break;
-      }
-      case 'new_panel_op': {
-        // Signed panel operations (create / score) gossip to every node's QUEUE,
-        // same as vouch/miner ops: they apply deterministically at block commit,
-        // never on receipt. Authenticated, deduped on content, relayed once
-        // the handler queued it.
-        if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
-        this.gossipAfterAccept('new_panel_op', 'panel_op:received', msg, this.seenPanelOps, 5000);
         break;
       }
       case 'new_tagging_op': {
@@ -958,16 +934,6 @@ export class PeerManager extends EventEmitter {
         const first = (msg.data as { first?: Record<string, unknown> })?.first;
         if (!first || typeof first !== 'object') return;
         this.gossipAfterAccept('new_evidence', 'evidence:received', msg, this.seenEvidence, 1000);
-        break;
-      }
-      case 'new_vouch_op': {
-        // Signed vouch operations gossip to every node's QUEUE (not applied on
-        // receipt - they apply deterministically at block commit) so the next
-        // proposer, whoever it is, includes them, instead of waiting for the
-        // submitting node's own turn. Authenticated + deduped like the others.
-        // Deduped on content, relayed once the handler verified and queued it.
-        if (!this.isAuthenticatedSender(msg.publicKey, ws)) return;
-        this.gossipAfterAccept('new_vouch_op', 'vouch_op:received', msg, this.seenVouchOps, 5000);
         break;
       }
       case 'get_blocks': {
@@ -1513,18 +1479,12 @@ export class PeerManager extends EventEmitter {
         return mark(this.seenAccounts, 5000);
       case 'new_miner_op':
         return mark(this.seenMinerOps, 5000);
-      case 'new_panel_op':
-        return mark(this.seenPanelOps, 5000);
       case 'new_tagging_op':
         return mark(this.seenTaggingOps, 5000);
-      case 'new_court_op':
-        return mark(this.seenCourtOps, 5000);
       case 'new_standing_op':
         return mark(this.seenStandingOps, 5000);
       case 'new_human_op':
         return mark(this.seenHumanOps, 5000);
-      case 'new_vouch_op':
-        return mark(this.seenVouchOps, 5000);
       case 'new_param_change':
         return mark(this.seenParamChanges, 1000);
       case 'new_evidence':

@@ -65,7 +65,7 @@ import {
   computeVouchOperationsHash,
   verifyVouchOperation,
   type VouchOperation,
-} from '../verification/vouch-operation.js';
+} from '../core/consensus/closed-lanes.js';
 import {
   computeMinerOperationsHash,
   verifyMinerOperation,
@@ -77,7 +77,7 @@ import {
   panelOperationShapeProblem,
   verifyPanelOperation,
   type PanelOperation,
-} from '../verification/panel-operation.js';
+} from '../core/consensus/closed-lanes.js';
 import {
   computeTaggingOperationsHash,
   taggingOperationShapeProblem,
@@ -117,7 +117,7 @@ import {
   MAX_COURT_POOL_OPS_PER_BLOCK,
   isCourtPoolOperation,
   type CourtOperation,
-} from '../court/court-operation.js';
+} from '../core/consensus/closed-lanes.js';
 import {
   computeStandingOperationsHash,
   standingOperationShapeProblem,
@@ -772,7 +772,7 @@ function checkBlockOperationSignaturesInner(
   }
 
   // Court operations: signed by op.accountId over bytes that name this
-  // network and this genesis block (court/court-operation.ts).
+  // network and this genesis block (core/consensus/closed-lanes.ts).
   if (payload.courtOperations && payload.courtOperations.length > 0) {
     const binding = chainBinding(db);
     for (let i = 0; i < payload.courtOperations.length; i++) {
@@ -946,10 +946,9 @@ const OPERATION_LANES = [
 /**
  * Block-level court rules, on the payload alone (so every node agrees): at
  * most MAX_COURT_OPS_PER_BLOCK operations, each signature once, and the
- * same-block freeze rule. Payments apply before court operations in a block,
- * so without this a defendant who saw a filing in gossip could race an earned
- * payment into the very block that files against it. The freeze holds from
- * the filing block on (court/freeze.ts).
+ * old same-block freeze rule. The court is closed (core/consensus/closed-lanes.ts)
+ * and every court operation is skipped, but a block is still checked exactly
+ * as before, so every computer accepts the same blocks whatever its version.
  */
 function courtLaneProblem(payload: IncomingBlockPayload): string | null {
   const ops = payload.courtOperations;
@@ -965,7 +964,7 @@ function courtLaneProblem(payload: IncomingBlockPayload): string | null {
     if (isCourtPoolOperation(op) && ++poolOps > MAX_COURT_POOL_OPS_PER_BLOCK) {
       return `courtOperations carries more than ${MAX_COURT_POOL_OPS_PER_BLOCK} filings, trial demands and appeals`;
     }
-    // One operation once, however its signature is written (court-operation.ts courtOpContentKey).
+    // One operation once, however its signature is written (closed-lanes.ts courtOpContentKey).
     const key = courtOpContentKey(op);
     if (keys.has(key)) return 'courtOperations repeats an operation';
     keys.add(key);
@@ -991,7 +990,7 @@ function checkOperationListShapes(payload: IncomingBlockPayload): ValidationResu
     if (list === undefined || list === null) continue;
     if (!Array.isArray(list)) return { valid: false, error: `${lane} must be an array` };
     // The panel lane is bounded: so many ops in all, and so many new
-    // verification requests (panel-operation.ts MAX_PANEL_CREATES_PER_BLOCK).
+    // verification requests (closed-lanes.ts MAX_PANEL_CREATES_PER_BLOCK).
     if (lane === 'panelOperations') {
       const size = blockPanelLaneSizeProblem(list);
       if (size) return { valid: false, error: size };

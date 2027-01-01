@@ -10,10 +10,41 @@ import { seedParams } from '../src/config/params.js';
 import { createGenesisBlock } from '../src/core/block.js';
 import { createAccount, getAccount, updateBalance } from '../src/core/account.js';
 import { recordLog } from '../src/core/transaction.js';
-import { lockStake, unlockStake, recordCourtBurn, takeLocked } from '../src/court/stakes.js';
 import { balanceHistory, historyDay, shareHistory } from '../src/core/balance-history.js';
 import { createApp } from '../src/api/server.js';
 import type { ChangeType } from '../src/core/types.js';
+
+// The court is closed (core/consensus/closed-lanes.ts), but a chain that ran
+// it keeps its stake rows in the balance log: a lock and an unlock
+// (vouch_lock, vouch_unlock) and a burn out of the locked balance
+// (court_burn). The history still reads them, so these write the same rows
+// and balances the court's stake helpers did.
+function lockStake(db: DatabaseSync, accountId: string, amount: bigint, ref: string, now: number): void {
+  const a = getAccount(db, accountId)!;
+  updateBalance(db, accountId, 'earned_balance', a.earnedBalance - amount);
+  updateBalance(db, accountId, 'locked_balance', a.lockedBalance + amount);
+  recordLog(db, accountId, 'vouch_lock', 'earned', amount, a.earnedBalance, a.earnedBalance - amount, ref, now);
+}
+
+/** Take up to `amount` out of the locked balance; returns what was taken. */
+function takeLocked(db: DatabaseSync, accountId: string, amount: bigint): bigint {
+  const a = getAccount(db, accountId)!;
+  const take = amount > a.lockedBalance ? a.lockedBalance : amount;
+  if (take > 0n) updateBalance(db, accountId, 'locked_balance', a.lockedBalance - take);
+  return take;
+}
+
+function unlockStake(db: DatabaseSync, accountId: string, amount: bigint, ref: string, now: number): void {
+  const moved = takeLocked(db, accountId, amount);
+  const a = getAccount(db, accountId)!;
+  updateBalance(db, accountId, 'earned_balance', a.earnedBalance + moved);
+  recordLog(db, accountId, 'vouch_unlock', 'earned', moved, a.earnedBalance, a.earnedBalance + moved, ref, now);
+}
+
+/** A burn's row: it only logs (the amount already left the locked balance), with no earned balance before or after. */
+function recordCourtBurn(db: DatabaseSync, accountId: string, amount: bigint, ref: string, now: number): void {
+  recordLog(db, accountId, 'court_burn', 'earned', amount, 0n, 0n, ref, now);
+}
 
 const P = 100_000_000n;
 /** 08:59 UTC on December 14, 2026: the start of a day. */

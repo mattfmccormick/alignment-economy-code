@@ -122,7 +122,7 @@ export function computeBlockHash(
   parentStateRoot: string | null = null,
   // Appended after the state root, and tagged "|co:" like it, so no other
   // lane's digest can stand in its place: signed court operations (schema
-  // v30, court/court-operation.ts). null when none adds nothing.
+  // v30, now closed: core/consensus/closed-lanes.ts). null when none adds nothing.
   courtOperationsHash: string | null = null,
   // Appended after the court lane, tagged "|vrf:": the proposer's account id,
   // the round it first proposed the block in, its ECVRF proof, and for a block

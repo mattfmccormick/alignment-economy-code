@@ -2,7 +2,7 @@
 
 TypeScript SDK for the [Alignment Economy](https://github.com/mattfmccormick/alignment-economy-code). Wraps the `ae-node` HTTP API and gives you typed access to accounts, payments, blocks, the on-chain court, miners and vouches, products and spaces, the founder/genesis ceremony, and the email-and-password custody service, plus client-side crypto so private keys never leave the user's device.
 
-> Status: v0.6.0. The protocol runs on private test networks only, and each
+> Status: v0.7.0. The protocol runs on private test networks only, and each
 > release of the node can change what it signs (see Changes below). Build the
 > SDK from the same commit as the nodes you talk to.
 
@@ -68,15 +68,14 @@ const submitted = await client.submitTransaction({
 console.log('committed', submitted.transaction.id);
 ```
 
-## What's included (v0.6)
+## What's included (v0.7)
 
 - `AlignmentEconomyClient`, a typed wrapper around the public `/api/v1/*` endpoints
   - Node: `getHealth`, `getStatus`, `getNetworkId`, `getChainDomain` (network id plus genesis hash, cached)
   - Accounts: `createAccount` / `waitForAccount` / `registerAccount` / `submitAccountRegistration`, `getAccount`
   - Payments: `submitTransaction`, `getTransactions`, `getTransaction`
   - Chain: `getNetworkStatus`, `getBlocks`, `getBlock`
-  - Court (reads): `getCases`, `getCase` (posts, juries, held stakes, juror results), `getJuryDuty`, `getMyCases`
-  - Miners and vouches: `getMinerStatus`, `getVouches`, `submitVouch` (a signed `vouch_create` operation)
+  - Miners: `getMinerStatus`
   - Tags (reads): `getProducts`, `getSpaces`, `getCurrentDay`
   - Founder ceremony: `createValidatorKeys`, `generateGenesis` (public keys only)
   - `signedRequest(method, path, { accountId, privateKey }, payload)` for any authenticated route the client has no helper for
@@ -87,7 +86,7 @@ console.log('committed', submitted.transaction.id);
   - `signSubscribe` (ae-ws-subscribe-v3, for the WebSocket subscribe handshake)
   - `signTransactionPayload` / `verifyTransactionPayload` (ae-tx-v3 payments)
   - `signAccountRegistration` / `findRegistrationNonce` (ae-account-register-v2 signature and ae-account-pow-v2 proof of work)
-  - `chainOpSigningString` / `canonicalJson` (ae-chain-op-v1, the prefix every chain operation signs under: vouches, miner sign-ups, verification reviews, tags, court actions, validator changes) and `signVouchCreate`
+  - `chainOpSigningString` / `canonicalJson` (ae-chain-op-v1, the prefix every chain operation signs under: miner sign-ups, add-chain operations, tags, validator changes)
   - `signPayload`, `verifyPayload` (old untagged format; not accepted for payments or API requests)
   - `newMnemonic`, `isValidMnemonic`, `mnemonicToKeypair`
   - `hexToBytes`, `bytesToHex`
@@ -96,14 +95,10 @@ console.log('committed', submitted.transaction.id);
 
 ## What's not in the SDK yet
 
-- Court actions. The court runs on chain: filing, arguing, sealed votes, reveals
-  and appeals are signed court operations posted to `POST /court/operations`
-  (or the matching per-case route).
-  The SDK reads cases but has no helper that builds those operations; the
-  wallet builds them in `ae-app/src/lib/court-ops.ts`, and
-  `signedRequest` plus `chainOpSigningString` cover the rest.
-- Helpers for miner sign-up, verification reviews (requests, evidence uploads,
-  scores), vouch withdrawal, tag submissions, validator registration and
+- Add-chain helpers: invites, flags and case answers are signed operations
+  posted to `POST /people/operations`; the wallet builds them in
+  `ae-app/src/lib/people.ts`, and `chainOpSigningString` covers the signing.
+- Helpers for miner sign-up, tag submissions, validator registration and
   setting changes. The routes exist (`docs/openapi.json`); call them with
   `signedRequest`. Validator registration and setting changes have their own
   command-line tools in `ae-node` (`validator:register`, `param:approve`,
@@ -148,6 +143,13 @@ builds either one.
 - Timestamps are unix seconds, integer.
 
 ## Changes
+
+### 0.7.0
+
+Breaking: the court, vouches and verification reviews are gone from the
+network (the add chain took their place), so `getCases`, `getCase`,
+`getJuryDuty`, `getMyCases`, `getVouches`, `submitVouch`, `signVouchCreate`
+and their types are removed.
 
 ### 0.6.0
 

@@ -276,7 +276,7 @@ describe('signed GETs (X-AE-* headers) on owner-only reads', () => {
   const OWNER_ONLY = (id: string) => [
     `/api/v1/contacts/${id}`,
     `/api/v1/recurring/${id}`,
-    `/api/v1/miners/vouch-requests/${id}`,
+    // (GET /miners/vouch-requests/:id was here; it went with vouches.)
     `/api/v1/tags/supportive/${id}/1`,
     `/api/v1/tags/ambient/${id}/1`,
   ];

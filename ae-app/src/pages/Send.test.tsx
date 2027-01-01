@@ -39,7 +39,6 @@ const mockAccount = vi.hoisted(() => ({
     percentHuman: 100,
     activeBalance: '10000000',
     earnedBalance: '10000000000000',
-    isEscrowed: false,
   } as Record<string, unknown>,
 }));
 vi.mock('../hooks/useAccount', () => ({
@@ -99,7 +98,7 @@ describe('Send flow', () => {
     // Reset to a fully-verified account; the gross-up test opts into <100%.
     mockAccount.current = {
       type: 'individual', percentHuman: 100,
-      activeBalance: '10000000', earnedBalance: '10000000000000', isEscrowed: false,
+      activeBalance: '10000000', earnedBalance: '10000000000000',
     };
     mockApi.getContacts.mockResolvedValue({ success: true, data: { contacts: [] } });
     mockApi.getTransactions.mockResolvedValue({
@@ -233,11 +232,12 @@ describe('Send flow', () => {
     expect(await screen.findByText('Insufficient balance')).toBeTruthy();
   });
 
-  it('adds the fee and the burn on top for daily points from an account part-way proven human', async () => {
-    // A 90%-human individual sending 20 daily points: 20 must arrive.
+  it('adds the fee and any burn on top, so what they get is what was typed', async () => {
+    // The fee math still has a burn below 100% human (the add chain never has
+    // one): a 90%-human individual sending 20 daily points, 20 must arrive.
     mockAccount.current = {
       type: 'individual', percentHuman: 90,
-      activeBalance: '10000000000', earnedBalance: '0', isEscrowed: false,
+      activeBalance: '10000000000', earnedBalance: '0',
     };
     mockApi.sendTransaction.mockResolvedValue({
       success: true,
@@ -251,7 +251,7 @@ describe('Send flow', () => {
     const pay = amountToSend(BigInt(toBaseUnits(20)), 'active', 'individual', 90)!;
     expect(await screen.findByText('They get')).toBeTruthy();
     expect(screen.getByText('20.00 pts')).toBeTruthy();
-    expect(screen.getByText(/your account is 90% proven human/)).toBeTruthy();
+    expect(screen.getByText('Burned')).toBeTruthy();
     // 20 / 0.9 / 0.995 = 22.33
     expect(screen.getByText('22.33 pts')).toBeTruthy();
 
@@ -280,7 +280,7 @@ describe('Send flow', () => {
     // Exactly 24.00 earned points: 24 arriving would cost 24.12.
     mockAccount.current = {
       type: 'individual', percentHuman: 100,
-      activeBalance: '0', earnedBalance: '2400000000', isEscrowed: false,
+      activeBalance: '0', earnedBalance: '2400000000',
     };
     render(<MemoryRouter><Send /></MemoryRouter>);
     selectRecipientAndEnterAmount(RECIPIENT, '24');
@@ -290,22 +290,22 @@ describe('Send flow', () => {
     expect(mockApi.sendTransaction).not.toHaveBeenCalled();
   });
 
-  it('blocks daily points from an account at 0% human, where nothing would arrive', () => {
+  it('will not send daily points from an account at 0% human, where nothing would arrive', () => {
     mockAccount.current = {
       type: 'individual', percentHuman: 0,
-      activeBalance: '144000000000', earnedBalance: '0', isEscrowed: false,
+      activeBalance: '144000000000', earnedBalance: '0',
     };
     render(<MemoryRouter><Send /></MemoryRouter>);
     selectRecipientAndEnterAmount(RECIPIENT, '10');
     fireEvent.click(screen.getByRole('button', { name: 'Daily' }));
-    expect(screen.getByText(/isn.t proven human yet/)).toBeTruthy();
+    expect(screen.queryByText(/proven human|Prove you are human/)).toBeNull();
     expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('a business sends earned points only: it has no daily points', () => {
     mockAccount.current = {
       type: 'company', percentHuman: 0,
-      activeBalance: '0', earnedBalance: '10000000000', isEscrowed: false,
+      activeBalance: '0', earnedBalance: '10000000000',
     };
     render(<MemoryRouter><Send /></MemoryRouter>);
     selectRecipientAndEnterAmount(RECIPIENT, '10');
@@ -398,7 +398,7 @@ describe('Send and contacts', () => {
     resetContactsForTest();
     mockAccount.current = {
       type: 'individual', percentHuman: 100,
-      activeBalance: '10000000', earnedBalance: '10000000000000', isEscrowed: false,
+      activeBalance: '10000000', earnedBalance: '10000000000000',
     };
     mockApi.getContacts.mockResolvedValue({ success: true, data: { contacts: [] } });
     mockApi.getTransactions.mockResolvedValue({ success: true, data: { transactions: [], total: 0, page: 1, limit: 20 } });

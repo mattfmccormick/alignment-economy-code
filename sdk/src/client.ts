@@ -21,7 +21,6 @@ import {
   randomNonce,
   signRequest,
   signTransactionPayload,
-  signVouchCreate,
   type ChainDomain,
 } from './signing.js';
 import {
@@ -35,17 +34,12 @@ import type {
   Account,
   ApiResponse,
   Block,
-  CourtCase,
-  CourtCaseDetail,
-  JuryAssignment,
-  MyCourtCase,
   MinerStatus,
   NetworkStatus,
   Product,
   Space,
   Transaction,
   TransactionPayload,
-  VouchesForAccount,
 } from './types.js';
 
 export interface ClientOptions {
@@ -180,7 +174,7 @@ export class AlignmentEconomyClient {
   /**
    * The chain this node is on: its network id and genesis block hash (GET
    * /status), cached for up to CHAIN_CACHE_MS (see the note on the cache
-   * above). Every operation that rides a block (vouches included) and every
+   * above). Every operation that rides a block and every
    * account registration is signed over both.
    */
   async getChainDomain(): Promise<ChainDomain> {
@@ -510,35 +504,7 @@ export class AlignmentEconomyClient {
     return this.request('POST', '/founder/generate-genesis', opts);
   }
 
-  // ─── Court (read-only) ──────────────────────────────────────────────
-  //
-  // The node answers with plain lists; these keep the SDK's named shapes
-  // ({ cases }, { assignments }) so callers can grow without a breaking change.
-
-  /** Up to 200 cases, open ones first, newest first. */
-  async getCases(): Promise<{ cases: CourtCase[] }> {
-    const cases = await this.request<CourtCase[]>('GET', '/court/cases');
-    return { cases };
-  }
-
-  /** One case: the case, its posts, every round's jury, held voucher stakes and juror results. */
-  async getCase(id: string): Promise<CourtCaseDetail> {
-    return this.request('GET', `/court/cases/${encodeURIComponent(id)}`);
-  }
-
-  /** Seats this account holds on open cases, with whether its vote is sealed and revealed. */
-  async getJuryDuty(accountId: string): Promise<{ assignments: JuryAssignment[] }> {
-    const assignments = await this.request<JuryAssignment[]>('GET', `/court/jury-duty/${encodeURIComponent(accountId)}`);
-    return { assignments };
-  }
-
-  /** Cases this account is a party to (challenger, defendant, or the other account of a duplicate case). */
-  async getMyCases(accountId: string): Promise<{ cases: MyCourtCase[] }> {
-    const cases = await this.request<MyCourtCase[]>('GET', `/court/my-cases/${encodeURIComponent(accountId)}`);
-    return { cases };
-  }
-
-  // ─── Miners / Vouches (read-only) ───────────────────────────────────
+  // ─── Miners (read-only) ───────────────────────────────────
 
   /**
    * Whether an account is registered as a miner. Returns `{isMiner: false}`
@@ -546,41 +512,6 @@ export class AlignmentEconomyClient {
    */
   async getMinerStatus(accountId: string): Promise<MinerStatus> {
     return this.request('GET', `/miners/status/${encodeURIComponent(accountId)}`);
-  }
-
-  /**
-   * Active vouches received and given by this account. Each carries the
-   * staked amount (bigint as base-10 string).
-   */
-  async getVouches(accountId: string): Promise<VouchesForAccount> {
-    return this.request('GET', `/miners/vouches/${encodeURIComponent(accountId)}`);
-  }
-
-  /**
-   * Vouch for another account (WP v2: percentage-based).
-   * Locks `stakePercent`% of the voucher's total holdings.
-   *
-   * Two signatures: the vouch_create operation itself (it rides the chain and
-   * every node re-checks it), and the ae-request-v3 signature on the HTTP
-   * call. The node accepts the op and applies it when the next block commits,
-   * so the answer means "queued", not "done".
-   */
-  async submitVouch(opts: {
-    voucherId: string;
-    voucherPrivateKey: string;
-    vouchedId: string;
-    stakePercent: number;
-  }): Promise<{ status: string; vouchId: string }> {
-    const timestamp = Math.floor(Date.now() / 1000);
-    const op = signVouchCreate(
-      opts.voucherId,
-      opts.vouchedId,
-      opts.stakePercent,
-      timestamp,
-      opts.voucherPrivateKey,
-      await this.getChainDomain(),
-    );
-    return this.signedRequest('POST', '/miners/vouches', { accountId: opts.voucherId, privateKey: opts.voucherPrivateKey }, { op });
   }
 
   // ─── Tags (read-only) ───────────────────────────────────────────────

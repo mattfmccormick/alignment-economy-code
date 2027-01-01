@@ -5,10 +5,11 @@
 // the local wall clock would stop honest nodes. This builds the same chain on
 // two databases whose clocks are three days apart (Date.now and new Date()
 // both mocked) and requires the same root at every height. The chain covers
-// every lane that writes registered tables: genesis, a payment, a vouch, a miner
-// registration, a verification panel, product and tag operations, a parameter
-// change, liveness from parent certificates, and a day boundary (tag payout,
-// expiry, rebase, tier evaluation, mint).
+// every lane that writes registered tables: genesis, a payment, a miner
+// registration, product and tag operations, a parameter change, liveness from
+// parent certificates, and a day boundary (tag payout, expiry, rebase, mint).
+// It carries a vouch and panel operations too: those lanes are closed
+// (core/consensus/closed-lanes.ts) and skipped the same way on both.
 //
 // Node B applies each block through the catch-up sync path, which checks the
 // block's parent root against its own state first, so any difference stops
@@ -23,9 +24,9 @@ import { applySyncedBlock } from '../src/node/sync-apply.js';
 import { chainDomain } from '../src/core/chain-domain.js';
 import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
 import type { CommitCertificate } from '../src/core/consensus/commit-certificate.js';
-import { signVouchCreate } from '../src/verification/vouch-operation.js';
+import { signVouchCreate, signPanelCreate, signPanelScore } from '../src/core/consensus/closed-lanes.js';
 import { signMinerRegister } from '../src/mining/miner-operation.js';
-import { signPanelCreate, signPanelScore, derivePanelId } from '../src/verification/panel-operation.js';
+import { sha256 } from '../src/core/crypto.js';
 import { signProductRegister, signSupportiveSubmit, deriveProductId } from '../src/tagging/tagging-operation.js';
 import { getParam } from '../src/config/params.js';
 import { nextCycleAtUtc } from '../src/core/day-cycle.js';
@@ -123,7 +124,8 @@ describe('state root and the wall clock', () => {
     // 4. A panel score from a miner, and a supportive tag for today.
     const score = signPanelScore({
       accountId: v2.accountId,
-      panelId: derivePanelId(panel, domain),
+      // No panel is ever stored (the lane is closed): the id only needs the right shape.
+      panelId: sha256(panel.signature).slice(0, 40),
       score: 80,
       timestamp: t1 + 21,
       accountPrivateKey: v2.account.privateKey,
@@ -140,7 +142,7 @@ describe('state root and the wall clock', () => {
     });
     step(t1 + 30, { panelOperations: [score], taggingOperations: [tag] });
 
-    // 5 and 6. The day boundary: expire, rebase and tier evaluation at 08:59
+    // 5 and 6. The day boundary: expire and rebase at 08:59
     // UTC, then the mint a minute later.
     const boundary = nextCycleAtUtc(t1 * 1000);
     step(boundary + 5, {});

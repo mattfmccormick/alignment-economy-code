@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
 import { loadWallet } from '../lib/keys';
 import { api, type ApiResponse } from '../lib/api';
 import { baseUnitsToExactDisplay, displayPoints, pointTypeLabel, tidyAmount, toBaseUnits } from '../lib/formatting';
@@ -25,19 +24,6 @@ interface Contact {
   id: string;
   contactAccountId: string;
   nickname: string;
-}
-
-/** Daily points sent by someone who is not fully verified do not all arrive. */
-function BurnNotice({ percentHuman }: { percentHuman: number }) {
-  if (percentHuman >= 100) return null;
-  return (
-    <p className="text-xs text-gold">
-      {percentHuman === 0
-        ? 'You are not verified yet, so every daily point you send burns. '
-        : `You are ${percentHuman}% human, so ${100 - percentHuman}% of the daily points you send burns. `}
-      <Link to="/people" className="underline">People</Link>
-    </p>
-  );
 }
 
 /** What to send, how often, and (for a new one) to whom. */
@@ -158,7 +144,6 @@ function TransferForm({ start, contacts, day, sender, submitLabel, onSubmit, onC
 
       <HowOften rule={rule} onChange={setRule} next={day && nextTime(kind, schedule, day.today)} />
 
-      {pointType === 'active' && <BurnNotice percentHuman={sender.type === 'individual' ? sender.percentHuman : 100} />}
       {error && <p role="alert" className="text-xs text-red-400">{error}</p>}
 
       <div className="flex gap-2">
@@ -331,7 +316,6 @@ export function Recurring() {
         </p>
       )}
       {standing && <UpdateNotice network={standing.network} />}
-      {!showCreate && orders.some((o) => o.pointType === 'active') && <BurnNotice percentHuman={sender.type === 'individual' ? sender.percentHuman : 100} />}
       {error && <p role="alert" className="text-xs text-red-400">{error}</p>}
 
       {showCreate && !blocked && (

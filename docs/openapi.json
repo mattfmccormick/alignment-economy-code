@@ -358,841 +358,6 @@
         }
       }
     },
-    "/api/v1/court/operations": {
-      "post": {
-        "summary": "Submit a signed court operation (file, argue, withdraw, demand trial, vote commit, vote reveal, appeal); it takes effect when a block carries it",
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "400": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "accountId",
-                  "timestamp",
-                  "nonce",
-                  "signature",
-                  "payload"
-                ],
-                "properties": {
-                  "accountId": {
-                    "type": "string"
-                  },
-                  "timestamp": {
-                    "type": "integer",
-                    "description": "Unix seconds; must be within 5 minutes of server time"
-                  },
-                  "nonce": {
-                    "type": "string",
-                    "description": "32 to 128 lower-case hex characters, fresh for every request (single use)"
-                  },
-                  "signature": {
-                    "type": "string",
-                    "description": "ML-DSA-65 signature, hex, over the ae-request-v3 signing string: nine lines joined by a newline, namely ae-request-v3, the networkId and the genesisHash from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
-                  },
-                  "payload": {
-                    "type": "object",
-                    "properties": {
-                      "op": {
-                        "type": "object",
-                        "propertyNames": {
-                          "type": "string"
-                        },
-                        "additionalProperties": {}
-                      }
-                    },
-                    "required": [
-                      "op"
-                    ],
-                    "additionalProperties": false
-                  }
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "signedEnvelope": []
-          }
-        ]
-      }
-    },
-    "/api/v1/court/challenges": {
-      "post": {
-        "summary": "File a challenge: a signed court_file operation (active miners only)",
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "400": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "accountId",
-                  "timestamp",
-                  "nonce",
-                  "signature",
-                  "payload"
-                ],
-                "properties": {
-                  "accountId": {
-                    "type": "string"
-                  },
-                  "timestamp": {
-                    "type": "integer",
-                    "description": "Unix seconds; must be within 5 minutes of server time"
-                  },
-                  "nonce": {
-                    "type": "string",
-                    "description": "32 to 128 lower-case hex characters, fresh for every request (single use)"
-                  },
-                  "signature": {
-                    "type": "string",
-                    "description": "ML-DSA-65 signature, hex, over the ae-request-v3 signing string: nine lines joined by a newline, namely ae-request-v3, the networkId and the genesisHash from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
-                  },
-                  "payload": {
-                    "type": "object",
-                    "properties": {
-                      "op": {
-                        "type": "object",
-                        "propertyNames": {
-                          "type": "string"
-                        },
-                        "additionalProperties": {}
-                      }
-                    },
-                    "required": [
-                      "op"
-                    ],
-                    "additionalProperties": false
-                  }
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "signedEnvelope": []
-          }
-        ]
-      }
-    },
-    "/api/v1/court/cases/{id}/arguments": {
-      "post": {
-        "summary": "Add to a case: a signed court_argue operation (parties only)",
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "400": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "accountId",
-                  "timestamp",
-                  "nonce",
-                  "signature",
-                  "payload"
-                ],
-                "properties": {
-                  "accountId": {
-                    "type": "string"
-                  },
-                  "timestamp": {
-                    "type": "integer",
-                    "description": "Unix seconds; must be within 5 minutes of server time"
-                  },
-                  "nonce": {
-                    "type": "string",
-                    "description": "32 to 128 lower-case hex characters, fresh for every request (single use)"
-                  },
-                  "signature": {
-                    "type": "string",
-                    "description": "ML-DSA-65 signature, hex, over the ae-request-v3 signing string: nine lines joined by a newline, namely ae-request-v3, the networkId and the genesisHash from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
-                  },
-                  "payload": {
-                    "type": "object",
-                    "properties": {
-                      "op": {
-                        "type": "object",
-                        "propertyNames": {
-                          "type": "string"
-                        },
-                        "additionalProperties": {}
-                      }
-                    },
-                    "required": [
-                      "op"
-                    ],
-                    "additionalProperties": false
-                  }
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "signedEnvelope": []
-          }
-        ]
-      }
-    },
-    "/api/v1/court/cases/{id}/vote-commit": {
-      "post": {
-        "summary": "Seal a juror vote: a signed court_vote_commit operation",
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "400": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "accountId",
-                  "timestamp",
-                  "nonce",
-                  "signature",
-                  "payload"
-                ],
-                "properties": {
-                  "accountId": {
-                    "type": "string"
-                  },
-                  "timestamp": {
-                    "type": "integer",
-                    "description": "Unix seconds; must be within 5 minutes of server time"
-                  },
-                  "nonce": {
-                    "type": "string",
-                    "description": "32 to 128 lower-case hex characters, fresh for every request (single use)"
-                  },
-                  "signature": {
-                    "type": "string",
-                    "description": "ML-DSA-65 signature, hex, over the ae-request-v3 signing string: nine lines joined by a newline, namely ae-request-v3, the networkId and the genesisHash from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
-                  },
-                  "payload": {
-                    "type": "object",
-                    "properties": {
-                      "op": {
-                        "type": "object",
-                        "propertyNames": {
-                          "type": "string"
-                        },
-                        "additionalProperties": {}
-                      }
-                    },
-                    "required": [
-                      "op"
-                    ],
-                    "additionalProperties": false
-                  }
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "signedEnvelope": []
-          }
-        ]
-      }
-    },
-    "/api/v1/court/cases/{id}/vote-reveal": {
-      "post": {
-        "summary": "Reveal a sealed juror vote: a signed court_vote_reveal operation",
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "400": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "accountId",
-                  "timestamp",
-                  "nonce",
-                  "signature",
-                  "payload"
-                ],
-                "properties": {
-                  "accountId": {
-                    "type": "string"
-                  },
-                  "timestamp": {
-                    "type": "integer",
-                    "description": "Unix seconds; must be within 5 minutes of server time"
-                  },
-                  "nonce": {
-                    "type": "string",
-                    "description": "32 to 128 lower-case hex characters, fresh for every request (single use)"
-                  },
-                  "signature": {
-                    "type": "string",
-                    "description": "ML-DSA-65 signature, hex, over the ae-request-v3 signing string: nine lines joined by a newline, namely ae-request-v3, the networkId and the genesisHash from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
-                  },
-                  "payload": {
-                    "type": "object",
-                    "properties": {
-                      "op": {
-                        "type": "object",
-                        "propertyNames": {
-                          "type": "string"
-                        },
-                        "additionalProperties": {}
-                      }
-                    },
-                    "required": [
-                      "op"
-                    ],
-                    "additionalProperties": false
-                  }
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "signedEnvelope": []
-          }
-        ]
-      }
-    },
     "/api/v1/tags/products": {
       "post": {
         "summary": "Register a durable good",
@@ -1844,1162 +1009,6 @@
                     "required": [
                       "day",
                       "tags"
-                    ],
-                    "additionalProperties": false
-                  }
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "signedEnvelope": []
-          }
-        ]
-      }
-    },
-    "/api/v1/verification/evidence": {
-      "post": {
-        "summary": "Submit verification evidence",
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "400": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "accountId",
-                  "timestamp",
-                  "nonce",
-                  "signature",
-                  "payload"
-                ],
-                "properties": {
-                  "accountId": {
-                    "type": "string"
-                  },
-                  "timestamp": {
-                    "type": "integer",
-                    "description": "Unix seconds; must be within 5 minutes of server time"
-                  },
-                  "nonce": {
-                    "type": "string",
-                    "description": "32 to 128 lower-case hex characters, fresh for every request (single use)"
-                  },
-                  "signature": {
-                    "type": "string",
-                    "description": "ML-DSA-65 signature, hex, over the ae-request-v3 signing string: nine lines joined by a newline, namely ae-request-v3, the networkId and the genesisHash from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
-                  },
-                  "payload": {
-                    "type": "object",
-                    "properties": {
-                      "evidenceTypeId": {
-                        "type": "string",
-                        "minLength": 1
-                      },
-                      "evidenceHash": {
-                        "type": "string",
-                        "minLength": 1
-                      }
-                    },
-                    "required": [
-                      "evidenceTypeId",
-                      "evidenceHash"
-                    ],
-                    "additionalProperties": false
-                  }
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "signedEnvelope": []
-          }
-        ]
-      }
-    },
-    "/api/v1/verification/panels/{id}/score": {
-      "post": {
-        "summary": "Score a verification panel (miner only)",
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "400": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "accountId",
-                  "timestamp",
-                  "nonce",
-                  "signature",
-                  "payload"
-                ],
-                "properties": {
-                  "accountId": {
-                    "type": "string"
-                  },
-                  "timestamp": {
-                    "type": "integer",
-                    "description": "Unix seconds; must be within 5 minutes of server time"
-                  },
-                  "nonce": {
-                    "type": "string",
-                    "description": "32 to 128 lower-case hex characters, fresh for every request (single use)"
-                  },
-                  "signature": {
-                    "type": "string",
-                    "description": "ML-DSA-65 signature, hex, over the ae-request-v3 signing string: nine lines joined by a newline, namely ae-request-v3, the networkId and the genesisHash from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
-                  },
-                  "payload": {
-                    "type": "object",
-                    "properties": {
-                      "score": {
-                        "type": "number"
-                      }
-                    },
-                    "required": [
-                      "score"
-                    ],
-                    "additionalProperties": false
-                  }
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "signedEnvelope": []
-          }
-        ]
-      }
-    },
-    "/api/v1/verification/panels/{id}/call-messages": {
-      "post": {
-        "summary": "Send an applicant a live-call note (miner only)",
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "400": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "accountId",
-                  "timestamp",
-                  "nonce",
-                  "signature",
-                  "payload"
-                ],
-                "properties": {
-                  "accountId": {
-                    "type": "string"
-                  },
-                  "timestamp": {
-                    "type": "integer",
-                    "description": "Unix seconds; must be within 5 minutes of server time"
-                  },
-                  "nonce": {
-                    "type": "string",
-                    "description": "32 to 128 lower-case hex characters, fresh for every request (single use)"
-                  },
-                  "signature": {
-                    "type": "string",
-                    "description": "ML-DSA-65 signature, hex, over the ae-request-v3 signing string: nine lines joined by a newline, namely ae-request-v3, the networkId and the genesisHash from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
-                  },
-                  "payload": {
-                    "type": "object",
-                    "properties": {
-                      "text": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 1000
-                      }
-                    },
-                    "required": [
-                      "text"
-                    ],
-                    "additionalProperties": false
-                  }
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "signedEnvelope": []
-          }
-        ]
-      }
-    },
-    "/api/v1/miners/evidence": {
-      "post": {
-        "summary": "Submit miner identity evidence",
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "400": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "accountId",
-                  "timestamp",
-                  "nonce",
-                  "signature",
-                  "payload"
-                ],
-                "properties": {
-                  "accountId": {
-                    "type": "string"
-                  },
-                  "timestamp": {
-                    "type": "integer",
-                    "description": "Unix seconds; must be within 5 minutes of server time"
-                  },
-                  "nonce": {
-                    "type": "string",
-                    "description": "32 to 128 lower-case hex characters, fresh for every request (single use)"
-                  },
-                  "signature": {
-                    "type": "string",
-                    "description": "ML-DSA-65 signature, hex, over the ae-request-v3 signing string: nine lines joined by a newline, namely ae-request-v3, the networkId and the genesisHash from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
-                  },
-                  "payload": {
-                    "type": "object",
-                    "properties": {
-                      "evidenceTypeId": {
-                        "type": "string",
-                        "minLength": 1
-                      },
-                      "evidenceHash": {
-                        "type": "string",
-                        "minLength": 1
-                      }
-                    },
-                    "required": [
-                      "evidenceTypeId",
-                      "evidenceHash"
-                    ],
-                    "additionalProperties": false
-                  }
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "signedEnvelope": []
-          }
-        ]
-      }
-    },
-    "/api/v1/miners/vouches": {
-      "post": {
-        "summary": "Vouch for another account",
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "400": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "accountId",
-                  "timestamp",
-                  "nonce",
-                  "signature",
-                  "payload"
-                ],
-                "properties": {
-                  "accountId": {
-                    "type": "string"
-                  },
-                  "timestamp": {
-                    "type": "integer",
-                    "description": "Unix seconds; must be within 5 minutes of server time"
-                  },
-                  "nonce": {
-                    "type": "string",
-                    "description": "32 to 128 lower-case hex characters, fresh for every request (single use)"
-                  },
-                  "signature": {
-                    "type": "string",
-                    "description": "ML-DSA-65 signature, hex, over the ae-request-v3 signing string: nine lines joined by a newline, namely ae-request-v3, the networkId and the genesisHash from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
-                  },
-                  "payload": {
-                    "type": "object",
-                    "properties": {
-                      "vouchedId": {
-                        "type": "string",
-                        "minLength": 1
-                      },
-                      "stakePercent": {
-                        "type": "number"
-                      }
-                    },
-                    "required": [
-                      "vouchedId",
-                      "stakePercent"
-                    ],
-                    "additionalProperties": false
-                  }
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "signedEnvelope": []
-          }
-        ]
-      }
-    },
-    "/api/v1/miners/vouch-requests": {
-      "post": {
-        "summary": "Request a vouch",
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "400": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "accountId",
-                  "timestamp",
-                  "nonce",
-                  "signature",
-                  "payload"
-                ],
-                "properties": {
-                  "accountId": {
-                    "type": "string"
-                  },
-                  "timestamp": {
-                    "type": "integer",
-                    "description": "Unix seconds; must be within 5 minutes of server time"
-                  },
-                  "nonce": {
-                    "type": "string",
-                    "description": "32 to 128 lower-case hex characters, fresh for every request (single use)"
-                  },
-                  "signature": {
-                    "type": "string",
-                    "description": "ML-DSA-65 signature, hex, over the ae-request-v3 signing string: nine lines joined by a newline, namely ae-request-v3, the networkId and the genesisHash from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
-                  },
-                  "payload": {
-                    "type": "object",
-                    "properties": {
-                      "toId": {
-                        "type": "string",
-                        "minLength": 1
-                      },
-                      "message": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "toId"
-                    ],
-                    "additionalProperties": false
-                  }
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "signedEnvelope": []
-          }
-        ]
-      }
-    },
-    "/api/v1/miners/vouch-requests/{id}": {
-      "put": {
-        "summary": "Respond to a vouch request",
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "400": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "accountId",
-                  "timestamp",
-                  "nonce",
-                  "signature",
-                  "payload"
-                ],
-                "properties": {
-                  "accountId": {
-                    "type": "string"
-                  },
-                  "timestamp": {
-                    "type": "integer",
-                    "description": "Unix seconds; must be within 5 minutes of server time"
-                  },
-                  "nonce": {
-                    "type": "string",
-                    "description": "32 to 128 lower-case hex characters, fresh for every request (single use)"
-                  },
-                  "signature": {
-                    "type": "string",
-                    "description": "ML-DSA-65 signature, hex, over the ae-request-v3 signing string: nine lines joined by a newline, namely ae-request-v3, the networkId and the genesisHash from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
-                  },
-                  "payload": {
-                    "type": "object",
-                    "properties": {
-                      "status": {
-                        "type": "string",
-                        "enum": [
-                          "accepted",
-                          "declined"
-                        ]
-                      }
-                    },
-                    "required": [
-                      "status"
                     ],
                     "additionalProperties": false
                   }
@@ -4061,162 +2070,6 @@
         ]
       }
     },
-    "/api/v1/miners/vouch-requests/{accountId}": {
-      "get": {
-        "summary": "List my vouch requests (owner only)",
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "400": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "accountId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "X-AE-Account",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "X-AE-Timestamp",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "Unix seconds"
-          },
-          {
-            "name": "X-AE-Nonce",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "Single-use hex nonce"
-          },
-          {
-            "name": "X-AE-Signature",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "ML-DSA-65 signature, hex, over the ae-request-v3 signing string: nine lines joined by a newline, namely ae-request-v3, the networkId and the genesisHash from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
-          }
-        ],
-        "security": [
-          {
-            "signedEnvelope": []
-          }
-        ]
-      }
-    },
     "/api/v1/tags/supportive/{owner}/{day}": {
       "get": {
         "summary": "List my supportive tags for a day (owner only)",
@@ -4713,164 +2566,6 @@
         ]
       }
     },
-    "/api/v1/court/cases": {
-      "get": {
-        "summary": "Every court case, a page at a time (query: status all|open|closed, page, limit up to 200). data is the list; meta has total, page, limit and counts per status",
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "400": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/court/cases/{id}": {
-      "get": {
-        "summary": "Get a court case",
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "400": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ]
-      }
-    },
     "/api/v1/insights/accounts/{id}": {
       "get": {
         "summary": "Life-fingerprint report of one account over the last 30, 90 or 180 days (query: days, default 90), computed from the chain as of the newest block. Read only; a reason to look, never a judgment",
@@ -5205,9 +2900,9 @@
         }
       }
     },
-    "/api/v1/insights/leak": {
+    "/api/v1/people/status": {
       "get": {
-        "summary": "Proven second accounts (two-key proofs), a month at a time: how many, how each was found, which reviewers had passed them, and how old they were",
+        "summary": "The add chain now: the day, the finder and miner pots, bounties waiting, accounts by status and its settings",
         "responses": {
           "200": {
             "description": "Success"
@@ -5279,83 +2974,9 @@
         }
       }
     },
-    "/api/v1/human/status": {
+    "/api/v1/people/accounts/{id}": {
       "get": {
-        "summary": "Whether the network has switched to the proof-of-human rules (active, since) and their settings: flag deposit (base units), days to respond, re-check wait, pass mark, seconds a pair check's two meetings may be apart, seat hours, hold days, fade, finder share, lottery tickets, test-case window and pass rate",
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "400": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/human/accounts/{id}": {
-      "get": {
-        "summary": "One account under the proof-of-human rules: the flag pausing it (or null), its flags, when its score holds until (renewBy) and fades next, and for a miner its seats now, test-case record, tier and lottery tickets; plus its operations waiting for a block",
+        "summary": "One account on the add chain: who added it, its status, its nearest adders above and its open cases",
         "responses": {
           "200": {
             "description": "Success"
@@ -5437,83 +3058,9 @@
         ]
       }
     },
-    "/api/v1/human/flags": {
+    "/api/v1/people/accounts/{id}/invites": {
       "get": {
-        "summary": "Flags, newest first (query: status open|passed|failed|cleared|withdrawn, account = flagger, flagged or second account)",
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "400": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/human/flags/{id}": {
-      "get": {
-        "summary": "One flag and each of its checks (re-checks and pair-check sides): the draw, the drawn miners' seats and the meetings",
+        "summary": "An account's invites and whether each was used",
         "responses": {
           "200": {
             "description": "Success"
@@ -5595,9 +3142,9 @@
         ]
       }
     },
-    "/api/v1/human/checks/{subject}": {
+    "/api/v1/people/invites/{id}": {
       "get": {
-        "summary": "One check (a review, a re-check, or pair:<check id>:<account>): the draw, its seats and its meetings",
+        "summary": "One invite: who made it and whether it was used",
         "responses": {
           "200": {
             "description": "Success"
@@ -5669,7 +3216,7 @@
         },
         "parameters": [
           {
-            "name": "subject",
+            "name": "id",
             "in": "path",
             "required": true,
             "schema": {
@@ -5679,9 +3226,9 @@
         ]
       }
     },
-    "/api/v1/human/canaries": {
+    "/api/v1/people/cases": {
       "get": {
-        "summary": "Test cases: sealed, then revealed with how many miners graded each and how many got it right",
+        "summary": "Flag cases, newest first (query: accountId, status)",
         "responses": {
           "200": {
             "description": "Success"
@@ -5753,9 +3300,315 @@
         }
       }
     },
-    "/api/v1/human/operations": {
+    "/api/v1/people/cases/{id}": {
+      "get": {
+        "summary": "One flag case and where it is up the chain",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/people/leads": {
+      "get": {
+        "summary": "Accounts that added more people in the last 30 days than people.fast_adder_count",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/people/bounties": {
+      "get": {
+        "summary": "Finder bounties (query: hunterId, status)",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/people/drawings": {
+      "get": {
+        "summary": "The last 60 daily drawings: pot, winner, prize and the even share",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/people/operations": {
       "post": {
-        "summary": "Submit a signed proof-of-human operation: flag an account, take a flag back, ask for a re-check, a meeting, a test case, or a two-key proof (answers 202 pending until a block carries it)",
+        "summary": "Submit a signed add-chain operation: make or cancel an invite, flag an account or take a flag back, answer a case, add a paused account back (answers 202 pending until a block carries it)",
         "responses": {
           "200": {
             "description": "Success"
@@ -5831,7 +3684,7 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "description": "One proof-of-human operation (rules 2026-12-23.1, human/operations.ts). Every signature is ML-DSA-65 over \"ae-chain-op-v1\\n<networkId>\\n<genesisHash>\\n<humanCanonical(op)>\", the same bytes for each co-signer. The node checks the shape (no extra fields), the signatures and the rules, then queues it (202); a block applies it. Refused: 400 HUMAN_OPERATION_REFUSED with the reason. Good for 24 hours after its timestamp, and up to 5 minutes ahead.",
+                "description": "One add-chain operation (human/operations.ts). Signed by accountId with ML-DSA-65 over \"ae-chain-op-v1\\n<networkId>\\n<genesisHash>\\n<humanCanonical(op)>\". The node checks the shape (no extra fields), the signature and the rules, then queues it (202); a block applies it. Refused: 400 OPERATION_REFUSED with the reason.",
                 "required": [
                   "op"
                 ],
@@ -5848,14 +3701,12 @@
                       "type": {
                         "type": "string",
                         "enum": [
+                          "invite_create",
+                          "invite_cancel",
                           "flag_open",
                           "flag_withdraw",
-                          "recheck_request",
-                          "meeting_attest",
-                          "pair_verdict",
-                          "canary_commit",
-                          "canary_reveal",
-                          "same_owner_proof"
+                          "case_answer",
+                          "readd"
                         ]
                       },
                       "accountId": {
@@ -5870,96 +3721,37 @@
                         "type": "string",
                         "description": "By accountId, lower-case hex"
                       },
+                      "inviteKey": {
+                        "type": "string",
+                        "description": "invite_create: Ed25519 public key of the invite code (64 hex)"
+                      },
+                      "inviteProof": {
+                        "type": "string",
+                        "description": "invite_create: the code's key signing the inviter and chain (people/invites.ts)"
+                      },
+                      "inviteId": {
+                        "type": "string",
+                        "description": "invite_cancel: an invite nobody has used"
+                      },
                       "targetId": {
                         "type": "string",
-                        "description": "flag_open: the account flagged"
+                        "description": "flag_open: the account flagged. readd: the paused account added back"
                       },
-                      "otherId": {
-                        "type": [
-                          "string",
-                          "null"
-                        ],
-                        "description": "flag_open: the second account of a same-person flag, else null. canary_reveal: the second account of a pair test case"
-                      },
-                      "evidenceHash": {
+                      "noteHash": {
                         "type": "string",
-                        "description": "flag_open: sha256 of what the flagger saw (64 hex); the evidence itself stays off chain"
+                        "description": "flag_open: sha256 of the flagger's note (64 hex); the note stays off chain"
                       },
-                      "flagId": {
+                      "caseId": {
                         "type": "string",
-                        "description": "flag_withdraw (by the flagger) and recheck_request (by a flagged account)"
+                        "description": "flag_withdraw (by the flagger) and case_answer"
                       },
-                      "subject": {
-                        "type": "string",
-                        "description": "meeting_attest: the review or pair check the miner was drawn for. pair_verdict: the pair check"
-                      },
-                      "personId": {
-                        "type": "string",
-                        "description": "meeting_attest: the person the drawn miner met (on a pair check, either account the flag names)"
-                      },
-                      "verdict": {
+                      "answer": {
                         "type": "string",
                         "enum": [
-                          "one",
-                          "two"
-                        ],
-                        "description": "pair_verdict: one person or two, after meeting both accounts"
-                      },
-                      "personSignature": {
-                        "type": "string",
-                        "description": "meeting_attest: by personId over the same bytes"
-                      },
-                      "commitHash": {
-                        "type": "string",
-                        "description": "canary_commit: sha256 of the test case, sealed until it is revealed"
-                      },
-                      "canaryId": {
-                        "type": "string",
-                        "description": "canary_reveal"
-                      },
-                      "kind": {
-                        "type": "string",
-                        "enum": [
-                          "fake",
                           "real",
-                          "pair"
+                          "fake"
                         ],
-                        "description": "canary_reveal"
-                      },
-                      "subjectId": {
-                        "type": "string",
-                        "description": "canary_reveal"
-                      },
-                      "salt": {
-                        "type": "string",
-                        "description": "canary_reveal"
-                      },
-                      "subjectSignature": {
-                        "type": "string",
-                        "description": "canary_reveal: by subjectId"
-                      },
-                      "otherSignature": {
-                        "type": [
-                          "string",
-                          "null"
-                        ],
-                        "description": "canary_reveal: by otherId for a pair"
-                      },
-                      "olderId": {
-                        "type": "string",
-                        "description": "same_owner_proof: the account that stays"
-                      },
-                      "newerId": {
-                        "type": "string",
-                        "description": "same_owner_proof: the account created later, which closes for good"
-                      },
-                      "olderSignature": {
-                        "type": "string",
-                        "description": "same_owner_proof: by olderId"
-                      },
-                      "newerSignature": {
-                        "type": "string",
-                        "description": "same_owner_proof: by newerId"
+                        "description": "case_answer: the direct adder's answer or the decider's decision"
                       }
                     }
                   }
@@ -5968,1294 +3760,6 @@
             }
           }
         }
-      }
-    },
-    "/api/v1/evidence/uploads/mine": {
-      "get": {
-        "summary": "List my verification photos and video on this node (owner only)",
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "400": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "X-AE-Account",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "X-AE-Timestamp",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "Unix seconds"
-          },
-          {
-            "name": "X-AE-Nonce",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "Single-use hex nonce"
-          },
-          {
-            "name": "X-AE-Signature",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "ML-DSA-65 signature, hex, over the ae-request-v3 signing string: nine lines joined by a newline, namely ae-request-v3, the networkId and the genesisHash from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
-          }
-        ],
-        "security": [
-          {
-            "signedEnvelope": []
-          }
-        ]
-      }
-    },
-    "/api/v1/evidence/panels/{panelId}/files/{hash}": {
-      "get": {
-        "summary": "Fetch one evidence file of an open review (applicant or active miner)",
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "400": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "panelId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "hash",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "X-AE-Account",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "X-AE-Timestamp",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "Unix seconds"
-          },
-          {
-            "name": "X-AE-Nonce",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "Single-use hex nonce"
-          },
-          {
-            "name": "X-AE-Signature",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "ML-DSA-65 signature, hex, over the ae-request-v3 signing string: nine lines joined by a newline, namely ae-request-v3, the networkId and the genesisHash from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
-          }
-        ],
-        "security": [
-          {
-            "signedEnvelope": []
-          }
-        ]
-      }
-    },
-    "/api/v1/evidence/uploads": {
-      "post": {
-        "summary": "Add one photo or short video to your next review request (kept on this node as a draft; refused past the node's storage quota)",
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "400": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "accountId",
-                  "timestamp",
-                  "nonce",
-                  "signature",
-                  "payload"
-                ],
-                "properties": {
-                  "accountId": {
-                    "type": "string"
-                  },
-                  "timestamp": {
-                    "type": "integer",
-                    "description": "Unix seconds; must be within 5 minutes of server time"
-                  },
-                  "nonce": {
-                    "type": "string",
-                    "description": "32 to 128 lower-case hex characters, fresh for every request (single use)"
-                  },
-                  "signature": {
-                    "type": "string",
-                    "description": "ML-DSA-65 signature, hex, over the ae-request-v3 signing string: nine lines joined by a newline, namely ae-request-v3, the networkId and the genesisHash from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
-                  },
-                  "payload": {
-                    "type": "object",
-                    "properties": {
-                      "mimeType": {
-                        "type": "string",
-                        "enum": [
-                          "image/jpeg",
-                          "image/png",
-                          "image/webp",
-                          "video/mp4",
-                          "video/webm"
-                        ],
-                        "description": "What the file is. The node checks the bytes themselves and refuses a mismatch."
-                      },
-                      "data": {
-                        "type": "string",
-                        "description": "The file as base64: at most 5 MB decoded, 10 files and 20 MB per review request"
-                      }
-                    },
-                    "required": [
-                      "mimeType",
-                      "data"
-                    ],
-                    "additionalProperties": false
-                  }
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "signedEnvelope": []
-          }
-        ]
-      }
-    },
-    "/api/v1/evidence/uploads/mine/{hash}": {
-      "get": {
-        "summary": "Fetch one of your own files on this node, for a preview (owner only)",
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "400": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "hash",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "X-AE-Account",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "X-AE-Timestamp",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "Unix seconds"
-          },
-          {
-            "name": "X-AE-Nonce",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "Single-use hex nonce"
-          },
-          {
-            "name": "X-AE-Signature",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "ML-DSA-65 signature, hex, over the ae-request-v3 signing string: nine lines joined by a newline, namely ae-request-v3, the networkId and the genesisHash from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
-          }
-        ],
-        "security": [
-          {
-            "signedEnvelope": []
-          }
-        ]
-      }
-    },
-    "/api/v1/evidence/uploads/{hash}": {
-      "delete": {
-        "summary": "Remove a file that is not yet part of a review (owner only)",
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "400": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "hash",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "accountId",
-                  "timestamp",
-                  "nonce",
-                  "signature",
-                  "payload"
-                ],
-                "properties": {
-                  "accountId": {
-                    "type": "string"
-                  },
-                  "timestamp": {
-                    "type": "integer",
-                    "description": "Unix seconds; must be within 5 minutes of server time"
-                  },
-                  "nonce": {
-                    "type": "string",
-                    "description": "32 to 128 lower-case hex characters, fresh for every request (single use)"
-                  },
-                  "signature": {
-                    "type": "string",
-                    "description": "ML-DSA-65 signature, hex, over the ae-request-v3 signing string: nine lines joined by a newline, namely ae-request-v3, the networkId and the genesisHash from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
-                  },
-                  "payload": {
-                    "type": "object",
-                    "properties": {},
-                    "additionalProperties": false
-                  }
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "signedEnvelope": []
-          }
-        ]
-      }
-    },
-    "/api/v1/evidence/panels/{panelId}": {
-      "get": {
-        "summary": "Which of a review's committed files this node holds (applicant or active miner)",
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "400": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "panelId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "X-AE-Account",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "X-AE-Timestamp",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "Unix seconds"
-          },
-          {
-            "name": "X-AE-Nonce",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "Single-use hex nonce"
-          },
-          {
-            "name": "X-AE-Signature",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "ML-DSA-65 signature, hex, over the ae-request-v3 signing string: nine lines joined by a newline, namely ae-request-v3, the networkId and the genesisHash from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
-          }
-        ],
-        "security": [
-          {
-            "signedEnvelope": []
-          }
-        ]
-      }
-    },
-    "/api/v1/verification/panels": {
-      "post": {
-        "summary": "Ask for a verification review: a signed panel_create operation that commits to your files on this node by hash; it takes effect when a block carries it",
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "400": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "accountId",
-                  "timestamp",
-                  "nonce",
-                  "signature",
-                  "payload"
-                ],
-                "properties": {
-                  "accountId": {
-                    "type": "string"
-                  },
-                  "timestamp": {
-                    "type": "integer",
-                    "description": "Unix seconds; must be within 5 minutes of server time"
-                  },
-                  "nonce": {
-                    "type": "string",
-                    "description": "32 to 128 lower-case hex characters, fresh for every request (single use)"
-                  },
-                  "signature": {
-                    "type": "string",
-                    "description": "ML-DSA-65 signature, hex, over the ae-request-v3 signing string: nine lines joined by a newline, namely ae-request-v3, the networkId and the genesisHash from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
-                  },
-                  "payload": {
-                    "type": "object",
-                    "properties": {
-                      "op": {
-                        "type": "object",
-                        "propertyNames": {
-                          "type": "string"
-                        },
-                        "additionalProperties": {},
-                        "description": "A panel operation signed by the account over the chain domain (verification/panel-operation.ts)"
-                      }
-                    },
-                    "required": [
-                      "op"
-                    ],
-                    "additionalProperties": false
-                  }
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "signedEnvelope": []
-          }
-        ]
-      }
-    },
-    "/api/v1/verification/panels/{id}/withdraw": {
-      "post": {
-        "summary": "Withdraw your open review: a signed panel_withdraw operation; it takes effect when a block carries it",
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "400": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "error": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "requestId": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "accountId",
-                  "timestamp",
-                  "nonce",
-                  "signature",
-                  "payload"
-                ],
-                "properties": {
-                  "accountId": {
-                    "type": "string"
-                  },
-                  "timestamp": {
-                    "type": "integer",
-                    "description": "Unix seconds; must be within 5 minutes of server time"
-                  },
-                  "nonce": {
-                    "type": "string",
-                    "description": "32 to 128 lower-case hex characters, fresh for every request (single use)"
-                  },
-                  "signature": {
-                    "type": "string",
-                    "description": "ML-DSA-65 signature, hex, over the ae-request-v3 signing string: nine lines joined by a newline, namely ae-request-v3, the networkId and the genesisHash from GET /api/v1/status, the HTTP method, the request path from /api/v1 on including any query string, the accountId, the timestamp, the nonce, and the sha256 hex of the canonical JSON (keys sorted, no whitespace) of payload. See src/core/request-signing.ts."
-                  },
-                  "payload": {
-                    "type": "object",
-                    "properties": {
-                      "op": {
-                        "type": "object",
-                        "propertyNames": {
-                          "type": "string"
-                        },
-                        "additionalProperties": {},
-                        "description": "A panel operation signed by the account over the chain domain (verification/panel-operation.ts)"
-                      }
-                    },
-                    "required": [
-                      "op"
-                    ],
-                    "additionalProperties": false
-                  }
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "signedEnvelope": []
-          }
-        ]
       }
     },
     "/api/v1/governance/params": {

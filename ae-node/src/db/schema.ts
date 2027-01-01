@@ -1,15 +1,17 @@
 import { DatabaseSync } from 'node:sqlite';
-import { courtArgumentContentHash } from '../court/argument-hash.js';
+import { courtArgumentContentHash } from './court-tables.js';
 import { assertHumanTables, HUMAN_TABLES } from '../human/tables.js';
 import { PEOPLE_TABLES } from '../people/tables.js';
 
 export const SCHEMA_VERSION = 39;
 
-// Evidence files an applicant uploads for a verification panel do NOT live in
-// this database (schema v28). They sit in a separate evidence database next to
-// it (verification/evidence-files.ts), so uploads can never fill the file that
-// holds consensus state. v25 to v27 kept them here in an evidence_files table;
-// the v28 migration drops it.
+// The court, vouches, verification panels and the December 23 proof of human
+// are closed (the add chain, docs/add-chain-plan.md, took their place). Their
+// code was removed on January 1, 2027, so comments below that name files under
+// court/, verification/ or human/ describe what wrote those tables then. The
+// tables stay, empty, because the state root still hashes them and the block
+// format keeps their lanes (core/consensus/closed-lanes.ts); they can go at the
+// next new network. Evidence files never lived in this database after v28.
 
 // Indexes on columns added in v31 (kept out of INDEXES, like the two below).
 // Computers standing by (core/consensus/seats.ts settleSeats reads them every block).

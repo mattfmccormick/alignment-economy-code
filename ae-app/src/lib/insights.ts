@@ -6,8 +6,7 @@
 // with a link to its own report. `tone` marks a sentence that points toward one
 // person behind two accounts ('signal') or toward two people ('apart').
 
-import type { AccountInsights, InsightDays, LeadSignal, PairInsights, RingInsights } from './api';
-import { displayPoints } from './formatting';
+import type { AccountInsights, InsightDays, LeadSignal, RingInsights } from './api';
 
 export interface Line {
   text: string;
@@ -139,28 +138,6 @@ export function presenceLines(r: AccountInsights): Line[] {
   return out;
 }
 
-/** Proving human, vouches, age and court cases. */
-export function trustLines(r: AccountInsights): Line[] {
-  const out: Line[] = [];
-  out.push({ text: `Opened ${count(r.ageDays, 'day')} ago, on ${shortDate(r.account.createdAt)}.` });
-  if (r.panels === 0) out.push({ text: 'Never asked for a review to Prove Human.' });
-  else {
-    const reviewers = [...new Set(r.reviewers.map((x) => x.accountId))];
-    out.push({
-      text: `Asked for ${count(r.panels, 'review')} to Prove Human, scored by ${count(reviewers.length, 'miner')}${reviewers.length ? ':' : '.'}`,
-      ids: reviewers,
-    });
-  }
-  out.push({ text: `Vouched for by ${count(r.vouchesReceived, 'account')}. Vouches for ${count(r.vouchesGiven, 'account')}.` });
-  if (r.flags.length === 0) out.push({ text: 'No court case names this account.' });
-  for (const f of r.flags) {
-    const what = f.caseType === 'duplicate_account' ? 'a second account' : 'not human';
-    const where = f.role === 'defendant' ? 'Taken to court as' : 'Named in a court case as the other account, for';
-    out.push({ text: `${where} ${what} on ${shortDate(f.filedAt)}: ${f.open ? 'still open' : `closed${f.outcome ? ` (${f.outcome.replace(/_/g, ' ')})` : ''}`}.`, tone: f.open ? 'signal' : undefined });
-  }
-  return out;
-}
-
 /** The accounts that feed this one. */
 export function ringLines(r: RingInsights): Line[] {
   if (r.feederCount === 0) return [{ text: 'No account sends most of its daily points here.' }];
@@ -173,89 +150,7 @@ export function ringLines(r: RingInsights): Line[] {
   if (r.feedersCreatedWithinHours !== null) {
     out.push({ text: `They were opened within ${duration(r.feedersCreatedWithinHours * 3600)} of each other.` });
   }
-  for (const s of r.feedersShareReviewer) {
-    out.push({ text: `One miner scored ${s.feeders.toLocaleString('en-US')} of them:`, ids: [s.accountId] });
-  }
   return out;
-}
-
-/** Everything two accounts have in common, in the order a miner weighs it. */
-export function pairLines(r: PairInsights): Array<{ title: string; lines: Line[] }> {
-  const sentence = (n: number, amount: string, share: number | null, from: string, to: string) =>
-    n === 0 ? `${from} sent ${to} nothing.` : `${from} sent ${to} ${displayPoints(amount)} points in ${count(n, 'payment')} (${pct(share)} of what ${from} sent).`;
-  const union = (o: PairInsights['sharedRecipients']) => o.aCount + o.bCount - o.count;
-
-  const money: Line[] = [
-    { text: sentence(r.aToB.count, r.aToB.amount, r.shareOfOutflow.a, 'A', 'B'), tone: r.aToB.count > 0 ? 'signal' : undefined },
-    { text: sentence(r.bToA.count, r.bToA.amount, r.shareOfOutflow.b, 'B', 'A'), tone: r.bToA.count > 0 ? 'signal' : undefined },
-    {
-      text: r.sharedRecipients.count === 0
-        ? 'They paid none of the same accounts.'
-        : `Paid ${count(r.sharedRecipients.count, 'of the same account', 'of the same accounts')} (${r.sharedRecipients.count} of the ${union(r.sharedRecipients)} either one paid, ${pct(r.sharedRecipients.overlapRatio)}).`,
-      tone: r.sharedRecipients.count >= 5 && (r.sharedRecipients.overlapRatio ?? 0) >= 0.5 ? 'signal' : undefined,
-    },
-    {
-      text: r.sharedSenders.count === 0
-        ? 'None of the same accounts paid them both.'
-        : `Were paid by ${count(r.sharedSenders.count, 'of the same account', 'of the same accounts')} (${pct(r.sharedSenders.overlapRatio)} of everyone who paid either one).`,
-    },
-  ];
-
-  const timing: Line[] = [
-    { text: `Based on ${count(r.timedSends.a, 'payment')} A sent and ${count(r.timedSends.b, 'payment')} B sent themselves. Recurring transfers are left out.` },
-    {
-      text: r.nearSimultaneous === 0
-        ? `Never sent within a minute of each other (${expectedText(r.expectedNearSimultaneous)}).`
-        : `Sent within a minute of each other ${count(r.nearSimultaneous, 'time')}, ${expectedText(r.expectedNearSimultaneous)}.`,
-      tone: r.nearSimultaneous >= 3 && r.nearSimultaneous >= 3 * r.expectedNearSimultaneous ? 'signal' : undefined,
-    },
-    {
-      text: r.hourOfWeekCorrelation === null
-        ? 'Too few payments to compare their weekly pattern.'
-        : r.hourOfWeekCorrelation <= 0
-          ? 'Their weekly sending patterns are not alike: they send at different hours.'
-          : `How alike their weekly sending pattern is: ${Math.round(r.hourOfWeekCorrelation * 100)} out of 100.`,
-      tone: r.hourOfWeekCorrelation !== null && r.hourOfWeekCorrelation >= 0.8 && Math.min(r.timedSends.a, r.timedSends.b) >= 10 ? 'signal' : undefined,
-    },
-  ];
-
-  const inPerson: Line[] = [
-    r.seenApart > 0
-      ? { text: `Seen apart ${count(r.seenApart, 'time')}: paid in person at two different places within 10 minutes of each other. One person cannot be in two places.`, tone: 'apart' }
-      : { text: 'Never seen apart (paying in person at two different places within 10 minutes).' },
-    {
-      text: r.seenTogether === 0 ? 'Never paid the same person in person within 10 minutes of each other.' : `Paid the same person in person within 10 minutes of each other ${count(r.seenTogether, 'time')}.`,
-      tone: r.seenTogether > 0 ? 'signal' : undefined,
-    },
-  ];
-
-  const trust: Line[] = [
-    { text: `Opened ${duration(r.createdGapSeconds)} apart.`, tone: r.createdGapSeconds <= 86_400 ? 'signal' : undefined },
-    r.sharedReviewers.length === 0
-      ? { text: 'No miner scored both.' }
-      : { text: `Scored by ${count(r.sharedReviewers.length, 'of the same miner', 'of the same miners')}:`, ids: r.sharedReviewers, tone: 'signal' },
-    r.sharedVouchers.length === 0
-      ? { text: 'Nobody vouches for both.' }
-      : { text: `Vouched for by ${count(r.sharedVouchers.length, 'of the same account', 'of the same accounts')}:`, ids: r.sharedVouchers, tone: 'signal' },
-    { text: r.vouchEachOther ? 'One vouches for the other.' : 'Neither vouches for the other.', tone: r.vouchEachOther ? 'signal' : undefined },
-    {
-      text: r.sharedEvidenceFile === 0 ? 'No evidence file in common.' : `Used ${count(r.sharedEvidenceFile, 'of the same evidence file', 'of the same evidence files')} to Prove Human.`,
-      tone: r.sharedEvidenceFile > 0 ? 'signal' : undefined,
-    },
-    {
-      text: r.sharedSpaces === 0
-        ? 'Spent time in none of the same places.'
-        : `Spent time in ${count(r.sharedSpaces, 'of the same place', 'of the same places')}, at the same place on the same day ${count(r.sameSpaceSameDay, 'time')}.`,
-      tone: r.sameSpaceSameDay > 0 ? 'signal' : undefined,
-    },
-  ];
-
-  return [
-    { title: 'Money', lines: money },
-    { title: 'Timing', lines: timing },
-    { title: 'In person', lines: inPerson },
-    { title: 'Proving human, vouches and places', lines: trust },
-  ];
 }
 
 /** One tripped lead signal as a sentence. */
@@ -265,16 +160,8 @@ export function signalText(s: LeadSignal): string {
       return `Money went between them ${count(s.value, 'time')}`;
     case 'sharedRecipients':
       return `Paid ${count(s.value, 'of the same account', 'of the same accounts')} (${pct(s.ratio)} overlap)`;
-    case 'sharedReviewers':
-      return s.value === 1 ? 'Scored by the same miner' : `Scored by ${s.value} of the same miners`;
     case 'createdClose':
       return `Opened ${duration(s.value)} apart`;
-    case 'vouchEachOther':
-      return 'One vouches for the other';
-    case 'sharedVouchers':
-      return s.value === 1 ? 'Vouched for by the same account' : `Vouched for by ${s.value} of the same accounts`;
-    case 'sharedEvidenceFile':
-      return s.value === 1 ? 'Used the same evidence file' : `Used ${s.value} of the same evidence files`;
     case 'sameSpaceSameDay':
       return `At the same place on the same day ${count(s.value, 'time')}`;
     case 'nearSimultaneous':
@@ -283,6 +170,9 @@ export function signalText(s: LeadSignal): string {
       return `Send at the same hours of the week (${Math.round(s.value * 100)} out of 100 alike)`;
     case 'seenTogether':
       return `Paid the same person in person within 10 minutes ${count(s.value, 'time')}`;
+    default:
+      // A signal from an older node (reviews, vouches and evidence files are gone).
+      return String((s as { signal: string }).signal);
   }
 }
 

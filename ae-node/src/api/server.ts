@@ -9,18 +9,13 @@ import { adminRoutes } from './routes/admin.js';
 import { contactRoutes } from './routes/contacts.js';
 import { minerRoutes } from './routes/miners.js';
 import { recurringRoutes } from './routes/recurring.js';
-import { verificationRoutes } from './routes/verification.js';
-import { courtRoutes, type CourtOpBroadcaster } from './routes/court.js';
 import { validatorRoutes } from './routes/validators.js';
 import { seatRoutes, type SeatHost } from './routes/seat.js';
 import type { ValidatorChange } from '../core/consensus/validator-change.js';
 import { tagRoutes } from './routes/tags.js';
 import { standingOrderRoutes, type StandingOrderHost } from './routes/standing-orders.js';
-import { humanRoutes, leakRoute, type HumanHost } from './routes/human.js';
-import { peopleRoutes } from './routes/people.js';
+import { peopleRoutes, type PeopleHost } from './routes/people.js';
 import { founderRoutes } from './routes/founder.js';
-import { evidenceRoutes, EVIDENCE_OPEN_CORS_PREFIX } from './routes/evidence.js';
-import type { EvidenceHostConfig } from '../verification/evidence-host.js';
 import { governanceRoutes, type ParamChangeBroadcaster } from './routes/governance.js';
 import { insightsRoutes } from './routes/insights.js';
 import { rateLimitMiddleware } from './middleware/rateLimit.js';
@@ -66,11 +61,7 @@ const CORS_ALLOWED_HEADERS = [
  * A list containing '*' allows every origin (operator opt-in).
  *
  * Open paths: GET (and its preflight) under a prefix in `openPathPrefixes` is
- * answered for any Origin. Used for evidence files, which a miner's wallet
- * attached to ANOTHER node fetches from the node that holds them. Safe because
- * those routes return nothing without a valid signature from an account the chain
- * allows to see the panel, and no cookie or ambient credential exists for a
- * hostile page to borrow.
+ * answered for any Origin. None are open by default.
  */
 export function corsMiddleware(
   allowedOrigins: readonly string[],
@@ -153,23 +144,14 @@ export interface CreateAppOptions {
    * API server. Hand-built test apps omit it.
    */
   getPeerCount?: () => number;
-  /**
-   * Gossip a signed vouch operation to peers so every node queues it for the
-   * next block (audit #4/#16). Runner provides it in BFT mode; omitted otherwise.
-   */
-  vouchOpBroadcaster?: (op: unknown) => void;
   /** Gossip a signed miner operation to peers (audit #5/#6/#7). */
   minerOpBroadcaster?: (op: unknown) => void;
-  /** Gossip a signed panel operation to peers (the last percentHuman writer). */
-  panelOpBroadcaster?: (op: unknown) => void;
   /** Gossip a signed tagging operation to peers (audit #16). */
   taggingOpBroadcaster?: (op: unknown) => void;
-  /** Gossip a signed court operation (already checked and queued here) to peers. */
-  courtOpBroadcaster?: CourtOpBroadcaster;
   /** Standing orders (core/standing-order.ts): gossip, and whether blocks carry them yet. */
   standingOrders?: StandingOrderHost;
-  /** Proof of human (human/): gossip for operations sent here. */
-  human?: HumanHost;
+  /** The add chain (people/): gossip for operations sent here. */
+  human?: PeopleHost;
   /** Gossip an approved protocol parameter change so every node queues it. */
   paramChangeBroadcaster?: ParamChangeBroadcaster;
   /** Gossip a computer's enrollment so every node queues it. */
@@ -198,14 +180,6 @@ export interface CreateAppOptions {
    * AENodeConfig.apiPublicPathPrefix.
    */
   apiPublicPathPrefix?: string;
-  /**
-   * Where this node tells miners to fetch evidence files it holds: the
-   * operator's public API base URL (apiPublicUrl / AE_API_PUBLIC_URL) and, for
-   * a one-validator chain, this node's local address. See
-   * verification/evidence-host.ts. Hand-built test apps may omit it; the
-   * address a request arrived on is then used on a solo chain.
-   */
-  evidenceHost?: EvidenceHostConfig;
   /**
    * Folder for the validator key files POST /founder/validator-keys writes.
    * Defaults to AE_VALIDATOR_KEY_DIR, else `validator-keys` next to the
@@ -289,12 +263,6 @@ const FOUNDER_GENESIS_BODY_LIMIT = '512kb';
 // hex) per approving validator, up to MAX_APPROVALS_PER_CHANGE (256).
 const PARAM_CHANGE_BODY_LIMIT = '2mb';
 
-/**
- * Body size limit for POST /evidence/uploads: one 5 MB file as base64 (about
- * 6.7 MB) plus the signed envelope. The route still checks the decoded bytes.
- */
-const EVIDENCE_UPLOAD_BODY_LIMIT = '7mb';
-
 /** Desktop token from the options, else from the environment. */
 function desktopOriginTokenFor(opts: CreateAppOptions): string | undefined {
   return opts.desktopOriginToken ?? process.env.AE_DESKTOP_ORIGIN_TOKEN;
@@ -327,7 +295,7 @@ export function createApp(db: DatabaseSync, opts: CreateAppOptions = {}) {
 
   app.use(requestIdMiddleware);
   app.use(
-    corsMiddleware(opts.corsOrigins ?? DEFAULT_CORS_ORIGINS, desktopOriginTokenFor(opts), [EVIDENCE_OPEN_CORS_PREFIX]),
+    corsMiddleware(opts.corsOrigins ?? DEFAULT_CORS_ORIGINS, desktopOriginTokenFor(opts)),
   );
   // The rate limiter runs before any body is read, so a flood of large
   // bodies is refused before the node spends memory parsing them.
@@ -338,26 +306,10 @@ export function createApp(db: DatabaseSync, opts: CreateAppOptions = {}) {
   // (about 4 KB of hex), so 50 validators pass the default 100 KB limit. Only
   // this path gets more room; the parser below skips a body already parsed.
   app.use('/api/v1/founder/generate-genesis', express.json({ limit: FOUNDER_GENESIS_BODY_LIMIT }));
-  // An evidence upload is one photo or short video as base64; same pattern.
-  app.use('/api/v1/evidence/uploads', express.json({ limit: EVIDENCE_UPLOAD_BODY_LIMIT }));
   app.use('/api/v1/governance/param-changes', express.json({ limit: PARAM_CHANGE_BODY_LIMIT }));
   app.use(express.json());
 
   // Routes
-  // The add chain (docs/add-chain-plan.md) took the place of proof of human,
-  // vouches, verification reviews and the court: their old doors refuse new
-  // work. What they recorded can still be read.
-  const gone: express.RequestHandler = (req, res, next) => {
-    if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return next();
-    res.status(410).json({
-      success: false,
-      error: { code: 'SWITCHED_OFF', message: 'This is switched off: people join by being added, and flags go up the add chain (/api/v1/people).' },
-    });
-  };
-  app.use('/api/v1/human', gone);
-  app.use('/api/v1/verification', gone);
-  app.use('/api/v1/court', gone);
-  app.use(['/api/v1/miners/vouches', '/api/v1/miners/vouch-requests'], gone);
   app.use('/api/v1/accounts', accountRoutes(db, opts.accountBroadcaster));
   app.use(
     '/api/v1/transactions',
@@ -374,15 +326,10 @@ export function createApp(db: DatabaseSync, opts: CreateAppOptions = {}) {
     adminRoutes(db, { localAccountId: opts.nodeIdentity?.accountId, getPeerCount: opts.getPeerCount }),
   );
   app.use('/api/v1/contacts', contactRoutes(db));
-  app.use('/api/v1/miners', minerRoutes(db, opts.vouchOpBroadcaster, opts.minerOpBroadcaster));
+  app.use('/api/v1/miners', minerRoutes(db, opts.minerOpBroadcaster));
   app.use('/api/v1/recurring', recurringRoutes(db));
   app.use('/api/v1/standing-orders', standingOrderRoutes(db, opts.standingOrders));
   app.use('/api/v1/people', peopleRoutes(db, opts.human));
-  app.use('/api/v1/human', humanRoutes(db, opts.human));
-  app.get('/api/v1/insights/leak', leakRoute(db));
-  app.use('/api/v1/verification', verificationRoutes(db, opts.panelOpBroadcaster, opts.evidenceHost));
-  app.use('/api/v1/evidence', evidenceRoutes(db, opts.evidenceHost));
-  app.use('/api/v1/court', courtRoutes(db, opts.courtOpBroadcaster));
   app.use('/api/v1/validators', validatorRoutes(db, opts.validatorChangeBroadcaster));
   app.use('/api/v1/node', seatRoutes(opts.seat, isDirectLocalRequest));
   app.use('/api/v1/tags', tagRoutes(db, opts.taggingOpBroadcaster));

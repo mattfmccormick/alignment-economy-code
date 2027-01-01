@@ -82,7 +82,7 @@ export const ELECTORATE_WINDOW_BLOCKS = 259_200;
 /**
  * The percent-human score below which a computer that was on duty within
  * ELECTORATE_WINDOW_BLOCKS has to go, and may not come back: the floor of a
- * miner (mining/tiers.ts). To come on duty for the first time takes the higher
+ * miner. To come on duty for the first time takes the higher
  * consensus.validator_min_percent_human. If it were that one for both, someone
  * could vouch a little for everybody, then take all of it back in one block and
  * be the last one still above the line; and a vote that raised the line above

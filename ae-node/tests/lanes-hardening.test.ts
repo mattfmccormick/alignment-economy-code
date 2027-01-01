@@ -7,30 +7,27 @@
 //      peer could fill the whole queue;
 //   3. evidence uploads went into the consensus database with no node-wide
 //      limit, from anyone;
-//   4. the panel rules lived only in the API, so gossip, the proposer's queue
-//      and block apply took ops the API would refuse;
 //   5. op signatures and derived ids named the network id but not the genesis
-//      block, so an op could be replayed on another chain with the same id;
-//   6. evidence cleanup scanned every panel on every block;
-//   7. files were deleted while their review was still open.
+//      block, so an op could be replayed on another chain with the same id.
+//
+// Findings 4, 6 and 7 (panel rules at gossip and apply, evidence cleanup, files
+// kept for open reviews) went with verification reviews and the evidence file
+// store: the add chain replaced them, and the panel lane is closed
+// (core/consensus/closed-lanes.ts: still checked in a block, never applied).
 
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { createServer, type Server } from 'node:http';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { initializeSchema, SCHEMA_VERSION } from '../src/db/schema.js';
 import { seedParams } from '../src/config/params.js';
-import { createGenesisBlock } from '../src/core/block.js';
 import { createApp } from '../src/api/server.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
 import { createAccount, getAccount } from '../src/core/account.js';
 import { generateKeyPair, deriveAccountId } from '../src/core/crypto.js';
 import { runTransaction } from '../src/db/connection.js';
-import { chainDomain, type ChainDomain } from '../src/core/chain-domain.js';
+import { type ChainDomain } from '../src/core/chain-domain.js';
 import { DEFAULT_NETWORK_ID } from '../src/core/network-id.js';
 import { UnavailableError, ValidationError } from '../src/core/errors.js';
 import type { AccountType } from '../src/core/types.js';
@@ -55,51 +52,15 @@ import {
   submitAccountRegistration,
   type AccountRegistration,
 } from '../src/core/account-registration.js';
-import { applyBlockAccountRegistrations, applyBlockOperations } from '../src/core/consensus/apply-operations.js';
-import { applyMinerOperation, deriveMinerId, signMinerRegister, verifyMinerOperation } from '../src/mining/miner-operation.js';
-import { deriveVouchId, signVouchCreate, verifyVouchOperation } from '../src/verification/vouch-operation.js';
+import { applyBlockAccountRegistrations } from '../src/core/consensus/apply-operations.js';
+import { deriveMinerId, signMinerRegister, verifyMinerOperation } from '../src/mining/miner-operation.js';
+import { signPanelCreate, signVouchCreate, verifyPanelOperation, verifyVouchOperation } from '../src/core/consensus/closed-lanes.js';
 import { deriveProductId, signProductRegister, verifyTaggingOperation } from '../src/tagging/tagging-operation.js';
-import {
-  applyPanelOperation,
-  blockPanelLaneSizeProblem,
-  derivePanelId,
-  drainPanelOperations,
-  DUPLICATE_FILE_PROBLEM,
-  enqueuePanelOperation,
-  MAX_PANEL_CREATES_PER_BLOCK,
-  MAX_PANEL_OPERATIONS_PER_BLOCK,
-  MAX_PENDING_PANEL_OPERATIONS_PER_ACCOUNT,
-  panelAdmissionProblem,
-  panelOperationProblem,
-  panelQueueProblem,
-  pendingPanelOperationCount,
-  signPanelCreate,
-  signPanelScore,
-  signPanelWithdraw,
-  verifyPanelOperation,
-} from '../src/verification/panel-operation.js';
-import { verificationStore } from '../src/verification/panel.js';
-import {
-  attachDraftsToPanel,
-  EVIDENCE_DRAFT_RETENTION_SEC,
-  EVIDENCE_SWEEP_INTERVAL_SEC,
-  EvidenceRejected,
-  EvidenceStore,
-  evidenceChainView,
-  evidenceDbPathFor,
-  existingEvidenceStore,
-  PANEL_OP_MAX_AGE_SEC,
-  storeEvidenceDraft,
-  sweepOrphanEvidence,
-  useEvidenceStore,
-} from '../src/verification/evidence-files.js';
 import { AENode } from '../src/network/node.js';
 import { freshValidatorDb, makeValidator } from './helpers/bft-chain.js';
 import { lowerRegistrationPow, testRegistration, TEST_POW_BITS } from './helpers/registration.js';
-import { signedBody } from './helpers/auth.js';
 
 const T0 = 1_786_890_000;
-const HOST = 'https://node.example.org';
 
 // ── Fixtures ──────────────────────────────────────────────────────────
 
@@ -175,20 +136,6 @@ function gossipNode() {
     validatorSet: chain.set,
   });
   return { db: chain.db, node };
-}
-
-/** An active validator row (only the count matters to the loopback-host rule). */
-function addValidator(db: DatabaseSync): void {
-  const v = party(db, 'individual', 100);
-  db.prepare(
-    "INSERT INTO validators (account_id, node_public_key, vrf_public_key, is_active, registered_at) VALUES (?, ?, ?, 1, 0)",
-  ).run(v.id, `node-${v.id}`, `vrf-${v.id}`);
-}
-
-const jpeg = () => new Uint8Array([0xff, 0xd8, 0xff, 0xe0, ...randomBytes(200)]);
-
-function panelCount(db: DatabaseSync, accountId: string): number {
-  return verificationStore(db).findPanelsByAccount(accountId).length;
 }
 
 let server: Server | null = null;
@@ -339,22 +286,12 @@ describe('registration floods (finding 2)', () => {
 // ── 3. Evidence storage ───────────────────────────────────────────────
 
 describe('evidence storage (finding 3)', () => {
-  it('the consensus database has no evidence table; files live in their own database next to it', () => {
+  // The evidence file store went with verification reviews (the add chain
+  // replaced them). What is left is the schema: the consensus database never
+  // holds files.
+  it('the consensus database has no evidence table', () => {
     const db = freshDb();
     assert.equal(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'evidence_files'").get(), undefined);
-    assert.equal(evidenceDbPathFor(join('data', 'ae-node.db')), join('data', 'ae-node-evidence.db'));
-    const dir = mkdtempSync(join(tmpdir(), 'ae-evidence-'));
-    try {
-      const path = evidenceDbPathFor(join(dir, 'node.db'));
-      const store = EvidenceStore.openFile(path);
-      storeEvidenceDraft(store, { accountId: party().id, declaredType: 'image/jpeg', bytes: jpeg(), nowSec: T0 });
-      store.close();
-      const reopened = EvidenceStore.openFile(path);
-      assert.ok(reopened.usedBytes() > 0, 'kept in its own file');
-      reopened.close();
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
   });
 
   it('upgrading drops the old evidence table from the consensus database', () => {
@@ -364,126 +301,6 @@ describe('evidence storage (finding 3)', () => {
     initializeSchema(db);
     assert.equal(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'evidence_files'").get(), undefined);
     assert.equal((db.prepare('SELECT version FROM schema_version').get() as { version: number }).version, SCHEMA_VERSION);
-  });
-
-  it('a full evidence store refuses new files plainly, with 507', () => {
-    const store = EvidenceStore.inMemory(300);
-    const who = party().id;
-    storeEvidenceDraft(store, { accountId: who, declaredType: 'image/jpeg', bytes: jpeg(), nowSec: T0 });
-    assert.throws(
-      () => storeEvidenceDraft(store, { accountId: who, declaredType: 'image/jpeg', bytes: jpeg(), nowSec: T0 }),
-      (e: unknown) => e instanceof EvidenceRejected && e.code === 'EVIDENCE_STORAGE_FULL' && e.httpStatus === 507,
-    );
-  });
-
-  it('one account holds at most 10 drafts', () => {
-    const store = EvidenceStore.inMemory();
-    const who = party().id;
-    for (let i = 0; i < 10; i++) storeEvidenceDraft(store, { accountId: who, declaredType: 'image/jpeg', bytes: jpeg(), nowSec: T0 });
-    assert.throws(
-      () => storeEvidenceDraft(store, { accountId: who, declaredType: 'image/jpeg', bytes: jpeg(), nowSec: T0 }),
-      (e: unknown) => e instanceof EvidenceRejected && e.code === 'EVIDENCE_TOO_MANY_FILES',
-    );
-  });
-
-  it('only an individual who is not yet fully verified can upload', async () => {
-    const db = freshDb();
-    createGenesisBlock(db);
-    const url = await startApp(db);
-    const upload = async (who: Party) => {
-      const path = '/api/v1/evidence/uploads';
-      const res = await fetch(url + path, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(
-          signedBody('POST', path, who.id, who.priv, { mimeType: 'image/jpeg', data: Buffer.from(jpeg()).toString('base64') }, { db }),
-        ),
-      });
-      return { status: res.status, body: (await res.json()) as { error?: { code: string } } };
-    };
-    const company = await upload(party(db, 'company'));
-    assert.equal(company.status, 400);
-    assert.equal(company.body.error?.code, 'NOT_AN_INDIVIDUAL');
-    const verified = await upload(party(db, 'individual', 100));
-    assert.equal(verified.status, 409);
-    assert.equal(verified.body.error?.code, 'ALREADY_VERIFIED');
-    assert.equal((await upload(party(db, 'individual', 40))).status, 200);
-  });
-});
-
-// ── 4. Panel rules at every step ──────────────────────────────────────
-
-describe('panel rules hold at gossip, the queue and apply, not just the API (finding 4)', () => {
-  it('a company cannot open a review: refused at admission, dropped from the queue, skipped at apply', () => {
-    const db = freshDb();
-    const co = party(db, 'company');
-    const op = signPanelCreate({ domain: chainDomain(db), accountId: co.id, timestamp: T0, accountPrivateKey: co.priv });
-    assert.match(panelAdmissionProblem(db, op, T0) ?? '', /individual/);
-    enqueuePanelOperation(db, op); // as an older node might have
-    assert.deepEqual(drainPanelOperations(db, undefined, T0), []);
-    assert.equal(pendingPanelOperationCount(db), 0, 'the dead op is deleted, not kept forever');
-    applyBlockOperations(db, { panelOperations: [op] }, T0, 2);
-    assert.equal(panelCount(db, co.id), 0);
-  });
-
-  it('gossip receipt runs the same rules before queueing', () => {
-    const { db, node } = gossipNode();
-    const domain = chainDomain(db);
-    const now = Math.floor(Date.now() / 1000);
-    const co = party(db, 'company');
-    const person = party(db);
-    node.peerManager.emit('panel_op:received', signPanelCreate({ domain, accountId: co.id, timestamp: now, accountPrivateKey: co.priv }));
-    assert.equal(pendingPanelOperationCount(db), 0);
-    node.peerManager.emit(
-      'panel_op:received',
-      signPanelCreate({ domain, accountId: person.id, timestamp: now - 2 * PANEL_OP_MAX_AGE_SEC, accountPrivateKey: person.priv }),
-    );
-    assert.equal(pendingPanelOperationCount(db), 0, 'a stale op is refused too');
-    node.peerManager.emit('panel_op:received', signPanelCreate({ domain, accountId: person.id, timestamp: now, accountPrivateKey: person.priv }));
-    assert.equal(pendingPanelOperationCount(db), 1);
-  });
-
-  it('a local-only evidence address is refused once the chain has more than one validator', () => {
-    const db = freshDb();
-    const a = party(db);
-    const op = signPanelCreate({
-      domain: chainDomain(db),
-      accountId: a.id,
-      timestamp: T0,
-      accountPrivateKey: a.priv,
-      evidenceHashes: ['a'.repeat(64)],
-      evidenceHost: 'http://127.0.0.1:3000',
-    });
-    assert.equal(panelOperationProblem(db, op, T0), null, 'fine while everything runs on one computer');
-    addValidator(db);
-    addValidator(db);
-    assert.match(panelOperationProblem(db, op, T0) ?? '', /local-only address/);
-    applyBlockOperations(db, { panelOperations: [op] }, T0, 2);
-    assert.equal(panelCount(db, a.id), 0);
-  });
-
-  it('an op signed more than a day before its block, or too far ahead, is refused and skipped', () => {
-    const db = freshDb();
-    const domain = chainDomain(db);
-    const a = party(db);
-    const op = signPanelCreate({ domain, accountId: a.id, timestamp: T0, accountPrivateKey: a.priv });
-    const late = T0 + PANEL_OP_MAX_AGE_SEC + 1;
-    assert.match(panelAdmissionProblem(db, op, late) ?? '', /more than a day ago/);
-    applyBlockOperations(db, { panelOperations: [op] }, late, 2);
-    assert.equal(panelCount(db, a.id), 0, 'a skipped request cannot be replayed later');
-    const early = signPanelCreate({ domain, accountId: a.id, timestamp: T0 + 3600, accountPrivateKey: a.priv });
-    assert.match(panelOperationProblem(db, early, T0) ?? '', /future/);
-  });
-
-  it("one account cannot fill this node's panel queue", () => {
-    const db = freshDb();
-    const a = party(db);
-    const stmt = db.prepare(
-      "INSERT INTO pending_panel_operations (account_id, op_json, created_at, panel_id, op_key) VALUES (?, '{}', 0, NULL, ?)",
-    );
-    for (let i = 0; i < MAX_PENDING_PANEL_OPERATIONS_PER_ACCOUNT; i++) stmt.run(a.id, `filler-${i}`);
-    const op = signPanelCreate({ domain: chainDomain(db), accountId: a.id, timestamp: T0, accountPrivateKey: a.priv });
-    assert.match(panelQueueProblem(db, op) ?? '', /too many/);
   });
 });
 
@@ -522,100 +339,11 @@ describe('ops signed for one chain are worthless on another (finding 5)', () => 
   });
 
   it('ids derived from an op differ between chains', () => {
+    // (Vouch and panel ids went with those lanes: nothing applies them now.)
     const p = party();
-    const q = party();
-    const vouch = signVouchCreate({ domain: A, voucherId: p.id, vouchedId: q.id, stakePercent: 5, timestamp: T0, voucherPrivateKey: p.priv });
     const miner = signMinerRegister({ domain: A, accountId: p.id, timestamp: T0, accountPrivateKey: p.priv });
-    const panel = signPanelCreate({ domain: A, accountId: p.id, timestamp: T0, accountPrivateKey: p.priv });
     const tag = signProductRegister({ domain: A, accountId: p.id, name: 'chair', category: 'furniture', timestamp: T0, accountPrivateKey: p.priv });
-    assert.notEqual(deriveVouchId(vouch, A), deriveVouchId(vouch, B));
     assert.notEqual(deriveMinerId(miner, A), deriveMinerId(miner, B));
-    assert.notEqual(derivePanelId(panel, A), derivePanelId(panel, B));
     assert.notEqual(deriveProductId(tag, A), deriveProductId(tag, B));
-  });
-});
-
-// ── 6 and 7. Evidence cleanup ─────────────────────────────────────────
-
-/** A review opened on chain with one file attached in `store`. */
-function openReviewWithFile(db: DatabaseSync, store: EvidenceStore, who: Party, ts: number) {
-  const domain = chainDomain(db);
-  const { hash } = storeEvidenceDraft(store, { accountId: who.id, declaredType: 'image/jpeg', bytes: jpeg(), nowSec: ts });
-  const op = signPanelCreate({ domain, accountId: who.id, timestamp: ts, accountPrivateKey: who.priv, evidenceHashes: [hash], evidenceHost: HOST });
-  const panelId = derivePanelId(op, domain);
-  attachDraftsToPanel(store, who.id, [hash], panelId, ts, ts);
-  applyPanelOperation(db, op, ts, 1);
-  return { hash, panelId };
-}
-
-function storedHashes(store: EvidenceStore): string[] {
-  return (store.db.prepare('SELECT hash FROM evidence_files ORDER BY hash').all() as Array<{ hash: string }>).map((r) => r.hash);
-}
-
-describe('evidence cleanup after a block (finding 6)', () => {
-  it('a node that holds no evidence does no cleanup work', () => {
-    const db = freshDb();
-    applyBlockOperations(db, {}, T0, 2);
-    assert.equal(existingEvidenceStore(db), undefined, 'no store is made just to clean it');
-    const store = EvidenceStore.inMemory();
-    useEvidenceStore(db, store);
-    applyBlockOperations(db, {}, T0 + 10, 3);
-    assert.equal(store.lastSweepAt, Number.NEGATIVE_INFINITY, 'an empty store is not swept');
-  });
-
-  it('the orphan sweep runs at most once a minute of block time', () => {
-    const db = freshDb();
-    const store = EvidenceStore.inMemory();
-    useEvidenceStore(db, store);
-    const who = party(db);
-    const oldDraft = () =>
-      storeEvidenceDraft(store, { accountId: who.id, declaredType: 'image/jpeg', bytes: jpeg(), nowSec: T0 - EVIDENCE_DRAFT_RETENTION_SEC - 10 });
-    oldDraft();
-    applyBlockOperations(db, {}, T0, 2);
-    assert.deepEqual(storedHashes(store), [], 'swept');
-    oldDraft();
-    applyBlockOperations(db, {}, T0 + EVIDENCE_SWEEP_INTERVAL_SEC / 2, 3);
-    assert.equal(storedHashes(store).length, 1, 'not swept again so soon');
-    applyBlockOperations(db, {}, T0 + EVIDENCE_SWEEP_INTERVAL_SEC, 4);
-    assert.deepEqual(storedHashes(store), [], 'swept a minute later');
-  });
-});
-
-describe('files stay while a review may still need them (finding 7)', () => {
-  it('the sweep keeps open reviews and requests still waiting, and removes what can never be used', () => {
-    const db = freshDb();
-    const store = EvidenceStore.inMemory();
-    useEvidenceStore(db, store);
-    const [u1, u2, u3, u4, u5] = Array.from({ length: 5 }, () => party(db));
-    const draft = (who: Party, at: number) =>
-      storeEvidenceDraft(store, { accountId: who.id, declaredType: 'image/jpeg', bytes: jpeg(), nowSec: at }).hash;
-    const queue = (who: Party, panelId: string, key: string) =>
-      db
-        .prepare("INSERT INTO pending_panel_operations (account_id, op_json, created_at, panel_id, op_key) VALUES (?, '{}', 0, ?, ?)")
-        .run(who.id, panelId, key);
-    const now = T0;
-    const longAgo = now - 3 * EVIDENCE_DRAFT_RETENTION_SEC;
-
-    const staleDraft = draft(u1, now - EVIDENCE_DRAFT_RETENTION_SEC - 1);
-    const freshDraft = draft(u1, now - 10);
-    // A request still in this node's queue, signed recently (files uploaded long ago).
-    const waiting = draft(u2, longAgo);
-    attachDraftsToPanel(store, u2.id, [waiting], 'panel-waiting', longAgo, now - 100);
-    queue(u2, 'panel-waiting', 'k-waiting');
-    // A request that is neither on chain nor queued: it can never land.
-    const lost = draft(u3, now - 100);
-    attachDraftsToPanel(store, u3.id, [lost], 'panel-lost', now - 100, now - 100);
-    // Still queued, but signed more than a day ago: it can never land either.
-    const expired = draft(u4, longAgo);
-    attachDraftsToPanel(store, u4.id, [expired], 'panel-expired', longAgo, now - PANEL_OP_MAX_AGE_SEC - 1);
-    queue(u4, 'panel-expired', 'k-expired');
-    // An open review on chain whose files were uploaded long ago.
-    const open = openReviewWithFile(db, store, u5, now - 1000);
-
-    sweepOrphanEvidence(store, evidenceChainView(db), now);
-    assert.deepEqual(storedHashes(store), [freshDraft, waiting, open.hash].sort());
-    void staleDraft;
-    void lost;
-    void expired;
   });
 });

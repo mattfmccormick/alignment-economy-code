@@ -85,6 +85,9 @@ describe('what a person reads', () => {
     expect(order({ lastResult: 'failed' })!.ok).toBe(false);
     expect(order({ lastResult: 'burned' })).toEqual({ ok: false, text: 'Sent today, but all of it burned: you were 0% human.' });
     expect(order({ lastResult: null })).toBeNull(); // changed since: the old result says nothing about the new terms
+    expect(order({ lastResult: 'paused' })!.text)
+      .toBe('Not sent today: your account is paused until someone adds it again, so its daily points cannot be sent. It is tried again next time.');
+    expect(order({ lastResult: 'something_new' })!.text).toBe('Not sent today: it could not be paid. It is tried again next time.');
   });
 
   it('what an order sends', () => {

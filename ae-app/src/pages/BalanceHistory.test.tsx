@@ -46,6 +46,18 @@ describe('the balance day by day', () => {
     ]);
   });
 
+  it('names what the add chain paid or took, and anything else as other changes', async () => {
+    const day = {
+      day: 3, date: '2026-12-23', start: pts(100), end: pts(160),
+      changes: [{ type: 'node_bonus', amount: pts(50) }, { type: 'flag_deposit_lock', amount: pts(-10) }, { type: 'something_new', amount: pts(20) }],
+    };
+    mockApi.getBalanceHistory.mockResolvedValue({ success: true, data: { days: [day], currentDay: 3, joinedDay: 3 } } as never);
+    render(<BalanceHistory />);
+    fireEvent.click((await screen.findAllByRole('button'))[0]);
+    const lines = screen.getAllByRole('term').map((t) => `${t.textContent} ${t.nextSibling?.textContent}`);
+    expect(lines).toEqual(['Start of the day 100.00', 'Node bonus +50.00', 'Flag deposit held -10.00', 'Other changes +20.00', 'Now 160.00']);
+  });
+
   it('says so when the node cannot be reached, or runs an older version without it', async () => {
     mockApi.getBalanceHistory.mockRejectedValue(new Error('offline'));
     render(<BalanceHistory />);

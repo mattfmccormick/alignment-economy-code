@@ -58,13 +58,8 @@ export type MessageType =
   // (core/account-registration.ts). Authenticated sender, dedupe by
   // signature, relay onward.
   | 'new_account'
-  | 'new_vouch_op'
   | 'new_miner_op'
-  | 'new_panel_op'
   | 'new_tagging_op'
-  // Signed court operations. Relayed only after the receiving node checked
-  // them in full against its chain state (court/admission.ts).
-  | 'new_court_op'
   // Signed standing order operations (core/standing-order.ts). Same rule. Older
   // versions ignore a message type they do not know.
   | 'new_standing_op'

@@ -1,5 +1,9 @@
 // Proof of human (rules 2026-12-23.1): its tables, and their place in the
-// state root. docs/proof-of-human-plan.md says what the rules are.
+// state root. Closed: the add chain took its place and its code was removed on
+// January 1, 2027 (files named below are gone). Nothing writes these tables
+// but pending_human_operations, the add chain's queue. The rest stay, empty:
+// each enters the state root only once it holds a row, and taking a table out
+// is a change of chain rules, best left to the next new network.
 //
 // Every consensus row here is written only while a committed block applies
 // (human/*.ts, panel-operation.ts, the day cycle), and every time is a block

@@ -1,6 +1,5 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { normalizeApiPublicUrl } from '../verification/evidence-host.js';
 
 
 export interface AENodeConfig {
@@ -44,32 +43,10 @@ export interface AENodeConfig {
   apiPublicPathPrefix?: string;
   /** Express trust-proxy setting for a node behind a reverse proxy (env AE_TRUST_PROXY). See CreateAppOptions.trustProxy. */
   trustProxy?: string;
-  /**
-   * The address other computers use to reach this node's API, in front of
-   * /api/v1 (for example "https://node.example.org" or
-   * "https://example.org/ae"). Env AE_API_PUBLIC_URL. A verification request
-   * names it as the host of the applicant's photos and video, so miners on
-   * other nodes know where to fetch them. Required on a multi-validator network
-   * before this node accepts evidence uploads; a one-validator network falls
-   * back to the local address. Checked at startup.
-   */
-  apiPublicUrl?: string;
 
   // Database
   dbPath: string;
 
-  /**
-   * Where this node keeps evidence files (applicants' photos and video) it
-   * hosts for verification reviews: a SQLite file of its own, never the
-   * database above. Default: next to it, "<name>-evidence.db". Put it on
-   * another disk if you like. Env AE_EVIDENCE_DB_PATH.
-   */
-  evidenceDbPath?: string;
-  /**
-   * Most megabytes of evidence files this node stores; past it, uploads are
-   * refused with a plain message. Default 2048 (2 GB). Env AE_EVIDENCE_QUOTA_MB.
-   */
-  evidenceQuotaMb?: number;
 
   // P2P node identity (Ed25519 keypair). Defaults to node-key.json next to the DB.
   nodeKeyPath?: string;
@@ -223,12 +200,6 @@ export const DEFAULT_CONFIG: AENodeConfig = {
   logLevel: 'info',
 };
 
-/** A positive number from an env string or a config value, else undefined. */
-function positiveNumber(v: unknown): number | undefined {
-  const n = typeof v === 'string' ? Number(v) : v;
-  return typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : undefined;
-}
-
 /**
  * A text setting from the environment or the config file, or undefined when
  * it is missing or blank. A blank value used to count as set (`??` only skips
@@ -308,14 +279,11 @@ export function loadConfig(configPath?: string): AENodeConfig {
       : (Array.isArray(fileConfig.corsOrigins) ? fileConfig.corsOrigins : DEFAULT_CONFIG.corsOrigins),
     apiPublicPathPrefix: process.env.AE_API_PUBLIC_PATH_PREFIX ?? fileConfig.apiPublicPathPrefix,
     trustProxy: process.env.AE_TRUST_PROXY ?? fileConfig.trustProxy,
-    apiPublicUrl: normalizeApiPublicUrl(process.env.AE_API_PUBLIC_URL ?? fileConfig.apiPublicUrl),
     dbPath:
       env('AE_DB_PATH') ??
       file('dbPath') ??
       (genesisConfigPath ? DEFAULT_CONFIG.dbPath : DEFAULT_SOLO_DB_PATH),
     nodeKeyPath: env('AE_NODE_KEY_PATH') ?? file('nodeKeyPath'),
-    evidenceDbPath: env('AE_EVIDENCE_DB_PATH') ?? file('evidenceDbPath'),
-    evidenceQuotaMb: positiveNumber(process.env.AE_EVIDENCE_QUOTA_MB) ?? positiveNumber(fileConfig.evidenceQuotaMb),
     genesisConfigPath,
     previousChainDbPath: env('AE_PREVIOUS_CHAIN_DB_PATH') ?? file('previousChainDbPath'),
     trustContinuationFile:

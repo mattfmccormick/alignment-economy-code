@@ -128,13 +128,6 @@ describe('the recurring transfers page', () => {
     expect(screen.getByText('On')).toBeTruthy();
   });
 
-  it('warns someone whose points burn', async () => {
-    human(60);
-    show();
-    fireEvent.click(await screen.findByText('+ New'));
-    expect(screen.getByText(/You are 60% human, so 40% of the daily points you send burns/)).toBeTruthy();
-  });
-
   it('cannot be set up before enough computers have the update', async () => {
     standing({ network: { state: 'blocked', computers: 3, outdated: 2 } });
     show();

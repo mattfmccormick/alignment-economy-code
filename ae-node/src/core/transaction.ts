@@ -17,7 +17,6 @@ import { runTransaction } from '../db/connection.js';
 import { NotFoundError, ValidationError, ForbiddenError, InsufficientBalanceError } from './errors.js';
 import { cycleStateStore } from './stores/SqliteCycleStateStore.js';
 import { logger } from '../node/logger.js';
-import { frozenProblem, isFrozen } from '../court/freeze.js';
 import { pausedProblem } from '../human/pause.js';
 import { SqliteTransactionStore } from './stores/SqliteTransactionStore.js';
 import type { ITransactionStore } from './stores/ITransactionStore.js';
@@ -331,9 +330,6 @@ export function acceptPendingTransaction(db: DatabaseSync, input: ReplayInput): 
 
   const sender = getAccount(db, input.from);
   if (!sender) throw new Error(`Pending: sender account not found: ${input.from}`);
-  // The court freeze (court/freeze.ts): earned points cannot leave a defendant.
-  const pendingFrozen = input.pointType === 'earned' ? frozenProblem(db, input.from) : null;
-  if (pendingFrozen) throw new Error(`Pending: ${pendingFrozen} (tx ${input.id})`);
   // A flag's pause (human/pause.ts): daily points cannot leave a flagged account.
   const pendingPaused = input.pointType !== 'earned' ? pausedProblem(db, input.from) : null;
   if (pendingPaused) throw new Error(`Pending: ${pendingPaused} (tx ${input.id})`);
@@ -421,12 +417,9 @@ export function replayTransaction(
 
   const sender = getAccount(db, input.from);
   if (!sender) throw new Error(`Replay: sender account not found: ${input.from}`);
-  // The court freeze (court/freeze.ts). Throwing here keeps the payment out of
+  // A flag's pause (human/pause.ts). Throwing here keeps the payment out of
   // any block: the proposer's selection drops it, and every validator's dry run
-  // refuses a block that carries it. (A payment in the filing block itself is
-  // refused by the same-block rule in network/block-validator.ts.)
-  const replayFrozen = input.pointType === 'earned' ? frozenProblem(db, input.from) : null;
-  if (replayFrozen) throw new Error(`Replay: ${replayFrozen} (tx ${input.id})`);
+  // refuses a block that carries it.
   const replayPaused = input.pointType !== 'earned' ? pausedProblem(db, input.from) : null;
   if (replayPaused) throw new Error(`Replay: ${replayPaused} (tx ${input.id})`);
   const recipient = getAccount(db, input.to);
@@ -593,11 +586,6 @@ export function processTransaction(
   // well so the rule lives with the money, not with one of its callers.
   if (input.amount <= 0n) throw new ValidationError('Amount must be greater than zero', 'INVALID_AMOUNT');
 
-  // WP v2 §9.3: escrowed accounts cannot send earned points. Daily
-  // allocations (active/supportive/ambient) remain spendable.
-  if (isFrozen(db, sender.id) && input.pointType === 'earned') {
-    throw new ForbiddenError('Account is escrowed: earned-point transfers are frozen during court proceedings', 'ACCOUNT_ESCROWED');
-  }
   // A flag pauses daily points; earned points stay free (human/pause.ts).
   if (input.pointType !== 'earned' && pausedProblem(db, sender.id)) {
     throw new ForbiddenError(

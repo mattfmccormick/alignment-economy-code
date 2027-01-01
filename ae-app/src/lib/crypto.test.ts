@@ -11,9 +11,7 @@ import {
   signTagSpaceRegister,
   signTagSupportiveSubmit,
   signTagAmbientSubmit,
-  signVouchWithdraw,
   signMinerRegister,
-  signPanelScore,
   signSeatEnroll,
   hexToBytes,
 } from './crypto';
@@ -189,44 +187,8 @@ describe('tagging operation signers (audit #16 canonical bytes)', () => {
   });
 });
 
-// Taking a stake back is a chain operation. The node's
-// POST /miners/vouches/:id/withdraw verifies payload.op against
-// vouch-operation.ts canonicalBytesFor, which for a withdrawal is
-// `vouch_withdraw|<voucherId>|<vouchId>|<timestamp>`. A wallet that sent only
-// {vouchId} got 400 INVALID_OP; these pin the bytes the wallet now signs.
-describe('signVouchWithdraw (vouch_withdraw canonical bytes)', () => {
-  const { publicKey, privateKey } = mnemonicToKeypair(PHRASE);
-  const voucherId = deriveAccountId(publicKey);
-  const TS = 1_700_000_000;
-  const verifies = (sigHex: string, canonical: string) =>
-    ml_dsa65.verify(hexToBytes(sigHex), new TextEncoder().encode(onChain(canonical)), hexToBytes(publicKey));
-
-  it('builds the op shape the route expects and signs the pipe-joined bytes', () => {
-    const op = signVouchWithdraw(voucherId, 'vouch-1', TS, privateKey, DOMAIN);
-    expect(op).toMatchObject({ type: 'vouch_withdraw', voucherId, vouchId: 'vouch-1', timestamp: TS });
-    expect(verifies(op.signature, `vouch_withdraw|${voucherId}|vouch-1|${TS}`)).toBe(true);
-  });
-
-  it('does not verify for a different vouch or a different time', () => {
-    const op = signVouchWithdraw(voucherId, 'vouch-1', TS, privateKey, DOMAIN);
-    expect(verifies(op.signature, `vouch_withdraw|${voucherId}|vouch-2|${TS}`)).toBe(false);
-    expect(verifies(op.signature, `vouch_withdraw|${voucherId}|vouch-1|${TS + 1}`)).toBe(false);
-  });
-
-  it('does not verify on another chain, even one with the same network id', () => {
-    const op = signVouchWithdraw(voucherId, 'vouch-1', TS, privateKey, DOMAIN);
-    const canonical = `vouch_withdraw|${voucherId}|vouch-1|${TS}`;
-    const check = (text: string) =>
-      ml_dsa65.verify(hexToBytes(op.signature), new TextEncoder().encode(text), hexToBytes(publicKey));
-    expect(check(onChain(canonical))).toBe(true);
-    expect(check(canonical)).toBe(false);
-    expect(check(onChain(canonical, { networkId: 'ae-test', genesisHash: 'e'.repeat(64) }))).toBe(false);
-    expect(check(onChain(canonical, { networkId: 'ae-mainnet', genesisHash: DOMAIN.genesisHash }))).toBe(false);
-  });
-});
-
 // From the miner app's tests (Mining now lives in the wallet).
-describe('signMinerRegister and signPanelScore', () => {
+describe('signMinerRegister and signSeatEnroll', () => {
   it('signs the canonical miner_register bytes behind the chain prefix the node verifies', () => {
     const { publicKey, privateKey } = mnemonicToKeypair(PHRASE);
     const op = signMinerRegister('acct-1', 1_700_000_000, privateKey, DOMAIN);
@@ -235,10 +197,10 @@ describe('signMinerRegister and signPanelScore', () => {
     expect(ml_dsa65.verify(hexToBytes(op.signature), bytes, hexToBytes(publicKey))).toBe(true);
   });
 
-  it('a panel score for one chain does not verify on another with the same network id', () => {
+  it('an operation signed for one chain does not verify on another with the same network id', () => {
     const { publicKey, privateKey } = mnemonicToKeypair(PHRASE);
-    const op = signPanelScore('acct-1', 'p'.repeat(40), 80, 1_700_000_000, privateKey, DOMAIN);
-    const canonical = `panel_score|acct-1|${'p'.repeat(40)}|80|1700000000`;
+    const op = signMinerRegister('acct-1', 1_700_000_000, privateKey, DOMAIN);
+    const canonical = 'miner_register|acct-1|1700000000';
     const check = (text: string) =>
       ml_dsa65.verify(hexToBytes(op.signature), new TextEncoder().encode(text), hexToBytes(publicKey));
     expect(check(onChain(canonical))).toBe(true);

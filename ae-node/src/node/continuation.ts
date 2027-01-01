@@ -37,10 +37,12 @@
 // others before starting. It can only ever peer with nodes that started from
 // the same file, because the whole file is folded into the genesis hash.
 //
-// What is carried: everything in the state root (balances, verification
-// scores, vouches, miners, panels, products, spaces, open tags, params,
-// seats, jail, replay counters, and the on-chain court: cases, jurors, sealed
-// votes, arguments, held stakes). Two height-keyed records start empty instead:
+// What is carried: everything in the state root (balances, scores, miners,
+// products, spaces, open tags, params, seats, jail, replay counters, and the
+// add chain: adds, invites, cases, bounties, pots). The add chain's heights
+// (adds.added_height, cases' opened/decided heights, bounties.created_height)
+// are carried as they are, not renumbered: an open item. Two height-keyed
+// records start empty instead:
 // the proposer rosters (the
 // new chain's first block records the set it starts with), and the list of
 // double-sign offenses already punished (applied_evidence). That list names offenses by
@@ -51,10 +53,7 @@
 // every genesis file it also lists the full settings map (protocolParams),
 // which must equal the carried protocol_params rows. What is not: block
 // and transaction history, and node-local data (contacts, pending queues,
-// uploaded evidence files). Open court cases are adapted to the new chain
-// after the import (court/continuation.ts: heights converted, fresh jury
-// seeds, and sealed votes that could never be revealed replaced by a new
-// jury round).
+// uploaded evidence files).
 //
 // The new network id is required, not optional, and it is checked against the
 // old database's own id (not the file's claim of it). Every signed message
@@ -75,8 +74,6 @@ import { verifyCommitCertificate } from '../core/consensus/commit-certificate.js
 import { chainDomainFor } from '../core/consensus/chain-domain.js';
 import type { IConsensusEngine } from '../core/consensus/IConsensusEngine.js';
 import { deriveAccountId } from '../core/crypto.js';
-import { carryCourtIntoContinuation } from '../court/continuation.js';
-import { carryHumanIntoContinuation } from '../human/continuation.js';
 import { getLatestBlock } from '../core/block.js';
 import { initializeSchema } from '../db/schema.js';
 import { CHAIN_RULES_VERSION, carriesOn, readStoredNetworkId, setNetworkId } from '../core/network-id.js';
@@ -986,10 +983,9 @@ export function importContinuationState(db: DatabaseSync, c: ContinuationSpec, g
   // (core/rules-upgrade.ts).
   db.exec('UPDATE chain_upgrades SET height = 0');
 
-  // 6. Open court cases onto the new chain.
-  carryCourtIntoContinuation(db, c.previous.height, genesisTimestamp);
-  // 7. Proof-of-human draws, seats and flags (human/continuation.ts).
-  carryHumanIntoContinuation(db, c.previous.height, genesisTimestamp);
+  // 6. The add chain's signed operations waiting here name the old chain;
+  // none can go into the new one.
+  db.exec('DELETE FROM pending_human_operations');
 }
 
 // ── File format ─────────────────────────────────────────────────────────

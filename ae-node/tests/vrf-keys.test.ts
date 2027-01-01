@@ -28,7 +28,8 @@ import { RoundController } from '../src/core/consensus/round-controller.js';
 import type { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { SeatNet } from './helpers/seats.js';
-import { makeCourtNetwork, openCourtNode, commitCourt } from './helpers/court-chain.js';
+import { makeNetwork, openNode, commitOnAll } from './helpers/lane-chain.js';
+import { recordStateRoot } from '../src/core/state-root.js';
 
 /** Collect console.error lines (the logger writes errors there) until restore(). */
 function captureErrors() {
@@ -107,9 +108,9 @@ describe('every way a VRF key enters the chain refuses a bad one', () => {
   });
 
   it('a continuation file', () => {
-    const net = makeCourtNetwork();
-    const old = openCourtNode(net);
-    commitCourt([old]);
+    const old = openNode(makeNetwork({ validators: 3, networkId: 'ae-test-vrf-keys-old' }));
+    const block = commitOnAll([old]);
+    recordStateRoot(old, block.number); // as the commit path does
     const head = getLatestBlock(old)!;
     const spec = JSON.parse(
       formatContinuationSpec(buildContinuationSpec(old, { height: head.number, networkId: 'ae-test-vrf-keys-next', genesisTimestamp: head.timestamp + 100 })),

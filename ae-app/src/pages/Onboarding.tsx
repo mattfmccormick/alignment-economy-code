@@ -1038,8 +1038,8 @@ export function Onboarding() {
     );
   }
 
-  // Who the new account is for. A person gets daily points once proven human;
-  // a business or group gets and sends points but gets no daily points.
+  // Who the new account is for. A person gets daily points from the day they
+  // are added; a business or group gets and sends points but gets no daily points.
   if (flow === 'account-kind') {
     const choices: Array<{ kind: AccountType; title: string; text: string }> = [
       { kind: 'individual', title: 'Me, a person', text: 'You get 1,440 daily points to spend every day.' },

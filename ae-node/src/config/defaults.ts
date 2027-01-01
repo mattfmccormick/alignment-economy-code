@@ -6,7 +6,34 @@
 // values a network runs under are written in its genesis file and covered by
 // its genesis hash, never taken silently from whichever build a node runs.
 
-import type { VerificationPolicy } from '../verification/types.js';
+// The old proof-of-human verification policy. Nothing reads it any more (the
+// add chain took its place), but it is a setting every genesis file carries, so
+// new networks still write it the same way.
+interface EvidenceType {
+  id: string;
+  name: string;
+  tier: 'A' | 'B' | 'C';
+  scoreValue: number;
+  maxPerAccount: number | null;
+  maxScorePerWindow?: number;
+  windowDays?: number;
+  minStakePercent?: number;
+  requires?: string;
+  description: string;
+}
+
+export interface VerificationPolicy {
+  version: number;
+  evidenceTypes: EvidenceType[];
+  tierCaps: { A: number; B: number; C: number | null };
+  totalCap: number;
+  decay: {
+    monthlyRate: number;
+    humanTagCredit: number;
+    maxOffsetPerWindow: number;
+    windowDays: number;
+  };
+}
 
 /**
  * The verification policy a new network starts with: which evidence counts

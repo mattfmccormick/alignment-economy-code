@@ -8,7 +8,10 @@
 // for each copy: up to sixteen valid copies of every signed operation, each
 // filing a new row or filling a per-account limit, without the signer.
 //
-// Every lane below must accept the real signature and refuse the copies.
+// Every lane below must accept the real signature and refuse the copies. The
+// closed lanes (vouches, panels, the court: core/consensus/closed-lanes.ts)
+// are never applied, but a block carrying them is still checked, so their
+// signatures still need exactly one spelling.
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -16,14 +19,19 @@ import assert from 'node:assert/strict';
 import { generateKeyPair, deriveAccountId, sign, verify, signTransactionPayload, verifyTransactionPayload } from '../src/core/crypto.js';
 import { UNSET_CHAIN_DOMAIN } from '../src/core/chain-domain.js';
 import { signRequest, verifyRequestSignature, signSubscribe, verifySubscribeSignature } from '../src/core/request-signing.js';
-import { signVouchCreate, verifyVouchOperation } from '../src/verification/vouch-operation.js';
+import {
+  signVouchCreate,
+  verifyVouchOperation,
+  signPanelWithdraw,
+  verifyPanelOperation,
+  signCourtOperation,
+  verifyCourtOperation,
+  type CourtOperation,
+} from '../src/core/consensus/closed-lanes.js';
 import { signMinerRegister, verifyMinerOperation } from '../src/mining/miner-operation.js';
-import { signPanelWithdraw, verifyPanelOperation } from '../src/verification/panel-operation.js';
 import { signProductRegister, verifyTaggingOperation } from '../src/tagging/tagging-operation.js';
-import { signCourtOperation, verifyCourtOperation, type CourtOperation } from '../src/court/court-operation.js';
 import { newProposalId, signParamApproval, verifyParamApproval } from '../src/core/consensus/param-change.js';
 import { signDuty, signSeatConsent, signValidatorEnroll, verifyValidatorChange } from '../src/core/consensus/validator-change.js';
-import { signInheritanceClaim, verifyInheritanceClaim } from '../src/core/inheritance.js';
 import {
   signAccountRegistration,
   accountRegistrationShapeProblem,
@@ -131,12 +139,6 @@ describe('ML-DSA signatures and keys have exactly one accepted spelling', () => 
     );
     const off = signDuty({ type: 'off', accountId: aliceId, nodePublicKey: node.publicKey, nodeSecretKey: node.secretKey, seq: 1, height: 1, blockHash: 'ab'.repeat(32), domain: DOMAIN });
     refusesCopies(off.signature, (s) => verifyValidatorChange({ ...off, signature: s }, alice.publicKey, DOMAIN));
-  });
-
-  it('inheritance claims', () => {
-    const claim = { networkId: DOMAIN.networkId, genesisHash: DOMAIN.genesisHash, deceasedId: 'f'.repeat(40), beneficiaryId: aliceId, timestamp: TS };
-    const sig = signInheritanceClaim(claim, alice.privateKey);
-    refusesCopies(sig, (s) => verifyInheritanceClaim(claim, s, alice.publicKey));
   });
 
   it('account registrations', () => {

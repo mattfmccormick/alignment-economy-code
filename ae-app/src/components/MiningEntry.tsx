@@ -14,7 +14,7 @@ export function MiningEntry() {
     return (
       <Link to="/mining" className="block bg-navy rounded-xl p-4 border border-navy-light hover:border-teal/50 transition-colors">
         <p className="text-sm text-white">Mining</p>
-        <p className="text-xs text-gray-500">{minerStatusText(mining)}. Your checks, jury duty, accounts and income.</p>
+        <p className="text-xs text-gray-500">{minerStatusText(mining)}. Your computer, leads, every account and your income.</p>
       </Link>
     );
   }
@@ -22,7 +22,7 @@ export function MiningEntry() {
   return (
     <Link to="/mining/join" className="block bg-navy rounded-xl p-4 border border-navy-light hover:border-teal/50 transition-colors">
       <p className="text-sm text-white">Become a miner</p>
-      <p className="text-xs text-gray-500">Miners check that each account belongs to one real person, and earn a share of network fees.</p>
+      <p className="text-xs text-gray-500">Miners keep the record with their computer, and earn a share of network fees.</p>
     </Link>
   );
 }

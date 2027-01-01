@@ -313,7 +313,7 @@ export function bindNetworkId(db: DatabaseSync, networkId: string): void {
 // block may carry the marker rulesUpgrade (core/rules-upgrade.ts), in its hash
 // only when present, and from the block after the first one carrying
 // '2026-12-21.1' a jury is drawn only from miners who did mining work in the
-// last 30 days (court/jury.ts). Table chain_upgrades is in the state root once
+// last 30 days (the court, since closed). Table chain_upgrades is in the state root once
 // it holds a row. Chains of 2026-12-14.1 and 2026-12-20.1 replay exactly as
 // they were until their marker block.
 // 2026-12-21.2 (fees to computers on duty): from the block after the first one

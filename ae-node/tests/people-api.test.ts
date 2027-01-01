@@ -1,6 +1,6 @@
 // The add chain's API (api/routes/people.ts): what the wallet reads and where
-// it sends signed operations; the old proof-of-human, review and court doors
-// answer 410.
+// it sends signed operations; the old proof-of-human, review, court and
+// vouch doors are gone.
 
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -89,13 +89,27 @@ describe('people API', () => {
     assert.equal((await call(app, 'GET', '/api/v1/people/accounts/nope')).status, 400);
   });
 
-  it('the old doors refuse new work with 410', async () => {
+  it('the old doors are gone: proof of human, reviews, the court and vouches are not served', async () => {
     const net = makePeopleNetwork({ founders: ['root'] });
-    const app = createApp(openPeopleNode(net));
-    for (const path of ['/api/v1/human/operations', '/api/v1/verification/panels', '/api/v1/court/challenges', '/api/v1/miners/vouch-requests']) {
+    const db = openPeopleNode(net);
+    const app = createApp(db);
+    const paths = [
+      '/api/v1/human/operations',
+      '/api/v1/verification/panels',
+      '/api/v1/court/challenges',
+      '/api/v1/evidence/uploads',
+      '/api/v1/miners/vouches',
+      '/api/v1/miners/vouch-requests',
+      '/api/v1/miners/evidence',
+    ];
+    for (const path of paths) {
       const r = await call(app, 'POST', path, {});
-      assert.equal(r.status, 410, path);
-      assert.equal(r.data.error.code, 'SWITCHED_OFF');
+      assert.equal(r.status, 404, path);
     }
+    for (const path of ['/api/v1/court/cases', '/api/v1/verification/panels', '/api/v1/insights/leak']) {
+      assert.equal((await call(app, 'GET', path)).status, 404, path);
+    }
+    // Nothing was queued for a block.
+    assert.equal(pendingHumanOperations(db).length, 0);
   });
 });

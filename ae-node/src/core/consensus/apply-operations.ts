@@ -3,8 +3,8 @@
 //
 // Why this exists
 // ---------------
-// A block's operations (account registrations, validator changes, vouches,
-// miner sign-ups, verification panels, tags) are checked for a valid
+// A block's operations (account registrations, validator changes, miner
+// sign-ups, tags, standing orders, the add chain's operations) are checked for a valid
 // signature before validators vote, but nobody checks before the vote that
 // each one can actually APPLY. So a validly signed operation that fails at
 // apply (a validator registration from an account with no balance, a miner
@@ -47,29 +47,17 @@ import { settleSeats } from './seats.js';
 import type { CommitCertificate } from './commit-certificate.js';
 import { applyEquivocationEvidence, type EquivocationEvidence } from './equivocation-evidence.js';
 import { applyParamChange, type ParamChange } from './param-change.js';
-import { applyVouchOperation, type VouchOperation } from '../../verification/vouch-operation.js';
 import { applyMinerOperation, type MinerOperation } from '../../mining/miner-operation.js';
-import {
-  applyPanelOperation,
-  expireOverduePanels,
-  MAX_PANEL_CREATES_PER_BLOCK,
-  type PanelOperation,
-} from '../../verification/panel-operation.js';
-import { purgeEvidenceAfterBlock } from '../../verification/evidence-files.js';
+import type { CourtOperation, PanelOperation, VouchOperation } from './closed-lanes.js';
 import {
   applyTaggingOperation,
   orderTaggingOperationsForApply,
   type TaggingOperation,
 } from '../../tagging/tagging-operation.js';
-import type { CourtOperation } from '../../court/court-operation.js';
-import { applyCourtOperation, pruneClosedCaseArguments } from '../../court/case-apply.js';
-import { newCourtSweepBudget, openCaseIdsInOrder, stepCourtCase } from '../../court/sweep.js';
-import { pruneScoreHistory } from '../../court/jury.js';
 import { applyStandingOperation, orderStandingOperationsForApply, type StandingOperation } from '../standing-order.js';
 import { applyRulesUpgrade } from '../rules-upgrade.js';
 import { orderHumanOperationsForApply, type HumanOperation } from '../../human/operations.js';
-import { applyHumanOperation, drawHuman, sweepHuman } from '../../human/apply.js';
-import { isCourtPoolOperation, MAX_COURT_POOL_OPS_PER_BLOCK } from '../../court/court-operation.js';
+import { applyHumanOperation, sweepHuman } from '../../human/apply.js';
 
 export type OperationLane =
   | 'account_registration'
@@ -140,31 +128,23 @@ function shortRef(op: unknown): string {
   return `${str(o.type) ?? 'op'} by ${who.slice(0, 12)} sig ${sig}`;
 }
 
-/**
- * Delete evidence files this node hosts for the panels this block closed
- * (verification/evidence-files.ts). A local side effect, not consensus: it
- * writes only the separate evidence database, which no block, state root or
- * vote reads, so nodes with different files still agree on everything else.
- * Driven by the block's own closures (never a scan of every panel) and free
- * when this node holds no files. A failure here, the evidence disk full
- * included, is logged and never stops the chain: the files are retried by the
- * orphan sweep.
- */
-function purgeLocalEvidence(db: DatabaseSync, closedPanelIds: string[], blockTimestampSec: number, height: number): void {
-  try {
-    purgeEvidenceAfterBlock(db, closedPanelIds, blockTimestampSec);
-  } catch (err) {
-    logger.warn(
-      'evidence',
-      `Could not delete closed-review evidence files after block ${height}: ` +
-        `${err instanceof Error ? err.message : String(err)}. The orphan sweep retries them within a minute.`,
-    );
-  }
-}
-
 /** A lane that is not an array is treated as empty (block validation already refuses it). */
 function asList<T>(v: T[] | null | undefined): T[] {
   return Array.isArray(v) ? v : [];
+}
+
+/**
+ * Skip every operation of a closed lane (core/consensus/closed-lanes.ts):
+ * vouches, verification panels and the court, which the add chain replaced.
+ * A block may still carry them; every node skips them the same way and writes
+ * nothing, as the code that used to apply them did on the add chain.
+ */
+function skipClosedLane(db: DatabaseSync, lane: OperationLane, ops: unknown[] | null | undefined, height: number, why: string): void {
+  for (const op of asList(ops)) {
+    applyOrSkip(db, lane, () => shortRef(op), height, () => {
+      throw new Error(why);
+    });
+  }
 }
 
 /**
@@ -196,17 +176,19 @@ export function applyBlockAccountRegistrations(
 export interface BlockOperations {
   validatorChanges?: ValidatorChange[];
   evidence?: EquivocationEvidence[] | null;
+  /** Closed (closed-lanes.ts): every one is skipped. */
   vouchOperations?: VouchOperation[];
   minerOperations?: MinerOperation[];
+  /** Closed (closed-lanes.ts): every one is skipped. */
   panelOperations?: PanelOperation[];
   taggingOperations?: TaggingOperation[];
-  /** Signed court operations (court/court-operation.ts), applied in shipped order. */
+  /** Closed (closed-lanes.ts): every one is skipped. */
   courtOperations?: CourtOperation[] | null;
   /** Standing orders set, changed or stopped (core/standing-order.ts), applied in the order they were signed. */
   standingOperations?: StandingOperation[] | null;
   /** The rules this block switches the chain to (core/rules-upgrade.ts), recorded last: they hold from the next block on. */
   rulesUpgrade?: string | null;
-  /** Proof-of-human operations (human/operations.ts), applied in the order they were signed. */
+  /** The add chain's operations (human/operations.ts), applied in the order they were signed. */
   humanOperations?: HumanOperation[] | null;
   /**
    * The parent block's commit certificate, as sealed into this block's hash.
@@ -222,27 +204,21 @@ export interface BlockOperations {
  *
  * Order matters and is the same on every node:
  *   1. double-sign evidence: jail
- *   2. court operations, in shipped order. Before every lane that could move
- *      a defendant's savings, so the freeze holds from the filing block on
- *      (a vouch pulled in the filing block is held)
+ *   2. the closed court lane: every operation skipped
  *   3. validator changes: computers enrolled, going on duty, going off
- *   3. vouches
- *   4. miner sign-ups (before panels, which read the miner set)
- *   5. verification panels, then the deadline sweep (expired panels); then
- *      proof-of-human operations, in the order they were signed, and their
- *      sweep (draws, missed seats, unanswered flags, human/apply.ts); then
- *      deletion of this node's evidence files for closed panels (local only).
- *      Before tags and standing orders, so a flag pauses those in its block
- *   6. tags, in canonical order (matches the sorted hash, so a proposer cannot
+ *   4. the closed vouch lane: skipped
+ *   5. miner sign-ups
+ *   6. the closed panel lane: skipped; then the add chain's operations, in
+ *      the order they were signed, and its sweep (cases out of time, paused
+ *      accounts nobody added back, bounties; human/apply.ts). Before tags and
+ *      standing orders, so a pause holds those in its block
+ *   7. tags, in canonical order (matches the sorted hash, so a proposer cannot
  *      fork followers by shipping two orderings that hash the same)
  *      then standing orders, in the order they were signed. The payments they
  *      make are the day cycle's, after this whole list
- *   7. the court sweep: every case whose deadline this block passes takes its
- *      next step (jury draw, end of voting, verdict, settlement), one case per
- *      savepoint
  *   8. the seats: who signed the parent block, and who votes from the next
  *      block on (seats.ts settleSeats). Last, so it sees what the rest of the
- *      block did: a new miner, a score, a verdict, a computer going off.
+ *      block did: a new miner, a computer going off.
  *   9. the block's rules marker, if any (core/rules-upgrade.ts). After all the
  *      rest, so new rules hold from the next block on, never halfway through.
  *
@@ -255,12 +231,6 @@ export function applyBlockOperations(
   blockTimestampSec: number,
   height: number,
 ): void {
-  // Reviewers for checks whose seed is now complete, before anything this
-  // block carries (human/apply.ts drawHuman).
-  const drawnClosed: string[] = [];
-  applyOrSkip(db, 'human', 'proof-of-human draws', height, () => {
-    drawnClosed.push(...drawHuman(db, blockTimestampSec, height));
-  });
   for (const ev of asList(ops.evidence)) {
     applyOrSkip(
       db,
@@ -270,76 +240,28 @@ export function applyBlockOperations(
       () => applyEquivocationEvidence(db, ev, height),
     );
   }
-  let courtPoolOps = 0;
-  for (const op of asList(ops.courtOperations ?? [])) {
-    // Block validation refuses a block over the cap; past it this still
-    // skips, identically on every node, in case one ever commits.
-    const overCap = isCourtPoolOperation(op as { type?: unknown } | null) && ++courtPoolOps > MAX_COURT_POOL_OPS_PER_BLOCK;
-    applyOrSkip(db, 'court', () => shortRef(op), height, () => {
-      if (overCap) throw new Error(`past the cap of ${MAX_COURT_POOL_OPS_PER_BLOCK} filings, trial demands and appeals per block`);
-      return applyCourtOperation(db, op, blockTimestampSec, height);
-    });
-  }
+  skipClosedLane(db, 'court', ops.courtOperations, height, 'the court is closed: flags go up the add chain');
   for (const change of asList(ops.validatorChanges)) {
     applyOrSkip(db, 'validator_change', () => shortRef(change), height, () =>
       applyValidatorChange(db, change, blockTimestampSec, height),
     );
   }
-  // Vouches and verification panels are switched off on the add chain
-  // (docs/add-chain-plan.md, "Old lanes"): being added is the proof. A block
-  // that carries one still applies; the operation is skipped on every node.
-  for (const op of asList(ops.vouchOperations)) {
-    applyOrSkip(db, 'vouch', () => shortRef(op), height, () => {
-      throw new Error('vouches are switched off on the add chain');
-    });
-  }
+  skipClosedLane(db, 'vouch', ops.vouchOperations, height, 'vouches are switched off on the add chain');
   for (const op of asList(ops.minerOperations)) {
     applyOrSkip(db, 'miner', () => shortRef(op), height, () => applyMinerOperation(db, op, blockTimestampSec));
   }
-  // Panels this block closes (completed, withdrawn, expired): their evidence
-  // files on this node go once the lane has applied.
-  const closedPanels: string[] = [...drawnClosed];
-  let panelCreates = 0;
-  for (const op of asList(ops.panelOperations)) {
-    // Block validation refuses a block over the create cap; past it this
-    // still skips, identically on every node, in case one ever commits.
-    const isCreate = (op as { type?: unknown } | null)?.type === 'panel_create';
-    const overCap = isCreate && ++panelCreates > MAX_PANEL_CREATES_PER_BLOCK;
-    applyOrSkip(db, 'panel', () => shortRef(op), height, () => {
-      if (overCap) throw new Error(`past the cap of ${MAX_PANEL_CREATES_PER_BLOCK} verification requests per block`);
-      throw new Error('verification reviews are switched off on the add chain');
-    });
-  }
-  // Every block, not only blocks carrying panel ops: a panel's deadline passes
-  // with the clock, so the first block past it closes the panel on every node.
-  applyOrSkip(db, 'panel', 'panel deadline sweep', height, () => {
-    closedPanels.push(...expireOverduePanels(db, blockTimestampSec));
-  });
+  skipClosedLane(db, 'panel', ops.panelOperations, height, 'verification reviews are switched off on the add chain');
   for (const op of orderHumanOperationsForApply(asList(ops.humanOperations ?? []))) {
-    applyOrSkip(db, 'human', () => shortRef(op), height, () => {
-      closedPanels.push(...applyHumanOperation(db, op, blockTimestampSec, height).closedPanels);
-    });
+    applyOrSkip(db, 'human', () => shortRef(op), height, () => applyHumanOperation(db, op, blockTimestampSec, height));
   }
-  // Every block once the proof-of-human rules hold (it does nothing before).
-  applyOrSkip(db, 'human', 'proof-of-human sweep', height, () => {
-    closedPanels.push(...sweepHuman(db, blockTimestampSec, height));
-  });
-  purgeLocalEvidence(db, closedPanels, blockTimestampSec, height);
+  // Every block: cases and pauses run out with the clock.
+  applyOrSkip(db, 'human', 'add chain sweep', height, () => sweepHuman(db, blockTimestampSec, height));
   for (const op of orderTaggingOperationsForApply(asList(ops.taggingOperations))) {
     applyOrSkip(db, 'tagging', () => shortRef(op), height, () => applyTaggingOperation(db, op, blockTimestampSec));
   }
   for (const op of orderStandingOperationsForApply(asList(ops.standingOperations ?? []))) {
     applyOrSkip(db, 'standing_order', () => shortRef(op), height, () => applyStandingOperation(db, op, blockTimestampSec));
   }
-  // Every block: court deadlines pass with the clock, like panel deadlines.
-  const courtBudget = newCourtSweepBudget();
-  for (const caseId of openCaseIdsInOrder(db)) {
-    applyOrSkip(db, 'court', `court case ${caseId.slice(0, 12)} deadline step`, height, () =>
-      stepCourtCase(db, caseId, blockTimestampSec, height, courtBudget),
-    );
-  }
-  applyOrSkip(db, 'court', 'court argument pruning', height, () => pruneClosedCaseArguments(db, blockTimestampSec));
-  applyOrSkip(db, 'court', 'court score history pruning', height, () => pruneScoreHistory(db));
   // Every block: computers go quiet with the chain's height, not with anything
   // a block carries.
   applyOrSkip(db, 'seats', 'who votes next', height, () => settleSeats(db, ops.parentCertificate, height, blockTimestampSec));

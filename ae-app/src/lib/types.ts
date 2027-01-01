@@ -10,15 +10,6 @@ export interface SuccessResponse {
   success: boolean;
 }
 
-/** The percent-human score breakdown (ae-node's `ScoreBreakdown`). */
-export interface ScoreBreakdownData {
-  totalScore: number;
-  breakdown: { tierA: number; tierB: number; tierC: number };
-  evidenceDetails: Array<{ typeId: string; value: number }>;
-  decayApplied: boolean;
-  nextDecayDate: number | null;
-}
-
 export interface AccountData {
   id: string;
   type: string;
@@ -31,9 +22,6 @@ export interface AccountData {
   percentHuman: number;
   joinedDay: number;
   isActive: boolean;
-  /** Frozen by an open court case against this account: earned points cannot leave. */
-  isEscrowed: boolean;
-  protectionWindowEnd: number | null;
   createdAt: number;
 }
 
@@ -69,116 +57,6 @@ export interface TransactionData {
   timestamp: number;
   blockNumber: number | null;
 }
-
-// ─── Court ───────────────────────────────────────────────────────────────
-
-// The court runs on chain (ae-node/src/court). These mirror the court routes'
-// reads of the chain tables (ae-node/src/api/routes/court.ts).
-
-export type CourtCaseStatus =
-  | 'arbitration'
-  | 'jury_pending'
-  | 'voting'
-  | 'revealing'
-  | 'verdict_pending'
-  | 'withdrawn'
-  | 'dismissed'
-  | 'settled';
-
-export type CourtVerdict = 'guilty' | 'innocent';
-
-/** A case on chain. Times are unix seconds; stakes are base-unit strings. */
-export interface CourtCaseData {
-  id: string;
-  type: 'not_human' | 'duplicate_account';
-  challengerId: string;
-  defendantId: string;
-  counterpartId: string | null;
-  challengerStake: string;
-  challengerStakePercent: number;
-  /** Case detail only: what the challenger would stake to appeal now (base units), or null. */
-  challengerAppealStake?: string | null;
-  status: CourtCaseStatus;
-  /** 1, or 2 after an appeal. */
-  round: number;
-  filedAt: number;
-  filedHeight: number;
-  arbitrationDeadline: number;
-  trialDemanded: boolean;
-  jurySeedHeight: number | null;
-  seatedAt: number | null;
-  commitDeadline: number | null;
-  revealDeadline: number | null;
-  firstVerdict: CourtVerdict | null;
-  firstVerdictAt: number | null;
-  appealDeadline: number | null;
-  appealedBy: string | null;
-  appealStake: string;
-  appealStakePercent: number;
-  finalVerdict: CourtVerdict | null;
-  outcome: string | null;
-  outcomeReason: string | null;
-  closedAt: number | null;
-  closedHeight: number | null;
-}
-
-/** A case in the "my cases" list, with the viewer's part in it. */
-export interface MyCaseData extends CourtCaseData {
-  role: 'challenger' | 'defendant' | 'counterpart';
-}
-
-/** A seat on a case's jury. The vote stays sealed (null) until the juror reveals it. */
-export interface JurorData {
-  round: number;
-  seat: number;
-  jurorAccountId: string;
-  minerId: string;
-  stake: string;
-  seatedAt: number;
-  committed: boolean;
-  revealed: boolean;
-  /** The sealed vote's hash (public); null until the juror votes. */
-  commitment: string | null;
-  vote: 'human' | 'not_human' | null;
-}
-
-/** An entry in a case's append-only argument log. */
-export interface CaseArgumentData {
-  id: string;
-  caseId: string;
-  seq: number;
-  submitterId: string;
-  role: 'challenger' | 'defendant';
-  text: string;
-  /** Files backing the post: name + SHA-256. The file stays with its owner. */
-  attachments: CaseAttachment[];
-  /** Other ways the poster offers to prove themselves. */
-  offers: CaseOffer[];
-  createdAt: number;
-  height: number;
-}
-
-/** GET /court/cases/:id */
-export interface CaseDetailData {
-  case: CourtCaseData;
-  arguments: CaseArgumentData[];
-  jury: JurorData[];
-}
-
-/** What a court route answers: the operation is queued and takes effect in a coming block. */
-export interface CourtOpReceipt {
-  status: 'pending';
-  type: string;
-  caseId: string;
-  argumentId?: string;
-}
-
-export interface CaseAttachment {
-  name: string;
-  hash: string;
-}
-
-export type CaseOffer = 'call' | 'in_person';
 
 /**
  * An account-search hit from `GET /contacts/search/accounts`. Snake_case —
@@ -314,94 +192,6 @@ export interface AmbientTagData {
   status: string;
 }
 
-/** A verification-panel summary (ae-node's `VerificationPanel`). */
-export interface PanelSummary {
-  id: string;
-  accountId: string;
-  /**
-   * withdrawn: the applicant took it back. expired: its deadline passed first.
-   * refused: scores came in, but a file in it had already verified another
-   * account, so it closed without changing percentHuman.
-   */
-  status: 'pending' | 'in_progress' | 'complete' | 'withdrawn' | 'expired' | 'refused';
-  createdAt: number;
-  completedAt: number | null;
-  medianScore: number | null;
-  /** When miners can no longer score it (unix seconds). Older nodes omit it. */
-  deadline?: number | null;
-  /** sha256 of each evidence file the request committed to, on chain. */
-  evidenceHashes?: string[];
-  /** The node holding those files. */
-  evidenceHost?: string | null;
-}
-
-/** One verification photo or video the signed-in account has on its node. */
-export interface EvidenceFile {
-  hash: string;
-  mimeType: string;
-  sizeBytes: number;
-  /** null while it is waiting to be sent with a review request. */
-  panelId: string | null;
-  createdAt: number;
-}
-
-export interface EvidenceHostStatus {
-  /** false when the node cannot take uploads yet (no public address set). */
-  ready: boolean;
-  url: string | null;
-  localOnly?: boolean;
-  code?: string;
-  message?: string;
-}
-
-export interface EvidenceLimits {
-  maxFileBytes: number;
-  maxApplicationBytes: number;
-  maxFiles: number;
-  mediaTypes: string[];
-}
-
-export interface MyEvidence {
-  files: EvidenceFile[];
-  host: EvidenceHostStatus;
-  limits: EvidenceLimits;
-}
-
-/** A miner's note about a live verification call, usually a meeting link. */
-export interface CallMessage {
-  id: string;
-  panelId: string;
-  fromId: string;
-  toId: string;
-  text: string;
-  createdAt: number;
-}
-
-// ─── Vouching ────────────────────────────────────────────────────────────
-
-/** A vouch (WP v2: percentage-based). API stringifies the bigint stake. */
-export interface VouchData {
-  id: string;
-  voucherId: string;
-  vouchedId: string;
-  stakeAmount: string;
-  stakedPercentage: number;
-  isActive: boolean;
-  createdAt: number;
-  withdrawnAt: number | null;
-}
-
-/** A pending vouch request between two accounts. */
-export interface VouchRequestData {
-  id: string;
-  fromId: string;
-  toId: string;
-  status: 'pending' | 'accepted' | 'declined';
-  message: string;
-  createdAt: number;
-  respondedAt: number | null;
-}
-
 // ─── Miners & network ────────────────────────────────────────────────────
 
 /** A miner record (ae-node's `Miner`). */
@@ -473,7 +263,7 @@ export interface BlockSummary {
 /** A non-transfer operation a block carried (GET /network/blocks/:n/contents). */
 export interface BlockOperation {
   // Tags are never listed (they say where someone was); see BlockContents.tagActivity.
-  kind: 'account' | 'vouch' | 'miner' | 'verification' | 'validator';
+  kind: 'account' | 'miner' | 'validator' | 'standing_order' | 'human';
   type: string;
   accountId: string | null;
 }

@@ -260,29 +260,8 @@ async function submitValidatorTransfer(apiPort, fromKs, toKs, amountBaseUnits) {
   return { ok: res.ok, status: res.status, body: await res.json().catch(() => null) };
 }
 
-// Sign and submit a vouch operation (audit #4/#16). The voucher signs a
-// VouchOperation and the auth envelope over it; the route queues it and it
-// applies deterministically at commit on every node. Proves the vouch
-// chain-ordering converges across the network.
-async function submitVouch(apiPort, voucherKs, vouchedKs, stakePercent) {
-  const opUrl = pathToFileURL(join(aeNodeRoot, 'dist', 'verification', 'vouch-operation.js')).href;
-  const { signVouchCreate } = await import(opUrl);
-  const timestamp = Math.floor(Date.now() / 1000);
-  const op = signVouchCreate({
-    domain: await chainDomainFor(apiPort),
-    voucherId: voucherKs.accountId,
-    vouchedId: vouchedKs.accountId,
-    stakePercent,
-    timestamp,
-    voucherPrivateKey: voucherKs.account.privateKey,
-  });
-  const payload = { op };
-  const res = await signedPost(apiPort, `/api/v1/miners/vouches`, voucherKs, payload);
-  return { ok: res.ok, status: res.status, body: await res.json().catch(() => null) };
-}
-
-// Sign and submit a miner registration operation (audit #5/#6/#7). Proves the
-// miner set converges across nodes via the chain, not node-local writes.
+// Sign and submit a miner registration: a chain operation, queued by the route
+// and applied at commit on every node.
 async function submitMinerRegister(apiPort, ks) {
   const opUrl = pathToFileURL(join(aeNodeRoot, 'dist', 'mining', 'miner-operation.js')).href;
   const { signMinerRegister } = await import(opUrl);
@@ -311,51 +290,6 @@ async function waitForMinerOnAllNodes(ports, accountId, deadlineMs = 30000) {
   return false;
 }
 
-// Sign and submit a panel_create operation (the last percentHuman writer). The
-// applicant signs a PanelOperation + the auth envelope; the route queues it and
-// the panel is created deterministically at commit on every node. Returns the
-// derived panel id.
-async function submitPanelCreate(apiPort, applicantKs) {
-  const opUrl = pathToFileURL(join(aeNodeRoot, 'dist', 'verification', 'panel-operation.js')).href;
-  const { signPanelCreate } = await import(opUrl);
-  const timestamp = Math.floor(Date.now() / 1000);
-  const op = signPanelCreate({ domain: await chainDomainFor(apiPort), accountId: applicantKs.accountId, timestamp, accountPrivateKey: applicantKs.account.privateKey });
-  const payload = { op };
-  const res = await signedPost(apiPort, `/api/v1/verification/panels`, applicantKs, payload);
-  const body = await res.json().catch(() => null);
-  return { ok: res.ok, status: res.status, panelId: body?.data?.panelId ?? null, body };
-}
-
-// Sign and submit a panel_score operation as a registered miner. The score
-// applies at commit, and when the target is met, completion writes the
-// applicant's percentHuman on every node.
-async function submitPanelScore(apiPort, minerKs, panelId, score) {
-  const opUrl = pathToFileURL(join(aeNodeRoot, 'dist', 'verification', 'panel-operation.js')).href;
-  const { signPanelScore } = await import(opUrl);
-  const timestamp = Math.floor(Date.now() / 1000);
-  const op = signPanelScore({ domain: await chainDomainFor(apiPort), accountId: minerKs.accountId, panelId, score, timestamp, accountPrivateKey: minerKs.account.privateKey });
-  const payload = { op };
-  const res = await signedPost(apiPort, `/api/v1/verification/panels/${panelId}/score`, minerKs, payload);
-  return { ok: res.ok, status: res.status, body: await res.json().catch(() => null) };
-}
-
-async function waitForPercentHumanOnAllNodes(ports, accountId, expected, deadlineMs = 30000) {
-  const deadline = Date.now() + deadlineMs;
-  while (Date.now() < deadline) {
-    const vals = [];
-    for (const port of ports) {
-      const a = await getAccount(port, accountId);
-      vals.push(a ? Number(a.percentHuman) : -1);
-    }
-    if (vals.every((v) => v === expected)) return vals;
-    await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS));
-  }
-  return null;
-}
-
-// Sign and submit a product_register operation (audit #16). Products are
-// consensus state now (tag finalization credits their manufacturer), so this
-// proves the product set converges via the chain, not node-local writes.
 async function submitProductRegister(apiPort, ks, name, category, manufacturerId) {
   const opUrl = pathToFileURL(join(aeNodeRoot, 'dist', 'tagging', 'tagging-operation.js')).href;
   const { signProductRegister } = await import(opUrl);
@@ -425,19 +359,6 @@ async function waitForSupportiveTagOnAllNodes(ports, ks, day, deadlineMs = 30000
   return null;
 }
 
-async function waitForLockedIncrease(ports, accountId, minLocked, deadlineMs = 30000) {
-  const deadline = Date.now() + deadlineMs;
-  while (Date.now() < deadline) {
-    const locked = [];
-    for (const port of ports) {
-      const a = await getAccount(port, accountId);
-      locked.push(a ? BigInt(a.lockedBalance ?? '0') : 0n);
-    }
-    if (locked.every((l) => l >= minLocked)) return locked;
-    await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS));
-  }
-  return null;
-}
 
 async function waitForRecipientCredit(ports, accountId, minBalance, deadlineMs = 30000) {
   const deadline = Date.now() + deadlineMs;
@@ -619,33 +540,14 @@ async function main() {
   // state root at a common height.
   await waitForHeight(apiPorts, Math.min(...heights) + 2);
 
-  // 4c. Submit a vouch operation (validator 0 vouches for validator 2). This
-  // moves the voucher's balance (earned -> locked) as a CHAIN operation, so if
-  // any node applied it differently the state roots below diverge. This is the
-  // determinism fix for the vouch path (audit #4/#16) exercised end-to-end.
-  const beforeVouch = await getAccount(apiPorts[0], keystores[0].accountId);
-  const lockedBefore = beforeVouch ? BigInt(beforeVouch.lockedBalance ?? '0') : 0n;
-  log('submitting vouch: validator 0 vouches 10% for validator 2');
-  const vouchRes = await submitVouch(apiPorts[0], keystores[0], keystores[2], 10);
-  if (!vouchRes.ok) {
-    teardown('vouch submit failed');
-    err(`vouch POST failed: HTTP ${vouchRes.status} ${JSON.stringify(vouchRes.body)}`);
-    process.exit(7);
-  }
-  const vouchLocked = await waitForLockedIncrease(apiPorts, keystores[0].accountId, lockedBefore + 1n);
-  if (!vouchLocked) {
-    teardown('vouch not applied on all nodes');
-    err('vouch did not lock the stake on all nodes within the deadline');
-    process.exit(7);
-  }
-  log(`vouch applied on all nodes; voucher locked balances: [${vouchLocked.join(', ')}]`);
-  await waitForHeight(apiPorts, Math.min(...heights) + 4);
-
-  // 4d. Register a miner on-chain (validator 1). Who is a miner is consensus
+  // 4c. Register a miner on-chain (validator 1). Who is a miner is consensus
   // state; this proves the miner op converges across nodes (audit #5/#6/#7).
   log('submitting miner registration: validator 1');
   const minerRes = await submitMinerRegister(apiPorts[0], keystores[1]);
-  if (!minerRes.ok) {
+  // A genesis validator is a miner from block 0 (every miner keeps the record),
+  // so the node answers 409; the check below still proves every node agrees.
+  const alreadyMiner = minerRes.status === 409 && /already registered as miner/i.test(String(minerRes.body?.error ?? ''));
+  if (!minerRes.ok && !alreadyMiner) {
     teardown('miner register failed');
     err(`miner register POST failed: HTTP ${minerRes.status} ${JSON.stringify(minerRes.body)}`);
     process.exit(8);
@@ -659,37 +561,7 @@ async function main() {
   log('miner registration applied on all nodes');
   await waitForHeight(apiPorts, Math.min(...heights) + 6);
 
-  // 4e. Verification panel on-chain (the last percentHuman writer). Applicant is
-  // validator 2; the miner registered above (validator 1) scores it. Target =
-  // min(panel_size=3, active miners=1) = 1, so one score completes the panel.
-  // This proves percentHuman converges across nodes via the chain — the whole
-  // point of chain-ordering panels (closes #4's determinism dependency).
-  log('submitting verification panel: applicant validator 2');
-  const panelRes = await submitPanelCreate(apiPorts[0], keystores[2]);
-  if (!panelRes.ok || !panelRes.panelId) {
-    teardown('panel create failed');
-    err(`panel create POST failed: HTTP ${panelRes.status} ${JSON.stringify(panelRes.body)}`);
-    process.exit(9);
-  }
-  const panelId = panelRes.panelId;
-  await waitForHeight(apiPorts, Math.min(...heights) + 8);
-  log(`panel ${panelId.slice(0, 12)}… created; miner validator 1 scoring 77`);
-  const scoreRes = await submitPanelScore(apiPorts[0], keystores[1], panelId, 77);
-  if (!scoreRes.ok) {
-    teardown('panel score failed');
-    err(`panel score POST failed: HTTP ${scoreRes.status} ${JSON.stringify(scoreRes.body)}`);
-    process.exit(9);
-  }
-  const ph = await waitForPercentHumanOnAllNodes(apiPorts, keystores[2].accountId, 77);
-  if (!ph) {
-    teardown('percentHuman did not converge');
-    err('panel completion did not set percentHuman to 77 on all nodes within the deadline');
-    process.exit(9);
-  }
-  log(`panel complete; percentHuman converged to 77 on all nodes: [${ph.join(', ')}]`);
-  await waitForHeight(apiPorts, Math.min(...heights) + 10);
-
-  // 4e. Register a product and submit a supportive tag against it (audit #16).
+  // 4d. Register a product and submit a supportive tag against it (audit #16).
   // Products/spaces/tags were node-local; finalization read them and forked.
   // This proves the product row AND the tag's pointsAllocated converge across
   // nodes via the chain (state root excludes these tables, so we compare the

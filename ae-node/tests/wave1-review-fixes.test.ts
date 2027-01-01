@@ -10,8 +10,10 @@
 //    transaction depth stayed stuck at 1, so every later transaction in the
 //    process ran without BEGIN.
 // 3. A miner whose account was deactivated kept its seat and its fees.
+//    (The boundary's tier evaluation that also switched its miner row off went
+//    with mining/tiers.ts; the readers still hide it at once.)
 // 4. The node-local court kept settling single-validator-era cases, on one
-//    node only, after more validators joined.
+//    node only, after more validators joined. (The court is gone.)
 // 5. Starting the CLI with no genesis file on a real network's database made
 //    a solo network and then advised deleting the database.
 // 6. A v23 database made in a short window lacked two tables.
@@ -35,8 +37,7 @@ import {
   isInterruptedCyclePhase,
 } from '../src/core/day-cycle.js';
 import { runTransaction, isLocalDatabaseFailure, LocalDatabaseFailure } from '../src/db/connection.js';
-import { registerMiner, getActiveMiners, getMiner } from '../src/mining/registration.js';
-import { runMinerTierEvaluation } from '../src/mining/tiers.js';
+import { registerMiner, getActiveMiners, getMinerByAccount } from '../src/mining/registration.js';
 import { applySoloNetworkDefaults } from '../src/node/solo-network.js';
 import type { AENodeConfig } from '../src/node/config.js';
 
@@ -159,7 +160,7 @@ describe('a transaction whose rollback fails (SQLite already rolled it back)', (
 });
 
 describe('a deactivated account loses its miner seat', () => {
-  it('is hidden from fee and tier readers at once, and deactivated at the boundary', () => {
+  it('is hidden from fee readers at once', () => {
     const db = freshDb();
     const acct = account(db, 'c'.repeat(40), 100);
     const minerId = 'miner-c';
@@ -167,18 +168,15 @@ describe('a deactivated account loses its miner seat', () => {
     assert.equal(getActiveMiners(db).length, 1);
 
     deactivateAccount(db, acct);
-    assert.equal(getActiveMiners(db).length, 0, 'no fees or panels for a closed account');
-
-    runMinerTierEvaluation(db, BOUNDARY);
-    assert.equal(getMiner(db, minerId)?.isActive, false);
+    assert.equal(getActiveMiners(db).length, 0, 'no fees for a closed account');
   });
 
   it('an active account keeps its seat', () => {
     const db = freshDb();
     const acct = account(db, 'd'.repeat(40), 100);
     registerMiner(db, acct, { id: 'miner-d', now: BOUNDARY - 86400 });
-    runMinerTierEvaluation(db, BOUNDARY);
-    assert.equal(getMiner(db, 'miner-d')?.isActive, true);
+    assert.equal(getMinerByAccount(db, acct)?.isActive, true);
+    assert.deepEqual(getActiveMiners(db).map((m) => m.id), ['miner-d']);
     assert.ok(getAccount(db, acct)?.isActive);
   });
 });

@@ -74,10 +74,9 @@ function makeAccount(db: DatabaseSync, percentHuman = 100) {
 // Each case: a validated route, a payload that violates its schema, and the
 // field we expect the validation message to name.
 const BAD_CASES = [
-  { name: 'POST /miners/evidence (missing evidenceHash)', path: '/api/v1/miners/evidence', payload: { evidenceTypeId: 'gov_id' } },
   { name: 'POST /contacts (missing contactAccountId)', path: '/api/v1/contacts', payload: {} },
-  // POST /miners/vouches no longer uses validateBody: it takes a signed vouch
-  // operation and validates that shape itself (see phase71 + vouch-operation).
+  // POST /miners/evidence and POST /miners/vouches are gone (proof of human
+  // and vouches gave way to the add chain; phase71 checks the vouch route).
   // POST /tags/{products,spaces,supportive,ambient} likewise no longer use
   // validateBody (audit #16): each takes a signed tagging operation and rejects
   // a non-op body with INVALID_OP, then validates chain-applicability itself

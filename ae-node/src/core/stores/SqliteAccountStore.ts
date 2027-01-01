@@ -147,11 +147,6 @@ export class SqliteAccountStore implements IAccountStore {
     this.db.prepare('UPDATE accounts SET last_activity_at = ? WHERE id = ?').run(timestamp, accountId);
   }
 
-  setInheritance(accountId: string, config: AccountInheritance | null): void {
-    const json = config ? JSON.stringify(config) : null;
-    this.db.prepare('UPDATE accounts SET inheritance = ? WHERE id = ?').run(json, accountId);
-  }
-
   updateBalance(accountId: string, field: BalanceField, newValue: bigint): void {
     // node:sqlite doesn't support parameterized column names. Hard-validate
     // the column name against the allowlist before splicing it in.

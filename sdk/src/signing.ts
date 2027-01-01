@@ -8,7 +8,7 @@
 //     <networkId>              from GET /api/v1/status
 //     <genesisHash>            from GET /api/v1/status
 //     <METHOD>                 upper case, e.g. POST
-//     <path>                   as the node sees it, e.g. /api/v1/miners/vouches
+//     <path>                   as the node sees it, e.g. /api/v1/miners/register
 //     <accountId>
 //     <timestamp>              unix seconds; the node allows 5 minutes of drift
 //     <nonce>                  32 to 128 lowercase hex chars, used once
@@ -22,8 +22,8 @@
 //     where payload is { from, to, amount, pointType, isInPerson,
 //     recipientIsHuman, memo } in exactly that key order.
 //
-//   Chain operation (ae-chain-op-v1): vouches, miner sign-ups, verification
-//   panels and tags, everything that rides a block:
+//   Chain operation (ae-chain-op-v1): miner sign-ups, add-chain operations
+//   and tags, everything that rides a block:
 //     ae-chain-op-v1 \n networkId \n genesisHash \n <the op's canonical bytes>
 //   genesisHash (GET /status) is the chain's block 0 hash, so an op signed for
 //   one chain is worthless on another that shares its network id.
@@ -203,33 +203,4 @@ export function verifyTransactionPayload(
   } catch {
     return false;
   }
-}
-
-/** A signed vouch_create operation, the thing that rides the chain. */
-export interface VouchCreateOperation {
-  type: 'vouch_create';
-  voucherId: string;
-  vouchedId: string;
-  stakePercent: number;
-  timestamp: number;
-  signature: string;
-}
-
-/**
- * Sign a vouch_create operation over its canonical pipe-joined bytes behind
- * the chain prefix (ae-node/src/verification/vouch-operation.ts).
- */
-export function signVouchCreate(
-  voucherId: string,
-  vouchedId: string,
-  stakePercent: number,
-  timestamp: number,
-  privateKeyHex: string,
-  domain: ChainDomain,
-): VouchCreateOperation {
-  const canonical = `vouch_create|${voucherId}|${vouchedId}|${stakePercent}|${timestamp}`;
-  const signature = bytesToHex(
-    ml_dsa65.sign(encoder.encode(chainOpSigningString(domain, canonical)), hexToBytes(privateKeyHex)),
-  );
-  return { type: 'vouch_create', voucherId, vouchedId, stakePercent, timestamp, signature };
 }

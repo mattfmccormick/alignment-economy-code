@@ -11,7 +11,7 @@ import { useAccount } from '../../hooks/useAccount';
 import { wsClient } from '../../lib/websocket';
 
 // The bottom-nav tabs. Every other screen (Contacts, History, Network, a
-// transaction, a court case...) is one level down and gets a Back button.
+// transaction, a flag case...) is one level down and gets a Back button.
 const TAB_ROOTS = new Set(['/', '/send', '/receive', '/tag', '/people', '/more']);
 
 // Where Back goes when there is no in-app history to return to, e.g. the

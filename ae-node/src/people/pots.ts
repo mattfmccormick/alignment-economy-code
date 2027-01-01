@@ -93,8 +93,14 @@ function toBounty(r: Record<string, unknown>): BountyRow {
 export function listBounties(db: DatabaseSync, filter: { hunterId?: string; status?: BountyRow['status'] } = {}, limit = 200): BountyRow[] {
   const where: string[] = [];
   const args: string[] = [];
-  if (filter.hunterId) (where.push('hunter_id = ?'), args.push(filter.hunterId));
-  if (filter.status) (where.push('status = ?'), args.push(filter.status));
+  if (filter.hunterId) {
+    where.push('hunter_id = ?');
+    args.push(filter.hunterId);
+  }
+  if (filter.status) {
+    where.push('status = ?');
+    args.push(filter.status);
+  }
   const sql = `SELECT * FROM bounties ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_height, case_id LIMIT ?`;
   return (db.prepare(sql).all(...args, limit) as Array<Record<string, unknown>>).map(toBounty);
 }

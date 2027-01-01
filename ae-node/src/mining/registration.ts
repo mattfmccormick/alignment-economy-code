@@ -113,10 +113,6 @@ export function registerMiner(
   };
 }
 
-export function getMiner(db: DatabaseSync, minerId: string): Miner | null {
-  return miningStore(db).findMinerById(minerId);
-}
-
 export function getMinerByAccount(db: DatabaseSync, accountId: string): Miner | null {
   return miningStore(db).findMinerByAccountId(accountId);
 }

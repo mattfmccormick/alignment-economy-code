@@ -1,7 +1,8 @@
 // Gossip relay discipline (December 2026, second consensus review).
 //
-// Every gossiped item (blocks, payments, account registrations, vouch / miner /
-// panel / tagging operations, parameter changes, double-sign evidence) used to
+// Every gossiped item (blocks, payments, account registrations, miner /
+// tagging / standing / add-chain operations, parameter changes, double-sign
+// evidence; vouch, panel and court operations too, until those lanes closed) used to
 // be relayed to every peer the moment it arrived, before anyone checked it,
 // and deduplicated on a field the sender chooses (a signature, a proposal id).
 // So one bad item crossed the whole network, every node passing it on, and a
@@ -103,12 +104,12 @@ describe('gossip is relayed only after the handler accepted it', () => {
 
   it('an accepted item is relayed once, however many times the callback runs, and not back to its sender', () => {
     const { pm, sender, other, deliver } = wired();
-    pm.on('vouch_op:received', (_d: unknown, _s: string, _k: string, relay: () => void) => {
+    pm.on('miner_op:received', (_d: unknown, _s: string, _k: string, relay: () => void) => {
       relay();
       relay();
     });
-    deliver('new_vouch_op', { op: 'vouch', voucher: 'alice', vouchee: 'bob' });
-    assert.equal(other.ws.sent.filter((m) => m.type === 'new_vouch_op').length, 1);
+    deliver('new_miner_op', { op: 'miner', accountId: 'alice' });
+    assert.equal(other.ws.sent.filter((m) => m.type === 'new_miner_op').length, 1);
     assert.equal(sender.ws.sent.length, 0);
   });
 
@@ -117,10 +118,9 @@ describe('gossip is relayed only after the handler accepted it', () => {
       ['new_transaction', 'transaction:received', { id: 't1' }],
       ['new_account', 'account:received', { accountId: 'a1' }],
       ['new_miner_op', 'miner_op:received', { op: 'm1' }],
-      ['new_panel_op', 'panel_op:received', { op: 'p1' }],
       ['new_tagging_op', 'tagging_op:received', { op: 'g1' }],
-      ['new_court_op', 'court_op:received', { op: 'c1' }],
-      ['new_vouch_op', 'vouch_op:received', { op: 'v1' }],
+      ['new_standing_op', 'standing_op:received', { op: 's1' }],
+      ['new_human_op', 'human_op:received', { op: 'h1' }],
       ['new_param_change', 'param_change:received', { proposalId: 'prop-1' }],
       ['new_evidence', 'evidence:received', { first: { height: 1 }, second: {} }],
       ['new_block', 'block:received', candidatePayload({ number: 1, previousHash: '00'.repeat(32) })],
@@ -141,6 +141,30 @@ describe('gossip is relayed only after the handler accepted it', () => {
       assert.equal(other.ws.sent.length, 0, `${type}: nothing relayed before acceptance`);
       relayFn!();
       assert.equal(other.ws.sent.filter((m) => m.type === type).length, 1, `${type}: relayed on acceptance`);
+    }
+  });
+});
+
+describe('the closed lanes are not gossiped', () => {
+  it('a vouch, panel or court operation from a peer is ignored: no listener hears it, nothing is relayed, no ban', () => {
+    // Those message types are gone (closed-lanes.ts): an older node may still
+    // send one, and this node drops it like any type it does not know.
+    for (const [type, event] of [
+      ['new_vouch_op', 'vouch_op:received'],
+      ['new_panel_op', 'panel_op:received'],
+      ['new_court_op', 'court_op:received'],
+    ] as const) {
+      const { pm, sender, other, deliver, bans } = wired();
+      let heard = 0;
+      pm.on(event, (_d: unknown, _s: string, _k: string, relay: () => void) => {
+        heard++;
+        relay();
+      });
+      deliver(type as unknown as NetworkMessage['type'], { op: type, accountId: 'alice', signature: 'ab'.repeat(32) });
+      assert.equal(heard, 0, `${type}: nobody listens for it`);
+      assert.equal(other.ws.sent.length, 0, `${type}: not relayed`);
+      assert.deepEqual(bans, [], `${type}: an older peer is not punished for it`);
+      assert.deepEqual(sender.ws.closed, []);
     }
   });
 });
@@ -288,11 +312,11 @@ describe('per-peer gossip rate limits', () => {
     let txs = 0;
     let votes = 0;
     pm.on('transaction:received', () => txs++);
-    pm.on('vouch_op:received', () => votes++);
+    pm.on('miner_op:received', () => votes++);
     for (let i = 0; i < 10; i++) deliver('new_transaction', { id: `t${i}` });
     assert.equal(txs, 3);
     // Other types have their own buckets.
-    deliver('new_vouch_op', { op: 'v' });
+    deliver('new_miner_op', { op: 'm' });
     assert.equal(votes, 1);
     assert.deepEqual(bans, []);
     assert.equal(pm.isBanned(sender.identity.publicKey), false);

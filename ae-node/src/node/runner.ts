@@ -65,31 +65,14 @@ import { eventBus } from '../api/websocket.js';
 import { StateRootMismatchError } from '../core/state-root.js';
 import { applySyncedBlock } from './sync-apply.js';
 import {
-  drainVouchOperations,
-  removeAppliedVouchOperations,
-} from '../verification/vouch-operation.js';
-import {
   drainMinerOperations,
   removeAppliedMinerOperations,
 } from '../mining/miner-operation.js';
 import {
-  drainPanelOperations,
-  maintainPanelOperationQueue,
-  removeAppliedPanelOperations,
-} from '../verification/panel-operation.js';
-import {
   drainTaggingOperations,
   removeAppliedTaggingOperations,
 } from '../tagging/tagging-operation.js';
-import { removeAppliedCourtOperations } from '../court/court-operation.js';
-import { courtNotices, selectCourtOperationsForBlock } from '../court/admission.js';
 import { logger, setLogLevel } from './logger.js';
-import {
-  EVIDENCE_DEFAULT_QUOTA_BYTES,
-  EvidenceStore,
-  evidenceDbPathFor,
-  useEvidenceStore,
-} from '../verification/evidence-files.js';
 import type { AENodeConfig } from './config.js';
 import { SeatDuty, SIGN_OFF_TIMEOUT_MS, fallenBehind, type SignOffResult } from './seat-duty.js';
 
@@ -114,8 +97,6 @@ const SIGNED_OFF: Record<SignOffResult, string> = {
 export class AENodeRunner {
   private config: AENodeConfig;
   private db!: DatabaseSync;
-  /** This node's evidence files, in a database of their own (verification/evidence-files.ts). */
-  private evidenceStore: EvidenceStore | null = null;
   private p2pNode!: AENode;
   private nodeIdentity!: NodeIdentity;
   /** Where the node key lives; the validator's signing record sits next to it. */
@@ -160,7 +141,7 @@ export class AENodeRunner {
   /** What noteTime last saw, in Unix seconds: the time, since when the computer is awake, and when the chain last grew. */
   private readonly clock = { at: 0, awakeSince: 0, height: -1, grewAt: 0 };
   private clockTimer: ReturnType<typeof setInterval> | null = null;
-  /** The once-a-minute re-check of the registration and panel queues (checkLocalQueues). */
+  /** The once-a-minute re-check of the registration queue (checkLocalQueues). */
   private registrationQueueTimer: ReturnType<typeof setInterval> | null = null;
 
   /**
@@ -210,7 +191,7 @@ export class AENodeRunner {
     this.startSeatDuty();
     this.checkConfiguredAccount();
 
-    // 7. Re-check the account registration and panel queues once a minute, so
+    // 7. Re-check the account registration queue once a minute, so
     // nothing waits in them forever (a node that never proposes never drains
     // them) and what validators missed is offered again (checkLocalQueues).
     this.registrationQueueTimer = setInterval(() => this.checkLocalQueues(), REGISTRATION_QUEUE_CHECK_MS);
@@ -240,18 +221,6 @@ export class AENodeRunner {
     this.db.exec('PRAGMA journal_mode = WAL');
     this.db.exec('PRAGMA foreign_keys = ON');
     initializeSchema(this.db);
-    // Evidence files live in their own database, never this one, so a full
-    // evidence disk can refuse uploads but never stop block apply.
-    const quotaBytes = this.config.evidenceQuotaMb
-      ? Math.floor(this.config.evidenceQuotaMb * 1024 * 1024)
-      : EVIDENCE_DEFAULT_QUOTA_BYTES;
-    this.evidenceStore =
-      this.config.dbPath === ':memory:' && !this.config.evidenceDbPath
-        ? EvidenceStore.inMemory(quotaBytes)
-        : // A blank path counts as unset (|| not ??): SQLite opens "" as a
-          // nameless temporary database, gone at every restart.
-          EvidenceStore.openFile(this.config.evidenceDbPath?.trim() || evidenceDbPathFor(this.config.dbPath), quotaBytes);
-    useEvidenceStore(this.db, this.evidenceStore);
     // No param seeding here: a network's params come from its genesis file
     // (applyGenesisSpec, below) and change only through approved on-chain
     // changes. A key with no row reads as its default.
@@ -505,13 +474,6 @@ export class AENodeRunner {
       // request still verifies after the proxy rewrites the address.
       apiPublicPathPrefix: this.config.apiPublicPathPrefix,
       trustProxy: this.config.trustProxy,
-      // Where miners on other nodes fetch evidence files this node holds. The
-      // local address covers a one-validator chain, where the wallet, the
-      // miner and the node share a computer.
-      evidenceHost: {
-        publicUrl: this.config.apiPublicUrl,
-        localUrl: `http://127.0.0.1:${this.config.apiPort}`,
-      },
       txBroadcaster,
       accountBroadcaster,
       validatorChangeBroadcaster: (change) => {
@@ -539,11 +501,8 @@ export class AENodeRunner {
       // startP2P, so this.p2pNode does not exist yet. Returns 0 until the P2P
       // layer is up, which is the honest answer during that window.
       getPeerCount: () => this.p2pNode?.peerManager.getPeerCount() ?? 0,
-      vouchOpBroadcaster: (op) => this.p2pNode?.broadcastVouchOp(op as never),
       minerOpBroadcaster: (op) => this.p2pNode?.broadcastMinerOp(op as never),
-      panelOpBroadcaster: (op) => this.p2pNode?.broadcastPanelOp(op as never),
       taggingOpBroadcaster: (op) => this.p2pNode?.broadcastTaggingOp(op as never),
-      courtOpBroadcaster: (op) => this.p2pNode?.broadcastCourtOp(op),
       standingOrders: {
         broadcast: (op) => this.p2pNode?.broadcastStandingOp(op),
         readiness: () => this.standingReadiness(),
@@ -744,13 +703,6 @@ export class AENodeRunner {
           );
         }
       },
-      pendingVouchOperations: () => drainVouchOperations(this.db),
-      onVouchOperationsApplied: (ops) => {
-        const removed = removeAppliedVouchOperations(this.db, ops);
-        if (removed > 0) {
-          logger.info('vouch', `${removed} vouch operation(s) committed on-chain and drained`);
-        }
-      },
       pendingMinerOperations: () => drainMinerOperations(this.db),
       onMinerOperationsApplied: (ops) => {
         const removed = removeAppliedMinerOperations(this.db, ops);
@@ -758,52 +710,11 @@ export class AENodeRunner {
           logger.info('miner', `${removed} miner operation(s) committed on-chain and drained`);
         }
       },
-      pendingPanelOperations: (blockTs) => drainPanelOperations(this.db, undefined, blockTs),
-      onPanelOperationsApplied: (ops) => {
-        const removed = removeAppliedPanelOperations(this.db, ops);
-        if (removed > 0) {
-          logger.info('panel', `${removed} panel operation(s) committed on-chain and drained`);
-        }
-        // Panel completion (median → percentHuman) happens inside the commit
-        // apply. Tell the affected applicant's wallet to refresh: useAccount
-        // listens on balance:updated filtered by accountId. Notification only —
-        // never let it disturb the chain.
-        try {
-          const notified = new Set<string>();
-          for (const op of ops) {
-            if (op.type !== 'panel_score') continue;
-            const panel = this.db
-              .prepare('SELECT account_id, status, median_score FROM verification_panels WHERE id = ?')
-              .get(op.panelId) as { account_id: string; status: string; median_score: number | null } | undefined;
-            if (!panel || panel.status !== 'complete' || notified.has(panel.account_id)) continue;
-            notified.add(panel.account_id);
-            eventBus.emit('verification:complete', {
-              accountId: panel.account_id,
-              panelId: op.panelId,
-              medianScore: panel.median_score,
-            });
-            eventBus.emit('score:changed', { accountId: panel.account_id, newScore: panel.median_score });
-            eventBus.emit('balance:updated', { accountId: panel.account_id, reason: 'verification:complete' });
-          }
-        } catch (err) {
-          void err;
-        }
-      },
       pendingTaggingOperations: () => drainTaggingOperations(this.db),
       onTaggingOperationsApplied: (ops) => {
         const removed = removeAppliedTaggingOperations(this.db, ops);
         if (removed > 0) {
           logger.info('tags', `${removed} tagging operation(s) committed on-chain and drained`);
-        }
-      },
-      pendingCourtOperations: (blockTimestampSec) => selectCourtOperationsForBlock(this.db, blockTimestampSec),
-      onCourtOperationsApplied: (ops) => {
-        const removed = removeAppliedCourtOperations(this.db, ops);
-        if (removed > 0) logger.info('court', `${removed} court operation(s) committed on-chain and drained`);
-        try {
-          for (const n of courtNotices(this.db, ops)) eventBus.emit(n.event, { accountId: n.accountId, caseId: n.caseId });
-        } catch (err) {
-          void err;
         }
       },
       pendingStandingOperations: (blockTs) =>
@@ -1049,27 +960,10 @@ export class AENodeRunner {
   /** The once-a-minute timer's work: what waits for a block on this node is offered to peers again. */
   private checkLocalQueues(): void {
     this.checkRegistrationQueue();
-    this.checkPanelOperationQueue();
     try {
       this.p2pNode?.resendWaiting();
     } catch (err) {
       logger.warn('p2p', `Could not send waiting payments and operations again: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
-
-  /**
-   * Drop review operations that can no longer apply, and send the
-   * longest-quiet survivors to peers again (a validator may have refused
-   * them while a relay's share was full; maintainPanelOperationQueue). This
-   * node's queue only; never chain state.
-   */
-  private checkPanelOperationQueue(): void {
-    try {
-      const { dropped, resend } = maintainPanelOperationQueue(this.db);
-      for (const op of resend) this.p2pNode?.broadcastPanelOp(op);
-      if (dropped > 0) logger.info('verification', `${dropped} waiting review operation(s) dropped from the queue`);
-    } catch (err) {
-      logger.warn('verification', `Review operation queue check failed: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -1143,7 +1037,6 @@ export class AENodeRunner {
     if (this.db) {
       this.db.close();
     }
-    this.evidenceStore?.close();
     logger.info('node', 'Shutdown complete');
   }
 

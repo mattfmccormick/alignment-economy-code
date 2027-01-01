@@ -21,9 +21,9 @@ import { PRECISION } from '../../src/core/constants.js';
 import { computeStateTableDigests, stateRootFromTableDigests } from '../../src/core/state-root.js';
 import { signVote } from '../../src/core/consensus/votes.js';
 import { computeCertHash, type CommitCertificate } from '../../src/core/consensus/commit-certificate.js';
-import { computeVouchOperationsHash, type VouchOperation } from '../../src/verification/vouch-operation.js';
+import { computeVouchOperationsHash, type VouchOperation } from '../../src/core/consensus/closed-lanes.js';
 import { computeMinerOperationsHash, type MinerOperation } from '../../src/mining/miner-operation.js';
-import { computePanelOperationsHash, type PanelOperation } from '../../src/verification/panel-operation.js';
+import { computePanelOperationsHash, type PanelOperation } from '../../src/core/consensus/closed-lanes.js';
 import { computeTaggingOperationsHash, type TaggingOperation } from '../../src/tagging/tagging-operation.js';
 import {
   computeParamChangesHash,

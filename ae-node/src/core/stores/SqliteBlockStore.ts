@@ -12,13 +12,13 @@ import type { CommitCertificate } from '../consensus/commit-certificate.js';
 import type { ValidatorInfo } from '../consensus/IValidatorSet.js';
 import type { ValidatorChange } from '../consensus/validator-change.js';
 import type { AccountRegistration } from '../account-registration.js';
-import type { VouchOperation } from '../../verification/vouch-operation.js';
+import type { VouchOperation } from '../consensus/closed-lanes.js';
 import type { MinerOperation } from '../../mining/miner-operation.js';
-import type { PanelOperation } from '../../verification/panel-operation.js';
+import type { PanelOperation } from '../consensus/closed-lanes.js';
 import type { TaggingOperation } from '../../tagging/tagging-operation.js';
 import type { EquivocationEvidence } from '../consensus/vote-aggregator.js';
 import type { ParamChange } from '../consensus/param-change.js';
-import type { CourtOperation } from '../../court/court-operation.js';
+import type { CourtOperation } from '../consensus/closed-lanes.js';
 import type { StandingOperation } from '../standing-order.js';
 import type { HumanOperation } from '../../human/operations.js';
 

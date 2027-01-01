@@ -4,15 +4,15 @@
 // Type-only import to avoid runtime circular deps with consensus modules.
 import type { ValidatorChange } from './consensus/validator-change.js';
 import type { AccountRegistration } from './account-registration.js';
-import type { VouchOperation } from '../verification/vouch-operation.js';
+import type { VouchOperation } from './consensus/closed-lanes.js';
 import type { MinerOperation } from '../mining/miner-operation.js';
-import type { PanelOperation } from '../verification/panel-operation.js';
+import type { PanelOperation } from './consensus/closed-lanes.js';
 import type { TaggingOperation } from '../tagging/tagging-operation.js';
 import type { StandingOperation } from './standing-order.js';
 import type { HumanOperation } from '../human/operations.js';
 import type { EquivocationEvidence } from './consensus/vote-aggregator.js';
 import type { ParamChange } from './consensus/param-change.js';
-import type { CourtOperation } from '../court/court-operation.js';
+import type { CourtOperation } from './consensus/closed-lanes.js';
 
 export type AccountType = 'individual' | 'company' | 'government' | 'ai_bot';
 export type PointType = 'active' | 'supportive' | 'ambient' | 'earned';
@@ -33,18 +33,13 @@ export interface Account {
   createdAt: number;                   // unix timestamp
   /**
    * Last unix timestamp this account took an outbound action (sent a tx,
-   * registered a validator, etc.). Used by the dead-man-switch inheritance
-   * flow to decide when an account is "abandoned." Updated on every state
-   * change initiated by this account. Null until the first such action.
+   * registered a validator, etc.). Updated on every state change initiated
+   * by this account. Null until the first such action.
    */
   lastActivityAt: number | null;
   /**
-   * Inheritance config for this account, if the owner set one. When the
-   * account has been inactive for >= deadManSwitchDays, beneficiaries can
-   * submit a claim that, if signed by `threshold` of them, drains the
-   * account's earned balance into their accounts (split equally).
-   * Null = no inheritance configured (legacy default; the rebase target
-   * still includes this account until it's manually deactivated).
+   * An inheritance setting. The feature was never switched on and its code is
+   * gone; the column stays (it is in the state root) and is always null.
    */
   inheritance: AccountInheritance | null;
 }
@@ -86,7 +81,7 @@ export type ChangeType =
   | 'court_compensation'
   | 'jury_reward'
   | 'fee_distribution'
-  // Proof of human (human/ledger.ts): a flag's deposit locked, returned to the
+  // The December 23 proof of human, now gone: a flag's deposit locked, returned to the
   // flagger, or paid to the account it flagged; a finder's share of block fees;
   // and what a two-key proof burns.
   | 'flag_deposit_lock'
@@ -261,8 +256,8 @@ export interface Block {
   /**
    * Signed court operations carried by this block (schema v30): filings,
    * arguments, withdrawals, trial demands, sealed votes and reveals, appeals
-   * (court/court-operation.ts). Applied in shipped order after double-sign
-   * evidence. Optional and null/absent when none.
+   * (core/consensus/closed-lanes.ts). The court is closed: checked like any
+   * lane, then skipped. Optional and null/absent when none.
    */
   courtOperations?: CourtOperation[] | null;
   /** Standing orders set, changed or stopped in this block (core/standing-order.ts). */

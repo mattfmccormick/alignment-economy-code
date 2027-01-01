@@ -11,15 +11,18 @@
 //     be changed at all);
 //   - each end of each range is accepted by an on-chain change, and one step
 //     outside is refused;
-//   - readers clamp what they read to the range, and fall back to the default
-//     policy when the stored one is malformed, so even a bad value already in
-//     a database cannot break a lane;
+//   - readers clamp what they read to the range, so even a bad value already
+//     in a database cannot break a lane;
 //   - the walk: for every governable setting at each end of its live range and
 //     of its (sometimes wider) genesis range, a small chain runs blocks that
-//     carry every operation lane (validator change, vouch, miner, panel open
-//     and scores, tags, evidence, a param change, who signed) and then
-//     a day cycle. No block may fail, no lane may hit a runtime error, and no
-//     balance may come out negative or non-numeric.
+//     carry every operation lane (validator change, miner, tags, evidence, a
+//     param change, who signed, and the closed vouch and panel lanes, which
+//     every node skips) and then a day cycle. No block may fail, no lane may
+//     hit a runtime error, and no balance may come out negative or non-numeric.
+//
+// Nothing reads the verification policy any more (verification reviews went
+// with the add chain), but it is still a setting every genesis file carries,
+// so a change to it must still keep its shape.
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -35,17 +38,15 @@ import {
   accountListProblem,
 } from '../src/config/governance.js';
 import { getNumberParam, getParam } from '../src/config/params.js';
-import { getPolicy } from '../src/verification/policy.js';
-import { generateKeyPair, deriveAccountId } from '../src/core/crypto.js';
+import { generateKeyPair, deriveAccountId, sha256 } from '../src/core/crypto.js';
 import { PRECISION } from '../src/core/constants.js';
 import { getCycleState } from '../src/core/day-cycle.js';
 import { genesisBlockHash, type GenesisSpec } from '../src/node/genesis-config.js';
 import { signDuty, signSeatConsent, signValidatorEnroll } from '../src/core/consensus/validator-change.js';
 import { newProposalId, signParamApproval, type ParamChange } from '../src/core/consensus/param-change.js';
-import { signVouchCreate } from '../src/verification/vouch-operation.js';
+import { signVouchCreate, signPanelCreate, signPanelScore } from '../src/core/consensus/closed-lanes.js';
 import { signMinerRegister } from '../src/mining/miner-operation.js';
 import { registerMiner } from '../src/mining/registration.js';
-import { signPanelCreate, signPanelScore, derivePanelId } from '../src/verification/panel-operation.js';
 import {
   signProductRegister,
   signSpaceRegister,
@@ -160,25 +161,21 @@ describe('every governable setting is bounded', () => {
     refused({ ...MIN_POLICY, extra: 1 }, /extra/);
   });
 
-  it('readers clamp to the range and fall back to the default policy, whatever is stored', () => {
+  it('readers clamp to the range, whatever is stored', () => {
     const db = openNode(makeNetwork({ validators: 1 }));
     const store = (key: string, value: string) =>
       db.prepare('UPDATE protocol_params SET value = ? WHERE key = ?').run(value, key);
-    // The two values that once broke the chain, written straight into the
-    // database (as an older node could have).
+    // Values that once broke the chain, written straight into the database
+    // (as an older node could have).
     store('verification_policy', '{}');
     store('mining.verification_deadline_hours', '-5');
     store('mining.panel_size', '"three"');
     store('court.jury_size', '1000');
     store('mining.min_miners_for_jury', '2.5');
-    assert.deepEqual(getPolicy(db), DEFAULT_VERIFICATION_POLICY);
     assert.equal(getNumberParam(db, 'mining.verification_deadline_hours'), 1);
     assert.equal(getNumberParam(db, 'mining.panel_size'), 3, 'not a number: the default');
     assert.equal(getNumberParam(db, 'court.jury_size'), 25);
     assert.equal(getNumberParam(db, 'mining.min_miners_for_jury'), 2, 'rounded down to a whole number');
-    // Reading the policy never hands out the shared default object.
-    getPolicy(db).evidenceTypes.length = 0;
-    assert.ok(getPolicy(db).evidenceTypes.length > 0);
   });
 });
 
@@ -318,8 +315,9 @@ function buildWalkFixture() {
           }),
         ],
       },
+      // Panels are closed: no panel is ever stored, so the id only needs the right shape.
       block3Panel: miners.map((m) =>
-        signPanelScore({ domain, accountId: m.id, panelId: derivePanelId(panel, domain), score: 80, timestamp: t(3), accountPrivateKey: m.privateKey }),
+        signPanelScore({ domain, accountId: m.id, panelId: sha256(panel.signature).slice(0, 40), score: 80, timestamp: t(3), accountPrivateKey: m.privateKey }),
       ),
     };
   };
@@ -389,11 +387,10 @@ function walk(fx: Fixture, key: string, value: unknown): WalkResult {
       { dayCycle: true },
     );
     assert.equal(sum(), before, `${key}=${JSON.stringify(value)}: blocks 1-3 neither create nor destroy points`);
-    // A panel opened 10 seconds ago is never already past its deadline (the
-    // negative verification_deadline_hours bug expired panels at birth).
-    for (const p of db.prepare('SELECT status, created_at, deadline FROM verification_panels').all() as Array<{ status: string; created_at: number; deadline: number | null }>) {
-      assert.notEqual(p.status, 'expired', `${key}=${JSON.stringify(value)}: panel expired at birth`);
-      if (p.deadline !== null) assert.ok(p.deadline > p.created_at, `${key}=${JSON.stringify(value)}: deadline after creation`);
+    // The closed lanes wrote nothing, whatever the setting.
+    for (const table of ['vouches', 'verification_panels', 'panel_reviews']) {
+      const exists = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table);
+      if (exists) assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n, 0, `${key}=${JSON.stringify(value)}: ${table}`);
     }
     // Two days later: the day cycle expires, rebases, finalizes tags and mints.
     commitOnAll([db], { timestamp: fx.t(3) + 2 * 86_400 }, { dayCycle: true });

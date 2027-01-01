@@ -133,7 +133,7 @@ export function TransactionDetail() {
           <Line label="Network fee" value={`−${displayPoints(tx.fee)}`} dim />
           {burned > 0n && (
             <Line
-              label={thirdParty ? "Burned (sender's verification score)" : 'Burned (your verification score)'}
+              label="Burned"
               value={`−${displayPoints(burned.toString())}`}
               dim
             />
@@ -141,12 +141,6 @@ export function TransactionDetail() {
           <div className="pt-2 border-t border-navy-light">
             <Line label={thirdParty ? 'Recipient received' : 'They received'} value={displayPoints(tx.netAmount)} strong />
           </div>
-          {burned > 0n && !thirdParty && (
-            <p className="text-[11px] text-gray-500 pt-1 leading-relaxed">
-              Raising your verification score means more of what you send actually
-              arrives.
-            </p>
-          )}
         </div>
       )}
 

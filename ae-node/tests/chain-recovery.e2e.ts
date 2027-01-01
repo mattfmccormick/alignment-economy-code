@@ -1,15 +1,16 @@
 // End to end, over real P2P: recovering a chain that stopped for good.
 //
-//   1. Four validators run real nodes. A payment, a vouch, a miner
-//      registration and a parameter change go through the API and commit.
+//   1. Four validators run real nodes. A payment, a miner registration and a
+//      parameter change go through the API and commit.
 //   2. Two of them vanish for good in the same moment. A block takes three of
 //      four, so the chain stops: neither survivor can commit.
 //   3. `npm run chain:export` (the real script, run as a separate process) on
 //      a survivor's database writes a continuation genesis, dropping the
 //      validators that left. `--check` verifies the file.
 //   4. The two survivors start fresh databases from that file. The new chain
-//      advances, and balances, the vouch, the miner, the parameter and the
-//      validators carry over.
+//      advances, and balances, the miner, the parameter and the validators
+//      carry over. (A vouch was in the story too; vouches went with the add
+//      chain.)
 //
 // Same multi-runner timing caveats as governance: usually 20-60s.
 
@@ -32,7 +33,6 @@ import { readStoredNetworkId } from '../src/core/network-id.js';
 import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
 import { generateKeyPair, deriveAccountId, signTransactionPayload } from '../src/core/crypto.js';
 import { PRECISION } from '../src/core/constants.js';
-import { signVouchCreate } from '../src/verification/vouch-operation.js';
 import { signMinerRegister } from '../src/mining/miner-operation.js';
 import { newProposalId, signParamApproval, type ParamChange } from '../src/core/consensus/param-change.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
@@ -180,7 +180,7 @@ describe('recovering a stopped chain from a continuation genesis', () => {
     await waitFor('peers to connect', () => r1.getP2PNode().peerManager.getPeerCount() >= 3, 15_000);
     await waitFor('block 1 everywhere', () => all.every((r) => head(r) >= 1));
 
-    // A payment, a vouch, a miner registration and a parameter change.
+    // A payment, a miner registration and a parameter change.
     const now = () => Math.floor(Date.now() / 1000);
     const ts = now();
     const payload = {
@@ -196,14 +196,6 @@ describe('recovering a stopped chain from a continuation genesis', () => {
     const txSig = signTransactionPayload({ from: v1.accountId, ...payload }, ts, v1.account.privateKey, domain);
     const tx = await postJson(r1.getApiPort(), '/api/v1/transactions', { accountId: v1.accountId, timestamp: ts, signature: txSig, payload });
     assert.equal(tx.status, 200, JSON.stringify(tx.data));
-
-    const vouch = signVouchCreate({ voucherId: v1.accountId, vouchedId: alice.id, stakePercent: 5, timestamp: now(), voucherPrivateKey: v1.account.privateKey, domain });
-    const vouchRes = await postJson(
-      r1.getApiPort(),
-      '/api/v1/miners/vouches',
-      signedBody('POST', '/api/v1/miners/vouches', v1.accountId, v1.account.privateKey, { op: vouch }, domain),
-    );
-    assert.equal(vouchRes.status, 200, JSON.stringify(vouchRes.data));
 
     const minerOp = signMinerRegister({ accountId: alice.id, timestamp: now(), accountPrivateKey: alice.priv, domain });
     const minerRes = await postJson(
@@ -236,7 +228,6 @@ describe('recovering a stopped chain from a continuation genesis', () => {
       all.every(
         (r) =>
           getAccount(r.getDb(), alice.id)!.earnedBalance > 1000n * PRECISION &&
-          count(r, 'vouches') === 1 &&
           count(r, 'miners') === 5 && // the four founders are miners from the start
           getParam(r.getDb(), 'mining.panel_size') === 5,
       ),
@@ -276,7 +267,6 @@ describe('recovering a stopped chain from a continuation genesis', () => {
       alice: getAccount(exporterDb, alice.id)!,
       v1: getAccount(exporterDb, v1.accountId)!,
       v3: getAccount(exporterDb, v3.accountId)!,
-      vouches: exporterDb.prepare('SELECT id, voucher_id, vouched_id, stake_amount FROM vouches').all(),
       miners: exporterDb.prepare('SELECT id, account_id, tier FROM miners ORDER BY id').all(),
       panelSize: getParam(exporterDb, 'mining.panel_size'),
     };
@@ -375,10 +365,9 @@ describe('recovering a stopped chain from a continuation genesis', () => {
       if (sameDay) assert.equal(getAccount(db, alice.id)!.earnedBalance, before.alice.earnedBalance);
       assert.equal(getAccount(db, alice.id)!.lockedBalance, before.alice.lockedBalance);
       assert.equal(getAccount(db, alice.id)!.percentHuman, before.alice.percentHuman);
-      assert.deepEqual(db.prepare('SELECT id, voucher_id, vouched_id, stake_amount FROM vouches').all(), before.vouches);
       assert.deepEqual(db.prepare('SELECT id, account_id, tier FROM miners ORDER BY id').all(), before.miners);
       assert.equal(getParam(db, 'mining.panel_size'), before.panelSize);
-      assert.equal(getAccount(db, v1.accountId)!.lockedBalance, before.v1.lockedBalance, 'the vouch stake is still locked');
+      assert.equal(getAccount(db, v1.accountId)!.lockedBalance, before.v1.lockedBalance, 'locked points carry over');
       const active = new SqliteValidatorSet(db).listActive().map((v) => v.accountId).sort();
       // Two on duty: one keeps the record, the other stands by (core/consensus/seats.ts).
       assert.equal(active.length, 1);

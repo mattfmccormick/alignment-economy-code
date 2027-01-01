@@ -33,7 +33,7 @@
 // excludedColumns with a reason (tests/state-root-registry.test.ts enforces
 // both). A column set from this computer's clock, or by a path that runs on
 // one node only, must never be hashed: it would stop honest nodes. To add a
-// table, append a spec (the on-chain court's tables live in court/tables.ts).
+// table, append a spec (the closed court's tables live in db/court-tables.ts).
 // Changing the registry changes every root, so it needs a CHAIN_RULES_VERSION
 // bump and a new network, unless the table is marked countsOnceUsed: then a
 // running network takes it along.
@@ -49,7 +49,7 @@
 
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { COURT_CONSENSUS_TABLES } from '../court/tables.js';
+import { COURT_CONSENSUS_TABLES } from '../db/court-tables.js';
 import { HUMAN_CONSENSUS_TABLES } from '../human/tables.js';
 import { PEOPLE_CONSENSUS_TABLES } from '../people/tables.js';
 
@@ -342,9 +342,7 @@ export const EXCLUDED_TABLES: Readonly<Record<string, string>> = {
   vouch_requests: 'Requests between users, kept by the node that received them.',
   pending_court_operations: "This node's queue of operations waiting for a block (created_at is this node's clock).",
   miner_verification_assignments:
-    'Written only by the legacy FIFO queue (mining/fifo-queue.ts assignMinersToPanel), which nothing in production ' +
-    "calls since panels moved on chain; the day cycle's deadline sweep only marks rows already there. Add it if " +
-    'assignments ever come back.',
+    'Written only by the old review queue, removed with the review panels; nothing writes it now.',
 };
 
 /** Per-table digests in registry order. */

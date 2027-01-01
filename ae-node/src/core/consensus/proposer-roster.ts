@@ -12,7 +12,7 @@
 // miner's accuracy, which precommits its parent certificate lists, a
 // timestamp that passes a deadline) changes the total weight, and any change
 // re-randomizes the draw. Trying variants until the draw lands on a friend,
-// and through that friend the next seed, steers the jury draw (court/jury.ts).
+// and through that friend the next seed, steers every draw that reads it.
 //
 // So the roster changes once per epoch of PROPOSER_EPOCH_BLOCKS blocks, and
 // each epoch uses the set as it stood at the end of the epoch before the

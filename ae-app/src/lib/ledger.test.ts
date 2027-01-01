@@ -26,25 +26,26 @@ function entry(change_type: string, amount: string): LedgerEntry {
 describe('isIncome / filterIncome', () => {
   it('classifies only real earnings as income', () => {
     expect(isIncome('tx_receive')).toBe(true);
-    expect(isIncome('bounty')).toBe(true);
+    expect(isIncome('finder_bounty')).toBe(true);
+    expect(isIncome('node_bonus')).toBe(true);
     expect(isIncome('fee_distribution')).toBe(true);
     // Balance increases that are not "income" in the earnings sense.
     expect(isIncome('mint')).toBe(false);
-    expect(isIncome('vouch_unlock')).toBe(false);
+    expect(isIncome('flag_deposit_return')).toBe(false);
     // Outflows.
     expect(isIncome('tx_send')).toBe(false);
-    expect(isIncome('court_burn')).toBe(false);
+    expect(isIncome('fake_burn')).toBe(false);
   });
 
   it('filters a mixed ledger down to income entries', () => {
     const entries = [
       entry('tx_receive', '100'),
       entry('mint', '1440'),
-      entry('bounty', '50'),
+      entry('finder_bounty', '50'),
       entry('tx_send', '30'),
     ];
     const income = filterIncome(entries);
-    expect(income.map((e) => e.change_type)).toEqual(['tx_receive', 'bounty']);
+    expect(income.map((e) => e.change_type)).toEqual(['tx_receive', 'finder_bounty']);
   });
 });
 
@@ -55,12 +56,12 @@ describe('incomeBySource', () => {
       entry('fee_distribution', '500'),
       entry('tx_receive', '150'),
       entry('mint', '9999'), // excluded (not income)
-      entry('bounty', '200'),
+      entry('finder_bounty', '200'),
     ];
     expect(incomeBySource(entries)).toEqual([
       { changeType: 'fee_distribution', total: 500 },
       { changeType: 'tx_receive', total: 250 },
-      { changeType: 'bounty', total: 200 },
+      { changeType: 'finder_bounty', total: 200 },
     ]);
   });
 
@@ -72,35 +73,23 @@ describe('incomeBySource', () => {
 describe('changeMeta / amountSign', () => {
   it('maps known change types and falls back for unknown ones', () => {
     expect(changeMeta('tx_receive').direction).toBe('in');
-    expect(changeMeta('court_burn').direction).toBe('out');
-    // A withdrawal or dismissal fee goes to the fee pool, not a burn.
-    expect(changeMeta('court_fee_to_fee_pool').direction).toBe('out');
-    expect(changeMeta('court_fee_to_fee_pool').label).toMatch(/fee pool/);
+    expect(changeMeta('fake_burn').direction).toBe('out');
+    expect(changeMeta('flag_deposit_lock').direction).toBe('out');
     expect(changeMeta('rebase').direction).toBe('neutral');
     const unknown = changeMeta('brand_new_type');
     expect(unknown.direction).toBe('neutral');
     expect(unknown.label).toBe('brand_new_type');
   });
 
-  it('labels every change type the node writes (ae-node src/core/types.ts ChangeType)', () => {
+  it('labels every change type the node writes on the add chain (ae-node src/core/types.ts ChangeType, people/ledger.ts)', () => {
     const nodeChangeTypes = [
-      'tx_send', 'tx_receive', 'fee', 'mint', 'rebase', 'burn_expire', 'burn_unverified',
-      'vouch_lock', 'vouch_unlock', 'vouch_burn', 'bounty', 'court_burn',
-      'court_compensation', 'jury_reward', 'fee_distribution',
+      'tx_send', 'tx_receive', 'fee', 'mint', 'rebase', 'burn_expire', 'burn_unverified', 'fee_distribution',
+      'node_bonus', 'drawing_prize', 'drawing_even', 'finder_bounty',
+      'flag_deposit_lock', 'flag_deposit_return', 'flag_deposit_award', 'fake_burn',
     ];
     // An unknown type falls back to showing its raw name as the label.
     const unlabelled = nodeChangeTypes.filter((t) => changeMeta(t).label === t);
     expect(unlabelled).toEqual([]);
-  });
-
-  it('counts court payouts to the miner as income', () => {
-    // The on-chain court pays a juror who matched the final verdict as
-    // jury_reward, and a defendant or other party paid from a stake as
-    // court_compensation (ae-node src/court/stakes.ts creditEarned).
-    expect(isIncome('jury_reward')).toBe(true);
-    expect(isIncome('court_compensation')).toBe(true);
-    expect(changeMeta('jury_reward').direction).toBe('in');
-    expect(changeMeta('court_compensation').direction).toBe('in');
   });
 
   it('signs amounts by direction', () => {

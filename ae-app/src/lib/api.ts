@@ -2,22 +2,11 @@ import type {
   AccountData,
   AccountDetail,
   TransactionData,
-  CourtCaseData,
-  MyCaseData,
-  CaseDetailData,
-  CaseAttachment,
-  CaseOffer,
-  CourtOpReceipt,
-  CourtCaseStatus,
-  CaseArgumentData,
-  JurorData,
   MinerStatus,
   NetworkStatus,
   BlockSummary,
   BlockContents,
   ContactData,
-  VouchData,
-  VouchRequestData,
   ProductData,
   SpaceData,
   SupportiveTagData,
@@ -26,27 +15,15 @@ import type {
   RecurringTransferData,
   StandingOperation,
   StandingOrders,
-  PanelSummary,
-  EvidenceFile,
-  MyEvidence,
-  CallMessage,
   SuccessResponse,
-  ScoreBreakdownData,
   SharePoint,
   BalanceDay,
 } from './types';
-import { computeVoteCommitment, deriveVoteSalt, signCourtOp, type JuryVote, type UnsignedCourtOp } from './court-ops';
 import type { Bounty, CaseStatus, CaseStep, Drawing, Invite, Lead, PeopleAccount, PeopleCase, PeopleOp, PeopleStatus } from './people';
 import { randomNonce, signRequest } from './request-signing';
 import { setChain } from './chain';
 import { deriveAccountId, type ChainDomain, type SeatConsent } from './crypto';
 import type { ComputerStatus } from './computer';
-import {
-  EVIDENCE_FETCH_TIMEOUT_MS,
-  EVIDENCE_MAX_FILE_BYTES,
-  readBodyWithLimit,
-  safeEvidenceHost,
-} from './evidence-host';
 import {
   buildAccountRegistration,
   DEFAULT_REGISTRATION_POW_BITS,
@@ -99,7 +76,7 @@ export class ApiError extends Error {
 
 /**
  * What to show a person when a call fails: the node's own sentence when it
- * sent one ("fewer than 3 miners could sit on a jury..."), not the raw
+ * sent one ("this invite code has already been used"), not the raw
  * technical message the error carries for logs.
  */
 export function errorText(e: unknown, fallback: string): string {
@@ -272,7 +249,7 @@ export interface Signer {
 // to another network, or restarted on a fresh chain with the same name (a new
 // genesis block). Before, only an AUTH_INVALID answer reset the cache, and
 // ops signed over a chain domain never get that answer, so after a fresh
-// genesis every vouch, review, tag and court step was refused until the app
+// genesis every miner sign-up, tag and recurring transfer change was refused until the app
 // restarted. Now the cache is dropped when any /status answer names another
 // network or genesis block, when the node refuses any signature (watchChain),
 // and in any case once it is CHAIN_CACHE_MS old.
@@ -347,8 +324,8 @@ export function resetNetworkId(): void {
 }
 
 // The chain this node is on: its network id and genesis block hash, from GET
-// /status. Every operation that rides a block (vouches, miner sign-up,
-// verification requests, tags) is signed over both (crypto.ts ChainDomain), so
+// /status. Every operation that rides a block (miner sign-up, computer
+// enrollment, tags, standing orders) is signed over both (crypto.ts ChainDomain), so
 // an op signed for one chain is worthless on another. Cached like the id.
 let chainDomainPromise: Promise<ChainDomain> | null = null;
 let chainDomainAt = 0;
@@ -625,80 +602,18 @@ async function registerAccount(args: {
   }
 }
 
-/**
- * A signed GET that returns bytes (an evidence photo or video) instead of
- * JSON. null when the node refuses or cannot be reached; the caller shows a
- * placeholder rather than an error for a preview.
- */
-type CourtOpFields = UnsignedCourtOp extends infer T ? (T extends unknown ? Omit<T, 'accountId' | 'timestamp'> : never) : never;
-
-/** Sign a court operation here and post it to the court route that takes it. */
-export async function sendCourtOp(signer: Signer, path: string, fields: CourtOpFields): Promise<ApiResponse<CourtOpReceipt>> {
-  let binding: ChainDomain;
-  try {
-    binding = await getChainDomain();
-  } catch (err) {
-    return { success: false, data: {} as CourtOpReceipt, error: { code: 'NETWORK_ERROR', message: err instanceof Error ? err.message : 'Could not reach the node' } };
-  }
-  const send = (domain: ChainDomain) =>
-    signedRequest<CourtOpReceipt>('POST', path, signer, {
-      op: signCourtOp({ ...fields, accountId: signer.accountId, timestamp: Math.floor(Date.now() / 1000) } as UnsignedCourtOp, signer.privateKey, domain),
-    });
-  const res = await send(binding);
-  if (res.success || !isSignatureRefused(res.error)) return res;
-  // The refusal dropped the cached chain. If the node is on another chain now
-  // (a fresh genesis), sign once more for that one.
-  let fresh: ChainDomain;
-  try {
-    fresh = await getChainDomain();
-  } catch {
-    return res;
-  }
-  if (fresh.networkId === binding.networkId && fresh.genesisHash === binding.genesisHash) return res;
-  return send(fresh);
-}
-
-export async function signedBlob(path: string, signer: Signer): Promise<Blob | null> {
-  try {
-    const domain = await getChainDomain();
-    const timestamp = Math.floor(Date.now() / 1000);
-    const nonce = randomNonce();
-    const signature = signRequest(
-      { ...domain, method: 'GET', path: signedPathFor(path), accountId: signer.accountId, timestamp, nonce, payload: {} },
-      signer.privateKey,
-    );
-    const res = await fetch(`${API_URL}${path}`, {
-      headers: {
-        'X-AE-Account': signer.accountId,
-        'X-AE-Timestamp': String(timestamp),
-        'X-AE-Nonce': nonce,
-        'X-AE-Signature': signature,
-      },
-    });
-    return res.ok ? await res.blob() : null;
-  } catch {
-    return null;
-  }
-}
-
-
 // ─── Mining (the pages that came from the miner app) ─────────────────────
 //
 // The names the Mining pages use for shapes the wallet already has.
 export type Account = AccountDetail;
-export type CaseHeader = CourtCaseData;
-export type CaseArgument = CaseArgumentData;
-export type JurorRow = JurorData;
-export type MyCase = MyCaseData;
-export type ScoreBreakdown = ScoreBreakdownData;
-export type { CallMessage, MinerStatus, NetworkStatus };
+export type { MinerStatus, NetworkStatus };
 
 /** One row of GET /accounts (the All Accounts page). Balances are base-unit strings. */
 export interface AccountListRow {
   id: string;
   type: string;
   percentHuman: number;
-  /** False once a court verdict closed it. */
+  /** False once the account is closed (a flag found it fake). */
   isActive: boolean;
   createdAt: number;
   earnedBalance: string;
@@ -707,12 +622,10 @@ export interface AccountListRow {
   minerTier: 1 | 2 | null;
   /** Has a computer enrolled to keep the record. */
   hasComputer: boolean;
-  /** A court case is open against it. */
-  onTrial: boolean;
 }
 
-export type AccountListSort = 'joined' | 'human' | 'earned';
-export type AccountListFilter = 'all' | 'verified' | 'partly' | 'unverified' | 'miners' | 'closed';
+export type AccountListSort = 'joined' | 'earned';
+export type AccountListFilter = 'all' | 'miners' | 'closed';
 
 export interface AccountListQuery {
   sort?: AccountListSort;
@@ -749,25 +662,6 @@ export interface InsightAccount {
   isMiner: boolean;
 }
 
-export interface InsightReview {
-  accountId: string;
-  panelId: string;
-  score: number;
-  scoredAt: number;
-}
-
-/** A court case that names the account (flags join this list later). */
-export interface InsightFlag {
-  kind: 'court_case';
-  id: string;
-  caseType: string;
-  role: 'defendant' | 'counterpart';
-  status: string;
-  outcome: string | null;
-  filedAt: number;
-  open: boolean;
-}
-
 export interface AccountInsights {
   account: InsightAccount;
   asOf: InsightAsOf;
@@ -800,43 +694,6 @@ export interface AccountInsights {
   distinctSpaces: number;
   topSpaceShare: number | null;
   cities: number;
-  panels: number;
-  reviewers: InsightReview[];
-  vouchesReceived: number;
-  vouchesGiven: number;
-  flags: InsightFlag[];
-}
-
-export interface InsightOverlap {
-  count: number;
-  overlapRatio: number | null;
-  aCount: number;
-  bCount: number;
-  top: Array<{ accountId: string; a: string; b: string }>;
-}
-
-export interface PairInsights {
-  a: InsightAccount;
-  b: InsightAccount;
-  asOf: InsightAsOf;
-  aToB: { count: number; amount: string };
-  bToA: { count: number; amount: string };
-  shareOfOutflow: { a: number | null; b: number | null };
-  sharedRecipients: InsightOverlap;
-  sharedSenders: InsightOverlap;
-  sharedReviewers: string[];
-  sharedVouchers: string[];
-  vouchEachOther: boolean;
-  sharedEvidenceFile: number;
-  sharedSpaces: number;
-  sameSpaceSameDay: number;
-  createdGapSeconds: number;
-  timedSends: { a: number; b: number };
-  hourOfWeekCorrelation: number | null;
-  nearSimultaneous: number;
-  expectedNearSimultaneous: number;
-  seenApart: number;
-  seenTogether: number;
 }
 
 export interface RingFeeder {
@@ -845,7 +702,6 @@ export interface RingFeeder {
   ageDays: number;
   percentHuman: number;
   recipients: number;
-  reviewers: string[];
   dailySpent: string;
   sentToCollector: string;
   shareToCollector: number;
@@ -858,18 +714,13 @@ export interface RingInsights {
   feeders: RingFeeder[];
   feederCount: number;
   feederShareOfInflow: number | null;
-  feedersShareReviewer: Array<{ accountId: string; feeders: number }>;
   feedersCreatedWithinHours: number | null;
 }
 
 export type LeadSignalName =
   | 'directTransfer'
   | 'sharedRecipients'
-  | 'sharedReviewers'
   | 'createdClose'
-  | 'vouchEachOther'
-  | 'sharedVouchers'
-  | 'sharedEvidenceFile'
   | 'sameSpaceSameDay'
   | 'nearSimultaneous'
   | 'sameWeeklyPattern'
@@ -904,11 +755,6 @@ export interface InsightLeads {
   looked: { candidatePairs: number; popularRecipients: number; truncated: boolean };
 }
 
-export interface EvidenceScore {
-  score: ScoreBreakdown;
-  vouchCount: number;
-}
-
 export interface HealthCheck {
   status: string;
   timestamp: number;
@@ -918,195 +764,13 @@ export interface HealthCheck {
 export interface LedgerEntry {
   id: string;
   account_id: string;
-  change_type: string;   // tx_receive, fee_distribution, bounty, mint, burn_*, vouch_*, etc.
+  change_type: string;   // tx_receive, fee_distribution, node_bonus, mint, burn_*, etc.
   point_type: string;
   amount: string;        // bigint serialized as string (base units)
   balance_before: string;
   balance_after: string;
   reference_id: string;
   timestamp: number;     // unix seconds
-}
-
-// A miner's verification-queue row (one applicant panel assigned to them).
-export interface PanelAssignment {
-  panelId: string;
-  applicantAccountId: string;
-  /**
-   * withdrawn: the applicant took it back. expired: its deadline passed first.
-   * refused: scores came in, but a file in it had already verified another
-   * account, so it closed without changing anyone's percentHuman.
-   */
-  panelStatus: 'pending' | 'in_progress' | 'complete' | 'withdrawn' | 'expired' | 'refused';
-  panelCreatedAt: number;
-  panelCompletedAt: number | null;
-  medianScore: number | null;
-  assignedAt: number;
-  deadline: number;
-  myReviewSubmitted: boolean;
-  missed: boolean;
-}
-
-// Full detail for one verification panel (evidence + prior reviews + live score).
-export interface PanelDetail {
-  panel: {
-    id: string;
-    accountId: string;
-    status: string;
-    createdAt: number;
-    completedAt: number | null;
-    medianScore: number | null;
-    /** Scores after this (unix seconds) do not count. Older nodes omit it. */
-    deadline?: number | null;
-    /** sha256 of each photo or video the applicant committed to, on chain. */
-    evidenceHashes?: string[];
-    /** The node holding those files, where they are fetched from. */
-    evidenceHost?: string | null;
-  };
-  evidence: Array<{ id: string; evidenceTypeId: string; evidenceHash: string; submittedAt: number }>;
-  reviews: Array<{ id: string; minerId: string; score: number; submittedAt: number }>;
-  assignedMiners: Array<{ miner_id: string; completed: number; missed: number }>;
-  liveScore: { totalScore: number; breakdown: { tierA: number; tierB: number; tierC: number } };
-}
-
-// A seat this miner holds on an open case (jury-duty queue row).
-export interface JuryAssignment {
-  caseId: string;
-  round: number;
-  seat: number;
-  stake: string;
-  status: CourtCaseStatus;
-  caseType: 'not_human' | 'duplicate_account';
-  defendantId: string;
-  commitDeadline: number | null;
-  revealDeadline: number | null;
-  committed: boolean;
-  revealed: boolean;
-}
-
-
-// The juror's sealed vote. Each answers like any court operation: success
-// false when the node refuses (Mining pages pass the answer through orThrow).
-
-/** Seal a vote: the commitment hides it until reveal; the salt comes from this miner's key, so nothing needs storing. */
-export async function sealVote(signer: Signer, caseId: string, round: number, vote: JuryVote): Promise<ApiResponse<CourtOpReceipt>> {
-  const binding = await getChainDomain();
-  const salt = deriveVoteSalt(signer.privateKey, binding, caseId, round);
-  const commitment = computeVoteCommitment(binding, caseId, round, signer.accountId, vote, salt);
-  return sendCourtOp(signer, `/court/cases/${caseId}/vote-commit`, { type: 'court_vote_commit', caseId, round, commitment });
-}
-
-/** Reveal a sealed vote. The node checks it matches the seal. */
-export async function revealVote(signer: Signer, caseId: string, round: number, vote: JuryVote): Promise<ApiResponse<CourtOpReceipt>> {
-  const binding = await getChainDomain();
-  const salt = deriveVoteSalt(signer.privateKey, binding, caseId, round);
-  return sendCourtOp(signer, `/court/cases/${caseId}/vote-reveal`, { type: 'court_vote_reveal', caseId, round, vote, salt });
-}
-
-
-export type EvidenceFetchResult =
-  | { ok: true; bytes: ArrayBuffer; mimeType: string }
-  | { ok: false; reason: 'unreachable' | 'closed' | 'forbidden' | 'missing' | 'too_large' | 'error'; message: string };
-
-/**
- * Fetch one evidence file of a panel from the node holding it, which is
- * usually NOT this miner's own node: the applicant's node, named on chain in
- * the panel's evidenceHost. The request is signed as this miner (same network
- * id, path from /api/v1), so that node can check on chain that the signer is
- * an active miner and the panel is still open. The caller checks the bytes'
- * sha256 against the on-chain commitment; this function only fetches.
- */
-export async function fetchEvidenceFile(
-  host: string,
-  panelId: string,
-  hash: string,
-  signer: Signer,
-  opts: { maxBytes?: number; timeoutMs?: number } = {},
-): Promise<EvidenceFetchResult> {
-  const hostUrl = safeEvidenceHost(host);
-  if (!hostUrl) {
-    return {
-      ok: false,
-      reason: 'error',
-      message: 'The address given for these files is not a plain web address, so this app will not open it.',
-    };
-  }
-  const base = hostUrl.href.replace(/\/+$/, '');
-  const maxBytes = opts.maxBytes ?? EVIDENCE_MAX_FILE_BYTES;
-  let domain: ChainDomain;
-  try {
-    domain = await getChainDomain();
-  } catch {
-    return { ok: false, reason: 'error', message: 'Could not reach your own node to sign the request.' };
-  }
-  const path = `/evidence/panels/${encodeURIComponent(panelId)}/files/${encodeURIComponent(hash)}`;
-  const timestamp = Math.floor(Date.now() / 1000);
-  const nonce = randomNonce();
-  const signature = signRequest(
-    { ...domain, method: 'GET', path: signedPathFor(path), accountId: signer.accountId, timestamp, nonce, payload: {} },
-    signer.privateKey,
-  );
-  // A slow or endless answer must not hang the review: give up after a while.
-  const stop = new AbortController();
-  const timer = setTimeout(() => stop.abort(), opts.timeoutMs ?? EVIDENCE_FETCH_TIMEOUT_MS);
-  try {
-    let res: Response;
-    try {
-      res = await fetch(`${base}/api/v1${path}`, {
-        credentials: 'omit',
-        signal: stop.signal,
-        headers: {
-          'X-AE-Account': signer.accountId,
-          'X-AE-Timestamp': String(timestamp),
-          'X-AE-Nonce': nonce,
-          'X-AE-Signature': signature,
-        },
-      });
-    } catch {
-      return {
-        ok: false,
-        reason: 'unreachable',
-        message: stop.signal.aborted
-          ? 'The computer holding these files took too long to answer.'
-          : 'Could not reach the computer holding these files.',
-      };
-    }
-    if (res.ok) {
-      let bytes: ArrayBuffer | null;
-      try {
-        bytes = await readBodyWithLimit(res, maxBytes);
-      } catch {
-        return {
-          ok: false,
-          reason: 'unreachable',
-          message: stop.signal.aborted
-            ? 'The file took too long to arrive, so it was not loaded.'
-            : 'The file stopped arriving part way through.',
-        };
-      }
-      if (!bytes) {
-        return {
-          ok: false,
-          reason: 'too_large',
-          message: 'This file is bigger than the 5 MB any real evidence file can be, so it was not loaded.',
-        };
-      }
-      return { ok: true, bytes, mimeType: res.headers.get('content-type') ?? '' };
-    }
-    return await describeEvidenceFailure(res);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function describeEvidenceFailure(res: Response): Promise<EvidenceFetchResult> {
-  let message = `The computer holding these files answered ${res.status}.`;
-  try {
-    const body = (await res.json()) as { error?: { message?: string } };
-    if (body.error?.message) message = body.error.message;
-  } catch { /* not JSON */ }
-  const reason =
-    res.status === 410 ? 'closed' : res.status === 401 || res.status === 403 ? 'forbidden' : res.status === 404 ? 'missing' : 'error';
-  return { ok: false, reason, message };
 }
 
 export const api = {
@@ -1205,140 +869,6 @@ export const api = {
 
   getMinerStatus: (accountId: string) =>
     request<MinerStatus>('GET', `/miners/status/${accountId}`),
-
-  // Only the account being verified can submit its own evidence.
-  submitEvidence: (signer: Signer, payload: { evidenceTypeId: string; evidenceHash: string }) =>
-    signedRequest<{ evidence: unknown; score: ScoreBreakdownData }>('POST', '/miners/evidence', signer, payload),
-
-  getEvidenceScore: (accountId: string) =>
-    request<{ score: ScoreBreakdownData; vouchCount: number }>('GET', `/miners/evidence/score/${accountId}`),
-
-  // Vouches (WP v2: percentage-based). The payload carries a signed
-  // vouch_create chain operation; the backend computes the locked amount from
-  // the voucher's total holdings when the block commits.
-  createVouch: (signer: Signer, payload: { op: unknown }) =>
-    signedRequest<{ vouch: VouchData }>('POST', '/miners/vouches', signer, payload),
-
-  getVouches: (accountId: string) =>
-    request<{ received: VouchData[]; given: VouchData[] }>('GET', `/miners/vouches/${accountId}`),
-
-  // Withdraw a vouch you gave (WP §7.2: vouchers may withdraw at any time).
-  // Returns your locked stake AND immediately drops the vouched account's
-  // percentHuman by this vouch's weight, so the UI must state that cost before
-  // calling it. Auth-gated server-side to the voucher. The payload carries a
-  // signed vouch_withdraw chain operation (crypto.ts signVouchWithdraw); the
-  // route refuses anything else with 400 INVALID_OP. Like a vouch, the
-  // withdrawal is queued and applies when the next block commits.
-  withdrawVouch: (vouchId: string, signer: Signer, payload: { op: unknown }) =>
-    signedRequest<{
-      status: string;
-      withdrawn: string;
-      vouchedId: string;
-      returnedStake: string;
-      percentHumanReduction: number;
-    }>('POST', `/miners/vouches/${vouchId}/withdraw`, signer, payload),
-
-  // Vouch Requests
-  // The requestor (signed account) is the fromId.
-  createVouchRequest: (signer: Signer, payload: { toId: string; message: string }) =>
-    signedRequest<{ id: string; fromId: string; toId: string; status: string }>('POST', '/miners/vouch-requests', signer, payload),
-
-  // Private: the messages are between two people, so this is a signed GET.
-  getVouchRequests: (signer: Signer) =>
-    signedRequest<{ incoming: VouchRequestData[]; outgoing: VouchRequestData[] }>('GET', `/miners/vouch-requests/${signer.accountId}`, signer),
-
-  // Only the request's recipient (toId) can respond.
-  updateVouchRequest: (id: string, signer: Signer, payload: { status: 'accepted' | 'declined' }) =>
-    signedRequest<SuccessResponse>('PUT', `/miners/vouch-requests/${id}`, signer, payload),
-
-  // Verification panels (the real proof-of-human flow)
-  // Participant requests a panel for their own account (signed panel_create op).
-  // Chain-ordered: returns { status: 'pending', panelId } and the panel appears
-  // once the block commits.
-  requestPanel: (signer: Signer, payload: { op: unknown }) =>
-    signedRequest<{ status: string; panelId: string }>('POST', '/verification/panels', signer, payload),
-
-  // The applicant takes back their own open review (signed panel_withdraw op).
-  // The node deletes the review's photos and video once the withdrawal is
-  // recorded in a block; filesToDelete says how many it holds for it.
-  withdrawPanel: (panelId: string, signer: Signer, payload: { op: unknown }) =>
-    signedRequest<{ status: string; panelId: string; filesToDelete: number }>(
-      'POST',
-      `/verification/panels/${panelId}/withdraw`,
-      signer,
-      payload,
-    ),
-
-  // Verification photos and video. They are kept on this node, never on the
-  // public record; only each file's sha256 goes on chain with a review request.
-  // data is the file as base64.
-  uploadEvidence: (signer: Signer, payload: { mimeType: string; data: string }) =>
-    signedRequest<{ file: EvidenceFile; host: string }>('POST', '/evidence/uploads', signer, payload),
-
-  // Signed read: this account's files on the node, where they would be served
-  // from, and the size and type limits.
-  getMyEvidence: (signer: Signer) =>
-    signedRequest<MyEvidence>('GET', '/evidence/uploads/mine', signer),
-
-  // Remove a file that is not yet part of a review.
-  deleteEvidence: (hash: string, signer: Signer) =>
-    signedRequest<{ deleted: string }>('DELETE', `/evidence/uploads/${hash}`, signer, {}),
-
-  // The bytes of one of this account's own files, for a preview.
-  getMyEvidenceFile: (hash: string, signer: Signer) => signedBlob(`/evidence/uploads/mine/${hash}`, signer),
-
-  // Signed read: notes miners sent this account about a live call (usually a
-  // meeting link). Only the two people on the call see the link.
-  getMyCallMessages: (signer: Signer) =>
-    signedRequest<{ messages: CallMessage[] }>('POST', '/verification/call-messages/mine', signer, {}),
-
-  // Submit verification evidence on the participant's own account (signed).
-  submitVerificationEvidence: (signer: Signer, payload: { evidenceTypeId: string; evidenceHash: string }) =>
-    signedRequest<{ evidence: unknown }>('POST', '/verification/evidence', signer, payload),
-
-  // Public: full panel detail (evidence, prior reviews, assigned miners, live
-  // score). Mining, Reviews reads it.
-  getPanel: (panelId: string) =>
-    request<PanelDetail>('GET', `/verification/panels/${panelId}`),
-
-  // Public: list all panels filed for an account (history).
-  getAccountPanels: (accountId: string) =>
-    request<{ panels: PanelSummary[] }>('GET', `/verification/accounts/${accountId}/panels`),
-
-  // Court. Reads come from the chain tables. Every write is a court
-  // operation signed on this device (lib/court-ops.ts); the node checks,
-  // queues and gossips it, and it takes effect when a block carries it, so a
-  // write answers "pending" and the case updates a few seconds later.
-  // Every case on the network, a page at a time (courts are public).
-  listCases: (query: CaseListQuery = {}) => listCases(query),
-
-  getCase: (caseId: string) =>
-    request<CaseDetailData>('GET', `/court/cases/${caseId}`),
-
-  // The network's settings (court windows, stakes and shares among them).
-  getParams: () =>
-    request<{ params: Array<{ key: string; value: unknown }> }>('GET', '/governance/params'),
-
-  getMyCases: (accountId: string) =>
-    request<MyCaseData[]>('GET', `/court/my-cases/${accountId}`),
-
-  // Add to a case (challenger or defendant).
-  submitCaseArgument: (caseId: string, signer: Signer, post: { text: string; attachments: CaseAttachment[]; offers: CaseOffer[] }) =>
-    sendCourtOp(signer, `/court/cases/${caseId}/arguments`, { type: 'court_argue', caseId, ...post }),
-
-  // The challenger may withdraw during arbitration (the minimum stake goes to
-  // the network's fee pool, the rest comes back).
-  withdrawCase: (caseId: string, signer: Signer) =>
-    sendCourtOp(signer, `/court/cases/${caseId}/withdraw`, { type: 'court_withdraw', caseId }),
-
-  // The defendant may skip the rest of arbitration and go straight to a jury.
-  demandTrial: (caseId: string, signer: Signer) =>
-    sendCourtOp(signer, `/court/cases/${caseId}/demand-trial`, { type: 'court_demand_trial', caseId }),
-
-  // Only the side that lost may appeal, once, before the appeal deadline. The
-  // defendant appeals free (stakePercent 0); a challenger stakes again.
-  appealCase: (caseId: string, signer: Signer, stakePercent = 0) =>
-    sendCourtOp(signer, `/court/cases/${caseId}/appeal`, { type: 'court_appeal', caseId, stakePercent }),
 
   // The add chain (lib/people.ts, docs/add-chain-plan.md). Reads are public,
   // like the chain. A write is an operation signed on this device; the node
@@ -1489,8 +1019,6 @@ export const api = {
   // Life-fingerprint reports (public reads, ae-node/src/insights/).
   getAccountInsights: (id: string, days: InsightDays = 90) =>
     request<AccountInsights>('GET', `/insights/accounts/${id}?days=${days}`),
-  getPairInsights: (a: string, b: string, days: InsightDays = 90) =>
-    request<PairInsights>('GET', `/insights/pairs/${a}/${b}?days=${days}`),
   getRingInsights: (id: string, days: InsightDays = 90) =>
     request<RingInsights>('GET', `/insights/rings/${id}?days=${days}`),
   getLeads: (days: InsightDays = 90) =>
@@ -1510,33 +1038,6 @@ export const api = {
   // Signed by the account and by the computer itself, so it needs no request signature.
   enrollComputer: (change: object) =>
     request<{ status: string }>('POST', '/validators/enroll', { change }),
-
-  // Verification panels, miner side. The assignment record is on chain, so it
-  // is public; only scoring is signed.
-  getAssignedPanels: (minerAccountId: string) =>
-    request<{ minerRegistered: boolean; assignments: PanelAssignment[] }>('GET', `/verification/miners/${minerAccountId}/assignments`),
-
-  // Submit my %Human score for an open panel (signed panel_score op). Chain-
-  // ordered: returns { status: 'pending', reviewId }; the review applies and the
-  // median/percentHuman are written when the block commits.
-  submitPanelScore: (panelId: string, signer: Signer, payload: { op: unknown }) =>
-    signedRequest<{ status: string; reviewId: string }>('POST', `/verification/panels/${panelId}/score`, signer, payload),
-
-  // Live call. The platform only introduces the two people: the miner sets up
-  // the call on their own tool and sends the applicant the link here.
-  sendCallMessage: (panelId: string, signer: Signer, payload: { text: string }) =>
-    signedRequest<{ message: CallMessage }>('POST', `/verification/panels/${panelId}/call-messages`, signer, payload),
-
-  // File a challenge (active miners only; before the switch to flags). The
-  // case id comes from the signature.
-  fileChallenge: (
-    signer: Signer,
-    f: { defendantId: string; caseType: 'not_human' | 'duplicate_account'; counterpartId: string; stakePercent: number; text: string; attachments: CaseAttachment[] },
-  ) => sendCourtOp(signer, '/court/challenges', { type: 'court_file', ...f }),
-
-  // Seats this miner holds on open cases.
-  getJuryDuty: (accountId: string) =>
-    request<JuryAssignment[]>('GET', `/court/jury-duty/${accountId}`),
 };
 
 /**
@@ -1553,51 +1054,3 @@ export const strictApi: typeof api = Object.fromEntries(
       ),
   ]),
 ) as typeof api;
-
-// ─── All court cases ─────────────────────────────────────────────────────
-
-/** Which cases the All cases list shows. Open includes a case waiting on an appeal. */
-export type CaseListStatus = 'all' | 'open' | 'closed';
-
-export interface CaseListQuery {
-  status?: CaseListStatus;
-  page?: number;
-  limit?: number;
-}
-
-/** GET /court/cases meta: the total for this status, the page, and the count of each status. */
-export interface CaseListMeta {
-  total: number;
-  page: number;
-  limit: number;
-  counts: Record<CaseListStatus, number>;
-}
-
-export type CaseList = Omit<ApiResponse<CourtCaseData[]>, 'meta'> & { meta: CaseListMeta };
-
-const OPEN_STATUSES: ReadonlySet<string> = new Set(['arbitration', 'jury_pending', 'voting', 'revealing', 'verdict_pending']);
-
-/**
- * GET /court/cases. A node from before the filters (this computer between
- * `git pull` and its restart) ignores the query and sends the newest 200 with
- * no counts, so the filtering and counting happen here for it.
- */
-async function listCases(query: CaseListQuery): Promise<CaseList> {
-  const params = new URLSearchParams();
-  if (query.status && query.status !== 'all') params.set('status', query.status);
-  if (query.page) params.set('page', String(query.page));
-  if (query.limit) params.set('limit', String(query.limit));
-  const qs = params.toString();
-  const res = (await request<CourtCaseData[]>('GET', `/court/cases${qs ? `?${qs}` : ''}`)) as Omit<ApiResponse<CourtCaseData[]>, 'meta'> & {
-    meta?: Partial<CaseListMeta>;
-  };
-  if (res.meta?.counts) return res as CaseList;
-  // A failure goes back as it came (strictApi turns it into an ApiError).
-  if (!res.success) return res as CaseList;
-  const all = Array.isArray(res.data) ? res.data : [];
-  const isOpen = (c: CourtCaseData) => OPEN_STATUSES.has(c.status);
-  const counts = { all: all.length, open: all.filter(isOpen).length, closed: all.filter((c) => !isOpen(c)).length };
-  const status = query.status ?? 'all';
-  const data = status === 'all' ? all : all.filter((c) => (status === 'open' ? isOpen(c) : !isOpen(c)));
-  return { ...res, data, meta: { total: data.length, page: 1, limit: Math.max(data.length, 1), counts } };
-}

@@ -4,7 +4,6 @@ import { getAccount, getTotalEarnedPool, listAccounts } from '../../core/account
 import { getMinerByAccount } from '../../mining/registration.js';
 import { SqliteValidatorSet } from '../../core/consensus/SqliteValidatorSet.js';
 import type { AccountListFilter, AccountListSort } from '../../core/stores/IAccountStore.js';
-import { isFrozen } from '../../court/freeze.js';
 import { deriveAccountId } from '../../core/crypto.js';
 import {
   isAccountRegistrationPending,
@@ -257,7 +256,6 @@ export function accountRoutes(db: DatabaseSync, accountBroadcaster?: AccountBroa
               isMiner: miner?.isActive === true,
               minerTier: miner?.isActive ? miner.tier : null,
               hasComputer: computers.findByAccountId(a.id)?.isActive === true,
-              onTrial: isFrozen(db, a.id),
             };
           }),
           total,
@@ -460,8 +458,6 @@ function serializeAccount(db: DatabaseSync, acct: NonNullable<ReturnType<typeof 
     percentHuman: acct.percentHuman,
     joinedDay: acct.joinedDay,
     isActive: acct.isActive,
-    // Frozen by an open court case against it (court/freeze.ts).
-    isEscrowed: isFrozen(db, acct.id),
     protectionWindowEnd: acct.protectionWindowEnd,
     createdAt: acct.createdAt,
   };

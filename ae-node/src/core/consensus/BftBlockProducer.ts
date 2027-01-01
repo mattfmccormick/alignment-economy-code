@@ -59,24 +59,16 @@ import {
   type AccountRegistration,
 } from '../account-registration.js';
 import {
-  computeVouchOperationsHash,
-  type VouchOperation,
-} from '../../verification/vouch-operation.js';
-import {
   computeMinerOperationsHash,
   type MinerOperation,
 } from '../../mining/miner-operation.js';
-import {
-  computePanelOperationsHash,
-  type PanelOperation,
-} from '../../verification/panel-operation.js';
 import {
   computeTaggingOperationsHash,
   type TaggingOperation,
 } from '../../tagging/tagging-operation.js';
 import { computeEvidenceListHash, type EquivocationEvidence } from './equivocation-evidence.js';
 import { computeParamChangesHash, type ParamChange } from './param-change.js';
-import { computeCourtOperationsHash, type CourtOperation } from '../../court/court-operation.js';
+import type { CourtOperation, PanelOperation, VouchOperation } from './closed-lanes.js';
 import { computeStandingOperationsHash, type StandingOperation } from '../standing-order.js';
 import { computeHumanOperationsHash, type HumanOperation } from '../../human/operations.js';
 
@@ -369,34 +361,14 @@ export interface BftBlockProducerConfig {
    * that never queued the entries, so implementations must be idempotent.
    */
   onAccountRegistrationsApplied?: (regs: AccountRegistration[]) => void;
-  /**
-   * Pull signed vouch operations to include in the next block this node
-   * proposes. Same contract as the queues above: only the proposer's own queue
-   * feeds a block; receivers apply whatever arrives in the payload.
-   */
-  pendingVouchOperations?: () => VouchOperation[];
-  onVouchOperationsApplied?: (ops: VouchOperation[]) => void;
   /** Pull signed miner operations to include in the next block this node proposes. */
   pendingMinerOperations?: () => MinerOperation[];
   /** Fired after a block's miner operations applied locally; must be idempotent. */
   onMinerOperationsApplied?: (ops: MinerOperation[]) => void;
-  /** Pull signed panel operations for the next block this node proposes, checked at the block's timestamp. */
-  pendingPanelOperations?: (blockTimestampSec: number) => PanelOperation[];
-  /** Fired after a block's panel operations applied locally; must be idempotent. */
-  onPanelOperationsApplied?: (ops: PanelOperation[]) => void;
   /** Pull signed tagging operations to include in the next block this node proposes. */
   pendingTaggingOperations?: () => TaggingOperation[];
   /** Fired after a block's tagging operations applied locally; must be idempotent. */
   onTaggingOperationsApplied?: (ops: TaggingOperation[]) => void;
-  /**
-   * Pull signed court operations for the next block this node proposes, each
-   * checked against chain state at the block's timestamp. Drained before
-   * transactions are chosen: a block that files against an account leaves out
-   * that account's earned payments (the same-block freeze rule).
-   */
-  pendingCourtOperations?: (blockTimestampSec: number) => CourtOperation[];
-  /** Fired after a block's court operations applied locally; must be idempotent. */
-  onCourtOperationsApplied?: (ops: CourtOperation[]) => void;
   /** Standing order operations to carry in a block at this time (core/standing-order.ts). */
   pendingStandingOperations?: (blockTimestampSec: number) => StandingOperation[];
   /** Proof-of-human operations to carry in the block at this time and height (human/queue.ts). */
@@ -598,16 +570,10 @@ export class BftBlockProducer {
   private readonly onValidatorChangesApplied:
     | ((changes: ValidatorChange[]) => void)
     | undefined;
-  private readonly pendingVouchOperations: (() => VouchOperation[]) | undefined;
-  private readonly onVouchOperationsApplied: ((ops: VouchOperation[]) => void) | undefined;
   private readonly pendingMinerOperations: (() => MinerOperation[]) | undefined;
   private readonly onMinerOperationsApplied: ((ops: MinerOperation[]) => void) | undefined;
-  private readonly pendingPanelOperations: ((blockTimestampSec: number) => PanelOperation[]) | undefined;
-  private readonly onPanelOperationsApplied: ((ops: PanelOperation[]) => void) | undefined;
   private readonly pendingTaggingOperations: (() => TaggingOperation[]) | undefined;
   private readonly onTaggingOperationsApplied: ((ops: TaggingOperation[]) => void) | undefined;
-  private readonly pendingCourtOperations: ((blockTimestampSec: number) => CourtOperation[]) | undefined;
-  private readonly onCourtOperationsApplied: ((ops: CourtOperation[]) => void) | undefined;
   private readonly pendingStandingOperations: ((blockTimestampSec: number) => StandingOperation[]) | undefined;
   private readonly pendingHumanOperations: ((blockTimestampSec: number, height: number) => HumanOperation[]) | undefined;
   private readonly rulesUpgradeToPropose: (() => string | null) | undefined;
@@ -644,16 +610,10 @@ export class BftBlockProducer {
     this.onValidatorChangesApplied = config.onValidatorChangesApplied;
     this.pendingAccountRegistrations = config.pendingAccountRegistrations;
     this.onAccountRegistrationsApplied = config.onAccountRegistrationsApplied;
-    this.pendingVouchOperations = config.pendingVouchOperations;
-    this.onVouchOperationsApplied = config.onVouchOperationsApplied;
     this.pendingMinerOperations = config.pendingMinerOperations;
     this.onMinerOperationsApplied = config.onMinerOperationsApplied;
-    this.pendingPanelOperations = config.pendingPanelOperations;
-    this.onPanelOperationsApplied = config.onPanelOperationsApplied;
     this.pendingTaggingOperations = config.pendingTaggingOperations;
     this.onTaggingOperationsApplied = config.onTaggingOperationsApplied;
-    this.pendingCourtOperations = config.pendingCourtOperations;
-    this.onCourtOperationsApplied = config.onCourtOperationsApplied;
     this.pendingStandingOperations = config.pendingStandingOperations;
     this.pendingHumanOperations = config.pendingHumanOperations;
     this.rulesUpgradeToPropose = config.rulesUpgradeToPropose;
@@ -1724,26 +1684,19 @@ export class BftBlockProducer {
     // Every lane takes what fits of its queue, in this order, and the rest
     // waits for a later block (core/block-size.ts): validators vote NIL on a
     // block over MAX_BLOCK_BYTES, which could not cross the network in one
-    // message. The court lane and the payments each leave room for the
-    // lanes after them.
+    // message. The payments leave room for the lanes after them.
     //
     // Each failed round halves the room, down to 1/32: the round may have
     // failed because the block could not cross somebody's slow connection in
     // the time a round gives it, and a full one would fail again every time.
     const room = this.blockBuildBudgetBytes >> Math.min(round, MAX_BLOCK_HALVINGS);
     const budget = new BlockByteBudget(room - BLOCK_HEADER_ALLOWANCE_BYTES);
-    const courtOperations: CourtOperation[] = budget.fit(
-      this.pendingCourtOperations ? this.pendingCourtOperations(timestamp) : [],
-      { reserve: Math.floor(room / 2) },
-    );
-    const courtDefendants = new Set(courtOperations.flatMap((op) => (op.type === 'court_file' ? [op.defendantId] : [])));
     const applicableTxs = selectApplicableTransactions(
       this.db,
       transactionStore(this.db)
         .findUnblockedTransactions()
         .map(txRowToWire)
-        .filter((t) => isTxTimestampValidForBlock(t.timestamp, timestamp))
-        .filter((t) => !(t.pointType === 'earned' && courtDefendants.has(t.from))),
+        .filter((t) => isTxTimestampValidForBlock(t.timestamp, timestamp)),
       height,
     );
     const txs = budget.fit(applicableTxs, {
@@ -1795,26 +1748,17 @@ export class BftBlockProducer {
         ? computeAccountRegistrationsHash(accountRegistrations)
         : null;
 
-    // Signed vouch operations queued since our last proposal. Same queue shape
-    // and hash-folding as the two above; null hash for the empty case keeps the
-    // legacy block hash.
-    const vouchOperations: VouchOperation[] = budget.fit(
-      this.pendingVouchOperations ? this.pendingVouchOperations() : [],
-    );
-    const vouchOperationsHash =
-      vouchOperations.length > 0 ? computeVouchOperationsHash(vouchOperations) : null;
+    // The closed lanes (closed-lanes.ts: vouches, panels, the court) are never
+    // filled: a null hash is what an empty lane always hashed as.
+    const vouchOperationsHash = null;
+    const panelOperationsHash = null;
+    const courtOperationsHash = null;
 
     const minerOperations: MinerOperation[] = budget.fit(
       this.pendingMinerOperations ? this.pendingMinerOperations() : [],
     );
     const minerOperationsHash =
       minerOperations.length > 0 ? computeMinerOperationsHash(minerOperations) : null;
-
-    const panelOperations: PanelOperation[] = budget.fit(
-      this.pendingPanelOperations ? this.pendingPanelOperations(timestamp) : [],
-    );
-    const panelOperationsHash =
-      panelOperations.length > 0 ? computePanelOperationsHash(panelOperations) : null;
 
     const taggingOperations: TaggingOperation[] = budget.fit(
       this.pendingTaggingOperations ? this.pendingTaggingOperations() : [],
@@ -1835,7 +1779,6 @@ export class BftBlockProducer {
     const evidenceListHash = evidence.length > 0 ? computeEvidenceListHash(evidence) : null;
     const paramChanges: ParamChange[] = budget.fit(this.pendingParamChanges ? this.pendingParamChanges() : []);
     const paramChangesHash = paramChanges.length > 0 ? computeParamChangesHash(paramChanges) : null;
-    const courtOperationsHash = courtOperations.length > 0 ? computeCourtOperationsHash(courtOperations) : null;
 
     // State as of the END of the parent block (its day cycle included), i.e.
     // before this block applies. The parent's state rather than this block's:
@@ -1904,13 +1847,10 @@ export class BftBlockProducer {
       parentStateTables,
       ...(accountRegistrations.length > 0 ? { accountRegistrations } : {}),
       ...(validatorChanges.length > 0 ? { validatorChanges } : {}),
-      ...(vouchOperations.length > 0 ? { vouchOperations } : {}),
       ...(minerOperations.length > 0 ? { minerOperations } : {}),
-      ...(panelOperations.length > 0 ? { panelOperations } : {}),
       ...(taggingOperations.length > 0 ? { taggingOperations } : {}),
       ...(evidence.length > 0 ? { evidence } : {}),
       ...(paramChanges.length > 0 ? { paramChanges } : {}),
-      ...(courtOperations.length > 0 ? { courtOperations } : {}),
       ...(standingOperations.length > 0 ? { standingOperations } : {}),
       ...(rulesUpgrade ? { rulesUpgrade } : {}),
       ...(humanOperations.length > 0 ? { humanOperations } : {}),
@@ -2323,16 +2263,6 @@ export class BftBlockProducer {
       }
     }
 
-    // Drain the proposer's vouch-operation queue now they are on-chain. Queue
-    // bookkeeping only; a failure here must not disturb consensus.
-    if (vouchOperations.length > 0 && this.onVouchOperationsApplied) {
-      try {
-        this.onVouchOperationsApplied(vouchOperations);
-      } catch (err) {
-        void err;
-      }
-    }
-
     if (minerOperations.length > 0 && this.onMinerOperationsApplied) {
       try {
         this.onMinerOperationsApplied(minerOperations);
@@ -2341,24 +2271,9 @@ export class BftBlockProducer {
       }
     }
 
-    if (panelOperations.length > 0 && this.onPanelOperationsApplied) {
-      try {
-        this.onPanelOperationsApplied(panelOperations);
-      } catch (err) {
-        void err;
-      }
-    }
-
     if (taggingOperations.length > 0 && this.onTaggingOperationsApplied) {
       try {
         this.onTaggingOperationsApplied(taggingOperations);
-      } catch (err) {
-        void err;
-      }
-    }
-    if (courtOperations.length > 0 && this.onCourtOperationsApplied) {
-      try {
-        this.onCourtOperationsApplied(courtOperations);
       } catch (err) {
         void err;
       }

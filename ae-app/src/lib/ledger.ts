@@ -16,17 +16,9 @@ export interface ChangeMeta {
 const CHANGE_META: Record<string, ChangeMeta> = {
   tx_receive: { label: 'Payment received', direction: 'in', color: 'text-teal' },
   fee_distribution: { label: 'Fee pool / mining reward', direction: 'in', color: 'text-gold' },
-  bounty: { label: 'Court bounty', direction: 'in', color: 'text-gold' },
-  jury_reward: { label: 'Jury reward', direction: 'in', color: 'text-gold' },
-  court_compensation: { label: 'Court compensation', direction: 'in', color: 'text-gold' },
-  vouch_unlock: { label: 'Vouch stake returned', direction: 'in', color: 'text-teal' },
   mint: { label: 'Daily allocation', direction: 'in', color: 'text-muted' },
   tx_send: { label: 'Payment sent', direction: 'out', color: 'text-muted' },
   fee: { label: 'Transaction fee', direction: 'out', color: 'text-muted' },
-  vouch_lock: { label: 'Vouch stake locked', direction: 'out', color: 'text-muted' },
-  vouch_burn: { label: 'Vouch stake slashed', direction: 'out', color: 'text-red' },
-  court_burn: { label: 'Court penalty', direction: 'out', color: 'text-red' },
-  court_fee_to_fee_pool: { label: 'Court fee (sent to the fee pool)', direction: 'out', color: 'text-muted' },
   burn_unverified: { label: 'Burned (unverified spend)', direction: 'out', color: 'text-red' },
   burn_expire: { label: 'Expired (unspent daily)', direction: 'out', color: 'text-muted' },
   rebase: { label: 'Rebase adjustment', direction: 'neutral', color: 'text-muted' },
@@ -53,13 +45,13 @@ export function amountSign(direction: ChangeMeta['direction']): string {
 }
 
 // Earned income the miner actually accrues: direct payments, the node bonus,
-// the daily drawing, finder's bounties and a flag deposit paid for the trouble
-// (and, from older networks, court and fee-pool pay). The daily mint and a
+// the daily drawing, finder's bounties, a flag deposit paid for the trouble
+// and fee-pool pay. The daily mint and a
 // returned deposit are balance increases but not "income" in the earnings
 // sense, so they stay out of the Income view and live only in the full log.
 export const INCOME_TYPES = [
   'tx_receive', 'node_bonus', 'drawing_prize', 'drawing_even', 'finder_bounty', 'flag_deposit_award',
-  'bounty', 'jury_reward', 'court_compensation', 'fee_distribution',
+  'fee_distribution',
 ] as const;
 
 export function isIncome(changeType: string): boolean {

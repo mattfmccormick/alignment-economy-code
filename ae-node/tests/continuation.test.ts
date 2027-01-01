@@ -35,7 +35,7 @@ import {
   type ContinuationGenesisSpec,
 } from '../src/node/continuation.js';
 import type { CommitCertificate } from '../src/core/consensus/commit-certificate.js';
-import { signVouchCreate } from '../src/verification/vouch-operation.js';
+import { signVouchCreate } from '../src/core/consensus/closed-lanes.js';
 import { signMinerRegister } from '../src/mining/miner-operation.js';
 import { SqliteValidatorSet } from '../src/core/consensus/SqliteValidatorSet.js';
 import { Ed25519VrfProvider } from '../src/core/consensus/Ed25519VrfProvider.js';

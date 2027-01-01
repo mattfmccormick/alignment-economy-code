@@ -7,9 +7,11 @@
 // future refactor that drops auth on any of them fails loudly:
 //
 //   - POST /miners/register   : identity (becomes a verifier)
-//   - POST /miners/evidence    : sybil-bypass vector (fake identity evidence)
 //   - POST /tags/ambient       : redirects the victim's daily ambient flow
 //   - POST /recurring          : schedules transfers out of an account
+//
+// (POST /miners/evidence was here too; identity evidence went with proof of
+// human, and the route is gone.)
 //
 // For each: unsigned body -> 401, forged signature -> 401 AUTH_INVALID,
 // and a body identity field that disagrees with the signed caller -> 403.
@@ -82,7 +84,6 @@ function makeAccount(db: DatabaseSync, percentHuman = 100): { accountId: string;
 // identity field carried in the payload, and the mismatch error code.
 const ROUTES = [
   { name: 'POST /miners/register', path: '/api/v1/miners/register', payload: {}, idField: 'accountId', mismatchCode: 'ACCOUNT_MISMATCH' },
-  { name: 'POST /miners/evidence', path: '/api/v1/miners/evidence', payload: { evidenceTypeId: 'gov_id', evidenceHash: 'abc123' }, idField: 'accountId', mismatchCode: 'ACCOUNT_MISMATCH' },
   { name: 'POST /tags/ambient', path: '/api/v1/tags/ambient', payload: { day: 1, tags: [] }, idField: 'accountId', mismatchCode: 'ACCOUNT_MISMATCH' },
   { name: 'POST /recurring', path: '/api/v1/recurring', payload: { toId: 'placeholder', amount: '100', pointType: 'earned', schedule: 'daily' }, idField: 'fromId', mismatchCode: 'FROM_MISMATCH' },
 ] as const;

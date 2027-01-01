@@ -67,18 +67,14 @@ export default function App() {
           <Route path="/tag" element={<Tag />} />
           <Route path="/people" element={<People />} />
           <Route path="/people/cases/:id" element={<PeopleCase />} />
-          {/* Proving human, the court and flag pages gave way to People (the add chain). */}
-          <Route path="/verify" element={<Navigate to="/people" replace />} />
           <Route path="/more" element={<More />} />
           <Route path="/history" element={<History />} />
           <Route path="/network" element={<Network />} />
           <Route path="/block/:number" element={<BlockDetail />} />
           <Route path="/flags/new" element={<FlagAccount />} />
+          {/* A flag and its case are shown on People (the add chain). */}
           <Route path="/flags/*" element={<Navigate to="/people" replace />} />
           <Route path="/flags" element={<Navigate to="/people" replace />} />
-          <Route path="/court/*" element={<Navigate to="/people" replace />} />
-          <Route path="/meeting" element={<Navigate to="/people" replace />} />
-          <Route path="/close-account" element={<Navigate to="/people" replace />} />
           <Route path="/tx/:id" element={<TransactionDetail />} />
           <Route path="/contacts" element={<Contacts />} />
           <Route path="/recurring" element={<Recurring />} />

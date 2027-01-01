@@ -1,7 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { DatabaseSync } from 'node:sqlite';
 import { getAccount } from '../../core/account.js';
-import { getMinerByAccount } from '../../mining/registration.js';
 import { getNetworkId } from '../../core/network-id.js';
 import { getGenesisHash } from '../../core/chain-domain.js';
 import {
@@ -19,7 +18,6 @@ declare global {
   namespace Express {
     interface Request {
       accountId?: string;
-      minerId?: string;
     }
   }
 }
@@ -240,30 +238,6 @@ export function requireSelf(param: string) {
       deny(res, 403, 'NOT_OWNER', 'You can only read your own records');
       return;
     }
-    next();
-  };
-}
-
-export function minerAuthMiddleware(db: DatabaseSync) {
-  return (req: Request, res: Response, next: NextFunction): void => {
-    if (!req.accountId) {
-      res.status(401).json({
-        success: false,
-        error: { code: 'AUTH_REQUIRED', message: 'Authentication required' },
-      });
-      return;
-    }
-
-    const miner = getMinerByAccount(db, req.accountId);
-    if (!miner) {
-      res.status(403).json({
-        success: false,
-        error: { code: 'NOT_A_MINER', message: 'Account is not an active miner' },
-      });
-      return;
-    }
-
-    req.minerId = miner.id;
     next();
   };
 }

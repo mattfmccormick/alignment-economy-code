@@ -28,9 +28,9 @@ import {
 } from '../../src/core/consensus/apply-operations.js';
 import { commitBlockSideEffects } from '../../src/mining/rewards.js';
 import { applyChainDayCycle } from '../../src/core/day-cycle.js';
-import { computeVouchOperationsHash, type VouchOperation } from '../../src/verification/vouch-operation.js';
+import { computeVouchOperationsHash, type VouchOperation } from '../../src/core/consensus/closed-lanes.js';
 import { computeMinerOperationsHash, type MinerOperation } from '../../src/mining/miner-operation.js';
-import { computePanelOperationsHash, type PanelOperation } from '../../src/verification/panel-operation.js';
+import { computePanelOperationsHash, type PanelOperation } from '../../src/core/consensus/closed-lanes.js';
 import { computeTaggingOperationsHash, type TaggingOperation } from '../../src/tagging/tagging-operation.js';
 import { computeStandingOperationsHash, type StandingOperation } from '../../src/core/standing-order.js';
 import type { CommitCertificate } from '../../src/core/consensus/commit-certificate.js';

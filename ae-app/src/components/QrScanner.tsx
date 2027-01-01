@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 
-// The camera, reading QR codes: picking who to pay from their Receive screen,
-// and reading the codes of proof of human (components/human/CodeInput.tsx).
+// The camera, reading QR codes: picking who to pay from their Receive screen.
 //
 // A browser lets a page use the camera only when the page is secure (localhost
 // or https). The wallet normally runs on localhost, so it works there; opened

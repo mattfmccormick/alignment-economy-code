@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { initializeSchema } from '../src/db/schema.js';
 import { seedParams } from '../src/config/params.js';
-import { createAccount, getAccount, updateBalance, countActiveParticipants } from '../src/core/account.js';
+import { createAccount, getAccount, countActiveParticipants } from '../src/core/account.js';
 import { processTransaction } from '../src/core/transaction.js';
 import { signTransactionPayload } from '../src/core/crypto.js';
 import { chainDomain } from '../src/core/chain-domain.js';
@@ -11,8 +11,6 @@ import { createGenesisBlock, createBlock, getLatestBlock } from '../src/core/blo
 import { assertChainLinked } from './helpers/chain.js';
 import { runDayCycle, getCycleState } from '../src/core/day-cycle.js';
 import { registerMiner } from '../src/mining/registration.js';
-import { calculateScore } from '../src/verification/scoring.js';
-import { createVouch } from '../src/verification/vouching.js';
 import { registerProduct, linkManufacturer } from '../src/tagging/products.js';
 import { submitSupportiveTags, finalizeSupportiveTags } from '../src/tagging/supportive.js';
 import { PRECISION, DAILY_ACTIVE_POINTS, DAILY_SUPPORTIVE_POINTS, DAILY_AMBIENT_POINTS } from '../src/core/constants.js';
@@ -90,7 +88,7 @@ describe('Phase 12: Integration Tests', () => {
     assert.equal(getCycleState(db).currentDay, 4);
   });
 
-  // Mining + court integration: tests/court-chain-*.test.ts.
+  // (Mining + court integration went with the court.)
 
   // Test 3: Tagging + Day Cycle integration
   it('processes supportive tags through full day cycle', () => {
@@ -120,27 +118,8 @@ describe('Phase 12: Integration Tests', () => {
     assert.ok(mfgAcct.earnedBalance > 0n, 'manufacturer should receive supportive points');
   });
 
-  // Test 4: Vouching builds percent-human score
-  it('vouching chain builds percent-human score', () => {
-    const db = freshDb();
-
-    const vouchers = [];
-    for (let i = 0; i < 10; i++) {
-      const acct = createAccount(db, 'individual', 1, 100);
-      updateBalance(db, acct.account.id, 'earned_balance', pts(1000));
-      vouchers.push(acct);
-    }
-
-    const target = createAccount(db, 'individual', 1, 0);
-
-    for (const voucher of vouchers) {
-      createVouch(db, voucher.account.id, target.account.id, 10);
-    }
-
-    const score = calculateScore(db, target.account.id);
-    // 10 vouches × 10% = 100 score
-    assert.ok(score.totalScore >= 90, `Expected >= 90, got ${score.totalScore}`);
-  });
+  // Test 4 (vouches building a percent-human score) went with vouches: people
+  // join by being added now (the add chain, src/people/).
 
   // Test 6: New participant joining mid-economy
   it('handles new participant joining after multiple day cycles', () => {

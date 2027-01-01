@@ -16,7 +16,7 @@ own `package.json` and is built/tested on its own). Node 22+ is required
 | Package | What it is | Run (dev) | Test gate |
 |---|---|---|---|
 | `ae-node` | The protocol node: consensus, economics, API, P2P, storage. The heart of the system. | `npm run dev` | `npm test` (`tsx --test tests/*.test.ts`) |
-| `ae-app` | The wallet (React + Vite + Electron), the one app for everyone. Hold keys, send/receive points, tag goods/spaces, get verified, flag accounts, use the court. Anyone can Become a miner in it; miners also get the Mining pages (`/mining`): review verification panels, checks, all accounts and leads, jury duty, income. There is no separate miner app any more. | `npm run dev` (Vite :5173) | `npm run build` |
+| `ae-app` | The wallet (React + Vite + Electron), the one app for everyone. Hold keys, send/receive points, tag goods/spaces, invite people (the add chain), flag fake accounts. Anyone can Become a miner in it; miners also get the Mining pages (`/mining`): their computer, leads, all accounts, income. There is no separate miner app any more. | `npm run dev` (Vite :5173) | `npm run build` |
 | `platform-server` | Optional custodial backend: email/password signup, encrypted vault, Gmail-style recovery, 2FA. Lets non-technical users skip self-custody. Separate service from `ae-node`. | `npm run dev` | `npm test` |
 | `sdk` | `@alignmenteconomy/sdk`: typed client for third parties (read APIs + signed write helpers + `PlatformClient`). | `npm run build` | `npm test` |
 | `explorer` | Read-only block explorer (React + Vite). Inspect blocks / txs / accounts. Depends on the SDK. | `npm run dev` (:5175) | `npm run build` |
@@ -62,45 +62,39 @@ saved network the bundled node runs its own private one-validator chain
   `node/seat-duty.ts` (the node doing that by itself),
   `param-change.ts` (settings changes, more than two thirds by head).
 - **Economics** (`src/core/`): `transaction.ts` (transfers + the
-  fee + percentHuman math), `account.ts`, `account-registration.ts`, `day-cycle.ts`,
-  `inheritance.ts`.
+  fee + percentHuman math), `account.ts`, `account-registration.ts`, `day-cycle.ts`.
 - **Day cycle** (`src/core/day-cycle.ts`): pure functions over a db handle.
   **Chain-driven, not wall-clock**: when a block's timestamp crosses
   08:59 UTC, every node runs `runExpireAndRebase` then `runMintAndAdvance`
   deterministically (catch-up cycles run if a node was offline across a
   boundary). Enforces the "blackout minute."
 - **Storage** (`src/core/stores/`): repository interfaces (`IAccountStore`,
-  `ITransactionStore`, `IBlockStore`, `IVerificationStore`, `IMiningStore`,
-  `ICourtStore`) with `Sqlite*` implementations. The seam for swapping
-  SQLite → Postgres. (Residual inline SQL for `day_cycle_state` is the last
-  bit to extract behind an `ICycleStateStore`.)
+  `ITransactionStore`, `IBlockStore`, `IMiningStore`, `ICycleStateStore`)
+  with `Sqlite*` implementations. The seam for swapping SQLite → Postgres.
 - **P2P** (`src/network/`): `peer.ts` (`PeerManager`: dial, signed handshake,
   ban list, gossip relay), `node.ts` (`AENode`: WebSocket server + the
   periodic catch-up sync tick), `sync.ts` (`ChainSync`: `get_blocks` catch-up
   + live-gossip apply), `discovery.ts` (seed nodes via `AE_SEED_NODES`).
 - **API** (`src/api/`): `server.ts` → `createApp(db)`, routes in
   `routes/`, `authMiddleware` gating every state-changing route.
-- **Mining / verification / court / tagging**: `src/mining/` (fee
-  distribution + rewards), `src/verification/` (evidence, vouching, panels),
-  `src/court/` (challenges, juries, verdicts), `src/tagging/` (supportive +
-  ambient point flows).
-- **Proof of human** (`src/human/`, chain rules 2026-12-23.1, plan in
-  `docs/proof-of-human-plan.md`): replaces filing new court cases. Every
-  operation is a signed `HumanOperation` (`operations.ts`: shapes, canonical
-  bytes, signature checks), applied in `apply.ts` in signed-time order inside
-  each block. `seats.ts` draws reviewers from a pool frozen when a check is
-  asked for, seeded by 16 blocks' VRF outputs, with alternates and deadlines
-  (plus a 10-minute grace for acts signed in time). `flags.ts` (deposit, pause,
-  re-checks, deadlines, finder share), `pair-check.ts` (same-person flags: each
-  drawn miner meets both accounts, `meetings.ts`, then answers one person or
-  two), `pause.ts` (whether daily points are paused), `same-owner.ts` (two-key
-  proof and take-back), `close.ts`, `canary.ts` (test cases that grade miners),
-  `fade.ts` (scores fade after the hold), `rewards.ts` (lottery tickets per
-  finished check). `contain.ts` fences each draw and flag deadline in its own
-  savepoint so one failure can't stop a block. Tables are in `tables.ts`, all
-  in the state root. `src/insights/` builds the read-only life-fingerprint
-  reports and leads that miners use to spot likely pairs; they never change
-  state.
+- **Mining / tagging**: `src/mining/` (fee distribution + rewards),
+  `src/tagging/` (supportive + ambient point flows).
+- **The add chain** (`src/people/` and `src/human/`, chain rules 2027-01-01.1,
+  plan in `docs/add-chain-plan.md`): a new account joins with an invite from
+  someone already on the network, who is then responsible for it. Every
+  operation is a signed `HumanOperation` (`human/operations.ts`: invites,
+  flags, case answers, re-adds), queued (`human/queue.ts`) and applied in
+  `human/apply.ts` inside each block. `people/` holds the rules: `invites.ts`,
+  `adds.ts` (who added whom), `cases.ts` (a flag goes up the chain of adders),
+  `pots.ts` (finder and miner pots, bounties, the daily drawing),
+  `node-bonus.ts`, `close.ts`, `ledger.ts`; `human/pause.ts` says whether an
+  account's daily points are paused. `src/insights/` builds the read-only
+  reports and leads miners use; they never change state.
+- **Closed lanes** (`src/core/consensus/closed-lanes.ts`): vouches,
+  verification panels and the court are gone, but a block keeps a place for
+  each, checked exactly as before and then skipped, so old and new nodes agree.
+  Their tables stay, empty (`src/db/court-tables.ts`, `src/human/tables.ts`).
+  Both can go at the next new network.
 
 ### Data model (SQLite, `src/db/schema.ts`)
 
@@ -108,9 +102,10 @@ Key tables: `accounts`; `transactions`; **`transaction_log`** (append-only
 audit trail of every balance change — the source of truth for follower
 replay and the wallet's ledger views, Mining's income page included); `blocks`; `fee_pool`;
 `rebase_events`; `day_cycle_state`; `protocol_params`; the validator set +
-snapshots; `verification_evidence` / `verification_panels` /
-`panel_reviews`; `vouches`; `miners`; `court_*`. The schema is versioned
-(v9 at last count — see the migration ladder in `schema.ts`).
+snapshots; `miners`; the add chain's `adds`, `invites`, `people_cases`,
+`bounties` and `drawings` (`src/people/tables.ts`). The old court, vouch and
+panel tables are still there, empty. The schema is versioned (v39 now; see the
+migration ladder in `schema.ts`).
 
 ---
 
@@ -123,13 +118,12 @@ snapshots; `verification_evidence` / `verification_panels` /
    with `new WebSocket('ws://host:port')` and `node.ts` listens with
    `WebSocketServer`. This assumes a **directly-reachable** address, so two
    machines behind home routers cannot peer today. **NAT traversal / a relay
-   / a tunnel inserts here.** The exact contract is codified in
-   `src/network/transport.ts` (`IPeerTransport` + `IPeerConnection`): peering,
-   handshake, gossip, and sync use only that `send` / `close` / `readyState` /
-   `on('open'|'message'|'close'|'error')` surface, so a transport implementing
-   those interfaces over any wire drops in without touching consensus. A
-   deployment team's first step is routing `connectToPeer` and the inbound
-   `WebSocketServer` path through an `IPeerTransport` implementation.
+   / a tunnel inserts here.** Peering, handshake, gossip and sync use only a
+   connection's `send` / `close` / `readyState` / `on('open'|'message'|'close'|'error')`,
+   so a transport that offers that surface over any wire (listen, dial, accept)
+   drops in without touching consensus. A deployment team's first step is
+   routing `connectToPeer` and the inbound `WebSocketServer` path through such
+   a transport.
 3. **VRF.** `IVrfProvider` (Ed25519 today) makes the VRF keys each
    validator records at genesis. Proposer selection does not use it yet (a
    plain hash, see `proposer-selection.ts`); a deployment that wants

@@ -239,8 +239,8 @@ New-NetFirewallRule -DisplayName "AE Node API 3000" -Direction Inbound `
 ```
 
 Do not open it on a network you do not control. Every write is signed, and
-private reads (contacts, scheduled transfers, vouch requests, tags) need the
-owner's signature, but the public ledger, court records and network state are
+private reads (contacts, scheduled transfers, tags) need the owner's
+signature, but the public ledger, the add chain and network state are
 readable by anyone who can reach the port.
 
 **Browser pages.** The node only answers browser pages on its allow-list. The
@@ -281,43 +281,6 @@ always signs from `/api/v1` on) keeps working too. Leave it unset when the
 proxy forwards paths unchanged. The value must start with `/`, may not start
 with `/api/v1`, and is checked at startup; a bad one stops the node with a
 message saying why.
-
-**Verification photos and video.** When someone asks for a verification
-review, the photos and short video they add stay on the node they uploaded
-them to. Only each file's fingerprint (sha256) goes on chain, together with
-this node's address, so miners on other nodes know where to fetch the files.
-On a network with more than one validator, set the address other computers
-use to reach this node's API, the part in front of `/api/v1`:
-
-```
-AE_API_PUBLIC_URL=https://node.example.org
-```
-
-(or `"apiPublicUrl": "https://node.example.org"` in `node-config.json`).
-Until it is set, the node refuses evidence uploads with
-`409 EVIDENCE_HOST_NOT_CONFIGURED`, because miners elsewhere could not reach
-the files. A one-validator test network uses the local address instead. The
-value must be a plain `http` or `https` address with no `/api/v1`, query
-or `#`, and is checked at startup.
-
-The files live in a database of their own next to the node's database
-(`data/ae-node-evidence.db` for `data/ae-node.db`; move it with
-`evidenceDbPath` / `AE_EVIDENCE_DB_PATH`). It is never part of consensus: not
-in a block, not in the state root, not in peer sync, not in a snapshot. A full
-evidence disk refuses uploads with a plain message and never stops the node
-applying blocks. The node stores at most `evidenceQuotaMb` megabytes (default
-2,048); each account holds at most 10 drafts and 20 MB, drafts nobody turned
-into a review are deleted after two hours, and uploads from one internet
-address share a cap. Back it up or not as you like: losing it only closes the
-reviews whose files were on it.
-
-What this does and does not protect: the node hands a file only to the person
-who uploaded it, or to a miner the chain allows to score the review while it is
-open, and deletes it when the review finishes, is withdrawn, or runs out of
-time. It is access control on this one node, not end-to-end encryption:
-whoever runs the node can read the files. If the node is offline, miners cannot
-review the request and it closes at its deadline. Snapshot exports
-(`npm run snapshot`) leave the files out.
 
 ---
 
@@ -579,12 +542,12 @@ rather than waiting out a full replay. Every node starts like this.
 
 **To have it help keep the record**, open the wallet on that same computer, signed in
 with the account you already have (its 12 words): one person has one account, and the
-computer counts only once that account is verified. Choose **Become a miner** (in More,
+computer counts only once that account is on the network (added with an invite). Choose **Become a miner** (in More,
 or in the sidebar on a computer), and once a block carries it (about 10 seconds) open
 **Mining**. That is all. The Mining dashboard signs the computer up, says what it is
 doing, and the computer goes on duty by itself once its owner's
-percent-human score is 90 or more (`consensus.validator_min_percent_human`). After
-that it takes 50: somebody taking back a vouch does not put your computer off duty.
+percent-human score is 90 or more (`consensus.validator_min_percent_human`; a person
+added with an invite has 100). After that it takes 50 to stay on.
 
 Without the wallet, on a computer with no screen (the second command with the node
 running, in another window):
@@ -698,11 +661,8 @@ with `--config=<path>` or `AE_CONFIG_FILE`. The source of truth is
 | `soloNetwork` | none (config file only) | `true` on the node's own chain and `dev:solo`, else off | This chain runs on this one computer and never will anywhere else. Only changes what the node says and does about a signing record ahead of a reset database (see [The signing record](#the-signing-record)). Counts only with no `seedNodes` and on a network id only a private chain gets (`ae-solo-...`, `ae-devnet-solo`); anywhere else the node logs that it ignores it. Never set it for a chain other computers hold. |
 | `maxPeers` | `AE_MAX_PEERS` | `20` | Most peer connections. |
 | `corsOrigins` | `AE_CORS_ORIGINS` (comma-separated; replaces the default) | the wallet and explorer dev servers on ports 5173 and 5175, plus 5174 (where the separate miner app ran) | Browser pages allowed to call the API. `*` allows every origin. |
-| `apiPublicUrl` | `AE_API_PUBLIC_URL` | none | The address other computers reach this API at, in front of `/api/v1`. Required on a multi-validator network before the node takes verification files. Checked at startup. |
 | `apiPublicPathPrefix` | `AE_API_PUBLIC_PATH_PREFIX` | none | The path a reverse proxy serves the API under, for example `/ae`. Checked at startup. |
-| `trustProxy` | `AE_TRUST_PROXY` | none (trust no forwarding header) | Behind a reverse proxy: `true`, a hop count, `loopback`, or proxy addresses. Without it every client shares the proxy's address for rate limits and evidence quotas. |
-| `evidenceDbPath` | `AE_EVIDENCE_DB_PATH` | `<database name>-evidence.db` next to the database | Where verification photos and video live. Never part of consensus. |
-| `evidenceQuotaMb` | `AE_EVIDENCE_QUOTA_MB` | `2048` | Most megabytes of verification files stored. |
+| `trustProxy` | `AE_TRUST_PROXY` | none (trust no forwarding header) | Behind a reverse proxy: `true`, a hop count, `loopback`, or proxy addresses. Without it every client shares the proxy's address for rate limits. |
 | `blockIntervalMs` | `AE_BLOCK_INTERVAL_MS` | `10000` | Minimum gap between blocks. Every validator on a network must use the same value. |
 | `bftStartupDelayMs` | `AE_BFT_STARTUP_DELAY_MS` | `3000` | Wait after startup before the first round, so peers can connect. |
 | `previousChainDbPath` | `AE_PREVIOUS_CHAIN_DB_PATH` | none | Only for a genesis that continues a stopped chain: your database of that chain, checked read-only on first start. See [Recover a stopped chain](recover-a-stopped-chain.md). |

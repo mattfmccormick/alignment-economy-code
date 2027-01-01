@@ -11,11 +11,15 @@ const CHANGES: Record<string, string> = {
   tx_receive: 'Received',
   tx_send: 'Sent',
   fee_distribution: 'Miner fees',
-  vouch_lock: 'Locked as a stake',
-  vouch_unlock: 'Stake returned',
-  bounty: 'Court bounty',
-  court_compensation: 'Court compensation',
-  jury_reward: 'Jury pay',
+  // The add chain (ae-node people/ledger.ts).
+  node_bonus: 'Node bonus',
+  drawing_prize: 'Daily drawing prize',
+  drawing_even: 'Daily drawing: even share',
+  finder_bounty: 'Bounty for finding a fake account',
+  flag_deposit_lock: 'Flag deposit held',
+  flag_deposit_return: 'Flag deposit returned',
+  flag_deposit_award: 'Flag deposit (for the trouble)',
+  fake_burn: 'Burned: account closed',
   other: 'Other changes',
 };
 

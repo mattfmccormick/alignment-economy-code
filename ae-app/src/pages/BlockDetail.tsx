@@ -1,22 +1,24 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api } from '../lib/api';
-import { displayPoints, pointTypeLabel, truncateId } from '../lib/formatting';
+import { displayPoints, pointTypeLabel } from '../lib/formatting';
 import type { BlockContents, BlockOperation } from '../lib/types';
 
 // Plain-language names for every operation a block can carry. Anything the
 // node adds later still shows, under its raw type, rather than disappearing.
 const OPERATION_LABELS: Record<string, string> = {
   account_register: 'New account',
-  vouch_create: 'Vouch',
-  vouch_withdraw: 'Vouch taken back',
   miner_register: 'Miner joined',
   miner_deregister: 'Miner left',
-  panel_create: 'Asked miners to verify',
-  panel_score: 'Miner set a score',
-  panel_withdraw: 'Verification request withdrawn',
   standing_order_set: 'Recurring transfer set up or changed',
   standing_order_cancel: 'Recurring transfer stopped',
+  // The add chain (ae-node human/operations.ts).
+  invite_create: 'Invite made',
+  invite_cancel: 'Invite cancelled',
+  flag_open: 'Account flagged as fake',
+  flag_withdraw: 'Flag taken back',
+  case_answer: 'Flag answered',
+  readd: 'Account added back',
 };
 
 /**
@@ -123,8 +125,8 @@ export function BlockDetail() {
                 className="flex items-center gap-3 p-3 hover:bg-navy-light/40 transition-colors"
               >
                 <div className="flex-1 min-w-0">
-                  <p className="text-xs text-gray-300 font-mono truncate">
-                    {truncateId(tx.from, 6)} → {truncateId(tx.to, 6)}
+                  <p className="text-xs text-gray-300 font-mono break-all">
+                    {tx.from} → {tx.to}
                   </p>
                   <p className="text-[11px] text-gray-500">{pointTypeLabel(tx.pointType)} points</p>
                 </div>
@@ -144,9 +146,9 @@ export function BlockDetail() {
           <div className="bg-navy rounded-xl border border-navy-light divide-y divide-navy-light">
             {block.operations.map((op, i) => (
               <div key={`${op.kind}-${i}`} className="flex items-center justify-between gap-3 p-3">
-                <span className="text-sm text-white">{operationLabel(op)}</span>
+                <span className="text-sm text-white shrink-0">{operationLabel(op)}</span>
                 {op.accountId && (
-                  <span className="text-[11px] text-gray-500 font-mono">{truncateId(op.accountId, 6)}</span>
+                  <span className="text-[11px] text-gray-500 font-mono break-all text-right">{op.accountId}</span>
                 )}
               </div>
             ))}

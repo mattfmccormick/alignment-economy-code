@@ -66,11 +66,11 @@ export default function BecomeMiner() {
 
       <div className="bg-navy rounded-xl p-4 border border-navy-light space-y-3">
         <p className="text-sm text-gray-300">
-          Miners check that accounts belong to real people, sit on juries when someone is challenged, and keep the record: your
-          computer checks and signs blocks whenever it is on. You earn a share of network fees for it.
+          Miners keep the record: your computer checks and signs blocks whenever it is on. You earn a share of network fees
+          for it.
         </p>
         <p className="text-sm text-gray-300">
-          Once you are a miner, a Mining menu appears with your work: people to check, jury votes, every account, and what you earned.
+          Once you are a miner, a Mining menu appears with your work: your computer, leads worth a look, every account, and what you earned.
         </p>
       </div>
 

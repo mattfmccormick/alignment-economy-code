@@ -83,23 +83,17 @@ describe('API shape contract (frontend type drift guard)', () => {
       percentHuman: 'number',
       joinedDay: 'number',
       isActive: 'boolean',
-      isEscrowed: 'boolean',
       percentOfEconomy: 'number',
       dailyAllocationEligible: 'boolean',
       spendMultiplier: 'number',
     }, 'account');
     assert.ok(!('balances' in body.data), 'account must NOT have a nested `balances` key');
+    // isEscrowed (frozen by a court case) went with the court.
+    assert.ok(!('isEscrowed' in body.data), 'the court is closed: no escrow flag');
   });
 
-  it('GET /miners/evidence/score/:id — score is a breakdown object, not a number', async () => {
-    const body = await getJson(`/miners/evidence/score/${account.account.id}`);
-    // Unwrapped route (miner api client wraps it): { score, vouchCount }.
-    assertShape(body, { score: 'object', vouchCount: 'number' }, 'evidenceScore');
-    // The miner Dashboard/Audit once rendered `score` directly as a React
-    // child. Pin the object shape it must instead read totalScore from.
-    assertShape(body.score, { totalScore: 'number', breakdown: 'object' }, 'evidenceScore.score');
-    assertShape(body.score.breakdown, { tierA: 'number', tierB: 'number', tierC: 'number' }, 'breakdown');
-  });
+  // GET /miners/evidence/score/:id was pinned here; it went with proof of
+  // human (the add chain replaced evidence scores).
 
   it('GET /miners/status/:id — isMiner flag plus camelCase miner row', async () => {
     const body = await getJson(`/miners/status/${account.account.id}`);

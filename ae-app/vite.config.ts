@@ -21,7 +21,7 @@ export default defineConfig({
       manifest: {
         name: 'Alignment Economy Wallet',
         short_name: 'Alignment Wallet',
-        description: 'Send points, vouch, and manage your participant wallet on the Alignment Economy network.',
+        description: 'Send points, add people, and manage your participant wallet on the Alignment Economy network.',
         id: '/?source=pwa',
         start_url: '/?source=pwa',
         scope: '/',

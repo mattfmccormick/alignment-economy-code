@@ -15,8 +15,6 @@ import {
 import { recordLog, transactionStore } from './transaction.js';
 import { cycleStateStore } from './stores/SqliteCycleStateStore.js';
 import { isLocalDatabaseFailure, runTransaction } from '../db/connection.js';
-import { rebalanceVouchLocks, rebaseVouchStakes } from '../verification/vouching.js';
-import { rebaseCourtStakes } from '../court/stakes.js';
 import { owedOf, rebaseCaseDeposits, setOwed } from '../people/cases.js';
 import { releaseBounties } from '../people/pots.js';
 import { endOfDayPay } from '../people/node-bonus.js';
@@ -376,20 +374,14 @@ export function rebase(db: DatabaseSync, nowSec: number = Math.floor(Date.now() 
       postRebaseSum += newEarned + newLocked;
     }
 
-    // Court stakes are recorded as nominal amounts at filing/seating time and
+    // Flag deposits are recorded as nominal amounts when a flag is opened and
     // are paid out of locked_balance, which the loop above just rescaled. Move
-    // them by the same ratio, in the same transaction, or the verdict later
-    // subtracts a figure that no longer matches what is locked â€” driving
-    // balances negative when the multiplier is below 1, and stranding locked
-    // value when it is above.
+    // them by the same ratio, in the same transaction, or a later return or
+    // payout moves a figure that no longer matches what is locked.
     //
     // A finished rebase returns early above, so this runs exactly once per
     // day, in the same transaction as the balance rescale it has to match.
     if (!existing) {
-      rebaseCourtStakes(db, targetTotal, preRebaseTotal);
-      // Vouch stakes sit in locked_balance too; same reason, same gate.
-      rebaseVouchStakes(db, targetTotal, preRebaseTotal);
-      // So do flag deposits (human/flags.ts). None before the proof-of-human rules.
       rebaseCaseDeposits(db, targetTotal, preRebaseTotal);
     }
 
@@ -474,9 +466,6 @@ export function rebase(db: DatabaseSync, nowSec: number = Math.floor(Date.now() 
 // day is ending; standing orders need to know.
 export function runExpireAndRebase(db: DatabaseSync, blockTimestampSec?: number, boundarySec?: number, height?: number): RebaseEvent | null {
   finalizeDailyTags(db, blockTimestampSec); // pay supportive/ambient BEFORE expiry zeroes them
-  // Court deadlines are not here: the on-chain court steps every block from
-  // the block timestamp (court/sweep.ts, run by applyBlockOperations).
-  //
   // The block's timestamp, not this computer's clock: a node replaying this
   // day boundary during catch-up sync must expire exactly what the live nodes
   // expired. The wall clock is only the fallback for the legacy timer path.
@@ -491,7 +480,6 @@ export function runExpireAndRebase(db: DatabaseSync, blockTimestampSec?: number,
   runStandingOrders(db, 'end', boundarySec ?? nowSec, nowSec);
   expireDaily(db, nowSec);                  // phase: expiring
   const event = rebase(db, nowSec);         // phase: rebasing
-  rebalanceVouchLocks(db);                  // WP v2: percentage-based locks scale with balance
   setPhase(db, 'between_cycles', nowSec);   // blackout: daily-point txs blocked
   return event;
 }
@@ -542,7 +530,6 @@ export function resumeCycle(db: DatabaseSync, blockTimestampSec?: number): Rebas
     case 'rebasing': {
       // Rebase reuses the stored multiplier on resume.
       const e = rebase(db, nowSec);
-      rebalanceVouchLocks(db);
       setPhase(db, 'between_cycles', nowSec);
       return e;
     }

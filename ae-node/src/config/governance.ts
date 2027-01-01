@@ -111,9 +111,8 @@ export const PARAM_GOVERNANCE: Record<string, ParamSpec> = {
 
   // ── Court (Bounded per WP v2 Appendix A) ─────────────────────────
 
-  // The court's windows are read in seconds (court/case-apply.ts daysToSec),
-  // so a test genesis may start them at a few minutes; a live change keeps
-  // them in whole-day ranges.
+  // The court is closed (core/consensus/closed-lanes.ts), so nothing reads these;
+  // every genesis file still lists them.
   'court.arbitration_response_days':       { class: 'bounded', low: 3, high: 30, genesisLow: 0.001, description: 'Arbitration response window (days)' },
   'court.court_voting_days':               { class: 'bounded', low: 3, high: 30, genesisLow: 0.001, description: 'Court voting window: days jurors have to seal a vote' },
   'court.vote_reveal_days':                { class: 'bounded', low: 1, high: 7, genesisLow: 0.001, description: 'Days jurors have to reveal a sealed vote after voting closes' },

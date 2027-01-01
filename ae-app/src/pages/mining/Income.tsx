@@ -152,7 +152,7 @@ export default function Income() {
                   <div key={s.changeType} className="flex items-center justify-between">
                     <div className="flex items-center gap-2 min-w-0">
                       <span className={`w-2 h-2 rounded-full flex-shrink-0 ${
-                        s.changeType === 'fee_distribution' ? 'bg-gold' : s.changeType === 'bounty' ? 'bg-gold/70' : 'bg-teal'
+                        s.changeType === 'fee_distribution' ? 'bg-gold' : s.changeType === 'finder_bounty' ? 'bg-gold/70' : 'bg-teal'
                       }`} />
                       <span className="text-xs text-muted truncate">{meta.label}</span>
                     </div>

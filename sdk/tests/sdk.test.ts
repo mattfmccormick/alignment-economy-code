@@ -213,8 +213,8 @@ describe('SDK v0.1 smoke', () => {
     assert.equal(ml_dsa65.verify(hexToBytes(reg.signature), msg, hexToBytes(kp.publicKey)), true);
     assert.ok(registrationPowZeroBits('ae-test', kp.publicKey, reg.signature, reg.nonce) >= 8, 'the work covers the signature');
     assert.equal(
-      chainOpSigningString(domain, 'vouch_create|a|b|5|1'),
-      `ae-chain-op-v1\nae-test\n${'f'.repeat(64)}\nvouch_create|a|b|5|1`,
+      chainOpSigningString(domain, 'miner_register|a|1'),
+      `ae-chain-op-v1\nae-test\n${'f'.repeat(64)}\nminer_register|a|1`,
     );
   });
 
@@ -235,35 +235,10 @@ describe('SDK v0.1 smoke', () => {
     );
   });
 
-  it('v0.2 court reads: getCases / getJuryDuty / getMyCases return well-formed shapes', async () => {
-    const client = new AlignmentEconomyClient({ baseUrl });
-    const all = await client.getCases();
-    assert.ok(Array.isArray(all.cases));
-    // Use a fake account id; the endpoints should still respond cleanly
-    // (empty arrays are valid; we just want to know the wiring is right).
-    const jd = await client.getJuryDuty('not-a-real-account');
-    assert.ok(Array.isArray(jd.assignments));
-    const mine = await client.getMyCases('not-a-real-account');
-    assert.ok(Array.isArray(mine.cases));
-    // An unknown case is a 404 the SDK surfaces as an error.
-    const { SDKError } = await import('../src/index.js');
-    await assert.rejects(
-      () => client.getCase('0'.repeat(40)),
-      (err: unknown) => err instanceof SDKError && err.httpStatus === 404,
-    );
-  });
-
   it('v0.2 miner reads: getMinerStatus returns isMiner=false for unknown account', async () => {
     const client = new AlignmentEconomyClient({ baseUrl });
     const s = await client.getMinerStatus('not-a-real-account');
     assert.equal(s.isMiner, false);
-  });
-
-  it('v0.2 miner reads: getVouches returns received/given arrays', async () => {
-    const client = new AlignmentEconomyClient({ baseUrl });
-    const v = await client.getVouches('not-a-real-account');
-    assert.ok(Array.isArray(v.received));
-    assert.ok(Array.isArray(v.given));
   });
 
   it('v0.2 tag reads: getProducts / getSpaces / getCurrentDay return well-formed shapes', async () => {
@@ -275,43 +250,6 @@ describe('SDK v0.1 smoke', () => {
     const d = await client.getCurrentDay();
     assert.ok(typeof d.day === 'number');
     assert.ok(typeof d.cyclePhase === 'string');
-  });
-
-  it('v0.3 submitVouch signs the envelope; rejects when voucher has insufficient balance', async () => {
-    const { SDKError } = await import('../src/index.js');
-    const client = new AlignmentEconomyClient({ baseUrl });
-    const voucher = generateKeyPair();
-    const vouchee = generateKeyPair();
-    const [v, u] = await Promise.all([register(client, voucher), register(client, vouchee)]);
-    await assert.rejects(
-      () => client.submitVouch({
-        voucherId: v.id,
-        voucherPrivateKey: voucher.privateKey,
-        vouchedId: u.id,
-        stakePercent: 10,
-      }),
-      // 400, not 401: the v2 request signature and the signed vouch op both
-      // verified, and the node refused only because the voucher holds nothing.
-      (err: unknown) => err instanceof SDKError && err.httpStatus === 400 && err.code === 'OP_NOT_APPLICABLE',
-    );
-  });
-
-  it('v0.3 submitVouch with a wrong private key fails authMiddleware (401)', async () => {
-    const { SDKError } = await import('../src/index.js');
-    const client = new AlignmentEconomyClient({ baseUrl });
-    const voucher = generateKeyPair();
-    const wrongKey = generateKeyPair();
-    const vouchee = generateKeyPair();
-    const [v, u] = await Promise.all([register(client, voucher), register(client, vouchee)]);
-    await assert.rejects(
-      () => client.submitVouch({
-        voucherId: v.id,
-        voucherPrivateKey: wrongKey.privateKey,
-        vouchedId: u.id,
-        stakePercent: 10,
-      }),
-      (err: unknown) => err instanceof SDKError && err.httpStatus === 401,
-    );
   });
 
   it('the node reports the network id signatures must name', async () => {

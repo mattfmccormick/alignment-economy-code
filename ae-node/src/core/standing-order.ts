@@ -40,7 +40,6 @@ import { chainDomain, chainOpSigningBytes, derivedIdSeed, type ChainDomain } fro
 import { getAccount, updateBalance } from './account.js';
 import { addToFeePool } from './fee-pool.js';
 import { deriveSpendValue, recordLog } from './transaction.js';
-import { frozenProblem } from '../court/freeze.js';
 import { pausedProblem } from '../human/pause.js';
 import { DAILY_ACTIVE_POINTS } from './constants.js';
 import { dayOf, isSchedule, lastPayMoment, schedulePays } from './standing-schedule.js';
@@ -353,7 +352,6 @@ function pay(db: DatabaseSync, order: StandingOrder, day: number, when: 'start' 
   const to = getAccount(db, order.to);
   if (!from?.isActive) return 'sender_closed';
   if (!to?.isActive) return 'recipient_closed';
-  if (order.pointType === 'earned' && frozenProblem(db, order.from)) return 'frozen';
   if (order.pointType !== 'earned' && pausedProblem(db, order.from)) return 'paused';
   const field = order.pointType === 'earned' ? 'earned_balance' : 'active_balance';
   const balance = order.pointType === 'earned' ? from.earnedBalance : from.activeBalance;
@@ -371,8 +369,7 @@ function pay(db: DatabaseSync, order: StandingOrder, day: number, when: 'start' 
   recordLog(db, to.id, 'tx_receive', 'earned', netAmount, to.earnedBalance, to.earnedBalance + netAmount, id, nowSec);
   recordLog(db, from.id, 'fee', order.pointType, fee, balance, left, id, nowSec);
   if (burnedUnverified > 0n) recordLog(db, from.id, 'burn_unverified', order.pointType, burnedUnverified, balance, left, id, nowSec);
-  // Not setLastActivity: an order that goes on paying is no sign of life, and
-  // the inheritance switch (inheritance.ts) must still notice that its owner is gone.
+  // Not setLastActivity: an order that goes on paying is no sign of life.
   db.prepare(
     `INSERT INTO standing_payments (id, order_id, day, from_id, to_id, amount, fee, net_amount, point_type, block_number, timestamp)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(number), 0) FROM blocks), ?)`,

@@ -34,7 +34,6 @@ function ring(over: Partial<RingInsights> = {}): RingInsights {
     feeders: [],
     feederCount: 0,
     feederShareOfInflow: null,
-    feedersShareReviewer: [],
     feedersCreatedWithinHours: null,
     ...over,
   };
@@ -120,7 +119,7 @@ describe('Account report page', () => {
       data: ring({
         feederCount: 1,
         feederShareOfInflow: 0.9,
-        feeders: [{ accountId: BOB, createdAt: 1, ageDays: 3, percentHuman: 0, recipients: 2, reviewers: [], dailySpent: '1', sentToCollector: '140000000000', shareToCollector: 0.97 }],
+        feeders: [{ accountId: BOB, createdAt: 1, ageDays: 3, percentHuman: 0, recipients: 2, dailySpent: '1', sentToCollector: '140000000000', shareToCollector: 0.97 }],
       }),
     });
     renderAt(`/mining/accounts/${ALICE}/report?days=180`);

@@ -4,26 +4,11 @@ import { WebSocketServer } from 'ws';
 import { createServer, type Server } from 'http';
 import { PeerManager } from './peer.js';
 import {
-  verifyVouchOperation,
-  enqueueVouchOperation,
-  drainVouchOperations,
-  type VouchOperation,
-} from '../verification/vouch-operation.js';
-import {
   verifyMinerOperation,
   enqueueMinerOperation,
   drainMinerOperations,
   type MinerOperation,
 } from '../mining/miner-operation.js';
-import {
-  verifyPanelOperation,
-  enqueuePanelOperation,
-  panelAdmissionProblem,
-  panelOperationShapeProblem,
-  type PanelOperation,
-} from '../verification/panel-operation.js';
-import { pageCourtQueue, type CourtOperation } from '../court/court-operation.js';
-import { admitCourtOperation } from '../court/admission.js';
 import { admitStandingOperation, pendingStandingOperations, type StandingOperation } from '../core/standing-order.js';
 import { admitHumanOperation } from '../human/queue.js';
 import type { HumanOperation } from '../human/operations.js';
@@ -255,9 +240,9 @@ export class AENode {
       }
     });
 
-    // Gossiped vouch operations: verify the voucher's signature, then QUEUE it
-    // (do not apply on receipt - it applies deterministically at block commit).
-    // This lets the next proposer, whoever it is, include the op, instead of it
+    // Gossiped miner operations: verify the signature, then QUEUE it (do not
+    // apply on receipt - it applies deterministically at block commit). This
+    // lets the next proposer, whoever it is, include the op, instead of it
     // waiting for the submitting node's own turn to propose.
     this.peerManager.on('miner_op:received', (data: unknown, _senderId?: unknown, _senderPublicKey?: unknown, relay?: () => void) => {
       try {
@@ -273,43 +258,6 @@ export class AENode {
         logger.info('p2p', `Queued gossiped miner op from ${op.accountId.slice(0, 12)}…`);
       } catch (err) {
         logger.warn('p2p', `Rejected gossiped miner op: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    });
-
-    this.peerManager.on('vouch_op:received', (data: unknown, _senderId?: unknown, _senderPublicKey?: unknown, relay?: () => void) => {
-      try {
-        const op = data as VouchOperation;
-        const voucher = op?.voucherId ? getAccount(this.db, op.voucherId) : null;
-        if (!voucher) return;
-        if (!verifyVouchOperation(op, voucher.publicKey, chainDomain(this.db))) {
-          logger.warn('p2p', 'Rejected gossiped vouch op: signature does not verify');
-          return;
-        }
-        enqueueVouchOperation(this.db, op);
-        relay?.();
-        logger.info('p2p', `Queued gossiped vouch op from ${op.voucherId.slice(0, 12)}…`);
-      } catch (err) {
-        logger.warn('p2p', `Rejected gossiped vouch op: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    });
-
-    this.peerManager.on('court_op:received', (data: unknown, _senderId?: unknown, senderPublicKey?: unknown, relay?: () => void) => {
-      // The full check (shape, signature on this network and genesis, freshness
-      // and every chain-state rule) before queueing, and relay only what was
-      // newly queued: court/admission.ts. Queued under the sender's
-      // authenticated key, so one peer's share of the queue is capped.
-      try {
-        const source = typeof senderPublicKey === 'string' && senderPublicKey !== '' ? `peer:${senderPublicKey}` : 'peer:unknown';
-        const result = admitCourtOperation(this.db, data, Math.floor(Date.now() / 1000), source as `peer:${string}`);
-        if (!result.ok) {
-          logger.warn('p2p', `Rejected gossiped court op: ${result.error}`);
-          return;
-        }
-        relay?.();
-        const op = data as CourtOperation;
-        logger.info('p2p', `Queued gossiped court op (${op.type}) from ${op.accountId.slice(0, 12)}…`);
-      } catch (err) {
-        logger.warn('p2p', `Rejected gossiped court op: ${err instanceof Error ? err.message : String(err)}`);
       }
     });
 
@@ -340,41 +288,6 @@ export class AENode {
         logger.info('p2p', `Queued gossiped proof-of-human operation from ${(data as HumanOperation).accountId.slice(0, 12)}…`);
       } catch (err) {
         logger.warn('p2p', `Rejected gossiped proof-of-human operation: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    });
-
-    // Gossiped panel ops meet the same rules as ones sent to this node's API
-    // (panel-operation.ts panelOperationProblem: an individual, one open
-    // review, an open panel to score, a day's validity) plus this node's queue
-    // bounds, all checked before the signature, the one expensive step. Before
-    // this only the signature was checked, so a peer could queue requests the
-    // API would refuse and fill the queue with them. Each peer's requests count
-    // against its own share, keyed on the public key peer.ts authenticated (as
-    // for registrations), and this node's own users go first at drain.
-    this.peerManager.on('panel_op:received', (data: unknown, _senderId?: unknown, senderPublicKey?: unknown, relay?: () => void) => {
-      try {
-        const op = data as PanelOperation;
-        if (panelOperationShapeProblem(op) !== null) return;
-        const acct = getAccount(this.db, op.accountId);
-        if (!acct) return;
-        const source =
-          typeof senderPublicKey === 'string' && /^[0-9a-f]{64}$/.test(senderPublicKey)
-            ? (`peer:${senderPublicKey}` as const)
-            : 'peer:unknown';
-        const problem = panelAdmissionProblem(this.db, op, undefined, source);
-        if (problem) {
-          logger.warn('p2p', `Rejected gossiped panel op (${op.type}): ${problem}`);
-          return;
-        }
-        if (!verifyPanelOperation(op, acct.publicKey, chainDomain(this.db))) {
-          logger.warn('p2p', 'Rejected gossiped panel op: signature does not verify');
-          return;
-        }
-        if (enqueuePanelOperation(this.db, op, source) === 0) return; // already queued
-        relay?.();
-        logger.info('p2p', `Queued gossiped panel op (${op.type}) from ${op.accountId.slice(0, 12)}…`);
-      } catch (err) {
-        logger.warn('p2p', `Rejected gossiped panel op: ${err instanceof Error ? err.message : String(err)}`);
       }
     });
 
@@ -473,19 +386,9 @@ export class AENode {
     this.peerManager.broadcast('new_account', reg as unknown as Record<string, unknown>);
   }
 
-  /** Gossip a signed vouch operation so every node queues it for the next block. */
-  broadcastVouchOp(op: VouchOperation): void {
-    this.peerManager.broadcast('new_vouch_op', op as unknown as Record<string, unknown>);
-  }
-
   /** Gossip a signed miner operation so every node queues it for the next block. */
   broadcastMinerOp(op: MinerOperation): void {
     this.peerManager.broadcast('new_miner_op', op as unknown as Record<string, unknown>);
-  }
-
-  /** Gossip a signed court operation (already admitted here) so every node queues it for the next block. */
-  broadcastCourtOp(op: CourtOperation): void {
-    this.peerManager.broadcast('new_court_op', op as unknown as Record<string, unknown>);
   }
 
   /** Gossip a signed standing order operation (already admitted here) so every node queues it for the next block. */
@@ -496,11 +399,6 @@ export class AENode {
   /** Gossip a proof-of-human operation (already admitted here) so every node queues it for the next block. */
   broadcastHumanOp(op: HumanOperation): void {
     this.peerManager.broadcast('new_human_op', op as unknown as Record<string, unknown>);
-  }
-
-  /** Gossip a signed panel operation so every node queues it for the next block. */
-  broadcastPanelOp(op: PanelOperation): void {
-    this.peerManager.broadcast('new_panel_op', op as unknown as Record<string, unknown>);
   }
 
   /** Gossip a signed tagging operation so every node queues it for the next block. */
@@ -541,10 +439,8 @@ export class AENode {
     // More than fit: another part of them each time.
     const from = Math.floor(Math.random() * Math.max(1, payments.length - MAX_RESEND + 1));
     for (const t of payments.slice(from, from + MAX_RESEND)) this.broadcastTransaction({ ...txRowToWire(t) });
-    for (const op of drainVouchOperations(this.db, MAX_RESEND)) this.broadcastVouchOp(op);
     for (const op of drainMinerOperations(this.db, MAX_RESEND)) this.broadcastMinerOp(op);
     for (const op of drainTaggingOperations(this.db, MAX_RESEND)) this.broadcastTaggingOp(op);
-    for (const { op } of pageCourtQueue(this.db, [], MAX_RESEND)) if (op) this.broadcastCourtOp(op);
     for (const op of pendingStandingOperations(this.db, undefined, MAX_RESEND)) this.broadcastStandingOp(op);
     for (const change of drainParamChanges(this.db)) this.broadcastParamChange(change);
     for (const change of pendingValidatorChanges(this.db, MAX_RESEND)) this.broadcastValidatorChange(change);

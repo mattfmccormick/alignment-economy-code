@@ -16,12 +16,12 @@
 //      (the protocol-level error path tells us auth passed)
 //
 // Coverage chosen for diversity:
-//   - /miners/vouches    : the original finding; back-compat shim path
+//   - /miners/vouches    : the original finding; the route is gone now
+//                          (vouches gave way to the add chain)
 //   - /tags/supportive   : redirects daily point flow
 //   - /contacts/         : auth + ownership-checked PUT shape
 
 import { describe, it, beforeEach } from 'node:test';
-import { signVouchCreate } from '../src/verification/vouch-operation.js';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import http from 'node:http';
@@ -32,7 +32,6 @@ import { createAccount } from '../src/core/account.js';
 import { generateKeyPair } from '../src/core/crypto.js';
 import { signedBody } from './helpers/auth.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
-import { chainDomain } from '../src/core/chain-domain.js';
 
 function freshDb(): DatabaseSync {
   const db = new DatabaseSync(':memory:');
@@ -91,14 +90,16 @@ describe('Phase 71: auth-hardening regression', () => {
   beforeEach(() => resetRateLimits());
 
   describe('POST /miners/vouches', () => {
-    it('is switched off: vouches gave way to the add chain (410)', async () => {
+    it('is gone: vouches gave way to the add chain (404), signed or not', async () => {
       const db = freshDb();
       const voucher = makeAccount(db);
       const app = createApp(db);
-      const r = await request(app, 'POST', '/api/v1/miners/vouches', { voucherId: voucher.accountId });
+      const path = '/api/v1/miners/vouches';
+      const unsigned = await request(app, 'POST', path, { voucherId: voucher.accountId });
+      const signed = await request(app, 'POST', path, signedBody('POST', path, voucher.accountId, voucher.privateKey, { voucherId: voucher.accountId }));
       db.close();
-      assert.equal(r.status, 410);
-      assert.equal(r.data.error.code, 'SWITCHED_OFF');
+      assert.equal(unsigned.status, 404);
+      assert.equal(signed.status, 404);
     });
   });
 

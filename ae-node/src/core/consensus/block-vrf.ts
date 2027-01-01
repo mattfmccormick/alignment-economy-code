@@ -15,8 +15,9 @@
 // block alone, however many neutral blocks precede it.
 //
 // Who uses it: proposer selection for height h+1 (the seed of block h picks
-// the proposer from the epoch's fixed roster, proposer-roster.ts), the court's
-// jury draw (court/jury.ts) and the fee lottery (mining/rewards.ts).
+// the proposer from the epoch's fixed roster, proposer-roster.ts) and the fee
+// lottery (mining/rewards.ts). The court's jury draw used it too, before the
+// court closed.
 //
 // Why a VRF and not the block hash or a signature: an ECVRF output is unique
 // for a key and an input, so the proposer of block h can compute its seed

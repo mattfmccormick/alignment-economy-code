@@ -30,7 +30,7 @@ function fakeNode(lookup: (posted: number) => Answer, opts: { genesis?: () => st
       return reply({ status: 202, body: { success: true, data: { accountId: 'x', pending: true } } });
     }
     if (url.includes('/accounts/')) return reply(lookup(posts.length));
-    if (url.includes('/miners/vouches')) {
+    if (url.includes('/miners/register')) {
       return reply({ status: 400, body: { success: false, error: { code: 'INVALID_OP_SIGNATURE', message: 'vouch operation signature does not verify' } } });
     }
     return reply({ status: 500, body: { success: false, error: { code: 'UNEXPECTED', message: url } } });
@@ -111,7 +111,7 @@ describe('the cached chain follows the node', () => {
     genesis = GENESIS_B; // the node restarted on a fresh chain
     const kp = generateKeyPair();
     await assert.rejects(
-      () => client.signedRequest('POST', '/miners/vouches', { accountId: deriveAccountId(kp.publicKey), privateKey: kp.privateKey }, { op: {} }),
+      () => client.signedRequest('POST', '/miners/register', { accountId: deriveAccountId(kp.publicKey), privateKey: kp.privateKey }, { op: {} }),
       (err: unknown) => err instanceof SDKError && err.code === 'INVALID_OP_SIGNATURE',
     );
     assert.equal((await client.getChainDomain()).genesisHash, GENESIS_B);

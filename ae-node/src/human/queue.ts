@@ -75,7 +75,7 @@ export function humanOperationsForBlock(db: DatabaseSync, ts: number, height: nu
         if (humanOperationShapeProblem(op) !== null || humanSignatureProblem(op, domain, keyOf(db)) !== null) continue;
         let applied = false;
         try {
-          applied = runSavepoint(db, () => applyHumanOperation(db, op, ts, height).applied);
+          applied = runSavepoint(db, () => applyHumanOperation(db, op, ts, height));
         } catch (err) {
           if (isLocalDatabaseFailure(err)) throw err;
           applied = false;

@@ -117,7 +117,10 @@ export function listCases(db: DatabaseSync, filter: { accountId?: string; status
     where.push('(flagger_id = ? OR target_id = ? OR adder_id = ? OR decider_id = ?)');
     args.push(filter.accountId, filter.accountId, filter.accountId, filter.accountId);
   }
-  if (filter.status) (where.push('status = ?'), args.push(filter.status));
+  if (filter.status) {
+    where.push('status = ?');
+    args.push(filter.status);
+  }
   const sql = `SELECT * FROM people_cases ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY opened_height DESC, id LIMIT ?`;
   return (db.prepare(sql).all(...args, limit) as Array<Record<string, unknown>>).map(toCase);
 }

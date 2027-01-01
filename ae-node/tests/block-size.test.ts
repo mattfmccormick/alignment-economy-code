@@ -46,7 +46,7 @@ import { chainDomain } from '../src/core/chain-domain.js';
 import { makeValidator, freshValidatorDb, appendCertifiedBlock } from './helpers/bft-chain.js';
 import { ManualClock, BusPeer, candidatePayload, voteFrom } from './helpers/consensus-harness.js';
 import { PRECISION } from '../src/core/constants.js';
-import { MAX_COURT_LANE_BYTES } from '../src/court/court-operation.js';
+import { MAX_COURT_LANE_BYTES } from '../src/core/consensus/closed-lanes.js';
 
 const cleanups: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
@@ -74,9 +74,10 @@ describe('the limits leave room for each other', () => {
   });
 
   it('a full court lane fits in the build budget with room for the other lanes', () => {
-    // The court lane has its own cap (court-operation.ts); a block carrying a
-    // full court lane must still leave most of the build budget for payments
-    // and the other lanes, and stay well under the size limit validators enforce.
+    // The court lane has its own cap (closed-lanes.ts). The court is closed and
+    // no proposer fills it, but validators still accept a block with a full
+    // one, which must leave most of the build budget for payments and the
+    // other lanes, and stay well under the size limit validators enforce.
     assert.ok(MAX_COURT_LANE_BYTES * 2 < BLOCK_BUILD_BUDGET_BYTES, `court lane ${MAX_COURT_LANE_BYTES} vs budget ${BLOCK_BUILD_BUDGET_BYTES}`);
     assert.ok(BLOCK_BUILD_BUDGET_BYTES <= MAX_BLOCK_BYTES && MAX_BLOCK_BYTES * 2 <= MAX_MESSAGE_BYTES);
   });
@@ -193,7 +194,7 @@ describe('proposers fill blocks to the build budget', () => {
       clock: new ManualClock(),
       startupDelayMs: 60_000,
       blockBuildBudgetBytes: 1024 * 1024,
-      pendingVouchOperations: () => entries as unknown as never[],
+      pendingMinerOperations: () => entries as unknown as never[],
     });
     cleanups.push(() => producer.stop());
     const bytes = [0, 1, 2, 3, 40, 1_000_000].map((round) => {

@@ -134,6 +134,11 @@ created. It found:
 
 ## Old lanes
 
-Vouch, verification-panel and court operations are refused on a new network
-(admission and apply), and so are the December 23 operation types. Their code is
-still in the repository, switched off; deleting it is an open item.
+Vouches, verification panels, the court and the December 23 proof of human are
+gone. Their code was deleted on January 1, 2027, after ae-family-3 started. A
+block still has a place for vouch, panel and court operations: block checks stay
+exactly as before (core/consensus/closed-lanes.ts) and apply skips them, so a
+node with the old code and one with the new agree on every block. Nothing sends
+them any more: the wallet, the API and the node's peers have no way to. Their
+tables stay, empty. The lanes and tables can go at the next new network, since
+taking them out changes the block format and the state fingerprint.

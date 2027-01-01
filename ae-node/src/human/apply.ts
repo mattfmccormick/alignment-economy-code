@@ -49,19 +49,14 @@ export function humanOperationProblem(db: DatabaseSync, op: HumanOperation, atSe
   }
 }
 
-export interface HumanApplyResult {
-  applied: boolean;
-  /** Review panels this closed: none on the add chain (kept for the lane's callers). */
-  closedPanels: string[];
-}
 
 const closeFake = (db: DatabaseSync, ts: number, height: number) => (accountId: string, reason: string, ref: string) => {
   closeAccount(db, accountId, reason, ref, ts, height);
 };
 
 /** Apply one op at a block. Idempotent: a re-delivered op finds its rows already there and does nothing. */
-export function applyHumanOperation(db: DatabaseSync, op: HumanOperation, ts: number, height: number): HumanApplyResult {
-  if (humanOpTimeProblem(op, ts) !== null) return { applied: false, closedPanels: [] };
+export function applyHumanOperation(db: DatabaseSync, op: HumanOperation, ts: number, height: number): boolean {
+  if (humanOpTimeProblem(op, ts) !== null) return false;
   let applied = false;
   switch (op.type) {
     case 'invite_create':
@@ -84,12 +79,7 @@ export function applyHumanOperation(db: DatabaseSync, op: HumanOperation, ts: nu
       if (applied) rerouteCasesOf(db, op.targetId, ts);
       break;
   }
-  return { applied, closedPanels: [] };
-}
-
-/** Nothing is drawn on the add chain. Kept so the block lane's order reads the same. */
-export function drawHuman(_db: DatabaseSync, _ts: number, _height: number): string[] {
-  return [];
+  return applied;
 }
 
 /**
@@ -97,9 +87,8 @@ export function drawHuman(_db: DatabaseSync, _ts: number, _height: number): stri
  * step up, paused accounts nobody added back in time close, and waiting
  * bounties take what the finder pot holds.
  */
-export function sweepHuman(db: DatabaseSync, ts: number, height: number): string[] {
+export function sweepHuman(db: DatabaseSync, ts: number, height: number): void {
   sweepCases(db, ts);
   sweepWaiting(db, ts, height);
   payBounties(db, ts);
-  return [];
 }

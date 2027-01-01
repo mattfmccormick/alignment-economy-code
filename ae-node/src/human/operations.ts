@@ -1,8 +1,7 @@
 // The add chain's operations (docs/add-chain-plan.md): what each one carries,
 // the bytes its signature covers, and how a block carries them (the
 // humanOperations lane, folded into the block hash as "|hu:"). The lane kept
-// its name from the December 23 proof of human, whose operations are gone
-// (legacy-operations.ts keeps their types for the switched-off code).
+// its name from the December 23 proof of human, whose operations are gone.
 //
 // Every operation is signed by its accountId over chain-bound bytes
 // (core/chain-domain.ts), so it is good on one network only. Block validation

@@ -1,18 +1,26 @@
-// The on-chain court's consensus tables: the one list of them, in the state
-// root registry's format. core/state-root.ts appends this list to
-// STATE_TABLES, so every block's parent state root covers the court.
-//
-// Every row in these tables is written only while a committed block applies
-// (court/case-apply.ts, jury.ts, votes.ts, settlement.ts, sweep.ts, and the
-// day cycle's rebaseCourtStakes), and every time column is a block timestamp
-// or a deadline computed from one, so two nodes at the same height hold
-// identical rows. Not listed: pending_court_operations, the node-local queue of
-// operations waiting for a block (EXCLUDED_TABLES says why).
+// The old court's tables, in the state root registry's format. The court is
+// closed (the add chain took its place, docs/add-chain-plan.md) and its code is
+// gone, so nothing writes these tables any more and they stay empty. They are
+// still created (db/schema.ts) and still in every block's parent state root
+// (core/state-root.ts appends this list to STATE_TABLES), so every state root
+// reads exactly as before. A new network could drop them.
 //
 // Changing this list, a column, or an order changes every state root, so it
 // needs a CHAIN_RULES_VERSION bump. Append, never insert.
 
+import { createHash } from 'node:crypto';
 import type { StateTableSpec } from '../core/state-root.js';
+
+/**
+ * One digest of a court post's text, files and offers, in their stored forms.
+ * The state root hashes this instead of the long text; db/schema.ts uses it
+ * once, in the migration that added the column.
+ */
+export function courtArgumentContentHash(text: string, attachmentsJson: string | null, offersJson: string | null): string {
+  return createHash('sha256')
+    .update(`ae.court.argument.v1|${JSON.stringify([text, attachmentsJson ?? '', offersJson ?? ''])}`, 'utf8')
+    .digest('hex');
+}
 
 export const COURT_CONSENSUS_TABLES: readonly StateTableSpec[] = [
   {

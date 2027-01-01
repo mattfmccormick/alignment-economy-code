@@ -85,9 +85,11 @@ describe('GET /accounts', () => {
       // What each row says about the account.
       const alice = all.body.data.accounts.find((a: any) => a.id === ids.alice);
       assert.deepEqual(
-        { ph: alice.percentHuman, miner: alice.isMiner, tier: alice.minerTier, computer: alice.hasComputer, open: alice.isActive, trial: alice.onTrial, earned: alice.earnedBalance },
-        { ph: 100, miner: true, tier: 1, computer: true, open: true, trial: false, earned: pts(10) },
+        { ph: alice.percentHuman, miner: alice.isMiner, tier: alice.minerTier, computer: alice.hasComputer, open: alice.isActive, earned: alice.earnedBalance },
+        { ph: 100, miner: true, tier: 1, computer: true, open: true, earned: pts(10) },
       );
+      // onTrial (frozen by a court case) went with the court.
+      assert.equal('onTrial' in alice, false);
       const bob = all.body.data.accounts.find((a: any) => a.id === ids.bob);
       assert.equal(bob.isMiner, true);
       assert.equal(bob.hasComputer, false);

@@ -1,7 +1,7 @@
-// Sample reports for the Mining tests (insights.test.ts and the Report,
-// Compare and Leads page tests): a feeder-like account and a same-person pair.
+// Sample reports for the Mining tests (insights.test.ts and the Report and
+// Leads page tests): a feeder-like account.
 
-import type { AccountInsights, PairInsights } from './api';
+import type { AccountInsights } from './api';
 
 export const ALICE = 'a'.repeat(40);
 export const BOB = 'b'.repeat(40);
@@ -39,38 +39,6 @@ export function accountInsights(over: Partial<AccountInsights> = {}): AccountIns
     distinctSpaces: 0,
     topSpaceShare: null,
     cities: 0,
-    panels: 1,
-    reviewers: [{ accountId: MINER, panelId: 'p1', score: 100, scoredAt: 1_797_100_000 }],
-    vouchesReceived: 0,
-    vouchesGiven: 0,
-    flags: [],
-    ...over,
-  };
-}
-
-export function pairInsights(over: Partial<PairInsights> = {}): PairInsights {
-  return {
-    a: accountInsights().account,
-    b: { ...accountInsights().account, id: BOB },
-    asOf: accountInsights().asOf,
-    aToB: { count: 1, amount: '20000000000' },
-    bToA: { count: 0, amount: '0' },
-    shareOfOutflow: { a: 0.04, b: 0 },
-    sharedRecipients: { count: 6, overlapRatio: 1, aCount: 6, bCount: 6, top: [] },
-    sharedSenders: { count: 0, overlapRatio: 0, aCount: 0, bCount: 1, top: [] },
-    sharedReviewers: [MINER],
-    sharedVouchers: [],
-    vouchEachOther: false,
-    sharedEvidenceFile: 1,
-    sharedSpaces: 1,
-    sameSpaceSameDay: 30,
-    createdGapSeconds: 7200,
-    timedSends: { a: 30, b: 30 },
-    hourOfWeekCorrelation: 0.97,
-    nearSimultaneous: 4,
-    expectedNearSimultaneous: 1,
-    seenApart: 0,
-    seenTogether: 0,
     ...over,
   };
 }

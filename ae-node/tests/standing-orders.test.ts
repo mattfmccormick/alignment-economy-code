@@ -237,7 +237,10 @@ describe('what a standing order pays', () => {
     db.close();
   });
 
-  it('does not move the savings of an account a court case has frozen', () => {
+  it('a leftover court case freezes nothing: the court is closed', () => {
+    // Orders used to hold an account's savings while a court case was open
+    // against it. The court is gone (flags go up the add chain), so even a
+    // case row left in the table stops no payment.
     const db = freshDb();
     const [alice, bob] = [person(db, 100, pts(5000)), person(db)];
     begin(db);
@@ -248,7 +251,7 @@ describe('what a standing order pays', () => {
        VALUES ('case-1', 'not_human', ?, ?, '0', 5, 'arbitration', ?, 0, ?)`,
     ).run(bob.id, alice.id, START, START + 30 * DAY);
     applyChainDayCycle(db, START + DAY + 5);
-    assert.deepEqual([results(db, alice.id)[earned], results(db, alice.id)[daily]], ['frozen', 'paid']);
+    assert.deepEqual([results(db, alice.id)[earned], results(db, alice.id)[daily]], ['paid', 'paid']);
     db.close();
   });
 

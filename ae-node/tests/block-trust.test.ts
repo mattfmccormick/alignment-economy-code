@@ -305,6 +305,8 @@ describe('block hashes commit to signatures and order', () => {
 
 describe('malformed blocks and operations cannot stop the chain', () => {
   it('a vouch carrying an extra non-string accountId is skipped, not fatal', () => {
+    // Vouches are closed (closed-lanes.ts): apply skips every one, and the
+    // log label it writes for the skip must survive odd fields.
     const db = freshDb();
     const voucher = signer(db);
     const vouched = signer(db);
@@ -316,7 +318,11 @@ describe('malformed blocks and operations cannot stop the chain', () => {
       voucherPrivateKey: voucher.priv,
     });
     const odd = { ...op, accountId: 0 } as unknown as typeof op;
-    assert.doesNotThrow(() => commit(db, { vouchOperations: [odd] }, T0 + 5));
+    const accounts = () => db.prepare('SELECT id, earned_balance, locked_balance, percent_human FROM accounts ORDER BY id').all();
+    const before = accounts();
+    assert.doesNotThrow(() => commit(db, { vouchOperations: [odd, op] }, T0 + 5));
+    assert.deepEqual(accounts(), before, 'a skipped vouch moves no points');
+    assert.equal((db.prepare('SELECT COUNT(*) AS n FROM vouches').get() as { n: number }).n, 0);
   });
 
   it('a lane that is not a list, or a bad registration, makes the block invalid instead of throwing', () => {
@@ -376,7 +382,7 @@ describe('old databases are refused even with a network id', () => {
   });
 });
 
-import { signVouchCreate } from '../src/verification/vouch-operation.js';
+import { signVouchCreate } from '../src/core/consensus/closed-lanes.js';
 import { checkBlockContentIntegrity } from '../src/network/block-validator.js';
 import { applyOrSkip } from '../src/core/consensus/apply-operations.js';
 import {

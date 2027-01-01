@@ -51,7 +51,7 @@ const REASONS: Record<string, string> = {
   nothing_left: 'there were no daily points left to send.',
   recipient_closed: 'their account is closed.',
   sender_closed: 'your account is closed.',
-  frozen: 'a court case has frozen your savings.',
+  paused: 'your account is paused until someone adds it again, so its daily points cannot be sent.',
 };
 
 /** How the last payment went: "Sent today", "Not sent on Sun, Dec 20: you did not have enough earned points." */

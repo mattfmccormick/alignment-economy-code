@@ -132,10 +132,10 @@ export function Send() {
   const displayBalance = displayPoints(balance);
   const amountNum = Number(amount) || 0;
 
-  // The amount typed is what arrives; the fee goes on top (lib/fees.ts). For
-  // daily points from an account not yet fully proven human, the part that
-  // burns (white paper section 7) is added on top as well. Earned points and
-  // business accounts pay at full value.
+  // The amount typed is what arrives; the fee goes on top (lib/fees.ts). The
+  // fee math still has a burn for a person below 100% human, but on the add
+  // chain a person is 100% from the day they are added (and a business pays
+  // at full value), so it is zero.
   const percentHuman = account?.percentHuman ?? 100;
   const senderType = account?.type ?? 'individual';
   const arrive = amountNum > 0 ? BigInt(toBaseUnits(amount)) : 0n;
@@ -309,7 +309,6 @@ export function Send() {
 
   // If a recipient is selected, show the send form: who, how much, which points.
   if (recipient) {
-    const nothingArrives = pointType === 'active' && senderType === 'individual' && percentHuman === 0 && amountNum > 0;
     return (
       <div className="p-4 space-y-4">
         <div className="flex items-center gap-3 mb-2">
@@ -353,12 +352,6 @@ export function Send() {
         <div className="text-xs text-gray-500 text-right">
           Available: {displayBalance}
         </div>
-
-        {account?.isEscrowed && pointType === 'earned' && (
-          <div className="bg-red-500/10 border border-red-500/30 rounded-xl p-3 text-xs text-red-300">
-            Your earned points are frozen while a court case against you is open, so this send will be refused. Daily points still work.
-          </div>
-        )}
 
         {/* Amount: what they get. The fee is added on top. */}
         <div>
@@ -432,7 +425,7 @@ export function Send() {
             </div>
             {cost.burned > 0n && (
               <div className="flex justify-between text-amber-400/90">
-                <span>Lost: your account is {percentHuman}% proven human</span>
+                <span>Burned</span>
                 <span className="tabular-nums">{displayPoints(cost.burned)} pts</span>
               </div>
             )}
@@ -447,19 +440,6 @@ export function Send() {
           <p className="text-xs text-red-400">
             That costs {displayPoints(toSend)} with the fee, and you have {displayBalance} {pointTypeLabel(pointType).toLowerCase()} points. Lower the amount.
           </p>
-        )}
-
-        {/* At 0% proven human no amount of daily points delivers anything:
-            all of it burns. Every new person starts there, so it blocks the
-            send rather than nudging. */}
-        {nothingArrives && (
-          <div className="w-full text-xs bg-red-900/20 border border-red-500/40 rounded-lg py-2 px-3 text-red-300">
-            Your account isn&apos;t proven human yet, so daily points you send don&apos;t reach anyone.{' '}
-            <Link to="/verify" className="underline">
-              Prove you are human first
-            </Link>
-            , or send earned points.
-          </div>
         )}
 
         <button

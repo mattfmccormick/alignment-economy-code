@@ -196,19 +196,17 @@ wrong old database; get a fresh copy and check the hash again.
 Everything in the state fingerprint:
 
 - every account and its balances (earned, locked, and today's daily points)
-- verification scores, vouches and their stakes, verification panels
-- miners and their tiers
+- percent-human scores, and the add chain: who added whom, invites, flag cases,
+  bounties and the pots. Their block heights are copied as they are, not
+  renumbered for the new chain (an open item: it can put the order of who
+  flagged first wrong after a restart)
+- miners
 - registered products and spaces, and today's open tags
 - protocol settings and their change history
 - whose computer keeps the record (the ones in the file vote from the first block,
   everyone else starts off duty and comes on by itself), penalties for signing
   twice, and the counters that stop old signed requests from being replayed
 - the day counter and where the daily cycle was
-- the court: every case, post, jury, held stake and deferred payout. Heights
-  are renumbered for the new chain. A sealed vote names the old chain and
-  could never be revealed, so a case whose jury was voting or revealing gets
-  a fresh jury round: that round's jurors get their stakes back in full, and
-  earlier rounds stay as they were (`src/court/continuation.ts`)
 
 If the chain was stopped across a daily boundary (08:59 UTC), the new chain's
 first block runs the missed cycles (expire, rebase, mint), exactly as a node
@@ -218,8 +216,8 @@ does when it comes back after being offline.
 
 - Block and transaction history. The old database keeps it; keep a copy.
 - Payments that were waiting and never made it into a block. Send them again.
-- Things each node keeps for itself: contacts, recurring transfers, vouch
-  requests, and uploaded evidence files (a separate file next to the database).
+- Things each node keeps for itself: contacts and recurring transfers.
+- Signed add-chain operations waiting for a block. Send them again.
 - Double-sign cases about the old chain, and the old chain's list of
   double-signs already punished. The new chain only judges votes signed after
   its own genesis, so nobody can use a validator's old votes against it, and a

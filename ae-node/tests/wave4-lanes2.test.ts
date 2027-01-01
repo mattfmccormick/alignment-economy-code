@@ -1,33 +1,25 @@
 // December 2026, second pass over the lanes: one describe per finding.
 //
-//   1. one cap for every panel op type, so a flood of cheap requests could
-//      keep miners' scores out of the queue, and gossiped requests had no
-//      per-peer share;
 //   2. a registration sent to a node that never proposes said "pending"
 //      forever;
-//   3. the duplicate-file rule was checked when a review was requested, not
-//      when it completed;
-//   4. throwaway accounts could fill the evidence disk for everyone;
 //   6. the proposer judged registrations and panel ops at its own clock, not
 //      the block's timestamp;
 //
 // (5, 7 and 9 were about points taken for signing twice, which no longer
-// happens: double-sign-slashing.test.ts.)
+// happens: double-sign-slashing.test.ts. 1, 3 and 4 were about the panel
+// queue, duplicate evidence files and the evidence disk, which went with
+// verification reviews: the add chain replaced them.)
 
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { createServer, type Server } from 'node:http';
-import { randomBytes } from 'node:crypto';
 import { initializeSchema } from '../src/db/schema.js';
 import { seedParams } from '../src/config/params.js';
 import { createApp } from '../src/api/server.js';
 import { resetRateLimits } from '../src/api/middleware/rateLimit.js';
-import { createAccount, getAccount } from '../src/core/account.js';
-import { generateKeyPair, deriveAccountId } from '../src/core/crypto.js';
-import { runTransaction } from '../src/db/connection.js';
+import { generateKeyPair } from '../src/core/crypto.js';
 import { chainDomain } from '../src/core/chain-domain.js';
-import type { AccountType } from '../src/core/types.js';
 import {
   ACCOUNT_REGISTRATION_QUEUE_LIFETIME_SEC,
   isAccountRegistrationPending,
@@ -39,45 +31,14 @@ import {
   submitAccountRegistration,
   type AccountRegistration,
 } from '../src/core/account-registration.js';
-import { applyBlockOperations } from '../src/core/consensus/apply-operations.js';
-import { applyMinerOperation, signMinerRegister } from '../src/mining/miner-operation.js';
-import {
-  derivePanelId,
-  drainPanelOperations,
-  enqueuePanelOperation,
-  MAX_PANEL_CREATES_PER_BLOCK,
-  MAX_PENDING_PANEL_CREATES_PER_PEER,
-  MAX_PENDING_PANEL_OPERATIONS,
-  PANEL_WITHDRAW_COOLDOWN_SEC,
-  PEER_PANEL_CREATE_QUEUE_LIMIT,
-  panelOperationProblem,
-  panelQueueProblem,
-  signPanelCreate,
-  signPanelScore,
-  signPanelWithdraw,
-  type PanelOperation,
-} from '../src/verification/panel-operation.js';
-import { verificationStore } from '../src/verification/panel.js';
-import {
-  EVIDENCE_DRAFT_RETENTION_SEC,
-  EVIDENCE_MAX_BYTES_PER_SOURCE,
-  EvidenceRejected,
-  EvidenceStore,
-  evidenceChainView,
-  evidenceStoreFor,
-  storeEvidenceDraft,
-  sweepOrphanEvidence,
-} from '../src/verification/evidence-files.js';
 import { AENode } from '../src/network/node.js';
 import { PeerManager } from '../src/network/peer.js';
 import { BftBlockProducer } from '../src/core/consensus/BftBlockProducer.js';
 import type { IncomingBlockPayload } from '../src/network/block-validator.js';
 import { freshValidatorDb, makeValidator } from './helpers/bft-chain.js';
 import { lowerRegistrationPow, testRegistration } from './helpers/registration.js';
-import { signedBody } from './helpers/auth.js';
 
 const T0 = 1_786_890_000;
-const HOST = 'https://node.example.org';
 const PEER_A = `peer:${'a1'.repeat(32)}` as const;
 const PEER_B = `peer:${'b2'.repeat(32)}` as const;
 
@@ -89,40 +50,6 @@ function freshDb(): DatabaseSync {
   seedParams(db);
   lowerRegistrationPow(db);
   return db;
-}
-
-interface Party {
-  id: string;
-  pub: string;
-  priv: string;
-}
-
-function party(db?: DatabaseSync, type: AccountType = 'individual', percentHuman = 0): Party {
-  const kp = generateKeyPair();
-  if (db) createAccount(db, type, 1, percentHuman, kp.publicKey);
-  return { id: deriveAccountId(kp.publicKey), pub: kp.publicKey, priv: kp.privateKey };
-}
-
-/** `n` placeholder rows of `opType` in the panel queue, filed under `source`. */
-function fillPanelQueue(db: DatabaseSync, opType: PanelOperation['type'], source: string, n: number): void {
-  const stmt = db.prepare(
-    `INSERT INTO pending_panel_operations (account_id, op_json, created_at, panel_id, op_key, op_type, source)
-     VALUES (?, '{}', 0, NULL, ?, ?, ?)`,
-  );
-  runTransaction(db, () => {
-    for (let i = 0; i < n; i++) {
-      const tag = `${source}-${opType}-${i}-${randomBytes(4).toString('hex')}`;
-      stmt.run(`acct-${tag}`, `key-${tag}`, opType, source);
-    }
-  });
-}
-
-function createOp(db: DatabaseSync, p: Party, ts = T0): PanelOperation {
-  return signPanelCreate({ domain: chainDomain(db), accountId: p.id, timestamp: ts, accountPrivateKey: p.priv });
-}
-
-function panelCount(db: DatabaseSync, accountId: string): number {
-  return verificationStore(db).findPanelsByAccount(accountId).length;
 }
 
 function storedRegistration(db: DatabaseSync, accountId: string): { reg: AccountRegistration; created_at: number; source: string } {
@@ -147,8 +74,6 @@ function gossipNode() {
   return { db: chain.db, node };
 }
 
-const jpeg = (extra = 200) => new Uint8Array([0xff, 0xd8, 0xff, 0xe0, ...randomBytes(extra)]);
-
 let server: Server | null = null;
 afterEach(() => {
   server?.close();
@@ -163,90 +88,6 @@ async function startApp(db: DatabaseSync, opts: Parameters<typeof createApp>[1] 
   });
   return `http://127.0.0.1:${port}`;
 }
-
-// ── 1. Panel queue ────────────────────────────────────────────────────
-
-describe('panel queue: requests cannot crowd out reviews (finding 1)', () => {
-  it('a queue full of requests still takes scores and withdrawals', () => {
-    const db = freshDb();
-    fillPanelQueue(db, 'panel_create', 'local', MAX_PENDING_PANEL_OPERATIONS);
-    const domain = chainDomain(db);
-    const m = party(db, 'individual', 100);
-    const a = party(db);
-    const panelId = 'f'.repeat(64);
-    const score = signPanelScore({ domain, accountId: m.id, panelId, score: 70, timestamp: T0, accountPrivateKey: m.priv });
-    const withdraw = signPanelWithdraw({ domain, accountId: a.id, panelId, timestamp: T0, accountPrivateKey: a.priv });
-    assert.equal(panelQueueProblem(db, score), null, 'scores have room of their own');
-    assert.equal(panelQueueProblem(db, withdraw), null, 'so do withdrawals');
-    assert.match(panelQueueProblem(db, createOp(db, party(db))) ?? '', /too many review requests/);
-  });
-
-  it('a peer gets a share of the requests, and the last room is kept for local users', () => {
-    const db = freshDb();
-    fillPanelQueue(db, 'panel_create', PEER_A, MAX_PENDING_PANEL_CREATES_PER_PEER);
-    const op = createOp(db, party(db));
-    assert.match(panelQueueProblem(db, op, PEER_A) ?? '', /this peer already has/);
-    assert.equal(panelQueueProblem(db, op, PEER_B), null, 'another peer still gets in');
-    assert.equal(panelQueueProblem(db, op, 'local'), null);
-    fillPanelQueue(db, 'panel_create', 'local', PEER_PANEL_CREATE_QUEUE_LIMIT - MAX_PENDING_PANEL_CREATES_PER_PEER);
-    assert.match(panelQueueProblem(db, op, PEER_B) ?? '', /nearly full/);
-    assert.equal(panelQueueProblem(db, op, 'local'), null, "this node's own users still get in");
-  });
-
-  it("the proposer takes this node's own users first, then one request from each peer in turn", () => {
-    const db = freshDb();
-    const fromA = Array.from({ length: 5 }, () => party(db));
-    const fromB = Array.from({ length: 5 }, () => party(db));
-    const locals = Array.from({ length: 2 }, () => party(db));
-    for (const p of fromA) enqueuePanelOperation(db, createOp(db, p), PEER_A);
-    for (const p of fromB) enqueuePanelOperation(db, createOp(db, p), PEER_B);
-    for (const p of locals) enqueuePanelOperation(db, createOp(db, p), 'local');
-    const order = drainPanelOperations(db, undefined, T0).map((op) => op.accountId);
-    assert.equal(order.length, MAX_PANEL_CREATES_PER_BLOCK);
-    assert.deepEqual(order, [
-      locals[0].id,
-      locals[1].id,
-      fromA[0].id,
-      fromB[0].id,
-      fromA[1].id,
-      fromB[1].id,
-      fromA[2].id,
-      fromB[2].id,
-      fromA[3].id,
-      fromB[3].id,
-    ]);
-  });
-
-  it('gossip files a request under the peer that sent it, and holds that peer to its share', () => {
-    const { db, node } = gossipNode();
-    const now = Math.floor(Date.now() / 1000);
-    const pk = 'c3'.repeat(32);
-    const first = party(db);
-    node.peerManager.emit('panel_op:received', createOp(db, first, now), 'some-peer', pk);
-    const row = db.prepare('SELECT source, op_type FROM pending_panel_operations WHERE account_id = ?').get(first.id) as {
-      source: string;
-      op_type: string;
-    };
-    assert.deepEqual({ ...row }, { source: `peer:${pk}`, op_type: 'panel_create' });
-    fillPanelQueue(db, 'panel_create', `peer:${pk}`, MAX_PENDING_PANEL_CREATES_PER_PEER);
-    const second = party(db);
-    node.peerManager.emit('panel_op:received', createOp(db, second, now), 'some-peer', pk);
-    assert.equal(db.prepare('SELECT 1 FROM pending_panel_operations WHERE account_id = ?').get(second.id), undefined);
-  });
-
-  it('one waiting score per miner and review', () => {
-    const db = freshDb();
-    const domain = chainDomain(db);
-    const m = party(db, 'individual', 100);
-    const panelId = 'e'.repeat(64);
-    const s1 = signPanelScore({ domain, accountId: m.id, panelId, score: 60, timestamp: T0, accountPrivateKey: m.priv });
-    const s2 = signPanelScore({ domain, accountId: m.id, panelId, score: 90, timestamp: T0 + 1, accountPrivateKey: m.priv });
-    enqueuePanelOperation(db, s1);
-    assert.match(panelQueueProblem(db, s2) ?? '', /already waiting/);
-    assert.equal(panelQueueProblem(db, s1), null, 'the same op again is fine (ignored)');
-  });
-
-});
 
 // ── 2. Registration queue ─────────────────────────────────────────────
 
@@ -347,88 +188,15 @@ describe('registrations never wait forever (finding 2)', () => {
   });
 });
 
-// ── 3. Duplicate files at completion ──────────────────────────────────
-
-describe('a file proves one person, checked again when a review completes (finding 3)', () => {
-});
-
-// ── 4. Evidence quota ─────────────────────────────────────────────────
-
-describe('throwaway accounts cannot fill the evidence disk (finding 4)', () => {
-  function placeholder(store: EvidenceStore, sourceIp: string, sizeBytes: number): void {
-    store.db
-      .prepare(
-        `INSERT INTO evidence_files (account_id, hash, mime_type, size_bytes, data, panel_id, created_at, source_ip)
-         VALUES (?, ?, 'image/jpeg', ?, x'00', NULL, ?, ?)`,
-      )
-      .run(`filler-${randomBytes(4).toString('hex')}`, randomBytes(32).toString('hex'), sizeBytes, T0, sourceIp);
-  }
-
-  it('files sent from one address share a cap; an IPv6 /64 counts as one address', () => {
-    const store = EvidenceStore.inMemory();
-    placeholder(store, '203.0.113.5', EVIDENCE_MAX_BYTES_PER_SOURCE - 100);
-    const up = (sourceIp: string) =>
-      storeEvidenceDraft(store, { accountId: party().id, declaredType: 'image/jpeg', bytes: jpeg(), nowSec: T0, sourceIp });
-    assert.throws(() => up('203.0.113.5'), (e: unknown) => e instanceof EvidenceRejected && e.code === 'EVIDENCE_SOURCE_LIMIT');
-    assert.throws(() => up('::ffff:203.0.113.5'), (e: unknown) => e instanceof EvidenceRejected && e.code === 'EVIDENCE_SOURCE_LIMIT');
-    up('203.0.113.6');
-
-    placeholder(store, '2001:db8:1:2::/64', EVIDENCE_MAX_BYTES_PER_SOURCE - 100);
-    assert.throws(() => up('2001:db8:1:2:ffff::9'), (e: unknown) => e instanceof EvidenceRejected && e.code === 'EVIDENCE_SOURCE_LIMIT');
-    assert.throws(() => up('2001:0db8:0001:0002:0:0:0:5'), (e: unknown) => e instanceof EvidenceRejected && e.code === 'EVIDENCE_SOURCE_LIMIT');
-    up('2001:db8:1:3::5');
-  });
-
-  it('when the disk is nearly full, an account that already holds a file cannot add another; a new person still can', () => {
-    const store = EvidenceStore.inMemory(10_000);
-    placeholder(store, '198.51.100.1', 7_800);
-    const holder = party();
-    storeEvidenceDraft(store, { accountId: holder.id, declaredType: 'image/jpeg', bytes: jpeg(100), nowSec: T0 });
-    assert.throws(
-      () => storeEvidenceDraft(store, { accountId: holder.id, declaredType: 'image/jpeg', bytes: jpeg(100), nowSec: T0 }),
-      (e: unknown) => e instanceof EvidenceRejected && e.code === 'EVIDENCE_STORAGE_NEARLY_FULL',
-    );
-    storeEvidenceDraft(store, { accountId: party().id, declaredType: 'image/jpeg', bytes: jpeg(100), nowSec: T0 });
-  });
-
-  it('a draft nobody sent is gone after two hours', () => {
-    const db = freshDb();
-    const store = evidenceStoreFor(db);
-    storeEvidenceDraft(store, { accountId: party(db).id, declaredType: 'image/jpeg', bytes: jpeg(), nowSec: T0 });
-    assert.ok(EVIDENCE_DRAFT_RETENTION_SEC <= 2 * 3600);
-    sweepOrphanEvidence(store, evidenceChainView(db), T0 + 2 * 3600 + 1);
-    assert.equal(store.isEmpty(), true);
-  });
-
-  it('the upload route counts the address the request came from (behind a trusted proxy, the forwarded one)', async () => {
-    const db = freshDb();
-    placeholder(evidenceStoreFor(db), '198.51.100.7', EVIDENCE_MAX_BYTES_PER_SOURCE);
-    const base = await startApp(db, { trustProxy: 'true' });
-    const path = '/api/v1/evidence/uploads';
-    const upload = async (who: Party, forwardedFor: string) => {
-      const res = await fetch(`${base}${path}`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-forwarded-for': forwardedFor },
-        body: JSON.stringify(signedBody('POST', path, who.id, who.priv, { mimeType: 'image/jpeg', data: Buffer.from(jpeg()).toString('base64') })),
-      });
-      return { status: res.status, body: (await res.json()) as { error?: { code: string; message: string } } };
-    };
-    const blocked = await upload(party(db), '198.51.100.7');
-    assert.equal(blocked.status, 429, JSON.stringify(blocked.body));
-    assert.equal(blocked.body.error?.code, 'EVIDENCE_SOURCE_LIMIT');
-    assert.doesNotMatch(blocked.body.error?.message ?? '', /—/);
-    const other = await upload(party(db), '198.51.100.8');
-    assert.equal(other.status, 200, JSON.stringify(other.body));
-  });
-});
-
 // ── 6. The block's own timestamp ──────────────────────────────────────
 
 describe("the proposer judges queued work at the block's timestamp (finding 6)", () => {
-  it('passes the timestamp of the block it is building to the registration and panel drains', () => {
+  it('passes the timestamp of the block it is building to the registration, standing order and add-chain drains', () => {
+    // (The panel drain was checked here too; that lane is closed and the
+    // proposer never fills it: core/consensus/closed-lanes.ts.)
     const v = makeValidator('validator-1');
     const chain = freshValidatorDb(v);
-    const seen: { regs?: number; panels?: number } = {};
+    const seen: { regs?: number; standing?: number; human?: number; humanHeight?: number } = {};
     const producer = new BftBlockProducer({
       db: chain.db,
       peerManager: new PeerManager(v.identity, v.accountId, 'lanes2-timestamp'),
@@ -439,8 +207,13 @@ describe("the proposer judges queued work at the block's timestamp (finding 6)",
         seen.regs = ts;
         return [];
       },
-      pendingPanelOperations: (ts) => {
-        seen.panels = ts;
+      pendingStandingOperations: (ts) => {
+        seen.standing = ts;
+        return [];
+      },
+      pendingHumanOperations: (ts, height) => {
+        seen.human = ts;
+        seen.humanHeight = height;
         return [];
       },
     });
@@ -452,6 +225,8 @@ describe("the proposer judges queued work at the block's timestamp (finding 6)",
     const ts = p.stash.get(hash)!.payload.timestamp;
     assert.equal(typeof ts, 'number');
     assert.equal(seen.regs, ts);
-    assert.equal(seen.panels, ts);
+    assert.equal(seen.standing, ts);
+    assert.equal(seen.human, ts);
+    assert.equal(seen.humanHeight, 1);
   });
 });

@@ -48,13 +48,6 @@ export const createAccount = z.object({
   signature: z.string().optional(),
 });
 
-// Court writes are signed court operations (court/court-operation.ts); the
-// route checks the operation's exact shape, signature and chain state itself
-// (court/admission.ts), so this only says where it goes.
-export const courtOperation = z.object({
-  op: z.record(z.string(), z.unknown()),
-});
-
 export const submitTags = z.object({
   day: z.number(),
   tags: z.array(z.unknown()),
@@ -75,33 +68,6 @@ export const registerSpace = z.object({
   // Required at queue entry (checkTaggingAdmissionPolicy): no owner, no tag.
   entityId: z.string().min(1),
   collectionRate: z.number().optional(),
-});
-
-export const submitEvidence = z.object({
-  evidenceTypeId: z.string().min(1),
-  evidenceHash: z.string().min(1),
-});
-
-export const scorePanel = z.object({
-  score: z.number(),
-});
-
-export const createVouch = z.object({
-  vouchedId: z.string().min(1),
-  stakePercent: z.number(),
-});
-
-export const createVouchRequest = z.object({
-  toId: z.string().min(1),
-  message: z.string().optional(),
-});
-
-export const sendCallMessage = z.object({
-  text: z.string().trim().min(1).max(1000),
-});
-
-export const respondVouchRequest = z.object({
-  status: z.enum(['accepted', 'declined']),
 });
 
 // Like a phone contact: an account number saved under a name you choose. The

@@ -15,8 +15,8 @@
 // percentHuman, additive credits, a fixed hierarchy walk); the only fork source
 // was the inputs.
 //
-// This module puts all four inputs on the chain, mirroring vouch-operation /
-// miner-operation / panel-operation: a signed operation, queued locally,
+// This module puts all four inputs on the chain, mirroring
+// miner-operation: a signed operation, queued locally,
 // gossiped so any proposer includes it, folded into the block hash, and applied
 // deterministically at commit on every node — BEFORE the day cycle runs, so a
 // submit committed in the same block as the day boundary is visible to finalize.

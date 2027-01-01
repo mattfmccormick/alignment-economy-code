@@ -45,7 +45,6 @@ function row(over: Partial<AccountListRow>): AccountListRow {
     isMiner: false,
     minerTier: null,
     hasComputer: false,
-    onTrial: false,
     ...over,
   };
 }
@@ -53,7 +52,7 @@ function row(over: Partial<AccountListRow>): AccountListRow {
 const me = row({ id: 'a'.repeat(40), isMiner: true, minerTier: 1, hasComputer: true });
 const fake = row({ id: 'b'.repeat(40), percentHuman: 0, isMiner: true, minerTier: 1, earnedBalance: '75461056792' });
 const closed = row({ id: 'c'.repeat(40), isActive: false });
-const accused = row({ id: 'd'.repeat(40), onTrial: true });
+const plain = row({ id: 'd'.repeat(40) });
 
 function answer(accounts: AccountListRow[], total = accounts.length) {
   return { success: true, data: { accounts, total, page: 1, limit: 50 } };
@@ -68,7 +67,7 @@ beforeEach(() => {
   mockApi.getContacts.mockImplementation(async () => ({ success: true, data: { contacts: saved } }));
   mockApi.listAccounts.mockImplementation(async (query = {}) =>
     // limit 1 is the count for a filter button; the rest is the list itself.
-    query.limit === 1 ? answer([], query.filter === 'miners' ? 1 : 4) : answer([me, fake, closed, accused]),
+    query.limit === 1 ? answer([], query.filter === 'miners' ? 1 : 4) : answer([me, fake, closed, plain]),
   );
 });
 
@@ -100,7 +99,7 @@ describe('All Accounts page', () => {
     expect(flag.getAttribute('href')).toBe(`/flags/new?target=${'b'.repeat(40)}`);
     expect(within(other).getByRole('link', { name: 'Flag this account' })).toBeTruthy();
     for (const r of [mine, gone]) expect(within(r).queryByRole('link', { name: 'Flag this account' })).toBeNull();
-    expect(screen.queryByText(/court/i)).toBeNull();
+    expect(screen.queryByText(/\bcourt\b/i)).toBeNull();
 
     // Every row, yours included, opens the account's report.
     for (const r of rows) {
@@ -133,7 +132,7 @@ describe('All Accounts page', () => {
 
   it('pages with Show more, adding the next page under the first', async () => {
     mockApi.listAccounts.mockImplementation(async (query = {}) =>
-      query.limit === 1 ? answer([], 4) : query.page === 2 ? { ...answer([closed, accused], 4), data: { ...answer([closed, accused], 4).data, page: 2 } } : answer([me, fake], 4),
+      query.limit === 1 ? answer([], 4) : query.page === 2 ? { ...answer([closed, plain], 4), data: { ...answer([closed, plain], 4).data, page: 2 } } : answer([me, fake], 4),
     );
     renderPage();
     expect(await screen.findAllByTestId('account-row')).toHaveLength(2);

@@ -1,6 +1,6 @@
 # Alignment Economy (AE) Platform
 
-> Last updated January 1, 2027 (ae-family-3 started). Keep the "Right now" and "Recent changes"
+> Last updated January 1, 2027 (ae-family-3 running on 3 computers; the old court, review and proof-of-human code removed). Keep the "Right now" and "Recent changes"
 > sections current: after anything ships, add a line, and fix whatever here is
 > no longer true. The long history (audits July to December 2026, every fix
 > with its reasoning, the old roadmap) is in `docs/history/CLAUDE-2026-history.md`.
@@ -28,7 +28,7 @@ On January 1, 2027, 12:32 PM ET, Matt started **`ae-family-3`** on his main comp
 | Matt's main computer | Runs `ae-family-3` from the live copy (`fa28fa8`), voting. Founder account **0d42ba8a210bf314fb24b623d61e915e478cf1fb** (Matt's new 12 words, made by `scripts/ops/new-network.mjs` in a window on his screen); node key `testnet/family/keys/7bf065d7…json`; database `ae-node/data/ae-family-3.db`; seeds both servers |
 | ae-server-1 (Amazon, Ohio) | On `ae-family-3` since January 1, 1:36 PM ET (`b76db30`), voting. Account **883f51bbfa27470b858fbcd582448b3211d8d3e5**, added by Matt's invite |
 | ae-server-2 (DigitalOcean, San Francisco) | On `ae-family-3` since January 1, 2:01 PM ET (`b76db30`), voting. Account **734d1b64f0ba0704e98a81c7302e0ce0dd5a2cd1**, added by Matt's invite |
-| Both servers | One account is Matt's wife's, the other his son's (their 12 words were shown only in a window on Matt's screen; Matt has which is whose on paper). `~/ae-validator/` holds the new genesis, keystore, config and `data/ae-family-3.db`; the daily backup (`~/ae-backup.sh`, timer on) copies `ae-family-3.db`. The `ae-family-2` folder is kept as `~/ae-validator-family-2/`, its final copy `~/ae-backups/final-ae-family-2-20270101.db` (last blocks 99,046 and 99,048) |
+| Both servers | One account is Matt's wife's, the other his son's (their 12 words were shown only in a window on Matt's screen; Matt has which is whose on paper). `~/ae-validator/` holds the new genesis, keystore, config and `data/ae-family-3.db`; the daily backup (`~/ae-backup.sh`, timer on) copies `ae-family-3.db`. The old network's files (`ae-family-2` folder, databases and backups, old scripts) were deleted on January 1 |
 | Two laptops | Still on the old code; `ae-family-2` cannot make blocks without the servers, so it is paused there |
 
 - **Genesis file to share:** `Downloads\genesis-ae-family-3.json` on Matt's computer (nothing in it is secret). One founder (Matt), every setting written in (86, including the add chain's).
@@ -38,26 +38,9 @@ On January 1, 2027, 12:32 PM ET, Matt started **`ae-family-3`** on his main comp
 - The old network's files on this computer are kept, renamed: `ae-node/testnet/family-ae-family-2/` (genesis, node key and signing record) and `ae-node/node-config.family-ae-family-2.json`; `ae-node/data/ae-family-2.db` is untouched. The last `ae-family-2` code is tagged `ae-family-2-final` (`9702c0e`).
 - Practice network for the add chain: `ae-node/node-config.practice.json` in the work copy (git-ignored, ports 3300/9300, `corsOrigins` for the app on 5373) with a throwaway founder in `ae-node/testnet/practice-people/`; the app runs with `AE_NODE_PORT=3300 npx vite --port 5373` (`vite.config.ts` reads `AE_NODE_PORT`).
 
-## The old network `ae-family-2` (stopped January 1, 2027; as of December 26)
+## The old network `ae-family-2` (stopped January 1, 2027)
 
-Real since December 14, 2026. Every miner's computer keeps the record; no one computer matters.
-
-| Computer | Account (keeps the record for) | Where |
-|---|---|---|
-| Matt's main computer (Windows) | 0265833aa70788ba34835ffaaa7d5fd4e01e0f82 (Matt) | home Wi-Fi |
-| Two laptops (Windows) | 57e129346f363ecdd1f8babce25db097e4f0f753 and f15c3914830c4e19e8197f4b9f2e7c7d84e97ba1 | home Wi-Fi |
-| ae-server-1 | ce0fad2d960a64b5ff3649de0b192d2cba5d4166 | Amazon Lightsail, Ohio |
-| ae-server-2 | ec5d035faaf14b52f7818d9ef856670ce5a1ae06 (a family member) | DigitalOcean, San Francisco |
-
-- **5 computers vote, 4 are needed.** A block every ~10 seconds, about block 51,370 on the evening of December 26, all 5 voting. Losing any one is fine. If two vanish at once the network pauses (nothing is lost) and goes on by itself when enough are back. A computer shut down with Ctrl+C signs off and does not count as vanished.
-- **Versions:** chain rules `2026-12-23.1` (proof of human; `ae-node/src/core/network-id.ts`), switched on at about block 33,300 (December 24, 1:47 PM ET), database schema 38 (`ae-node/src/db/schema.ts`). Matt's main computer and both servers run `e66c603` (updated the evening of December 26, one at a time, all 5 voting after each); laptop ...e4f0f753 runs `5661c89` until its owner updates (the node changed only in messages since). Laptop ...84e97ba1 was off from before the switch until December 26, then came back updated (`GET /api/v1/status`: 5 computers, 0 outdated).
-- **Apps:** since December 26 (`e3ccc93`) the miner app is part of the wallet (Mining, for miners). A computer shows it after `git pull` in its live copy; until then it keeps the old wallet and miner windows. Only the wallet and notes changed (the node only in messages), but both servers were updated to `e66c603` on the evening of December 26 anyway (`update-server-node.sh one-app`, about 30 seconds each), and this computer the same evening (`update-this-computer.ps1`, back voting after 57 seconds; its old miner window closed).
-- **Proof of human is on** since December 24, 1:47 PM ET (`GET /api/v1/human/status` → `active: true`; `GET /api/v1/status` → `rules.upgrade.state: done`). The court takes no new cases; flag an account instead.
-- **Accounts:** 10 individual accounts. Six are 100% human, all miners; one of them, 754aa9b7..., is the Amazon server's old account with no person behind it (out of juries since it did nothing in 30 days). Four are 0% leftovers from testing, two of them miners.
-- **Recurring transfers (standing orders):** eight, all daily points, all paid on December 22. The three home accounts (...e01e0f82, ...e4f0f753, ...84e97ba1) each send 720 to each of the other two. The two server accounts (...ba5d4166, ...e5a1ae06) each send all of theirs to the other. They pay when the day starts (4:00 AM EST).
-- **Court:** 3 cases against 0% accounts, filed December 21 around 9:40 AM. They go to trial by themselves on **December 28 around 9:40 AM** (the defendants can't answer), after the switch, under the old court (`court-chain.e2e.ts` tests that path). Each case then has exactly 3 possible jurors: the active miners (see "Open decisions", 1) who can lock a 1,440 earned-point stake, minus the filer. Both server accounts can afford it (on December 22 the DigitalOcean account had 23,597 earned points, the Amazon account 37,994); each must keep at least 1,440. Jurors seal a vote (7 days), reveal it (2 days), then there are 7 days to appeal. A juror who never votes loses the stake and sits out 30 days.
-- **Backups:** each server copies its database daily at 10:00 UTC, kept 14 days (`~/ae-backups`, `ae-backup.timer`). Matt's computer: a copy before every update in `ae-node/data/backup-*`. Every computer holds the whole record, so losing one machine loses nothing but its computer key (enroll a new one). The 12 words on paper back up each account.
-- **Server costs:** ae-server-2 is $18/month on Matt's card. ae-server-1 runs on Amazon free credits; move it to a paid plan before they run out (about late June 2027).
+Ran from December 14, 2026 to January 1, 2027 on five computers (chain rules `2026-12-23.1`, proof of human). Stopped for the add chain; its files are deleted on Matt's computer and both servers (the laptops still have theirs). What it looked like on December 26 is in `docs/history/CLAUDE-2026-history.md`.
 
 ### Folders on Matt's computer
 
@@ -99,6 +82,7 @@ A change that cannot replay old blocks unchanged needs a new genesis (a new netw
 
 ## Recent changes (December 14, 2026 to January 1, 2027)
 
+- January 1, 2027, **old code removed** (no new network, no chain rules change; each computer picks it up at its next update): the court, vouches, verification reviews and evidence files, the December 23 proof of human, inheritance, the old miner tiers and queue. Node: `src/court/`, `src/verification/`, most of `src/human/` and their API routes are gone; a block still has a place for vouch, panel and court operations, checked exactly as before and then skipped (`core/consensus/closed-lanes.ts`), and their tables stay, empty (`db/court-tables.ts`, `human/tables.ts`). Checked: a node with the new code rebuilt all 711 blocks of `ae-family-3` from the servers with the same state fingerprint as Matt's node, and four day changes on a copy of the database came out the same under old and new code. App: the old court, review, evidence and vouch calls and screens' leftovers are gone; balance history and block pages name the add chain's entries, and a block page shows account numbers in full; a paused recurring transfer says why. SDK 0.7.0 drops the court and vouch calls. API list (`docs/openapi.json`) now has the `/people` routes. Old network files deleted on this computer and both servers, and the old `ae-miner` build folders.
 - January 1, 2027, **both servers on `ae-family-3`**, voting (3 computers, 2 needed): a new account each (Matt's wife's and son's, added by Matt's invites), made with `scripts/ops/server-account.mjs` and joined with `scripts/ops/server-join.sh`; `validator:register` takes `--invite-file`. `update-server-node.sh` and `update-this-computer.ps1` now copy `ae-family-3.db`.
 - January 1, 2027, **`ae-family-3` started** on Matt's computer (see "Right now"): `ae-family-2` stopped on both servers (services off, final database copies kept); `scripts/ops/new-network.mjs` made Matt's new 12 words in a window on his screen, this computer's node keys, the genesis file (one founder, every setting written in, since newer settings otherwise read as the build's defaults) and the settings.
 - January 1, 2027, **the add chain** (needs a new network; plan, rules and settings in `docs/add-chain-plan.md`, relaunch steps in `docs/relaunch-add-chain.md`). Matt's design of the same day:
@@ -108,7 +92,7 @@ A change that cannot replay old blocks unchanged needs a new genesis (a new netw
   - **Fees:** 20% to a finder pot, 80% to a miner pot. Once a day 60% of the miner pot goes to one winner drawn by tickets (one per node-bonus day in the last 30), 40% evenly to that day's node-bonus earners.
   - **Flags:** a 1,440-point deposit from savings. The case goes up the add chain: the adder is asked but never decides; the first established account (90+ days) above it decides, 7 days a step; with nobody eligible, the founder. Real: the deposit goes to the flagged person. Fake: the account closes and its savings burn, the deposit comes back, the adder loses 360 daily points per day the fake was active (half if the adder flagged it), taken from future daily points only, and the flagger is owed a 1,440 bounty from the finder pot (capped at the penalty, none for flagging your own add, queued when the pot is empty).
   - **Paused:** the people a fake added are paused (no daily points, savings untouched, can't add or flag) until an established account adds them back, which makes it responsible from that day. Not re-added in 120 days: closed as fake, and their own adds pause in turn.
-  - **Node:** `ae-node/src/people/` (tables, invites, adds, cases, pots, node bonus, pause and close), `human/operations.ts` and `apply.ts` (the six operations), `api/routes/people.ts` (`/api/v1/people/...`). Old vouch, panel, court and December 23 operations are refused; their old API writes answer 410. Tests: `people-add-chain`, `people-pay`, `people-api`.
+  - **Node:** `ae-node/src/people/` (tables, invites, adds, cases, pots, node bonus, pause and close), `human/operations.ts` and `apply.ts` (the six operations), `api/routes/people.ts` (`/api/v1/people/...`). Old vouch, panel, court and December 23 operations are refused (their code and routes were removed the same day, see above). Tests: `people-add-chain`, `people-pay`, `people-api`.
   - **App:** People page (add a person, your invites, people you added, add someone back, how you joined, flags), a case page, Flag an account, Create Account asks "Who is adding you?" (the invite link fills the code in), wallet notices when paused or points are held back. Mining: Dashboard shows blocks signed today and tickets, Income the pots and drawings, Leads fast adders, the account report who added it and whom it added. Prove Human, Court, Reviews, Checks and Compare are gone.
   - **SDK:** `sdk/src/invites.ts`; `registerAccount` and `createAccount` take `inviteCode`.
   - **Review fixes** (same day, after an adversarial review; table in `docs/add-chain-plan.md`, tests in `people-review-fixes.test.ts`): each account stores its founder and depth, so a flag never walks a long chain; a bounty is paid only as the adder's penalty is actually collected; an invite carries proof of its code (`inviteProof`); a closing account pauses all its adds; one open flag per flagger instead of per account; another founder decides a founder's own add, and nobody gets a bounty for deciding their own flag.
@@ -151,61 +135,32 @@ Things to fix or watch, roughly in order:
   - **Bring the laptops onto `ae-family-3`** (git pull, new genesis, start, join with an invite, Become a miner). The servers are on it. `docs/relaunch-add-chain.md` has the steps.
   - **Known limits** (`docs/add-chain-plan.md`): a proposer can leave a valid vote out of the certificate, and a late vote can miss it, either costing that block toward the 99%; the proposer of the day's last block has 1 bit of choice over the drawing's seed; a re-add moves a whole branch in one statement; a case that reaches a founder has no deadline.
   - **Open decision: the finder pot only fills.** It takes 20% of fees and pays only bounties, which are capped by penalties collected, so most of it will sit unused.
-  - **Old code still in the repository, switched off:** `ae-node/src/court/`, `src/human/` (December 23 modules other than operations and apply), `src/verification/` (panels, vouches, decay), `human/legacy-operations.ts`, and the app's old court API calls in `lib/api.ts`. Deleting it is the next cleanup.
+  - **At the next new network:** take out the three closed lanes (vouch, panel, court) from the block format and their empty tables (`db/court-tables.ts`, the December 23 tables in `human/tables.ts`, the vouch and panel tables in `db/schema.ts`). Not before: it changes the block format and the state fingerprint.
+  - **A continuation copies the add chain's block heights as they are** (`adds.added_height`, cases' opened and decided heights, `bounties.created_height`) instead of renumbering them, so after a restart from a stopped chain the order of who flagged first can come out wrong. Fix before anyone needs `docs/recover-a-stopped-chain.md`.
+  - `sdk/tests/sdk.test.ts` "createAccount end-to-end" fails since the add chain: it needs an invite code.
   - Seats still read the percent-human column (100 for a person, 0 for a business), so a business's computer cannot keep the record.
   - `sdk/tests/platform.test.ts` needs `npm install` in `platform-server` first.
 - **One request limit for a whole computer.** The node allows 200 requests a minute per address, and everything on one computer (every wallet and miner tab, the windows) shares it. Many open tabs make the apps show errors for up to a minute. Fix: let the computer's own apps skip the limit (a node change and restart).
-- **Court cases on December 28** (ae-family-2, outcome not recorded here): make sure every drawn juror votes. A guilty verdict closes the account, so with fewer participants the next rebase shrinks every balance by the same share (10 to 7 people: about 30%; nobody's % changes).
 - **Email alerts** when a computer stops or the network pauses (Matt asked for them with the first server).
-- **Fees and computers that are off:** since rules 2026-12-21.2 (block 8,378), a laptop that is shut down earns no fees for those blocks. Miners without a computer (the two 0% miners, 754aa9b7...) stay registered but earn nothing.
-- **GitHub CI is red for setup reasons:** `court-app-signing.test.ts` needs the `ae-app` packages, and the "two halves" test in `peer-connections.test.ts` is flaky.
+- **GitHub CI:** the "two halves" test in `peer-connections.test.ts` is flaky.
 - **The rules switch's 12-hour wait** starts over if an updated computer briefly drops off (it can only delay a switch).
 - **A continuation** (`docs/recover-a-stopped-chain.md`) gives no on-duty credit to computers left off its list, by design.
 - **Packaged desktop apps** cannot join a shared network yet; run from source.
-- **Proof of human, known limits** (ae-family-2 only; gone with the relaunch; details in `docs/proof-of-human-plan.md`):
-  - A split pair check (one miner says two people, one met only each account) leaves the pause where it is: an attacker with an older account and one friendly drawn miner out of three can keep an honest newer account paused until its next check. Decision pending with Matt (see Open decisions, 20).
-  - Miners on a pair check see only account numbers, not the accounts' review evidence, so a friend could stand in for one account.
-  - The two-key take-back counts payments, not supportive or ambient tag payouts; reads pre-rebase amounts; and forgets history a continuation or pruning dropped. A proof that closes a voting miner drops a voter.
-  - Test-case makers are trusted: colluding makers could grade miners wrongly.
-  - A failed flag can't be taken back, so a flagger's honest mistake stands until the account passes a later check; in a network too small to draw anyone, it stays paused.
-  - On a same-person flag the paused account picks when its check happens, so the other must be ready to meet the drawn miners within 72 hours whenever that is; an honest account caught out waits up to 28 days for its own check, and one person with two accounts who moves the pause back and forth gets about two draws every 28 days (the 28-day cap balances the two).
-  - A miner's signed time is its own, so in effect every seat lasts 10 minutes past its deadline. After a long chain outage the first block marks drawn miners missed and fails overdue flags.
-  - A miner without a working computer fades.
-  - Screens: the closing warning describes the take-back in words (no endpoint gives the amount); `/human/accounts/:id` lists only current seats; a flag's note fingerprint is an unsalted sha256, so a short note can be guessed; Old court cases still lets jurors and parties act on cases filed before the switch.
-
 ## Open decisions (judgment calls for Matt, not bugs)
 
 *White paper departures*
-1. **Jurors:** the paper draws them from Tier 2 miners (90% node uptime over 30 days, every jury attended, 80% accuracy). The code takes any miner at least 90% human who, in the 30 days before the filing or since, kept a computer on duty, scored a review or voted on a jury. Full Tier 2 would leave no jury on a small network.
-2. **Payments by people under 100% human:** the code discounts down (the seller receives `amount × percentHuman`, the rest burns); the paper's bread example grosses up. Matt decided the code is right; the paper needs editing. Earned points are never discounted. Since December 26 the wallet sends enough to cover the burn and the fee, so the amount typed is what arrives (the chain rule is unchanged).
-3. **Settings change** by more than two thirds, by head, of the people whose computers kept the record in the last 30 days, in place of the paper's citizen referendum.
-4. **Miner pay and uptime:** the paper asks for 90% node uptime. From rules 2026-12-21.2 the code pays a miner for each block their computer is on duty, so a miner who is on half the time earns about half. Tier 2 still has no uptime test.
-
-*Court economics*
-5. Court flooding is cheap: filing against your own throwaway accounts wins your stake back plus the bounty.
-6. Court burns destroy points (`court_burn`) while court fees feed the fee pool. Keep the difference?
-7. Jurors are drafted, not volunteers; sealed votes and loser-pays shares are the only defence against bribery.
-8. A juror who moves savings out before being drawn backs extra seats with less than a full stake ("short" seats).
-9. Below about 7 miners, conflict rules can leave fewer than 3 jurors, and the case cannot be heard.
-10. A convicted challenger's stake goes to zero, so an innocent defendant gets nothing.
+1. **Payments by people under 100% human:** the code discounts down (the seller receives `amount × percentHuman`, the rest burns); the paper's bread example grosses up. Matt decided the code is right; the paper needs editing. Earned points are never discounted. Since December 26 the wallet sends enough to cover the burn and the fee, so the amount typed is what arrives (the chain rule is unchanged).
+2. **Settings change** by more than two thirds, by head, of the people whose computers kept the record in the last 30 days, in place of the paper's citizen referendum.
+3. **Miner pay and uptime:** the paper asks for 90% node uptime. The add chain pays a node bonus for signing 99% of the day's blocks on time, one drawing ticket per bonus day, and bounties.
 
 *Consensus and identity*
-11. A guilty verdict closes the account, which takes its computer off duty.
-12. A proposer can withhold its block to pick between two random seeds (1 bit per height).
-13. Account proof of work (20 bits) is cheap for a GPU farm and slow on a phone.
-14. The rebase counts every active person equally, whatever their percent human.
-15. Verification accuracy is never recorded, so Tier 2 and proposer weight rest on the jury record alone.
-16. Evidence files are not end-to-end encrypted (the node operator can read them).
+4. A proposer can withhold its block to pick between two random seeds (1 bit per height).
+5. Account proof of work (20 bits) is cheap for a GPU farm and slow on a phone.
+6. The rebase counts every active person equally, whatever their percent human.
+7. Proposer weight still reads each miner's old accuracy record, which nothing fills any more, so every proposer weighs the same (100).
+8. **Tags last one day:** supportive tags count for the day they are made, so a person re-tags every day or those points lapse. The paper (3.2) has them flow daily to goods in active use until changed. Carrying tags over would be a chain-rule switch.
 
-*Proof of human (rules 2026-12-23.1, ae-family-2 only; the add chain replaces all of 17 to 21)*
-17. **The court is replaced** for new cases by flags, drawn re-checks and pair checks. The paper's court sections need rewriting.
-18. **Score fade:** scores hold 180 days, then fade 10% a month; a fresh check renews them. The paper says five in-person payments a month slow the fade: not built (and since December 26 the wallet no longer offers in-person payments; the node still accepts them).
-19. **Miner pay and tiers:** a lottery ticket per finished check; Tier 2 rests on the test-case pass rate (85% of the last 20 graded), not jury attendance and accuracy.
-20. **Same-person accounts:** a flag pauses the newer account; a pair check (3 drawn miners each meet both) decides, and the pause can move to whichever account stays away. A split check leaves the pause where it is (Open items); the other choice, freeing both, would let one person with two accounts and one friendly miner keep both.
-21. **Miners per new account:** the paper (and `docs/proof-of-human-plan.md`) has three miners review each new account. `ae-family-2` was started with `mining.panel_size` = 1, which also sizes re-checks and pair checks, so today one miner decides each. Raising it is a settings change (Open decisions 3): 4 of the 5 people must sign it (`POST /api/v1/governance/param-changes`); neither app has a screen for that yet.
-22. **Tags last one day:** supportive tags count for the day they are made, so a person re-tags every day or those points lapse. The paper (3.2) has them flow daily to goods in active use until changed. Carrying tags over would be a chain-rule switch.
-
-**Known engineering limits:** no privacy layer (payments, balances, vouches and ambient tags, which are places and times, are stored in plain text); rate limits live in memory and reset when a node restarts; sync cannot serve an 8 MiB block once the validator set passes about 5,000; inheritance (`core/inheritance.ts`) is signed and checked but nothing calls it; an outside advisor recommended moving consensus to CometBFT (not started, awaiting Matt). Full detail: `docs/STATE-OF-THE-CODE-2026-10.md` (December update).
+**Known engineering limits:** no privacy layer (payments, balances and ambient tags, which are places and times, are stored in plain text); rate limits live in memory and reset when a node restarts; sync cannot serve an 8 MiB block once the validator set passes about 5,000; inheritance (`core/inheritance.ts`) is signed and checked but nothing calls it; an outside advisor recommended moving consensus to CometBFT (not started, awaiting Matt). Full detail: `docs/STATE-OF-THE-CODE-2026-10.md` (December update).
 
 ## What this project is
 
@@ -233,7 +188,7 @@ Human economies have gone through three eras: **Capture** (take by force), **Con
 - **Consensus:** custom Tendermint-style BFT (`BftDriver`, `BftRuntime`, `BftBlockProducer`, `RoundController`). Quorum `floor((n + floor((n-1)/3))/2) + 1` by count: 2 of 3, 3 of 4, 4 of 5, 4 of 6, 5 of 7; with exactly two on, one votes and one stands by. Who is on duty: `core/consensus/seats.ts`; silent computers go off after `max(30, 10 × voters)` blocks. Double signing keeps a computer off duty about 30 days, costing no points.
 - **State is a function of the chain:** every consensus table is in the state root, which is in the block hash; a node votes NIL on a mismatch and stops on a committed one, naming the table.
 - **Home network on Windows:** `start-home-network.cmd` (`scripts/home-network.ps1`) builds and opens the node, wallet and miner windows; `-Technical` shows the JSON log. Plain-English log lines: `ae-node/src/node/plain-log.ts`; app windows: `scripts/app-window.mjs`.
-- **Tests (January 1, 2027):** 1,798 `ae-node` unit tests (the add chain replaced the proof-of-human and court tests) plus 2 smoke chains, all green (a Windows temp-folder lock in `plain-log.test.ts` fails now and then and passes alone); the app 317, the SDK's invite tests 3. From `ae-node`: `npm test` (unit + smoke), `npm run test:unit`, `npm run test:smoke`, `npm run test:e2e` (every `*.e2e.ts`, one at a time). Never add `--test-force-exit` on Windows. Test networking with real LAN addresses (`new RealNet(people, undefined, lanAddress)`), never only 127.0.0.1.
+- **Tests (January 1, 2027, after the old code came out):** 1,713 `ae-node` unit tests plus 2 smoke chains, all green (`closed-lanes.test.ts` checks old-lane operations are still checked, then skipped; the "two halves" test in `peer-connections.test.ts` and a Windows temp-folder lock in `plain-log.test.ts` fail now and then and pass alone); `chain-recovery.e2e` and the three-computer LAN script (`scripts/test-lan-multi-validator.mjs`) pass; the app 298; the SDK 26 (its `createAccount` test needs an invite now, see Open items). From `ae-node`: `npm test` (unit + smoke), `npm run test:unit`, `npm run test:smoke`, `npm run test:e2e` (every `*.e2e.ts`, one at a time). Never add `--test-force-exit` on Windows. Test networking with real LAN addresses (`new RealNet(people, undefined, lanAddress)`), never only 127.0.0.1.
 - **Scaling roadmap:** SQLite to ~10,000 people; Postgres and a single-SQL rebase to ~1M; sharded state and a published rebase multiplier to ~100M; a state tree and thousands of validators to 5B. Keep business logic out of storage, the rebase free of cross-account dependencies, and block production separate from consensus.
 
 ## Development approach

@@ -79,13 +79,11 @@ export {
   transactionSigningString,
   signTransactionPayload,
   verifyTransactionPayload,
-  signVouchCreate,
 } from './signing.js';
 export type {
   RequestSigningInput,
   SubscribeSigningInput,
   TransactionSigningPayload,
-  VouchCreateOperation,
   ChainDomain,
 } from './signing.js';
 
@@ -94,14 +92,6 @@ export type {
   AccountType,
   ApiResponse,
   Block,
-  CaseStatus,
-  CaseType,
-  CourtArgument,
-  CourtCase,
-  CourtCaseDetail,
-  CourtJurySeat,
-  JuryAssignment,
-  MyCourtCase,
   MinerStatus,
   NetworkStatus,
   PointType,
@@ -109,7 +99,4 @@ export type {
   Space,
   Transaction,
   TransactionPayload,
-  Verdict,
-  Vouch,
-  VouchesForAccount,
 } from './types.js';

@@ -18,7 +18,7 @@ vi.mock('../hooks/useAccount', () => ({
   useAccount: () => ({
     account: {
       type: accountType.current,
-      percentHuman: 100, percentOfEconomy: 1, isEscrowed: false,
+      percentHuman: 100, percentOfEconomy: 1,
       activeBalance: '0', supportiveBalance: '0', ambientBalance: '0', earnedBalance: '0', lockedBalance: '0',
     },
     loading: false, error: null, refresh: () => {},

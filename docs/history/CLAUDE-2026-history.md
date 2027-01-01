@@ -2372,3 +2372,74 @@ A code-level audit (June 29, 2026) identified five categories of foundation weak
 - When in doubt, build something he can see and react to rather than asking for specifications
 - Use concise, punchy language. No hedging, no filler.
 - When Matt asks for an honest assessment, give the honest worst-case framing, not the softened version
+
+## Moved from CLAUDE.md on January 1, 2027 (after the old code was removed)
+
+## The old network `ae-family-2` (stopped January 1, 2027; as of December 26)
+
+Real since December 14, 2026. Every miner's computer keeps the record; no one computer matters.
+
+| Computer | Account (keeps the record for) | Where |
+|---|---|---|
+| Matt's main computer (Windows) | 0265833aa70788ba34835ffaaa7d5fd4e01e0f82 (Matt) | home Wi-Fi |
+| Two laptops (Windows) | 57e129346f363ecdd1f8babce25db097e4f0f753 and f15c3914830c4e19e8197f4b9f2e7c7d84e97ba1 | home Wi-Fi |
+| ae-server-1 | ce0fad2d960a64b5ff3649de0b192d2cba5d4166 | Amazon Lightsail, Ohio |
+| ae-server-2 | ec5d035faaf14b52f7818d9ef856670ce5a1ae06 (a family member) | DigitalOcean, San Francisco |
+
+- **5 computers vote, 4 are needed.** A block every ~10 seconds, about block 51,370 on the evening of December 26, all 5 voting. Losing any one is fine. If two vanish at once the network pauses (nothing is lost) and goes on by itself when enough are back. A computer shut down with Ctrl+C signs off and does not count as vanished.
+- **Versions:** chain rules `2026-12-23.1` (proof of human; `ae-node/src/core/network-id.ts`), switched on at about block 33,300 (December 24, 1:47 PM ET), database schema 38 (`ae-node/src/db/schema.ts`). Matt's main computer and both servers run `e66c603` (updated the evening of December 26, one at a time, all 5 voting after each); laptop ...e4f0f753 runs `5661c89` until its owner updates (the node changed only in messages since). Laptop ...84e97ba1 was off from before the switch until December 26, then came back updated (`GET /api/v1/status`: 5 computers, 0 outdated).
+- **Apps:** since December 26 (`e3ccc93`) the miner app is part of the wallet (Mining, for miners). A computer shows it after `git pull` in its live copy; until then it keeps the old wallet and miner windows. Only the wallet and notes changed (the node only in messages), but both servers were updated to `e66c603` on the evening of December 26 anyway (`update-server-node.sh one-app`, about 30 seconds each), and this computer the same evening (`update-this-computer.ps1`, back voting after 57 seconds; its old miner window closed).
+- **Proof of human is on** since December 24, 1:47 PM ET (`GET /api/v1/human/status` → `active: true`; `GET /api/v1/status` → `rules.upgrade.state: done`). The court takes no new cases; flag an account instead.
+- **Accounts:** 10 individual accounts. Six are 100% human, all miners; one of them, 754aa9b7..., is the Amazon server's old account with no person behind it (out of juries since it did nothing in 30 days). Four are 0% leftovers from testing, two of them miners.
+- **Recurring transfers (standing orders):** eight, all daily points, all paid on December 22. The three home accounts (...e01e0f82, ...e4f0f753, ...84e97ba1) each send 720 to each of the other two. The two server accounts (...ba5d4166, ...e5a1ae06) each send all of theirs to the other. They pay when the day starts (4:00 AM EST).
+- **Court:** 3 cases against 0% accounts, filed December 21 around 9:40 AM. They go to trial by themselves on **December 28 around 9:40 AM** (the defendants can't answer), after the switch, under the old court (`court-chain.e2e.ts` tests that path). Each case then has exactly 3 possible jurors: the active miners (see "Open decisions", 1) who can lock a 1,440 earned-point stake, minus the filer. Both server accounts can afford it (on December 22 the DigitalOcean account had 23,597 earned points, the Amazon account 37,994); each must keep at least 1,440. Jurors seal a vote (7 days), reveal it (2 days), then there are 7 days to appeal. A juror who never votes loses the stake and sits out 30 days.
+- **Backups:** each server copies its database daily at 10:00 UTC, kept 14 days (`~/ae-backups`, `ae-backup.timer`). Matt's computer: a copy before every update in `ae-node/data/backup-*`. Every computer holds the whole record, so losing one machine loses nothing but its computer key (enroll a new one). The 12 words on paper back up each account.
+- **Server costs:** ae-server-2 is $18/month on Matt's card. ae-server-1 runs on Amazon free credits; move it to a paid plan before they run out (about late June 2027).
+
+- **Court cases on December 28** (ae-family-2, outcome not recorded here): make sure every drawn juror votes. A guilty verdict closes the account, so with fewer participants the next rebase shrinks every balance by the same share (10 to 7 people: about 30%; nobody's % changes).
+
+- **Fees and computers that are off:** since rules 2026-12-21.2 (block 8,378), a laptop that is shut down earns no fees for those blocks. Miners without a computer (the two 0% miners, 754aa9b7...) stay registered but earn nothing.
+
+- **Proof of human, known limits** (ae-family-2 only; gone with the relaunch; details in `docs/proof-of-human-plan.md`):
+  - A split pair check (one miner says two people, one met only each account) leaves the pause where it is: an attacker with an older account and one friendly drawn miner out of three can keep an honest newer account paused until its next check. Decision pending with Matt (see Open decisions, 20).
+  - Miners on a pair check see only account numbers, not the accounts' review evidence, so a friend could stand in for one account.
+  - The two-key take-back counts payments, not supportive or ambient tag payouts; reads pre-rebase amounts; and forgets history a continuation or pruning dropped. A proof that closes a voting miner drops a voter.
+  - Test-case makers are trusted: colluding makers could grade miners wrongly.
+  - A failed flag can't be taken back, so a flagger's honest mistake stands until the account passes a later check; in a network too small to draw anyone, it stays paused.
+  - On a same-person flag the paused account picks when its check happens, so the other must be ready to meet the drawn miners within 72 hours whenever that is; an honest account caught out waits up to 28 days for its own check, and one person with two accounts who moves the pause back and forth gets about two draws every 28 days (the 28-day cap balances the two).
+  - A miner's signed time is its own, so in effect every seat lasts 10 minutes past its deadline. After a long chain outage the first block marks drawn miners missed and fails overdue flags.
+  - A miner without a working computer fades.
+  - Screens: the closing warning describes the take-back in words (no endpoint gives the amount); `/human/accounts/:id` lists only current seats; a flag's note fingerprint is an unsalted sha256, so a short note can be guessed; Old court cases still lets jurors and parties act on cases filed before the switch.
+
+### Open decisions as of January 1, 2027 (before the cleanup)
+
+
+*White paper departures*
+1. **Jurors:** the paper draws them from Tier 2 miners (90% node uptime over 30 days, every jury attended, 80% accuracy). The code takes any miner at least 90% human who, in the 30 days before the filing or since, kept a computer on duty, scored a review or voted on a jury. Full Tier 2 would leave no jury on a small network.
+2. **Payments by people under 100% human:** the code discounts down (the seller receives `amount × percentHuman`, the rest burns); the paper's bread example grosses up. Matt decided the code is right; the paper needs editing. Earned points are never discounted. Since December 26 the wallet sends enough to cover the burn and the fee, so the amount typed is what arrives (the chain rule is unchanged).
+3. **Settings change** by more than two thirds, by head, of the people whose computers kept the record in the last 30 days, in place of the paper's citizen referendum.
+4. **Miner pay and uptime:** the paper asks for 90% node uptime. From rules 2026-12-21.2 the code pays a miner for each block their computer is on duty, so a miner who is on half the time earns about half. Tier 2 still has no uptime test.
+
+*Court economics*
+5. Court flooding is cheap: filing against your own throwaway accounts wins your stake back plus the bounty.
+6. Court burns destroy points (`court_burn`) while court fees feed the fee pool. Keep the difference?
+7. Jurors are drafted, not volunteers; sealed votes and loser-pays shares are the only defence against bribery.
+8. A juror who moves savings out before being drawn backs extra seats with less than a full stake ("short" seats).
+9. Below about 7 miners, conflict rules can leave fewer than 3 jurors, and the case cannot be heard.
+10. A convicted challenger's stake goes to zero, so an innocent defendant gets nothing.
+
+*Consensus and identity*
+11. A guilty verdict closes the account, which takes its computer off duty.
+12. A proposer can withhold its block to pick between two random seeds (1 bit per height).
+13. Account proof of work (20 bits) is cheap for a GPU farm and slow on a phone.
+14. The rebase counts every active person equally, whatever their percent human.
+15. Verification accuracy is never recorded, so Tier 2 and proposer weight rest on the jury record alone.
+16. Evidence files are not end-to-end encrypted (the node operator can read them).
+
+*Proof of human (rules 2026-12-23.1, ae-family-2 only; the add chain replaces all of 17 to 21)*
+17. **The court is replaced** for new cases by flags, drawn re-checks and pair checks. The paper's court sections need rewriting.
+18. **Score fade:** scores hold 180 days, then fade 10% a month; a fresh check renews them. The paper says five in-person payments a month slow the fade: not built (and since December 26 the wallet no longer offers in-person payments; the node still accepts them).
+19. **Miner pay and tiers:** a lottery ticket per finished check; Tier 2 rests on the test-case pass rate (85% of the last 20 graded), not jury attendance and accuracy.
+20. **Same-person accounts:** a flag pauses the newer account; a pair check (3 drawn miners each meet both) decides, and the pause can move to whichever account stays away. A split check leaves the pause where it is (Open items); the other choice, freeing both, would let one person with two accounts and one friendly miner keep both.
+21. **Miners per new account:** the paper (and `docs/proof-of-human-plan.md`) has three miners review each new account. `ae-family-2` was started with `mining.panel_size` = 1, which also sizes re-checks and pair checks, so today one miner decides each. Raising it is a settings change (Open decisions 3): 4 of the 5 people must sign it (`POST /api/v1/governance/param-changes`); neither app has a screen for that yet.
+22. **Tags last one day:** supportive tags count for the day they are made, so a person re-tags every day or those points lapse. The paper (3.2) has them flow daily to goods in active use until changed. Carrying tags over would be a chain-rule switch.
