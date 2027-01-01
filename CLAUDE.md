@@ -25,12 +25,16 @@ On January 1, 2027, 12:32 PM ET, Matt started **`ae-family-3`** on his main comp
 
 | Computer | State |
 |---|---|
-| Matt's main computer | Runs `ae-family-3` from the live copy (`fa28fa8`), the only computer keeping the record so far: the network pauses while it is off. Founder account **0d42ba8a210bf314fb24b623d61e915e478cf1fb** (Matt's new 12 words, made by `scripts/ops/new-network.mjs` in a window on his screen); node key `testnet/family/keys/7bf065d7…json`; database `ae-node/data/ae-family-3.db`; seeds both servers |
-| ae-server-1, ae-server-2 | `ae-family-2` stopped and switched off (`ae-node` service and `ae-backup.timer` disabled). Final copy `~/ae-backups/final-ae-family-2-20270101.db` (last blocks 99,046 and 99,048). Not on `ae-family-3` yet |
+| Matt's main computer | Runs `ae-family-3` from the live copy (`fa28fa8`), voting. Founder account **0d42ba8a210bf314fb24b623d61e915e478cf1fb** (Matt's new 12 words, made by `scripts/ops/new-network.mjs` in a window on his screen); node key `testnet/family/keys/7bf065d7…json`; database `ae-node/data/ae-family-3.db`; seeds both servers |
+| ae-server-1 (Amazon, Ohio) | On `ae-family-3` since January 1, 1:36 PM ET (`b76db30`), voting. Account **883f51bbfa27470b858fbcd582448b3211d8d3e5**, added by Matt's invite |
+| ae-server-2 (DigitalOcean, San Francisco) | On `ae-family-3` since January 1, 2:01 PM ET (`b76db30`), voting. Account **734d1b64f0ba0704e98a81c7302e0ce0dd5a2cd1**, added by Matt's invite |
+| Both servers | One account is Matt's wife's, the other his son's (their 12 words were shown only in a window on Matt's screen; Matt has which is whose on paper). `~/ae-validator/` holds the new genesis, keystore, config and `data/ae-family-3.db`; the daily backup (`~/ae-backup.sh`, timer on) copies `ae-family-3.db`. The `ae-family-2` folder is kept as `~/ae-validator-family-2/`, its final copy `~/ae-backups/final-ae-family-2-20270101.db` (last blocks 99,046 and 99,048) |
 | Two laptops | Still on the old code; `ae-family-2` cannot make blocks without the servers, so it is paused there |
 
 - **Genesis file to share:** `Downloads\genesis-ae-family-3.json` on Matt's computer (nothing in it is secret). One founder (Matt), every setting written in (86, including the add chain's).
-- **Next:** Matt signs in to the wallet with his 12 words and presses **Add a person** for each family member. Laptops: `git pull`, put the genesis file in Downloads, double-click `start-home-network.cmd` (it asks to change to the newer network), then Create Account with the code, then Become a miner. Servers: each needs a person's account added by an invite, then a new config pointing at the new genesis and database, then the service switched back on (`update-server-node.sh` does not do this part yet).
+- **Voting:** 3 computers, 2 needed, so any one can be off without a pause. With the laptops: 5 voting, 4 needed.
+- **Next: the laptops.** `git pull`, put the genesis file in Downloads, double-click `start-home-network.cmd` (it asks to change to the newer network), then Create Account with an invite code from Add a person, then Become a miner.
+- **How the servers joined:** `scripts/ops/server-account.mjs` in a window on Matt's screen (over `ssh -t`): paste an invite code, write down the 12 words and account number, two words asked back; it writes `~/ae-validator/keystore.json` and `invite-code`. `scripts/ops/server-join.sh` then wrote the config, started the service, waited until caught up and ran `validator:register --invite-file` (account, miner, enroll). Each invite code works once: the same code pasted into both windows made the second server's registration fail until it got a new one.
 - The old network's files on this computer are kept, renamed: `ae-node/testnet/family-ae-family-2/` (genesis, node key and signing record) and `ae-node/node-config.family-ae-family-2.json`; `ae-node/data/ae-family-2.db` is untouched. The last `ae-family-2` code is tagged `ae-family-2-final` (`9702c0e`).
 - Practice network for the add chain: `ae-node/node-config.practice.json` in the work copy (git-ignored, ports 3300/9300, `corsOrigins` for the app on 5373) with a throwaway founder in `ae-node/testnet/practice-people/`; the app runs with `AE_NODE_PORT=3300 npx vite --port 5373` (`vite.config.ts` reads `AE_NODE_PORT`).
 
@@ -95,6 +99,7 @@ A change that cannot replay old blocks unchanged needs a new genesis (a new netw
 
 ## Recent changes (December 14, 2026 to January 1, 2027)
 
+- January 1, 2027, **both servers on `ae-family-3`**, voting (3 computers, 2 needed): a new account each (Matt's wife's and son's, added by Matt's invites), made with `scripts/ops/server-account.mjs` and joined with `scripts/ops/server-join.sh`; `validator:register` takes `--invite-file`. `update-server-node.sh` and `update-this-computer.ps1` now copy `ae-family-3.db`.
 - January 1, 2027, **`ae-family-3` started** on Matt's computer (see "Right now"): `ae-family-2` stopped on both servers (services off, final database copies kept); `scripts/ops/new-network.mjs` made Matt's new 12 words in a window on his screen, this computer's node keys, the genesis file (one founder, every setting written in, since newer settings otherwise read as the build's defaults) and the settings.
 - January 1, 2027, **the add chain** (needs a new network; plan, rules and settings in `docs/add-chain-plan.md`, relaunch steps in `docs/relaunch-add-chain.md`). Matt's design of the same day:
   - **Joining:** every new account is added by an existing one with a one-use invite code (7 days). The chain records who added whom, back to a founder (an account in the genesis file). No wait, no cap; fast adders show under Leads as a data point. A business account can be added but adds nobody and gets no daily points.
@@ -143,7 +148,7 @@ A change that cannot replay old blocks unchanged needs a new genesis (a new netw
 
 Things to fix or watch, roughly in order:
 - **Add chain** (January 1, 2027):
-  - **Bring the other computers onto `ae-family-3`:** the two laptops (git pull, new genesis, start, join with an invite, Become a miner) and both servers (an account added by invite, new config and database, service back on). Until then Matt's computer keeps the record alone and the network pauses while it is off. `docs/relaunch-add-chain.md` has the steps.
+  - **Bring the laptops onto `ae-family-3`** (git pull, new genesis, start, join with an invite, Become a miner). The servers are on it. `docs/relaunch-add-chain.md` has the steps.
   - **Known limits** (`docs/add-chain-plan.md`): a proposer can leave a valid vote out of the certificate, and a late vote can miss it, either costing that block toward the 99%; the proposer of the day's last block has 1 bit of choice over the drawing's seed; a re-add moves a whole branch in one statement; a case that reaches a founder has no deadline.
   - **Open decision: the finder pot only fills.** It takes 20% of fees and pays only bounties, which are capped by penalties collected, so most of it will sit unused.
   - **Old code still in the repository, switched off:** `ae-node/src/court/`, `src/human/` (December 23 modules other than operations and apply), `src/verification/` (panels, vouches, decay), `human/legacy-operations.ts`, and the app's old court API calls in `lib/api.ts`. Deleting it is the next cleanup.

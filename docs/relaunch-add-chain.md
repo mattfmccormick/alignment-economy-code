@@ -7,8 +7,10 @@ reset himself.
 
 **Done January 1, 2027:** `ae-family-2` stopped on both servers; `ae-family-3`
 started on Matt's computer with `scripts/ops/new-network.mjs` (it replaces
-step 3 below and writes the computer's settings). Still to do: steps 4 to 7 for
-the laptops and servers.
+step 3 below and writes the computer's settings). Both servers joined the same
+day with `scripts/ops/server-account.mjs` (a new account from an invite, words
+shown in a window on Matt's screen) and `scripts/ops/server-join.sh`. Still to
+do: steps 4 to 7 for the laptops.
 
 A node on the new code refuses an old database that has data in it, with a
 plain message, so an old database is never opened by mistake.

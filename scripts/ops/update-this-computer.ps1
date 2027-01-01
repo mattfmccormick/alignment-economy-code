@@ -40,7 +40,7 @@ if ($listening) {
 $node = (Get-NetTCPConnection -State Listen -LocalPort 3000).OwningProcess | Select-Object -First 1
 if ((Get-CimInstance Win32_Process -Filter "ProcessId=$node").ParentProcessId -ne $windows[0]) { 'STOP: the node is not in the node window; nothing was stopped'; exit 1 }
 $settings = Get-Content -Raw $config | ConvertFrom-Json
-if ($settings.dbPath -ne './data/ae-family-2.db') { 'STOP: the settings file is not the one expected; nothing was stopped'; exit 1 }
+if ($settings.dbPath -ne './data/ae-family-3.db') { 'STOP: the settings file is not the one expected; nothing was stopped'; exit 1 }
 $seat = (Invoke-RestMethod -TimeoutSec 5 http://127.0.0.1:3000/api/v1/node/seat).data
 if ($seat.onDuty.voting - 1 -lt $seat.onDuty.needed) { "STOP: only $($seat.onDuty.voting) computers are signing; stopping this one would pause the network"; exit 1 }
 
@@ -63,14 +63,14 @@ while (Get-NetTCPConnection -State Listen -LocalPort 3000, 9000, 5173, 5174 -Err
 $data = Join-Path $repo 'ae-node\data'
 $backup = Join-Path $data ("backup-before-$label-" + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 New-Item -ItemType Directory $backup | Out-Null
-foreach ($f in 'ae-family-2.db', 'ae-family-2.db-wal', 'ae-family-2.db-shm', 'ae-family-2-evidence.db', 'ae-family-2-evidence.db-wal', 'ae-family-2-evidence.db-shm') {
+foreach ($f in 'ae-family-3.db', 'ae-family-3.db-wal', 'ae-family-3.db-shm', 'ae-family-3-evidence.db', 'ae-family-3-evidence.db-wal', 'ae-family-3-evidence.db-shm') {
   $src = Join-Path $data $f
   if (Test-Path $src) { Copy-Item $src $backup }
 }
 Copy-Item $config $backup
 $copied = (Get-ChildItem $backup | Measure-Object Length -Sum)
 "database and settings copied to $backup ($($copied.Count) files, $([int]($copied.Sum / 1KB)) KB)"
-if (-not (Test-Path (Join-Path $backup 'ae-family-2.db'))) { 'STOP: the copy is missing; nothing was started'; exit 1 }
+if (-not (Test-Path (Join-Path $backup 'ae-family-3.db'))) { 'STOP: the copy is missing; nothing was started'; exit 1 }
 
 # The new code.
 Push-Location $repo

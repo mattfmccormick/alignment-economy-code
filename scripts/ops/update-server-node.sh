@@ -18,7 +18,7 @@ label=$1
 cd ~/alignment-economy-code
 echo "code: $(git log --oneline -1)"
 B=~/ae-backups/before-$label-$(date -u +%Y%m%d-%H%M%S).db
-sqlite3 ~/ae-validator/data/ae-family-2.db ".backup $B"
+sqlite3 ~/ae-validator/data/ae-family-3.db ".backup $B"
 sqlite3 "$B" "PRAGMA quick_check" | grep -qx ok
 echo "database copied to $B ($(du -k "$B" | cut -f1) KB, checked ok)"
 sudo systemctl stop ae-node
